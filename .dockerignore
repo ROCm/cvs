@@ -9,3 +9,10 @@ docs/_build
 *.egg-info
 **/__pycache__
 **/*.py[cod]
+**/node_modules
+web/dist
+api/internal/webui/dist/assets
+.pytest_cache
+.ruff_cache
+*.tgz
+*.log
