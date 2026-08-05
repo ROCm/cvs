@@ -1,0 +1,1402 @@
+{
+  "schema_version": 1,
+  "configurations": [
+    {
+      "path": "anc/anc_config.json",
+      "platforms": ["all"],
+      "suites": [
+        "anc_installation",
+        "anc_test_babel",
+        "anc_test_basic",
+        "anc_test_computerocker",
+        "anc_test_cpu",
+        "anc_test_gemm",
+        "anc_test_gpu",
+        "anc_test_memrocker",
+        "anc_test_oblex",
+        "anc_test_pcie",
+        "anc_test_ualink",
+        "anc_test_xgmi"
+      ]
+    },
+    {
+      "path": "arc/arc_config.json",
+      "platforms": ["all"],
+      "suites": [
+        "arc_installation",
+        "arc_test_anc",
+        "arc_test_diag",
+        "arc_test_disruptive",
+        "arc_test_disruptive_flows",
+        "arc_test_examples",
+        "arc_test_flows",
+        "arc_test_telemetry",
+        "arc_test_workload"
+      ]
+    },
+    {
+      "path": "benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_distributed.json",
+      "platforms": ["mi300", "mi300x", "mi325"],
+      "suites": ["aorta_distributed"]
+    },
+    {
+      "path": "benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_single.json",
+      "platforms": ["mi300", "mi300x", "mi325"],
+      "suites": ["aorta_single"]
+    },
+    {
+      "path": "benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_threshold.json",
+      "platforms": ["mi300", "mi300x", "mi325"],
+      "suites": ["aorta_distributed", "aorta_single"]
+    },
+    {
+      "path": "cluster_key_distribution/ssh_key_distribute_config.json",
+      "platforms": ["all"],
+      "suites": ["ssh_keys_distribution"]
+    },
+    {
+      "path": "health/health_config.json",
+      "platforms": ["mi300", "mi300x"],
+      "suites": [
+        "agfhc_cvs",
+        "csp_qual_agfhc",
+        "install_agfhc",
+        "install_rvs",
+        "install_transferbench",
+        "rvs_cvs",
+        "transferbench_cvs"
+      ]
+    },
+    {
+      "path": "ibperf/ibperf_config.json",
+      "platforms": ["all"],
+      "suites": ["ib_perf_bw_test", "install_ibperf_tools"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_glm-5.2_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_qwen3.5-397b-a17b_fp8_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_deepseek-r1_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_glm-5.2_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_glm-5.2_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_qwen3.5-397b-a17b_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_sglang_qwen3.5-397b-a17b_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_deepseek-r1_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_deepseek-v4-flash_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_glm-5.1_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_glm-5.1_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_glm-5.2_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_glm-5.2_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_gpt-oss-120b_mxfp4_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_qwen3.5-397b-a17b_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi325x_atom_vllm_qwen3.5-397b-a17b_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_deepseek-r1_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_deepseek-v4-pro_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_deepseek-v4-pro_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_kimi-k27-code_mxfp4_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_kimi-k27-code_mxfp4_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_qwen3.5-397b-a17b_fp8_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_deepseek-r1_fp8_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_deepseek-r1_fp8_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_deepseek-r1_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_qwen3.5-397b-a17b_fp8_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_qwen3.5-397b-a17b_fp8_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_sglang_qwen3.5-397b-a17b_fp8_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_deepseek-r1_fp8_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_deepseek-r1_fp8_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_deepseek-r1_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_deepseek-r1_fp8_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_qwen3.5-397b-a17b_fp8_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_qwen3.5-397b-a17b_fp8_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi355x_atom_vllm_qwen3.5-397b-a17b_fp8_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_deepseek-r1_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_glm-5.2_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_deepseek-r1_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_deepseek-r1_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_glm-5.2_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_glm-5.2_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_qwen3.5-397b-a17b_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_sglang_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_deepseek-r1_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_deepseek-r1_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_deepseek-v4-flash_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_glm-5.1_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_glm-5.1_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_glm-5.2_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_glm-5.2_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_gpt-oss-120b_mxfp4_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_qwen3.5-397b-a17b_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/atom/mi3xx_atom_vllm_qwen3.5-397b-a17b_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["atom"]
+    },
+    {
+      "path": "inference/sglang/mi325_sglang_deepseek_r1_0528_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi325_sglang_deepseek_v4_flash_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi325_sglang_deepseek_v4_flash_tp8_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["sglang_disagg_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi325_sglang_llama_70b_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi325_sglang_qwen35_397b_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi355_sglang_deepseek_r1_0528_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi355_sglang_deepseek_v4_flash_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi355_sglang_deepseek_v4_flash_tp8_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["sglang_disagg_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi355_sglang_llama_70b_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi355_sglang_qwen35_397b_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["sglang_disagg_distributed", "sglang_distributed", "sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_r1_0528_disaggregated.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_r1_0528_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_r1_0528_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_v4_flash_disaggregated.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_v4_flash_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_deepseek_v4_flash_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_llama_70b_disaggregated.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_llama_70b_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_llama_70b_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_qwen35_397b_disaggregated.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_qwen35_397b_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi35x_sglang_qwen35_397b_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_r1_0528_disaggregated.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_r1_0528_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_r1_0528_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_v4_flash_disaggregated.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_v4_flash_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_deepseek_v4_flash_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_llama_70b_disaggregated.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_llama_70b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_llama_70b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_qwen35_397b_disaggregated.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_disagg_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_qwen35_397b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_distributed"]
+    },
+    {
+      "path": "inference/sglang/mi3xx_sglang_qwen35_397b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["sglang_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-r1-0528_mxfp4_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-v4-flash_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-v4-flash_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-v4-pro_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_deepseek-v4-pro_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_glm-51_bf16_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_glm-51_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_glm-51_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_glm-52_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_glm-52_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_gpt-oss-120b_mxfp4_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_gpt-oss-120b_mxfp4_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k25_w4a8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k25_w4a8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k26_mxfp4_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k26_mxfp4_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k27-code_mxfp4_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_kimi-k27-code_mxfp4_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_llama33-70b_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_llama33-70b_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_mimo-v25-pro_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_mimo-v25-pro_fp8_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_minimax-m3_bf16_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_minimax-m3_bf16_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_mistral-large-3_bf16_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_mistral-large-3_bf16_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_mistral-large-3_fp8_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_qwen35-397b-a17b_bf16_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_qwen35-397b-a17b_bf16_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi325x_vllm_qwen35-397b-a17b_mxfp4_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-r1-0528_mxfp4_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-v4-flash_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-v4-flash_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-v4-pro_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_deepseek-v4-pro_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_glm-51_bf16_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_glm-51_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_glm-51_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_glm-52_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_glm-52_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_gpt-oss-120b_mxfp4_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_gpt-oss-120b_mxfp4_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k25_w4a8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k25_w4a8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k26_mxfp4_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k26_mxfp4_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k27-code_mxfp4_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_kimi-k27-code_mxfp4_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_llama33-70b_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_llama33-70b_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_mimo-v25-pro_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_mimo-v25-pro_fp8_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_minimax-m3_bf16_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_minimax-m3_bf16_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_mistral-large-3_bf16_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_mistral-large-3_bf16_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_mistral-large-3_fp8_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_qwen35-397b-a17b_bf16_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_qwen35-397b-a17b_bf16_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi3xx_vllm_qwen35-397b-a17b_mxfp4_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["vllm_distributed"]
+    },
+    {
+      "path": "inference/vllm/mi455x_vllm_deepseek-v4-flash_fp8_single_threshold.json",
+      "platforms": ["mi455"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/vllm/mi4xx_vllm_deepseek-v4-flash_fp8_single.json",
+      "platforms": ["mi455"],
+      "suites": ["vllm_single"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_flux1_dev_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_flux1_dev_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_flux2_dev_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_flux2_dev_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_wan21_t2v_14b_diffusers_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_wan21_t2v_14b_diffusers_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_wan22_14b_diffusers_distributed.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_wan22_14b_diffusers_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/mi35x_xdit_wan22_14b_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["xdit_wan22_14b_single"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_flux1_dev_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_flux1_dev_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_flux2_dev_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_flux2_dev_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_wan21_t2v_14b_diffusers_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_wan21_t2v_14b_diffusers_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_wan22_14b_diffusers_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_wan22_14b_diffusers_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/mi3xx_xdit_wan22_14b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["xdit_wan22_14b_single"]
+    },
+    {
+      "path": "inference/xdit/xdit_flux1_dev_distributed_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/xdit_flux1_dev_single_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/xdit_flux2_dev_distributed_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_flux_dev_distributed"]
+    },
+    {
+      "path": "inference/xdit/xdit_flux2_dev_single_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_flux_dev_single"]
+    },
+    {
+      "path": "inference/xdit/xdit_wan21_t2v_14b_diffusers_distributed_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/xdit_wan21_t2v_14b_diffusers_single_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_wan21_t2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/xdit_wan22_14b_diffusers_distributed_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_distributed"]
+    },
+    {
+      "path": "inference/xdit/xdit_wan22_14b_diffusers_single_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_wan22_i2v_14b_diffusers_single"]
+    },
+    {
+      "path": "inference/xdit/xdit_wan22_14b_single_threshold.json",
+      "platforms": ["mi300x", "mi325", "mi350", "mi355"],
+      "suites": ["xdit_wan22_14b_single"]
+    },
+    {
+      "path": "mori/mi35x_mori_config.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["install_mori", "mori_benchmark_test"]
+    },
+    {
+      "path": "ompi/ompi_config.json",
+      "platforms": ["all"],
+      "suites": ["install_ompi"]
+    },
+    {
+      "path": "platform/host_config.json",
+      "platforms": ["all"],
+      "suites": ["host_configs_cvs"]
+    },
+    {
+      "path": "preflight/preflight_config.json",
+      "platforms": ["all"],
+      "suites": ["preflight_checks"]
+    },
+    {
+      "path": "rccl/mi300x_rccl_single_node_config.json",
+      "platforms": ["mi300x"],
+      "suites": ["rccl_perf"]
+    },
+    {
+      "path": "rccl/mi350x_rccl_single_node_config.json",
+      "platforms": ["mi350"],
+      "suites": ["rccl_perf"]
+    },
+    {
+      "path": "rccl/rccl_config.json",
+      "platforms": ["all"],
+      "suites": ["rccl_pairwise", "rccl_perf", "rccl_regression"]
+    },
+    {
+      "path": "rccl/rccl_tests_install_config.json",
+      "platforms": ["all"],
+      "suites": ["install_rccl_tests"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_deepseek-v2-lite_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.1-70b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.1-70b_single_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.1-8b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.3-70b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.3-70b_single_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi325x_jaxmaxtext_deepseek-v2-lite_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi325x_jaxmaxtext_deepseek-v4-284b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi325x_jaxmaxtext_llama-3.1-405b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi325x_jaxmaxtext_llama-3.1-8b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi325x_jaxmaxtext_llama-3.3-70b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi35x_jaxmaxtext_llama-3.1-70b_single.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi35x_jaxmaxtext_llama-3.1-70b_single_threshold.json",
+      "platforms": ["mi350", "mi355"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_deepseek-v2-lite_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_deepseek-v4-284b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-405b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-70b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-70b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-8b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.3-70b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_distributed"]
+    },
+    {
+      "path": "training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.3-70b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["jaxmaxtext_single"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_deepseek-v2-lite_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_deepseek-v2-lite_single_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_llama-3.1-405b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_llama-3.1-8b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_llama-3.1-8b_single_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_llama-3.3-70b_distributed_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi300x_megatron_llama-3.3-70b_single_threshold.json",
+      "platforms": ["mi300x"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_deepseek-v2-lite_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_deepseek-v2-lite_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_llama-3.1-405b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_llama-3.1-8b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_llama-3.1-8b_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_llama-3.3-70b_distributed_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi325x_megatron_llama-3.3-70b_single_threshold.json",
+      "platforms": ["mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi355x_megatron_llama-3.1-8b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi355x_megatron_llama-3.1-8b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi355x_megatron_llama-3.3-70b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi355x_megatron_llama-3.3-70b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_deepseek-v2-lite_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_deepseek-v2-lite_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_llama-3.1-405b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_llama-3.1-8b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_llama-3.1-8b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_llama-3.3-70b_distributed.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_distributed"]
+    },
+    {
+      "path": "training/megatron/mi3xx_megatron_llama-3.3-70b_single.json",
+      "platforms": ["mi300x", "mi325"],
+      "suites": ["megatron_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_deepseek-v2-lite_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_deepseek-v2-lite_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_deepseek-v2-lite_single.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_deepseek-v2-lite_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-405b_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-405b_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-70b_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-70b_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-8b_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-8b_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-8b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.1-8b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.3-70b_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.3-70b_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.3-70b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_llama-3.3-70b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_mixtral-8x22b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_mixtral-8x22b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_qwen3-32b_distributed.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_qwen3-32b_distributed_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_distributed"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_qwen3-32b_single.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    },
+    {
+      "path": "training/torchtitan/mi355x_torchtitan_qwen3-32b_single_threshold.json",
+      "platforms": ["mi355"],
+      "suites": ["torchtitan_single"]
+    }
+  ],
+  "unavailable_suites": []
+}

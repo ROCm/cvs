@@ -44,6 +44,13 @@ CVS ships templates under |cvs-input-config-file|_. Use ``cvs config`` to discov
 
 The ``copy`` command creates output directories as needed and preserves directory structure when using ``--all``.
 
+Find the bundled configs for a test suite by passing its ``cvs list`` name to ``copy-config --list`` (optionally filtered by ``--platform`` ``mi300``, ``mi300x``, ``mi325``, ``mi350``, ``mi355`` or ``mi455``). Paths are relative to ``cvs/input/config_file``. Applications can read the same mapping from the packaged ``cvs/input/config_catalog.json``:
+
+.. code:: bash
+
+  cvs copy-config --list rccl_perf
+  cvs copy-config --list vllm_single --platform mi455
+
 For cluster file templates (``--cluster_file``), use the same ``cvs config copy`` command — see :doc:`/how-to/configure/cluster-config`.
 
 For a suite-by-suite index of example config paths, see :doc:`/how-to/configure/test-suite-config/pick-config-file`.
