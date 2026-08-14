@@ -33,7 +33,6 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
                 "FIREXS_PATH": "/opt/amd/firexs2",
                 "AFIDSAG_PATH": "/opt/amd/afid"
             },
-            "_comments_log_dir": "log_dir has to be a NON NFS local file system. CVS runs mkdir -p and test -w on each node before the recipes.",
             "log_dir": "/root/agfhc_logs",
             "hbm_test_duration": "00:01:30"
         },
@@ -43,7 +42,6 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
           "git_install_path": "/home/{user-id}/INSTALL/",
           "git_url": "https://github.com/ROCm/TransferBench.git",
           "git_tag": "v1.71.01",
-          "_comment_rocm_path": "ROCm installation path. Set the placeholder changeme to auto-detect from /opt/rocm or /opt/rocm/core-*",
           "rocm_path": "<changeme>",
           "_comment_a2asweep_timeout": "Orch.exec timeout seconds for the a2asweep preset. Default 1500 covers the shipped 24-combo sweep plus buffer. Override directly, or omit and derive via a2asweep_combos / a2asweep_sec_per_combo / a2asweep_timeout_buffer.",
           "a2asweep_timeout": 1500,
@@ -73,11 +71,9 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
             "git_install_path": "/home/{user-id}/INSTALL/rvs",
             "git_url": "https://github.com/ROCm/ROCmValidationSuite.git",
             "nfs_install": "True",
-            "_comment_rocm_path": "ROCm installation path.Set to placeholder changeme auto-detect from /opt/rocm or /opt/rocm/core-*",
             "rocm_path": "<changeme>",
             "config_path_mi300x": "/opt/rocm/share/rocm-validation-suite/conf/MI300X",
             "config_path_default": "/opt/rocm/share/rocm-validation-suite/conf",
-            "_comment_rvs_test_level": "RVS test level configuration (0-5). 0: Run individual tests (skip level test), 1-5: Run LEVEL config test if RVS >= 1.3.0, else run individual tests. Default is 4.",
             "rvs_test_level": 4,
             "tests": [
                 {
