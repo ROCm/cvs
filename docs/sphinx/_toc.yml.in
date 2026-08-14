@@ -32,6 +32,8 @@ subtrees:
     - entries:
       - file: how-to/configure/test-suite-config/pick-config-file
         title: Choose a config template
+  - file: how-to/configure/browse-config-parameters
+    title: Look up test configuration parameters
   - file: how-to/test-suites/index
     title: Run test suites
     subtrees:

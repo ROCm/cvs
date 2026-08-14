@@ -25,6 +25,7 @@ The component public repository is located at `https://github.com/ROCm/cvs <http
 
     * :doc:`Configure the cluster file <how-to/configure/cluster-config>`
     * :doc:`Configure test configuration files <how-to/configure/test-suite-config/index>`
+    * :doc:`Look up test configuration parameters <how-to/configure/browse-config-parameters>`
     * :doc:`Run test suites <how-to/test-suites/index>`
     * :doc:`Run on managed compute <how-to/run-on-managed-compute>`
     * :doc:`Run cluster commands <how-to/execute-cluster-commands>`
