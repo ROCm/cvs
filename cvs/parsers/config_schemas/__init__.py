@@ -10,10 +10,12 @@ validation, so an existing customer config is never rejected on account of them.
 """
 
 from .health import AgfhcConfigFile, RvsConfigFile, RvsTestConfig, TransferBenchConfigFile
+from .megatron import MegatronConfigFile
 from .rccl import RcclConfigFile
 
 __all__ = [
     "AgfhcConfigFile",
+    "MegatronConfigFile",
     "RcclConfigFile",
     "RvsConfigFile",
     "RvsTestConfig",
