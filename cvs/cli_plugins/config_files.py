@@ -2,6 +2,7 @@ import os
 import shutil
 
 from cvs.extension import ExtensionConfig
+from cvs.lib.utils_lib import cvs_package_root
 
 CONFIG_EXTENSIONS = (".json", ".yaml", ".sh")
 KNOWN_ROOT_NAMES = ("config_file", "cluster_file", "env_file")
@@ -17,8 +18,7 @@ def find_config_roots():
 
     Searches core cvs input dirs first, then extension packages via extension.ini.
     """
-    plugin_dir = os.path.dirname(__file__)
-    cvs_dir = os.path.dirname(plugin_dir)
+    cvs_dir = cvs_package_root()
     roots = []
 
     for name in KNOWN_ROOT_NAMES:

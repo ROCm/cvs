@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import cvs
 import cvs.lib.utils_lib as utils_lib
 from cvs.core.run_layout import RunLayout
 
@@ -113,6 +114,13 @@ class TestUtilsLib(unittest.TestCase):
         }
         utils_lib.scan_test_results(out_dict)
         mock_fail_test.assert_called()
+
+    def test_cvs_package_root_matches_cvs_module_directory(self):
+        expected = os.path.dirname(os.path.abspath(cvs.__file__))
+        self.assertEqual(utils_lib.cvs_package_root(), expected)
+
+    def test_cvs_package_root_contains_input_dir(self):
+        self.assertTrue(os.path.isdir(os.path.join(utils_lib.cvs_package_root(), 'input')))
 
     @patch('cvs.lib.utils_lib.fail_test')
     def test_scan_test_results_ignores_benign_vmware_provider_warning(self, mock_fail_test):
