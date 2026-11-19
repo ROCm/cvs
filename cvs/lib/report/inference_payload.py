@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from cvs.lib.report.accuracy_lifecycle import extract_accuracy_from_lifecycle
 from cvs.lib.report.cell_build import CellRecordBuilder, numeric_token, sweep_result_sort_key
 from cvs.lib.report.panels.panel_builder import ComparisonPanelBuilder
+from cvs.lib.report.platform_info import add_platform_rows
 from cvs.lib.report.provenance import ProvenanceCollector
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
 from cvs.lib.report.sweep_shape import (
@@ -204,6 +205,7 @@ class InferencePayloadBuilder:
             (label, value, is_link) for label, value, is_link in run_card_display if label != "CVS version"
         ]
         display_labels = {label for label, _value, _link in run_card_display}
+        run_card_display = add_platform_rows(run_card_display, prov)
         if prov.get("cvs_version") and "CVS" not in display_labels:
             run_card_display.append(("CVS", str(prov["cvs_version"]), False))
         generated_at = (generated or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
