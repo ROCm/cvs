@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preflight `test_ifoe_l2_connectivity`: full-mesh IFoE L2 ping deduplicates symmetric bidirectional accelerator pairs into a balanced tournament schedule and runs each source BDF's ping queue in parallel inside the per-node ScriptLet batch, which shortens the full-mesh L2 ping run.
 - RCCL perf, regression and pairwise enforce `results` bus-bandwidth thresholds by default. `cvs_params.verify_bus_bw` defaults to `"True"`, an absent `bus_bw_tolerance` means 1.0, and the sample sweep and default `end_msg_size` end at `8g`; set `verify_bus_bw` to `"False"` for runs that should not be gated, and remove `17179869184` thresholds from configs ending at `8g`.
 - RCCL `rccl_config.json` has single-node (8-rank) `all_reduce` bars so a default `rccl_pairwise` run no longer stops at Phase 0: 362.90 GB/s for MI350X (`results.thor`) and 303.70 GB/s for MI300X with a ConnectX NIC (`results.connectx`), each 95% of the median measured on one healthy node. They are calibration values, not guide bars. Other GPU/NIC combinations must add an `all_reduce_perf-float-8` entry or Phase 0 fails with `verify_bus_bw` on. No `results.connectx` entries are shipped for 2 or more nodes: ConnectX users add their own, or `rccl_pairwise` Phase 1 fails closed.
-
+- A vLLM config that still holds a `<changeme>` fails at load, naming each field to fill in.
+- A vLLM config that sets something vLLM does not run yet, such as speculative-decoding flags in `server_params.engine_args`, fails at load with a not-implemented error naming each field.
 - The shipped MORI config sets `mori_dir` to `/home/{user-id}/INSTALL/mori` and `container.lifetime` to `persistent`, so `install_mori` works with it as shipped. It also mounts the host Broadcom Thor2 `libbnxt_re-rdmav34.so` and `libibverbs.so.1`; delete those mounts on nodes without Thor2.
 
 - Platform `test_check_ifoe_sw_details` reads the IFoE/AFM device firmware from `afmctl show device --json` via the shared AFM parser instead of scraping the text output. A node with passwordless sudo for `afmctl` needs no other change.
@@ -46,7 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RCCL `rccl_perf`, `rccl_regression` and `rccl_pairwise` no longer fail on the libibverbs warning that the unused VMware `libvmw_pvrdma` provider could not be loaded, so the bandwidth checks run on virtualized nodes. Other RDMA provider load failures and ORTE/NCCL errors still fail the run.
 - Config file validation errors, including preflight's cluster file check, and the unresolved `<changeme>` error for cluster and config files name the failing field without printing its value, which can be a credential.
 
+### Deprecated
+
+- The old vLLM config keys are deprecated in favor of the shared inference config names in the vLLM configuration reference. A 0.3.0 vLLM config and its threshold file still load with one warning naming each old key; its wait and poll settings become the two `timeouts` totals.
+
 ### Removed
+
+- `accuracy.quant_parity.reference_config_stem` is not part of the inference config; a vLLM config that sets it loads with the deprecation warning and the value is ignored.
 
 
 ## [0.3.0] - 2026-11-02
