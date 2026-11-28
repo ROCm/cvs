@@ -41,11 +41,12 @@ def ib_device_expansion(dev_dir="/dev/infiniband"):
     """Shell substitution that emits ``--device <node>:<node>`` for each entry in *dev_dir*.
 
     The shell on each host expands it when ``docker run`` executes, so every
-    host passes only the RDMA device nodes it has. A glob that matches nothing
-    stays literal, hence the ``-e`` test: without it, a host lacking *dev_dir*
-    would pass the pattern itself as a device path.
+    host passes only the RDMA device nodes it has. The ``-c`` test keeps only
+    character devices: a glob that matches nothing stays literal and fails it, and
+    so do the ``by-ibdev``/``by-path`` directories, which docker rejects as
+    "not a device node".
     """
-    return f'$(for dev in {dev_dir}/*; do [ -e "$dev" ] && echo -n "--device $dev:$dev "; done)'
+    return f'$(for dev in {dev_dir}/*; do [ -c "$dev" ] && echo -n "--device $dev:$dev "; done)'
 
 
 def covered_by_ib_expansion(device, dev_dir="/dev/infiniband"):

@@ -565,7 +565,8 @@ class TestInfinibandDeviceExpansion(unittest.TestCase):
 
     Runs under bash and under sh (dash on Ubuntu) against temporary directories,
     so the result never depends on whether the test machine has /dev/infiniband.
-    Regular files stand in for device nodes; the guard only tests existence.
+    Symlinks to /dev/null stand in for device nodes (``[ -c ]`` follows symlinks),
+    since creating real device nodes needs root.
     """
 
     SHELLS = ("bash", "sh")
@@ -593,12 +594,24 @@ class TestInfinibandDeviceExpansion(unittest.TestCase):
     def test_each_entry_becomes_one_device_flag(self):
         paths = [os.path.join(self.dev_dir, name) for name in ("rdma_cm", "umad0", "uverbs0")]
         for path in paths:
-            open(path, "w").close()
+            os.symlink("/dev/null", path)
         for shell in self.SHELLS:
             with self.subTest(shell=shell):
                 words = _shell_words(shell, ib_device_expansion(self.dev_dir))
                 self.assertEqual(words[0::2], ["--device"] * len(paths))
                 self.assertCountEqual(words[1::2], [f"{path}:{path}" for path in paths])
+
+    def test_non_device_entries_are_skipped(self):
+        # /dev/infiniband holds by-ibdev/ and by-path/ directories next to the device
+        # nodes; docker rejects them with "not a device node".
+        device = os.path.join(self.dev_dir, "uverbs0")
+        os.symlink("/dev/null", device)
+        os.mkdir(os.path.join(self.dev_dir, "by-ibdev"))
+        open(os.path.join(self.dev_dir, "regular"), "w").close()
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                words = _shell_words(shell, ib_device_expansion(self.dev_dir))
+                self.assertEqual(words, ["--device", f"{device}:{device}"])
 
 
 class TestCoveredByIbExpansion(unittest.TestCase):
