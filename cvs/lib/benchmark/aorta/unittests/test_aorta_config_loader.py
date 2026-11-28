@@ -100,6 +100,13 @@ class TestAortaConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "Unknown container.runtime.args key.*privilaged"):
             AortaVariantConfig.model_validate(raw)
 
+    def test_default_exclusion_runtime_args_accepted(self):
+        raw = variant_dict()
+        args = raw["container"]["runtime"]["args"]
+        args["exclude_default_caps"] = ["SYS_ADMIN"]
+        args["exclude_default_security_opts"] = ["apparmor=unconfined"]
+        AortaVariantConfig.model_validate(raw)
+
     def test_clone_requires_url(self):
         self.raw["aorta_auto_clone"] = True
         with self.assertRaisesRegex(ValidationError, "aorta_clone_url"):

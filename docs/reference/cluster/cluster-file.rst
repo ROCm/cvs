@@ -230,6 +230,7 @@ Docker ``runtime.args`` reference
 When ``runtime.name`` is ``docker``, the keys below configure the underlying ``docker run`` command. Defaults are merged from ``DEFAULT_CONTAINER_ARGS`` in |cvs-core-orchestrators-container-py|_:
 
 - List arguments (``volumes``, ``devices``, ``cap_add``, ``security_opt``, ``group_add``, ``ulimit``) **append to** the baked-in defaults.
+- To remove a default list entry instead of adding to it, use ``exclude_default_caps`` and ``exclude_default_security_opts``. They only remove entries from CVS's defaults. A policy that rejects ``--privileged`` itself also needs ``privileged: false``; excluding capabilities or security options does not change that.
 - Scalar arguments (``network``, ``ipc``, ``privileged``) **override** the default when set, otherwise inherit it.
 - ``env`` is a map of extra ``docker -e`` flags, applied after ``container.env``.
 - ``registry`` is not a ``docker run`` flag. When ``image_tar`` is unset and ``registry`` is set, CVS runs ``docker login`` on every node before the pull. ``username`` and ``password_file`` are required; ``password_file`` is a path on each node; ``server`` is optional.
@@ -262,9 +263,15 @@ The following table lists the supported ``runtime.args`` keys and their defaults
    * - ``cap_add``
      - ``["SYS_PTRACE", "IPC_LOCK", "SYS_ADMIN"]`` (appended)
      - Linux capabilities.
+   * - ``exclude_default_caps``
+     - ``[]``
+     - Default ``cap_add`` entries to drop, for example ``["SYS_ADMIN"]``, for sites whose container policy denies them. Entries you list in ``cap_add`` are not affected.
    * - ``security_opt``
      - ``["seccomp=unconfined", "apparmor=unconfined"]`` (appended)
      - Security profile relaxations needed for RDMA and ptrace.
+   * - ``exclude_default_security_opts``
+     - ``[]``
+     - Default ``security_opt`` entries to drop, for example ``["apparmor=unconfined"]``. Entries you list in ``security_opt`` are not affected.
    * - ``group_add``
      - ``["video"]`` (appended)
      - Supplementary groups inside the container.

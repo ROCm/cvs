@@ -560,6 +560,39 @@ class TestContainerOrchestratorExecForwarding(unittest.TestCase):
         self.assertIs(self._kwarg(self.runtime.exec_on_head.call_args, "detailed", 3), True)
 
 
+class TestDefaultExclusions(unittest.TestCase):
+    """runtime.args.exclude_default_* drop hardcoded defaults a site policy denies."""
+
+    def setUp(self):
+        for target in (
+            "cvs.core.orchestrators.baremetal.MultiProcessParallelHandle",
+            "cvs.core.orchestrators.container.RuntimeFactory",
+        ):
+            p = patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _orch(self, runtime_args=None):
+        return ContainerOrchestrator(MagicMock(), _make_orch_config(runtime_args=runtime_args))
+
+    def test_defaults_unchanged_without_exclusions(self):
+        orch = self._orch({"cap_add": ["NET_ADMIN"]})
+        self.assertEqual(orch.get_capabilities(), ["SYS_PTRACE", "IPC_LOCK", "SYS_ADMIN", "NET_ADMIN"])
+        self.assertIn("apparmor=unconfined", orch.get_security_opts())
+
+    def test_exclude_default_caps(self):
+        orch = self._orch({"exclude_default_caps": ["SYS_ADMIN"], "cap_add": ["NET_ADMIN"]})
+        self.assertEqual(orch.get_capabilities(), ["SYS_PTRACE", "IPC_LOCK", "NET_ADMIN"])
+
+    def test_exclude_default_caps_does_not_drop_explicit_cap_add(self):
+        orch = self._orch({"exclude_default_caps": ["SYS_ADMIN"], "cap_add": ["SYS_ADMIN"]})
+        self.assertEqual(orch.get_capabilities().count("SYS_ADMIN"), 1)
+
+    def test_exclude_default_security_opts(self):
+        orch = self._orch({"exclude_default_security_opts": ["apparmor=unconfined"], "security_opt": ["label=disable"]})
+        self.assertEqual(orch.get_security_opts(), ["seccomp=unconfined", "label=disable"])
+
+
 class TestInfinibandDeviceExpansion(unittest.TestCase):
     """ib_device_expansion() as the host shell expands it in the `docker run` line.
 
