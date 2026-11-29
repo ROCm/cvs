@@ -62,7 +62,7 @@
       "decode_policy": "cache_aware",
       "tensor_parallelism": "8",
       "pipeline_parallelism": "1",
-      "memory_fraction": "0.7",
+      "memory_fraction": "0.5",
       "tokenizer_mode": "auto",
       "inference_poll_iterations": "40",
       "inference_poll_total_timeout_sec": "7200",

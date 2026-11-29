@@ -61,7 +61,7 @@
     "decode_policy": "cache_aware",
     "tensor_parallelism": "8",
     "pipeline_parallelism": "1",
-    "memory_fraction": "0.85",
+    "memory_fraction": "0.5",
     "tokenizer_mode": "auto",
     "inference_poll_iterations": "16",
     "lng_ctx_activate": false,
