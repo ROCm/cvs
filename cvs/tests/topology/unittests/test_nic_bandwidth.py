@@ -1189,5 +1189,74 @@ class TestOutOfScopeNodesStandOnTheirOwnParameter(unittest.TestCase):
         self.assertEqual(nodes['C']['status'], 'na')
 
 
+class TestADegradedDiagnosticNeverCostsTheRun(unittest.TestCase):
+    """Everything after the measurement only refines a report. None of it may
+    turn a complete, healthy matrix into a cluster-wide failure."""
+
+    SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
+    MATRIX = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+
+    def _run(self, *, window=None, probe=None, write=None, dmesg_window=None):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store, doc = {}, {}
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        win = MagicMock()
+        if window:
+            win.close_and_scan.side_effect = window
+        else:
+            win.close_and_scan.return_value = {}
+        window_patch = {'side_effect': dmesg_window} if dmesg_window else {'return_value': (win, ['A', 'B'], {})}
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', **window_patch),
+            patch.object(
+                nic_bandwidth,
+                '_dmesg_probe',
+                **({'side_effect': probe} if probe else {'return_value': (['A', 'B'], [], [])}),
+            ),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
+            patch.object(
+                nic_bandwidth,
+                '_write_topology_json',
+                **({'side_effect': write} if write else {'side_effect': lambda d: doc.update(d)}),
+            ),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, store)
+                outcome = 'pass'
+            except pytest.fail.Exception as exc:
+                outcome = f'fail: {exc}'
+            except RuntimeError as exc:
+                outcome = f'raised: {exc}'
+        return outcome, store.get('groups', {}).get(nic_reporting.GROUP, {}).get('nodes', {}), doc
+
+    def test_a_failing_re_probe_does_not_fail_a_healthy_cluster(self):
+        # It runs in a finally and does another remote round. Escaping, it
+        # replaced the run's outcome and rewrote the deck as a total failure.
+        outcome, nodes, doc = self._run(probe=RuntimeError('ssh channel closed'))
+        self.assertEqual(outcome, 'pass')
+        self.assertEqual({record['status'] for record in nodes.values()}, {'pass'})
+        self.assertEqual(doc['median_gbps'], 100.0, 'the measured matrix must survive')
+
+    def test_a_failing_artefact_write_keeps_the_deck_records(self):
+        # Two independent outputs: a read-only run directory costs the file,
+        # not the verdict the deck already holds.
+        outcome, nodes, _doc = self._run(write=OSError('read-only file system'))
+        self.assertIn('topology.json could not be written', outcome)
+        self.assertEqual({record['status'] for record in nodes.values()}, {'pass'})
+        self.assertNotIn('the measurement did not complete', str(nodes))
+
+    def test_a_failing_kernel_log_setup_still_publishes(self):
+        # It runs remote commands before the measurement; an error there used
+        # to leave a traceback and no record at all.
+        outcome, nodes, _doc = self._run(dmesg_window=RuntimeError('orchestrator died'))
+        self.assertEqual(outcome, 'raised: orchestrator died', 'the real error must still reach the user')
+        self.assertEqual(sorted(nodes), ['A', 'B'], 'the nodes must still be named')
+
+
 if __name__ == '__main__':
     unittest.main()

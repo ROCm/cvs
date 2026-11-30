@@ -479,6 +479,22 @@ class TestThePortReturnedMatchesTheNicsKept(unittest.TestCase):
         self.assertEqual(dropped['A'][0]['nic'], 'n0')
         self.assertEqual(port, nic_inventory.DEFAULT_IB_PORT)
 
+    def test_an_unaddressable_label_is_not_reported_as_a_down_link(self):
+        # Every NIC reaching this function already has an active port, so
+        # "no ACTIVE port" would send the user to check cabling that is fine.
+        _port, _kept, dropped = nic_inventory.select_common_port({'A': [self._nic('n0', '1a')]})
+        self.assertEqual(dropped['A'][0]['reason'], nic_inventory.EXCLUDED_UNADDRESSABLE_PORT)
+
+    def test_a_genuinely_down_link_still_says_so(self):
+        down = {'nic': 'n0', 'port': '1', 'active': False, 'port_state': {'1': {'active': False}}}
+        _port, _kept, dropped = nic_inventory.select_common_port({'A': [down]})
+        self.assertEqual(dropped['A'][0]['reason'], nic_inventory.EXCLUDED_LINK_DOWN)
+
+    def test_port_zero_is_a_number_not_a_missing_value(self):
+        # The helper's contract is "None if it is not one"; 0 is one.
+        self.assertEqual(nic_inventory._port_number('0'), 0)
+        self.assertIsNone(nic_inventory._port_number('1a'))
+
     def test_a_numeric_port_wins_over_an_unaddressable_one(self):
         nics = [self._nic('bad', '1a'), self._nic('bad2', '1a'), self._nic('good', '2')]
         port, kept, _dropped = nic_inventory.select_common_port({'A': nics})

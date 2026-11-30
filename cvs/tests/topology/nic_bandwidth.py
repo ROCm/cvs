@@ -268,20 +268,28 @@ def _publish(
         node_failures=node_failures,
         out_of_scope=out_of_scope,
     )
-    _write_topology_json(
-        nic_matrix.to_topology_json(
-            matrix,
-            flags or {},
-            meta={
-                'coverage': settings['coverage'],
-                'traffic_class': settings['traffic_class'],
-                'message_size': settings['message_size'],
-                'queue_pairs': settings['queue_pairs'],
-                'flag_below_pct_of_median': settings['flag_below_pct_of_median'],
-                'pairs_measured': pair_count,
-            },
-        ),
-    )
+    # The deck now holds the run's verdict. The artefact is a second,
+    # independent output: a read-only run directory must cost the file, not
+    # the records, which the caller would otherwise replace with a blanket
+    # failure.
+    try:
+        _write_topology_json(
+            nic_matrix.to_topology_json(
+                matrix,
+                flags or {},
+                meta={
+                    'coverage': settings['coverage'],
+                    'traffic_class': settings['traffic_class'],
+                    'message_size': settings['message_size'],
+                    'queue_pairs': settings['queue_pairs'],
+                    'flag_below_pct_of_median': settings['flag_below_pct_of_median'],
+                    'pairs_measured': pair_count,
+                },
+            ),
+        )
+    except OSError as exc:
+        fail_test(f'{TOPOLOGY_JSON} could not be written: {exc}')
+    return True
 
 
 def _exclusion_reasons(excluded_by_node, host):
@@ -341,14 +349,14 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         # for this suite to measure.
         pytest.skip(f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}')
 
-    # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
-    # fine, so the kernel log is scanned over the window the workload ran in.
-    dmesg_window, scanned, unscanned = _dmesg_window(orch, set(inventory))
-    if dmesg_window:
-        dmesg_window.open()
     matrix, pairs, problems = {}, [], []
     published = False
     try:
+        # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
+        # fine, so the kernel log is scanned over the window the workload ran in.
+        dmesg_window, scanned, unscanned = _dmesg_window(orch, set(inventory))
+        if dmesg_window:
+            dmesg_window.open()
         try:
             matrix, pairs, problems = nic_runner.run_matrix(orch, inventory, settings, ib_port=ib_port)
         finally:
@@ -382,7 +390,15 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 # mid-run would otherwise scan clean. A host that died during the
                 # measurement lands here, which is why the re-probe tells that
                 # apart from a sudo refusal instead of blaming them both on sudo.
-                _readable, denied, gone = _dmesg_probe(orch, scanned)
+                try:
+                    _readable, denied, gone = _dmesg_probe(orch, scanned)
+                except Exception as exc:
+                    # Another remote round, and it runs in a finally: letting
+                    # it raise would replace the run's own outcome and discard
+                    # a complete, healthy matrix. It only refines a reason, so
+                    # failing to reach the hosts costs the refinement.
+                    denied, gone = [], []
+                    log.warning('the kernel-log re-probe did not complete: %s', exc)
                 # These hosts answered the first probe, so "needs passwordless
                 # sudo" is the one cause already ruled out for them.
                 for host in denied:
@@ -428,7 +444,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 settings['traffic_class'],
             )
 
-        _publish(
+        published = _publish(
             cvs_results_dict,
             cluster_dict,
             settings,
@@ -439,7 +455,6 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
             node_failures,
             out_of_scope,
         )
-        published = True
 
         if not matrix:
             # problems carries why -- staging, or no host left to rank -- and is

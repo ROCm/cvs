@@ -46,6 +46,7 @@ EXCLUDED_NO_TB_GPU = 'TransferBench reports no closest GPU for this device'
 
 DEFAULT_IB_PORT = 1
 EXCLUDED_OTHER_PORT = 'its active port is not the one the run addresses'
+EXCLUDED_UNADDRESSABLE_PORT = 'its active port is not numbered, so the run cannot address it'
 EXCLUDED_BY_FILTER = 'nic_filter does not match this device'
 
 
@@ -133,17 +134,22 @@ def select_common_port(nics_by_node):
                 # that does not parse cannot be selected -- and must not be,
                 # or the NICs kept for it would be measured on whatever the
                 # conversion fell back to, a link nothing checked.
-                if not _port_number(port):
+                if _port_number(port) is None:
                     continue
                 reach[port] = reach.get(port, 0) + 1
                 nodes_reached.setdefault(port, set()).add(node)
     if not reach:
-        # No NIC has any port up. Returning an empty result would drop every
-        # one of them without saying why, which reads to the caller like a
-        # node that had no NICs at all.
-        dropped = {
-            node: [dict(nic, reason=EXCLUDED_LINK_DOWN) for nic in nics] for node, nics in nics_by_node.items() if nics
-        }
+        # Nothing addressable. Returning an empty result would drop every NIC
+        # without saying why, which reads to the caller like a node that had
+        # no NICs at all. The two ways to get here need different reasons: a
+        # NIC whose ports are all down, and one whose ports are up under a
+        # label the run cannot address -- telling the second its links are
+        # down sends the user to check cabling that is fine.
+        dropped = {}
+        for node, nics in nics_by_node.items():
+            for nic in nics:
+                reason = EXCLUDED_UNADDRESSABLE_PORT if _active_ports(nic) else EXCLUDED_LINK_DOWN
+                dropped.setdefault(node, []).append(dict(nic, reason=reason))
         return DEFAULT_IB_PORT, {}, dropped
 
     # Nodes first, then NICs: a matrix needs nodes to pair, so a port up on
