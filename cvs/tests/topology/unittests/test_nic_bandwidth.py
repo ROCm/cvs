@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
-from cvs.lib.topology import nic_reporting
+from cvs.lib.topology import nic_inventory, nic_reporting
 from cvs.tests.topology import nic_bandwidth
 
 # Shape of rocm_plib.get_gpu_pcie_bus_dict: {node: {card: {'PCI Bus': bdf}}}.
@@ -91,10 +91,8 @@ class TestTheFilterNarrowsCandidatesBeforeThePortIsChosen(unittest.TestCase):
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
             patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
         ):
-            inventory, _excluded, _failures, ib_port, _probed = nic_bandwidth._collect_inventory(
-                _orch({'nodeA': self.PROBE}), settings
-            )
-        return inventory, ib_port
+            result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
+        return result.nics, result.ib_port
 
     def test_a_filtered_nic_on_a_minority_port_survives(self):
         inventory, ib_port = self._collect('^(rdma5)$')
@@ -127,7 +125,7 @@ class TestTheSelectedPortReachesDiscovery(unittest.TestCase):
             patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})) as query,
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE_PORT_2}), SETTINGS)
-        ib_port = result[3]
+        ib_port = result.ib_port
         self.assertEqual(ib_port, 2, 'port 1 is down, so port 2 must be selected')
         self.assertEqual(query.call_args.kwargs['extra_env']['IB_PORT_NUMBER'], str(ib_port))
 
@@ -198,8 +196,8 @@ class TestCollectInventory(unittest.TestCase):
                 return_value=({}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
-            inventory, _, failures, _port, _probed = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
-
+            result = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
+        inventory, failures = result.nics, result.failures
         self.assertEqual(inventory, {})
         self.assertEqual(list(failures), ['nodeA'])
         self.assertIn('NIC table', failures['nodeA'])
@@ -235,7 +233,7 @@ class TestDmesgWindow(unittest.TestCase):
         orch = _dmesg_probe_orch(['n1'], {'n1'})
         window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window)
-        self.assertEqual((scanned, unscanned), (['n1'], []))
+        self.assertEqual((scanned, unscanned), (['n1'], {}))
         window.handle.exec('dmesg')
         # exec_on_host reaches the host OS under either backend, which is
         # where a GPU reset or PCIe error is logged.
@@ -248,7 +246,9 @@ class TestDmesgWindow(unittest.TestCase):
         window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window, 'the readable host must still be scanned')
         self.assertEqual(window.handle.hosts, ['n1'])
-        self.assertEqual(unscanned, ['n2'], 'the unreadable host must be reported, not ignored')
+        self.assertEqual(
+            unscanned, {'n2': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO}, 'the unreadable host must be reported, not ignored'
+        )
 
     def test_no_window_when_nothing_is_readable_and_every_host_is_reported(self):
         # A probe that answered for nobody leaves every reachable host
@@ -256,7 +256,8 @@ class TestDmesgWindow(unittest.TestCase):
         orch = _dmesg_probe_orch(['n1', 'n2'], set())
         window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNone(window)
-        self.assertEqual((scanned, unscanned), ([], ['n1', 'n2']))
+        self.assertEqual(scanned, [])
+        self.assertEqual(sorted(unscanned), ['n1', 'n2'])
 
     def test_sudo_allowed_for_true_but_not_dmesg_counts_as_unreadable(self):
         # A sudoers rule can permit `sudo -n true` and still deny dmesg, and
@@ -268,7 +269,8 @@ class TestDmesgWindow(unittest.TestCase):
         orch.exec_on_host.return_value = {'n1': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1'}
         window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNone(window)
-        self.assertEqual((scanned, unscanned), ([], ['n1']))
+        self.assertEqual(scanned, [])
+        self.assertEqual(unscanned, {'n1': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO})
         self.assertIn('dmesg', orch.exec_on_host.call_args.args[0], 'the probe must run dmesg itself')
 
     def test_a_banner_before_the_probe_result_is_still_read(self):
@@ -277,7 +279,7 @@ class TestDmesgWindow(unittest.TestCase):
         orch.all.reachable_hosts = ['n1']
         orch.exec_on_host.return_value = {'n1': f'Welcome to Ubuntu\n{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
         _window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertEqual((scanned, unscanned), (['n1'], []))
+        self.assertEqual((scanned, unscanned), (['n1'], {}))
 
 
 class TestErrorListIsolation(unittest.TestCase):
@@ -310,7 +312,7 @@ class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
                 return_value=({}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
-            _, _, failures, _, _ = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
+            failures = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS).failures
         self.assertIn('GPU PCI addresses', failures['nodeA'])
         self.assertIn('NIC table', failures['nodeA'])
 
@@ -321,7 +323,7 @@ class TestUnreachableHostsAreNotBlamedOnSudo(unittest.TestCase):
         orch.hosts = ['n1', 'n2', 'gone']
         window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window)
-        self.assertEqual(unscanned, [], 'an unreachable host has a different problem')
+        self.assertEqual(unscanned, {}, 'an unreachable host has a different problem')
 
 
 class _NodeAccountingCase(unittest.TestCase):
@@ -345,9 +347,9 @@ class _NodeAccountingCase(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {})),
+                return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {}), set()),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
             patch.object(nic_bandwidth.nic_reporting, 'record_results'),
@@ -415,8 +417,8 @@ class TestAnEmptyRunStillNamesTheNodes(_NodeAccountingCase):
             'queue_pairs': 4,
         }
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv))),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])),
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv), set())),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, pairs, problems)),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -460,8 +462,10 @@ class TestADeadFabricFailsRatherThanSkips(unittest.TestCase):
             'queue_pairs': 4,
         }
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, set(probed))),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])),
+            patch.object(
+                nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, set(probed), set())
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
             try:
@@ -541,9 +545,13 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inventory, excluded or {}, failures or {}, 1, probed),
+                return_value=(inventory, excluded or {}, failures or {}, 1, probed, set()),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, [], list(unscanned or []))),
+            patch.object(
+                nic_bandwidth,
+                '_dmesg_window',
+                return_value=(window, [], {host: nic_bandwidth.KERNEL_LOG_NEEDS_SUDO for host in (unscanned or [])}),
+            ),
             patch.object(nic_bandwidth, '_dmesg_readable_hosts', return_value=[]),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], problems or [])),
             patch.object(nic_bandwidth, '_write_topology_json') as topology,
@@ -601,7 +609,12 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
 class TestAFilterIsIntentNotAFault(unittest.TestCase):
     """nic_filter is the user narrowing the run. A node it leaves out is out
     of scope, not broken -- on a cluster whose nodes name NICs differently,
-    failing it would be a verdict no change to that node can clear."""
+    failing it would be a verdict no change to that node can clear.
+
+    Every fixture here carries a management NIC alongside the filtered one,
+    because every real node does: a node's exclusion reasons are never the
+    filter alone, so scope cannot be inferred from them downstream.
+    """
 
     SETTINGS = {
         'flag_below_pct_of_median': 90,
@@ -611,26 +624,33 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
         'queue_pairs': 4,
         'nic_filter': '^rdma',
     }
+    MGMT = {'nic': 'mgmt0', 'reason': nic_inventory.EXCLUDED_NO_LOCAL_GPU}
+    FILTERED = {'nic': 'mlx0', 'reason': nic_inventory.EXCLUDED_BY_FILTER}
 
-    def _run(self, inventory, excluded, matrix):
+    def _run(self, inventory, excluded, matrix, out_of_scope=()):
         from cvs.lib import globals as cvs_globals
 
         cvs_globals.error_list = []
+        store = {}
         orch = MagicMock()
         orch.hosts = sorted(set(inventory) | set(excluded))
         probed = set(inventory) | set(excluded)
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, probed)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])),
-            patch.object(nic_bandwidth, '_dmesg_readable_hosts', return_value=[]),
+            patch.object(
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inventory, excluded, {}, 1, probed, set(out_of_scope)),
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=([], [], [])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
             try:
-                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, {})
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, store)
             except pytest.fail.Exception as exc:
-                return str(exc)
-        return ''
+                return str(exc), store
+        return '', store
 
     @staticmethod
     def _matrix(nodes):
@@ -643,23 +663,99 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
 
     def test_a_node_the_filter_excludes_does_not_fail_the_run(self):
         inv = {n: [{'nic': 'rdma0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
-        excluded = {'C': [{'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER}]}
-        self.assertEqual(self._run(inv, excluded, self._matrix(['A', 'B'])), '')
+        failure, _ = self._run(inv, {'C': [self.MGMT, self.FILTERED]}, self._matrix(['A', 'B']), out_of_scope=['C'])
+        self.assertEqual(failure, '', 'the management NIC must not turn a filtered node into a failure')
+
+    def test_the_filtered_node_is_recorded_as_out_of_scope_not_as_having_no_nics(self):
+        inv = {n: [{'nic': 'rdma0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        _, store = self._run(inv, {'C': [self.MGMT, self.FILTERED]}, self._matrix(['A', 'B']), out_of_scope=['C'])
+        record = store['groups'][nic_reporting.GROUP]['nodes']['C']
+        self.assertEqual(record['status'], 'na')
+        self.assertIn('nic_filter', record['items_summary'])
+        self.assertNotIn('no addressable backend NIC', record['items_summary'], 'node C does have backend NICs')
 
     def test_a_node_excluded_for_a_real_fault_still_fails(self):
         inv = {n: [{'nic': 'rdma0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
-        excluded = {
-            'C': [
-                {'nic': 'rdma0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN},
-                {'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER},
-            ]
-        }
-        self.assertIn('C has no addressable backend NIC', self._run(inv, excluded, self._matrix(['A', 'B'])))
+        excluded = {'C': [self.MGMT, {'nic': 'rdma0', 'reason': nic_inventory.EXCLUDED_LINK_DOWN}]}
+        failure, _ = self._run(inv, excluded, self._matrix(['A', 'B']))
+        self.assertIn('C has no addressable backend NIC', failure)
 
     def test_a_filter_that_matches_nothing_anywhere_is_a_config_error(self):
         # Narrowing to nothing is a typo, not a narrower run.
-        excluded = {n: [{'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER}] for n in ('A', 'B')}
-        self.assertIn('matched no NIC on any node', self._run({}, excluded, {}))
+        excluded = {n: [self.MGMT, self.FILTERED] for n in ('A', 'B')}
+        failure, _ = self._run({}, excluded, {}, out_of_scope=['A', 'B'])
+        self.assertIn('matched no NIC on any node', failure)
+
+
+class TestADeadHostIsNotBlamedOnSudo(unittest.TestCase):
+    """The probe after the measurement is where a node that died during the
+    run shows up. Reporting it as needing passwordless sudo sends the user to
+    configure a host that is not answering."""
+
+    def test_an_unreachable_host_is_classified_apart_from_a_refusal(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {
+            'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0',
+            'denied': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1',
+            'gone': nic_bandwidth.UNREACHABLE_MARKER,
+        }
+        readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'denied', 'gone'])
+        self.assertEqual((readable, denied, unreachable), (['alive'], ['denied'], ['gone']))
+
+    def test_a_host_that_answers_nothing_at_all_is_treated_as_gone(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
+        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'vanished'])
+        self.assertEqual((denied, unreachable), ([], ['vanished']))
+
+    def test_the_window_reports_each_host_with_its_own_reason(self):
+        orch = MagicMock()
+        orch.hosts = ['denied', 'gone']
+        orch.exec_on_host.return_value = {
+            'denied': f'{nic_bandwidth.DMESG_PROBE_MARKER}=1',
+            'gone': nic_bandwidth.UNREACHABLE_MARKER,
+        }
+        _window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, {'denied', 'gone'})
+        self.assertEqual(unscanned['denied'], nic_bandwidth.KERNEL_LOG_NEEDS_SUDO)
+        self.assertEqual(unscanned['gone'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
+        self.assertNotIn('sudo', unscanned['gone'], 'a dead host must not be reported as a sudo problem')
+
+
+class TestScopeIsDecidedWhereTheFilterIsApplied(unittest.TestCase):
+    """Driving the real _collect_inventory, because the bug this guards was
+    invisible to a mocked one: a node's reasons always include its management
+    NIC, so 'the filter was the only reason' is never true on real hardware."""
+
+    PROBE = '\n'.join(
+        [
+            'CVSNIC|rdma0|0001:44:00.0|1|1: ACTIVE|400 Gb/sec (4X NDR)',
+            'CVSNIC|mgmt0|0000:04:00.0|1|1: ACTIVE|25 Gb/sec (1X EDR)',
+        ]
+    )
+    MAPPING = {'nodeA': {'card0': {'PCI Bus': '0001:01:00.0'}}}
+
+    def test_a_node_filtered_out_is_named_out_of_scope_despite_its_mgmt_nic(self):
+        settings = {**SETTINGS, 'nic_filter': '^(nothing-matches)$'}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {})),
+        ):
+            result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
+        self.assertEqual(result.out_of_scope, {'nodeA'})
+        reasons = sorted({nic['reason'] for nic in result.excluded['nodeA']})
+        self.assertIn(nic_inventory.EXCLUDED_NO_LOCAL_GPU, reasons, 'the fixture must look like real hardware')
+        self.assertNotEqual(reasons, [nic_inventory.EXCLUDED_BY_FILTER], 'scope is not inferable from the reasons')
+
+    def test_a_node_the_filter_keeps_is_not_out_of_scope(self):
+        settings = {**SETTINGS, 'nic_filter': '^rdma'}
+        table = {'nodeA': [{'nic': 'rdma0', 'index': 0, 'closest_gpus': [0]}]}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
+        ):
+            result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
+        self.assertEqual(result.out_of_scope, set())
+        self.assertEqual([nic['nic'] for nic in result.nics['nodeA']], ['rdma0'])
 
 
 class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
@@ -678,9 +774,9 @@ class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}),
+                return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}, set()),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])) as window,
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})) as window,
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):

@@ -6,6 +6,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import json
+from collections import namedtuple
 
 import pytest
 
@@ -19,6 +20,10 @@ from cvs.tests.topology.conftest import launch_containers, teardown_containers
 log = globals.log
 
 TOPOLOGY_JSON = 'topology.json'
+
+# Named rather than a widening tuple: the caller needs six different answers
+# about discovery and a positional unpack had stopped being readable.
+Inventory = namedtuple('Inventory', 'nics excluded failures ib_port probed out_of_scope')
 
 
 def test_launch_containers(orch, lifecycle):
@@ -70,9 +75,15 @@ def _collect_inventory(orch, settings):
     # The filter narrows the candidates before the port is chosen, so the port
     # is picked over the NICs the run will measure rather than over devices the
     # filter has already ruled out.
+    had_candidates = set(selected_by_node)
     selected_by_node, filtered_out = nic_inventory.apply_nic_filter(selected_by_node, settings.get('nic_filter'))
     for node, items in filtered_out.items():
         excluded_by_node.setdefault(node, []).extend(items)
+    # Recorded here, where both sides of the filter are in hand. Inferring it
+    # downstream from the reasons a node accumulated does not work: a node
+    # also carries a reason for its management NIC, so no node on real
+    # hardware has the filter as its only reason.
+    out_of_scope = had_candidates - set(selected_by_node)
 
     # One global IB_PORT_NUMBER serves the whole run, so the port is settled
     # before the table is queried and the same value is used to measure.
@@ -112,7 +123,7 @@ def _collect_inventory(orch, settings):
     discovery_failures = {node: '; '.join(reasons) for node, reasons in sorted(by_node.items())}
     for node, reason in discovery_failures.items():
         log.warning('%s: %s', node, reason)
-    return inventory, excluded_by_node, discovery_failures, ib_port, set(nics_by_node)
+    return Inventory(inventory, excluded_by_node, discovery_failures, ib_port, set(nics_by_node), out_of_scope)
 
 
 class _HostSubsetHandle:
@@ -139,25 +150,48 @@ DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
 # scans clean. Only running the command itself says whether it is permitted.
 DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DMESG_PROBE_MARKER}=$?'
 
+KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
+KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could be read'
+
+
+UNREACHABLE_MARKER = 'ABORT: Host Unreachable Error'
+
+
+def _dmesg_probe(orch, hosts):
+    """Classify ``hosts`` by whether the kernel log can be collected there.
+
+    Returns ``(readable, denied, unreachable)``. A host that has gone away is
+    kept apart from one that refused: telling the user to grant sudo on a node
+    that is no longer answering sends them after the wrong fault, and that is
+    the likeliest case for the probe run after the measurement.
+    """
+    if not hosts:
+        return [], [], []
+    out_dict = orch.exec_on_host(DMESG_PROBE_CMD, hosts=list(hosts), timeout=60, print_console=False) or {}
+    readable, denied, unreachable = [], [], []
+    for host in hosts:
+        output = str(out_dict.get(host) or '')
+        # Matched on its own line: a login banner or a sudo lecture can print
+        # ahead of the command's own output.
+        if any(line.strip() == f'{DMESG_PROBE_MARKER}=0' for line in output.splitlines()):
+            readable.append(host)
+        elif UNREACHABLE_MARKER in output or host not in out_dict:
+            unreachable.append(host)
+        else:
+            denied.append(host)
+    return sorted(readable), sorted(denied), sorted(unreachable)
+
 
 def _dmesg_readable_hosts(orch, hosts):
     """The subset of ``hosts`` where the kernel log can actually be collected."""
-    if not hosts:
-        return []
-    out_dict = orch.exec_on_host(DMESG_PROBE_CMD, hosts=list(hosts), timeout=60, print_console=False)
-    readable = []
-    for host, output in (out_dict or {}).items():
-        # Matched on its own line: a login banner or a sudo lecture can print
-        # ahead of the command's own output.
-        if any(line.strip() == f'{DMESG_PROBE_MARKER}=0' for line in str(output or '').splitlines()):
-            readable.append(host)
-    return sorted(readable)
+    return _dmesg_probe(orch, hosts)[0]
 
 
 def _dmesg_window(orch, hosts):
     """Kernel-log window for the measurement, plus the hosts it cannot cover.
 
-    Returns ``(window_or_None, readable_hosts, unscanned_hosts)``. Reading the
+    Returns ``(window_or_None, readable_hosts, unscanned_by_host)``, the last
+    mapping each uncovered host to why it could not be covered. Reading the
     log needs passwordless sudo for dmesg, which the shipped ``use_sudo:
     false`` config does not assume. One node without it must not disable the
     scan everywhere, so the readable hosts are scanned on their own and the
@@ -170,8 +204,9 @@ def _dmesg_window(orch, hosts):
     as two.
     """
     candidates = sorted(hosts)
-    readable = _dmesg_readable_hosts(orch, candidates)
-    unscanned = sorted(host for host in candidates if host not in readable)
+    readable, denied, unreachable = _dmesg_probe(orch, candidates)
+    unscanned = {host: KERNEL_LOG_NEEDS_SUDO for host in denied}
+    unscanned.update({host: KERNEL_LOG_HOST_GONE for host in unreachable})
     if not readable:
         return None, [], unscanned
     return DmesgWindow(_HostSubsetHandle(orch, readable), 'nic_bandwidth', False), readable, unscanned
@@ -188,7 +223,9 @@ def _write_topology_json(document):
     return str(path)
 
 
-def _publish(cvs_results_dict, cluster_dict, settings, matrix, flags, pair_count, excluded_by_node, node_failures):
+def _publish(
+    cvs_results_dict, cluster_dict, settings, matrix, flags, pair_count, excluded_by_node, node_failures, out_of_scope
+):
     """Record the Run Deck group and topology.json, measured or not.
 
     Called on every exit, before the verdict is raised. A run that measured
@@ -206,6 +243,7 @@ def _publish(cvs_results_dict, cluster_dict, settings, matrix, flags, pair_count
         meta=meta,
         excluded_by_node=excluded_by_node,
         node_failures=node_failures,
+        out_of_scope=out_of_scope,
     )
     _write_topology_json(
         nic_matrix.to_topology_json(
@@ -233,7 +271,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     if len(orch.hosts) < 2:
         pytest.skip('cross-node NIC bandwidth needs at least 2 nodes')
 
-    inventory, excluded_by_node, discovery_failures, ib_port, probed = _collect_inventory(orch, settings)
+    inventory, excluded_by_node, discovery_failures, ib_port, probed, out_of_scope = _collect_inventory(orch, settings)
 
     # Every reason a node went unvalidated is collected here rather than only
     # raised, so the deck and topology.json carry the same verdict pytest does.
@@ -258,13 +296,11 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # differently it would otherwise be a failure no edit to the cluster can
     # clear.
     unusable = []
-    out_of_scope = []
     for host in sorted(probed - set(inventory) - set(discovery_failures)):
-        reasons = _exclusion_reasons(excluded_by_node, host)
-        if reasons == [nic_inventory.EXCLUDED_BY_FILTER]:
-            out_of_scope.append(host)
+        if host in out_of_scope:
             log.info('%s: no NIC matches nic_filter, so it is not part of this run', host)
             continue
+        reasons = _exclusion_reasons(excluded_by_node, host)
         unusable.append(host)
         record_failure(host, f'has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
 
@@ -275,7 +311,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     if len(inventory) < 2:
         if globals.error_list:
-            _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures)
+            _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures, out_of_scope)
             update_test_result()
             return
         # Nothing reported a NIC at all, so there is genuinely nothing here
@@ -296,13 +332,19 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
             dmesg_window.close_and_scan()
             # The collector keeps no per-host status and an unreadable log
             # yields no lines rather than an error, so a host that lost access
-            # mid-run would otherwise scan clean.
-            unscanned = sorted(set(unscanned) | (set(scanned) - set(_dmesg_readable_hosts(orch, scanned))))
+            # mid-run would otherwise scan clean. A host that died during the
+            # measurement lands here, which is why the re-probe tells that
+            # apart from a sudo refusal instead of blaming them both on sudo.
+            _readable, denied, gone = _dmesg_probe(orch, scanned)
+            for host in denied:
+                unscanned.setdefault(host, KERNEL_LOG_NEEDS_SUDO)
+            for host in gone:
+                unscanned[host] = KERNEL_LOG_HOST_GONE
 
     # A host whose kernel log could not be read is not kernel-error validated;
     # leaving that as a log line would let the suite pass with no scan at all.
-    for host in unscanned:
-        record_failure(host, 'was not checked for kernel errors: reading the kernel log needs passwordless sudo')
+    for host, reason in sorted(unscanned.items()):
+        record_failure(host, f'was not checked for kernel errors: {reason}')
 
     for problem in problems:
         log.warning('reduced coverage: %s', problem)
@@ -328,7 +370,17 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
             settings['traffic_class'],
         )
 
-    _publish(cvs_results_dict, cluster_dict, settings, matrix, flags, len(pairs), excluded_by_node, node_failures)
+    _publish(
+        cvs_results_dict,
+        cluster_dict,
+        settings,
+        matrix,
+        flags,
+        len(pairs),
+        excluded_by_node,
+        node_failures,
+        out_of_scope,
+    )
 
     if not matrix:
         # problems carries why -- staging, or no host left to rank -- and is

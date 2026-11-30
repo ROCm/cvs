@@ -58,7 +58,7 @@ It also fails, naming the node, when:
 - a node could not be fully discovered: it was unreachable, its NIC probe found no RDMA devices or did not finish, no GPU PCI addresses were found, or TransferBench could not report its NIC table
 - a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips. A node left out only by your own ``nic_filter`` is out of scope rather than failed, but a filter that matches no NIC on any node fails the run
 - a node produced no measurement, for example because it became unreachable after discovery
-- the kernel log could not be read on a host, so that host was not checked for errors
+- the kernel log could not be read on a host, so that host was not checked for errors. The failure says whether ``sudo`` refused or the host stopped answering, because those need different follow-up
 - the kernel log shows GPU, NIC or PCIe errors during the measurement
 
 A node CVS could not measure is never silently dropped: good bandwidth on the remaining nodes does not certify a node that was never tested.
@@ -73,7 +73,7 @@ The Run Deck adds a ``nic_bandwidth`` group:
 
 Cells show bandwidth as a percentage of the cluster median, so one threshold reads the same on any cluster. Colour runs from red through orange and yellow-green to green as a pair approaches the median; red is below the threshold.
 
-A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log could not be read. A node whose bandwidth was fine but whose kernel log was not read is marked failed and keeps its heatmap, so the report never disagrees with the test result.
+A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node your ``nic_filter`` left out is marked as not in scope instead, since it does have backend NICs. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log could not be read. A node whose bandwidth was fine but whose kernel log was not read is marked failed and keeps its heatmap, so the report never disagrees with the test result.
 
 The Run Deck group and ``topology.json`` are written even when nothing could be measured, so a failed run still says which nodes went untested and why.
 

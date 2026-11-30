@@ -167,7 +167,9 @@ def _node_status(node, flags):
     return 'pass'
 
 
-def record_results(results_store, matrix, flags, meta=None, excluded_by_node=None, node_failures=None):
+def record_results(
+    results_store, matrix, flags, meta=None, excluded_by_node=None, node_failures=None, out_of_scope=None
+):
     """Record the matrix as a deck group, one record per node plus the cluster grids.
 
     Every node the run knows about gets a record, measured or not. A node whose
@@ -180,6 +182,10 @@ def record_results(results_store, matrix, flags, meta=None, excluded_by_node=Non
     bandwidth was fine but whose kernel log could not be read did not pass, and
     a record saying otherwise contradicts the suite's own verdict.
 
+    ``out_of_scope`` names the nodes the configured ``nic_filter`` left out.
+    They are 'na' rather than failed, and say so: they do have backend NICs,
+    so reporting them as having none would describe the wrong cluster.
+
     The node-to-node rollup is cluster-wide, so it is published once beside the
     cluster grid rather than copied into all N node records, which would put
     N^3 cells in the deck.
@@ -188,6 +194,7 @@ def record_results(results_store, matrix, flags, meta=None, excluded_by_node=Non
     threshold_pct = flags.get('threshold_pct')
     measured = {source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)}
     node_failures = node_failures or {}
+    out_of_scope = set(out_of_scope or ())
     nodes = sorted(measured | set(excluded_by_node or {}) | set(node_failures))
 
     node_records = {}
@@ -207,9 +214,13 @@ def record_results(results_store, matrix, flags, meta=None, excluded_by_node=Non
         elif node in measured:
             status = _node_status(node, flags)
             summary = f'{len(heatmaps)} heatmap(s)'
+        elif node in out_of_scope:
+            status = 'na'
+            summary = 'not in scope: no NIC matches nic_filter'
         else:
             status = 'na'
-            summary = 'not measured: no addressable backend NIC'
+            reasons = sorted({nic.get('reason') for nic in excluded if nic.get('reason')})
+            summary = f'not measured: {"; ".join(reasons) or "no addressable backend NIC"}'
         node_records[node] = build_node_record(status, items=items, items_summary=summary, heatmaps=heatmaps)
 
     record_group(results_store, GROUP, node_records, meta=meta)
