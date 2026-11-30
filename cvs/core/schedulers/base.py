@@ -50,7 +50,7 @@ class SchedulerBackend(ABC):
 
     @abstractmethod
     def mpi_launcher(self):
-        """How MPI ranks are launched: 'srun' for a scheduler job step, 'mpirun-ssh' for mpirun over SSH."""
+        """How MPI ranks are launched: 'srun' for a Slurm or SPUR job step, 'mpirun-ssh' for mpirun over SSH."""
 
     @abstractmethod
     def node_name(self):

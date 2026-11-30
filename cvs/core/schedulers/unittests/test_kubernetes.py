@@ -98,7 +98,7 @@ class TestHosts(_CleanEnv):
                 self.assertEqual(self.backend.hosts(), expected)
 
     def test_hosts_required(self):
-        for env in ({}, {"CVS_K8S_HOSTS": ""}, {"CVS_K8S_HOSTS": ","}):
+        for env in ({}, {"CVS_K8S_HOSTS": ""}, {"CVS_K8S_HOSTS": ","}, {"CVS_K8S_HOSTS": "pod-0,,pod-2"}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                 with self.assertRaisesRegex(RuntimeError, "CVS_K8S_HOSTS"):
                     self.backend.hosts()

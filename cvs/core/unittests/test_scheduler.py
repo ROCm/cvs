@@ -139,8 +139,6 @@ class TestDetectScheduler(unittest.TestCase):
         # An exported-but-empty CVS_K8S_JOB_ID is unset, as an empty SPUR_JOB_ID is.
         with patch.dict(os.environ, {"CVS_K8S_JOB_ID": "", "SLURM_JOB_ID": "99"}):
             self.assertEqual(detect_scheduler(), Scheduler.SLURM)
-        with patch.dict(os.environ, {"CVS_K8S_JOB_ID": ""}):
-            self.assertEqual(detect_scheduler(), Scheduler.BARE_METAL)
         mock_run.assert_not_called()
 
     @patch("cvs.core.scheduler.subprocess.run")

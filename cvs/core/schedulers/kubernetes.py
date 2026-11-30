@@ -43,9 +43,12 @@ class KubernetesBackend(SchedulerBackend):
 
     def hosts(self):
         """CVS_K8S_HOSTS: comma-separated pod hostnames in rank order."""
-        hosts = [host for host in os.environ.get("CVS_K8S_HOSTS", "").split(",") if host]
-        if not hosts:
-            raise RuntimeError("managed Kubernetes run requires CVS_K8S_HOSTS")
+        hosts = os.environ.get("CVS_K8S_HOSTS", "").split(",")
+        if "" in hosts:
+            # An empty slot would hand every later rank the next rank's pod.
+            raise RuntimeError(
+                "managed Kubernetes run requires CVS_K8S_HOSTS with one pod hostname per rank and no empty entry"
+            )
         return hosts
 
     def mpi_launcher(self):

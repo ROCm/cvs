@@ -8,7 +8,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 # Unit tests for cvs/core/run_layout.py: the shared-filesystem run layout every
 # rank derives before agent bootstrap. What makes a run "managed" is
 # cvs.core.scheduler's contract and is tested there; these tests set the real
-# SLURM_* variables and only pin what the layout itself does with the answer.
+# scheduler variables and only pin what the layout itself does with the answer.
 # sys.prefix and the workspace are both redirected into a tmpdir so no test can
 # write to the real venv parent.
 
