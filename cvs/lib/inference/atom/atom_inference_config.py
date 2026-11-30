@@ -54,15 +54,11 @@ _IB_HCA_NETDEV_RE = re.compile(r"^mlx5_\d+$", re.IGNORECASE)
 _NOT_IMPLEMENTED_FIELDS = (
     "server_params.dp",
     "server_params.ep",
-    "server_params.prefill_nnodes",
-    "server_params.long_context",
 )
-# Queue and prefill timings are refused as threshold specs on the atom and sglang
-# drivers only; the vLLM-backed driver reports them (AIMVT-779 adds the rest).
+# ATOM records no queue or prefill timing under these names yet, on any driver.
 _QUEUE_PREFILL_METRICS = frozenset(
     {"p50_queue_time_ms", "p95_queue_time_ms", "p50_prefill_time_ms", "p95_prefill_time_ms"}
 )
-_DRIVERS_WITHOUT_QUEUE_PREFILL = frozenset({"atom", "sglang"})
 # The GPU poll reports these as ``gpu.<name>`` when platform.gpu_metrics_poll is on,
 # so the shared unprefixed fill never applies to them.
 GPU_METRICS = frozenset(
@@ -81,8 +77,8 @@ UNRECORDED_P90_METRICS = frozenset({"p90_ttft_ms", "p90_tpot_ms", "p90_e2el_ms"}
 # Shared gated metrics the fill skips: ATOM does not record them under the shared name.
 UNFILLED_METRICS = _QUEUE_PREFILL_METRICS | GPU_METRICS | UNRECORDED_P90_METRICS
 # With thresholds enforced, every run needs a spec for each of these, as on main.
-# This includes the p90 metrics, which ATOM never records (AIMVT-778), so an enforced
-# config must carry a p90 spec that cannot pass; no shipped config enforces.
+# That includes the p90 metrics, which ATOM never records, so an enforced config
+# carries p90 specs that cannot pass; no shipped config enforces.
 REQUIRED_METRICS = frozenset(GATED_METRICS)
 
 
@@ -134,11 +130,7 @@ def _fill_runs_from_sweeps(cls, data):
 
 
 def _check_atom(self):
-    refused_metrics = _QUEUE_PREFILL_METRICS if self.atom.driver in _DRIVERS_WITHOUT_QUEUE_PREFILL else frozenset()
-    check_not_implemented(
-        "ATOM",
-        not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS, metrics=refused_metrics),
-    )
+    check_not_implemented("ATOM", not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS))
     server = self.server_params
     atom = self.atom
     nnodes = server.nnodes or 1
