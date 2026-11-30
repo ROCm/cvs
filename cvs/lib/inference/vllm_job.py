@@ -191,6 +191,8 @@ class VllmJob:
         self.ignore_eos = bool(b.get("ignore_eos", True))
         self.trust_remote_code = bool(b.get("trust_remote_code", False))
 
+        self.expert_parallel = p.ep
+        self.dp = p.dp
         self.model_id = p.model
         self.log_dir = variant.paths.log_dir
         self.serve_args = dict(p.engine_args)
@@ -258,7 +260,23 @@ class VllmJob:
             argv += ["--max-model-len", str(self.max_model_len)]
         elif self.derive_max_model_len:
             argv += ["--max-model-len", self._derive_max_model_len()]
-        if int(self.nnodes) > 1 and not self._is_ray_backend:
+        if self.expert_parallel:
+            argv.append("--enable-expert-parallel")
+        if self.dp > 1:
+            argv += ["--data-parallel-size", str(self.dp)]
+            if int(self.nnodes) > 1:
+                local = self.dp // int(self.nnodes)
+                argv += [
+                    "--data-parallel-size-local",
+                    str(local),
+                    "--data-parallel-address",
+                    str(self.master_addr),
+                    "--data-parallel-rpc-port",
+                    str(self.master_port),
+                ]
+                if rank > 0:
+                    argv += ["--data-parallel-start-rank", str(rank * local), "--headless"]
+        elif int(self.nnodes) > 1 and not self._is_ray_backend:
             # mp multi-node: inject the full distributed-executor block.
             # Ray multi-node omits all of these (AC16); the backend flag arrives
             # via _flatten_serve_args below (AC17).

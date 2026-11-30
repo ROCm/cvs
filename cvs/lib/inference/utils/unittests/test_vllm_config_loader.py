@@ -152,8 +152,6 @@ class TestVllmConfigModel(unittest.TestCase):
             "server_params.long_context": {
                 "server_params": {"model": "m", "tp": 8, "long_context": {"chunked_prefill_size": 8192}}
             },
-            "server_params.dp": {"server_params": {"model": "m", "tp": 8, "dp": 2}},
-            "server_params.ep": {"server_params": {"model": "m", "tp": 8, "ep": True}},
         }
         for path, overrides in cases.items():
             with self.subTest(path=path):
@@ -187,11 +185,42 @@ class TestVllmConfigModel(unittest.TestCase):
             accuracy={"quant_parity": {"enabled": True}},
             thresholds={CELL: {"mfu": {"kind": "min", "value": 1}}},
         )
-        raw["server_params"]["dp"] = 2
+        raw["server_params"]["prefill_nnodes"] = 1
         lines = problems(raw)
         self.assertEqual(len(lines), 1)
-        for name in ("server_params.dp", "accuracy.quant_parity", "mfu"):
+        for name in ("server_params.prefill_nnodes", "accuracy.quant_parity", "mfu"):
             self.assertIn(name, lines[0])
+
+    def test_vllm_wide_ep_layout(self):
+        wide = {"model": "m", "tp": 1, "dp": 16, "ep": True}
+        cell = "ISL=1024,OSL=1024,TP=1,PP=1,CONC=16"
+        raw = new_config(
+            server_params=wide, sweeps={cell: {}}, runs=[cell], thresholds={cell: {}}, enforce_thresholds=False
+        )
+        server = validate(raw).server_params
+        self.assertEqual((server.tp, server.dp, server.ep), (1, 16, True))
+        bad = (
+            ({"ep": False}, "server_params.dp > 1 requires server_params.ep=true"),
+            ({"pp": 2}, "requires server_params.pp=1 and vllm.distributed_executor_backend=mp"),
+        )
+        for params, message in bad:
+            with self.subTest(params=params):
+                overrides = dict(raw, server_params={**wide, **params})
+                if "pp" in params:
+                    pp_cell = "ISL=1024,OSL=1024,TP=1,PP=2,CONC=16"
+                    overrides.update(sweeps={pp_cell: {}}, runs=[pp_cell], thresholds={pp_cell: {}})
+                self.assertIn(message, " ".join(problems(overrides)))
+        ray = dict(raw, vllm={"distributed_executor_backend": "ray"})
+        self.assertIn("vllm.distributed_executor_backend=mp", " ".join(problems(ray)))
+
+    def test_vllm_wide_ep_flags_are_not_engine_args(self):
+        for flag in ("data_parallel_size", "enable_expert_parallel"):
+            with self.subTest(flag=flag):
+                raw = new_config(server_params={"model": "m", "tp": 8, "engine_args": {flag: True}})
+                self.assertTrue(problems(raw))
+
+    def test_vllm_expert_parallel_on_one_rank_is_allowed(self):
+        self.assertEqual(problems(new_config(server_params={"model": "m", "tp": 8, "ep": True})), [])
 
     def test_vllm_defaults_pass(self):
         raw = new_config(
@@ -280,7 +309,7 @@ class TestVerdicts(unittest.TestCase):
 class TestShippedConfigs(unittest.TestCase):
     def test_vllm_shipped_configs_load(self):
         templates = sorted(path for path in SHIPPED.glob("mi*_vllm_*.json") if "threshold" not in path.name)
-        self.assertEqual(len(templates), 33)
+        self.assertEqual(len(templates), 34)
         for template in templates:
             with self.subTest(config=template.name), tempfile.TemporaryDirectory() as tmp:
                 path = write_filled_config(template, tmp)
