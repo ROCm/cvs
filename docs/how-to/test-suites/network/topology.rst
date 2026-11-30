@@ -20,8 +20,8 @@ Prerequisites
 - ``amd-smi`` on every node, on ``PATH`` or at ``/opt/rocm/bin``. GPU discovery uses it.
 - TransferBench on every node, on ``PATH`` or at the path you set in ``tb_binary``. The health suite's ``install_transferbench`` test can install it.
 - Backend NICs with the link up. A NIC whose link is down, or that has no GPU in its own PCI domain (typically the management NIC), is left out and listed in the report with the reason.
-- One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that is up on the most NICs and leaves out any NIC that does not have that port up, again with the reason in the report.
-- Passwordless ``sudo`` on every node, for the host OS. The suite reads the kernel log around the measurement, because a GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy. A host whose kernel log cannot be read is reported as not checked and fails the test. This is separate from the ``use_sudo`` setting, which only decides whether TransferBench itself is launched under ``sudo``; leaving ``use_sudo`` at ``false`` does not remove this requirement.
+- One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that is up on the most NICs and leaves out any NIC that does not have that port up, again with the reason in the report. When ``nic_filter`` is set, the port is chosen over the NICs the filter keeps, so a filter naming a NIC on a less common port is measured on that port.
+- Passwordless ``sudo`` for ``dmesg`` on every node, for the host OS. The suite reads the kernel log around the measurement, because a GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy. It checks by running ``dmesg`` itself, before and after the measurement, rather than assuming a general ``sudo`` rule covers it: a sudoers entry can permit other commands and still deny ``dmesg``. A host whose kernel log cannot be read is reported as not checked and fails the test. This is separate from the ``use_sudo`` setting, which only decides whether TransferBench itself is launched under ``sudo``; leaving ``use_sudo`` at ``false`` does not remove this requirement.
 
 Set up config
 =============
@@ -73,7 +73,9 @@ The Run Deck adds a ``nic_bandwidth`` group:
 
 Cells show bandwidth as a percentage of the cluster median, so one threshold reads the same on any cluster. Colour runs from red through orange and yellow-green to green as a pair approaches the median; red is below the threshold.
 
-A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node CVS could not discover appears too, marked failed, with the reason it could not be discovered.
+A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log could not be read. A node whose bandwidth was fine but whose kernel log was not read is marked failed and keeps its heatmap, so the report never disagrees with the test result.
+
+The Run Deck group and ``topology.json`` are written even when nothing could be measured, so a failed run still says which nodes went untested and why.
 
 Same-node cells are blank. Only cross-node pairs are measured: TransferBench's ``nicp2p`` preset cannot skip NIC self-loopback, and a loopback run has been implicated in a host-fatal machine check, so CVS generates its own transfer list that never pairs a node with itself.
 

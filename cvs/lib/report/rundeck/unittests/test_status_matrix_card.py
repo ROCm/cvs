@@ -356,5 +356,41 @@ class TestGradedRejectsNonFinite(unittest.TestCase):
         self.assertEqual(graded_heat_class(95, 90), 'hm-g3')
 
 
+class TestHeatmapAxisLabels(unittest.TestCase):
+    """A square grid of NIC names cannot be read without knowing which axis
+    sends and which receives, and the topology profile has no interactive
+    viewer to fall back on."""
+
+    HEAT = {
+        'name': 'NIC bandwidth',
+        'rows': ['nic0'],
+        'cols': ['nodeB:nic0'],
+        'values': [[100.0]],
+        'row_label': 'source NIC',
+        'col_label': 'destination NIC',
+    }
+
+    def _panel(self, heat):
+        return DeckCardRenderer()._heatmap_panel(heat)
+
+    def test_both_axis_labels_are_rendered(self):
+        panel = self._panel(self.HEAT)
+        self.assertIn('source NIC', panel)
+        self.assertIn('destination NIC', panel)
+
+    def test_a_heatmap_without_labels_is_unchanged(self):
+        bare = {key: value for key, value in self.HEAT.items() if not key.endswith('_label')}
+        self.assertIn('<th></th>', self._panel(bare))
+
+    def test_a_label_is_escaped_not_injected(self):
+        panel = self._panel({**self.HEAT, 'row_label': '<script>x</script>'})
+        self.assertNotIn('<script>', panel)
+        self.assertIn('&lt;script&gt;', panel)
+
+    def test_the_corner_class_is_styled(self):
+        self.assertIn('hm-corner', self._panel(self.HEAT))
+        self.assertIn('hm-corner', report_css())
+
+
 if __name__ == "__main__":
     unittest.main()

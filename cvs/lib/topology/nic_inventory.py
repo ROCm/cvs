@@ -5,7 +5,12 @@ node and the GPU that drives each one -- not the one-NIC-per-GPU pairing that
 ``pair_gpus_with_nics`` produces.
 """
 
+import re
+
+from cvs.lib import globals
 from cvs.lib.linux_utils import closest_gpu_for_nics, is_valid_pci_bdf
+
+log = globals.log
 
 # Every probe line carries this marker because a login shell may print a banner
 # or MOTD ahead of the command's own output.
@@ -42,6 +47,43 @@ EXCLUDED_NO_TB_GPU = 'TransferBench reports no closest GPU for this device'
 DEFAULT_IB_PORT = 1
 EXCLUDED_OTHER_PORT = 'its active port is not the one the run addresses'
 EXCLUDED_NO_ACTIVE_PORT = 'no port on this device is active'
+EXCLUDED_BY_FILTER = 'nic_filter does not match this device'
+
+
+def apply_nic_filter(nics_by_node, pattern):
+    """Restrict each node's NICs to those the configured filter keeps.
+
+    The port is chosen over the NICs the run will actually measure, so the
+    filter has to narrow the candidates first. Filtering afterwards lets the
+    excluded majority pick the port: two NICs up on port 1 and a third up only
+    on port 2 settle on port 1, and a filter naming just that third NIC then
+    leaves the node with nothing addressable.
+
+    TransferBench applies ``TB_NIC_FILTER`` with its own regex engine, and its
+    table stays the authority on which devices the run can address. This pass
+    only has to avoid keeping too few, so a pattern Python cannot compile
+    filters nothing and leaves the decision where it already was.
+
+    Returns ``(kept_by_node, dropped_by_node)``.
+    """
+    if not pattern:
+        return dict(nics_by_node), {}
+    try:
+        matcher = re.compile(pattern)
+    except re.error as exc:
+        log.warning('nic_filter %r is not a Python regex (%s); leaving the selection to TransferBench', pattern, exc)
+        return dict(nics_by_node), {}
+
+    kept = {}
+    dropped = {}
+    for node, nics in nics_by_node.items():
+        matched = [nic for nic in nics if matcher.search(nic['nic'])]
+        missed = [dict(nic, reason=EXCLUDED_BY_FILTER) for nic in nics if not matcher.search(nic['nic'])]
+        if matched:
+            kept[node] = matched
+        if missed:
+            dropped[node] = missed
+    return kept, dropped
 
 
 def _active_ports(nic):

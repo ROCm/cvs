@@ -172,7 +172,7 @@ class TestExplanationsReachTheRenderedReport(unittest.TestCase):
             matrix,
             nic_matrix.flag_outliers(matrix),
             meta={'suite': 'nic_bandwidth'},
-            discovery_failures={'nodeZ': 'the NIC probe could not run: host unreachable'},
+            node_failures={'nodeZ': ['was not validated: the NIC probe could not run: host unreachable']},
         )
         nodes = store['groups'][nic_reporting.GROUP]['nodes']
         self.assertIn('nodeZ', nodes, 'a node that failed discovery must still get a record')

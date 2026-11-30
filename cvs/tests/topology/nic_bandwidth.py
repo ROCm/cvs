@@ -12,7 +12,7 @@ import pytest
 from cvs.lib import globals, rocm_plib
 from cvs.lib.topology import nic_inventory, nic_matrix, nic_reporting, nic_runner
 from cvs.lib.transferbench import nic_table
-from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status, update_test_result
+from cvs.lib.utils_lib import fail_test, update_test_result
 from cvs.lib.verify_lib import DmesgWindow
 from cvs.tests.topology.conftest import launch_containers, teardown_containers
 
@@ -66,6 +66,13 @@ def _collect_inventory(orch, settings):
         if selected:
             selected_by_node[node] = selected
         excluded_by_node[node] = excluded
+
+    # The filter narrows the candidates before the port is chosen, so the port
+    # is picked over the NICs the run will measure rather than over devices the
+    # filter has already ruled out.
+    selected_by_node, filtered_out = nic_inventory.apply_nic_filter(selected_by_node, settings.get('nic_filter'))
+    for node, items in filtered_out.items():
+        excluded_by_node.setdefault(node, []).extend(items)
 
     # One global IB_PORT_NUMBER serves the whole run, so the port is settled
     # before the table is queried and the same value is used to measure.
@@ -125,26 +132,48 @@ class _HostSubsetHandle:
         return self.orch.exec_on_host(cmd, hosts=self.hosts, **kwargs)
 
 
+DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
+# The real collection command, not a stand-in: a sudoers rule can permit
+# `sudo -n true` and still deny dmesg, and the collector pipes dmesg into grep
+# and keeps the pipeline's status, so a denial arrives as empty output that
+# scans clean. Only running the command itself says whether it is permitted.
+DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DMESG_PROBE_MARKER}=$?'
+
+
+def _dmesg_readable_hosts(orch, hosts):
+    """The subset of ``hosts`` where the kernel log can actually be collected."""
+    if not hosts:
+        return []
+    out_dict = orch.exec_on_host(DMESG_PROBE_CMD, hosts=list(hosts), timeout=60, print_console=False)
+    readable = []
+    for host, output in (out_dict or {}).items():
+        # Matched on its own line: a login banner or a sudo lecture can print
+        # ahead of the command's own output.
+        if any(line.strip() == f'{DMESG_PROBE_MARKER}=0' for line in str(output or '').splitlines()):
+            readable.append(host)
+    return sorted(readable)
+
+
 def _dmesg_window(orch):
     """Kernel-log window for the measurement, plus the hosts it cannot cover.
 
-    Returns ``(window_or_None, unscanned_hosts)``. Reading the log needs
-    passwordless sudo, which the shipped ``use_sudo: false`` config does not
-    assume. One node without it must not disable the scan everywhere, so the
-    readable hosts are scanned on their own and the rest are returned for the
-    caller to report as lacking kernel-error validation.
+    Returns ``(window_or_None, readable_hosts, unscanned_hosts)``. Reading the
+    log needs passwordless sudo for dmesg, which the shipped ``use_sudo:
+    false`` config does not assume. One node without it must not disable the
+    scan everywhere, so the readable hosts are scanned on their own and the
+    rest are returned for the caller to report as lacking kernel-error
+    validation.
     """
     # Judged over the reachable hosts: an unreachable one has a different
     # problem and naming sudo would send the user after it, while a probe that
     # answered for nobody leaves every reachable host unverified rather than
     # none of them.
-    sudo_status = get_passwordless_sudo_status(orch.all) or {}
     reachable = list(getattr(orch.all, 'reachable_hosts', None) or orch.hosts)
-    readable = sorted(host for host in reachable if sudo_status.get(host))
+    readable = _dmesg_readable_hosts(orch, reachable)
     unscanned = sorted(host for host in reachable if host not in readable)
     if not readable:
-        return None, unscanned
-    return DmesgWindow(_HostSubsetHandle(orch, readable), 'nic_bandwidth', False), unscanned
+        return None, [], unscanned
+    return DmesgWindow(_HostSubsetHandle(orch, readable), 'nic_bandwidth', False), readable, unscanned
 
 
 def _write_topology_json(document):
@@ -158,6 +187,45 @@ def _write_topology_json(document):
     return str(path)
 
 
+def _publish(cvs_results_dict, cluster_dict, settings, matrix, flags, pair_count, excluded_by_node, node_failures):
+    """Record the Run Deck group and topology.json, measured or not.
+
+    Called on every exit, before the verdict is raised. A run that measured
+    nothing still has the thing the user needs -- which nodes went untested
+    and why -- and dropping it on the way out would leave only a pytest
+    message. ``node_failures`` maps a node to the reasons it failed, so the
+    deck marks it failed rather than passed on its surviving bandwidth or
+    'na' as though the suite did not apply to it.
+    """
+    meta = nic_reporting.make_meta(cluster_dict, 'nic_bandwidth')
+    nic_reporting.record_results(
+        cvs_results_dict,
+        matrix,
+        flags or {},
+        meta=meta,
+        excluded_by_node=excluded_by_node,
+        node_failures=node_failures,
+    )
+    _write_topology_json(
+        nic_matrix.to_topology_json(
+            matrix,
+            flags or {},
+            meta={
+                'coverage': settings['coverage'],
+                'traffic_class': settings['traffic_class'],
+                'message_size': settings['message_size'],
+                'queue_pairs': settings['queue_pairs'],
+                'flag_below_pct_of_median': settings['flag_below_pct_of_median'],
+                'pairs_measured': pair_count,
+            },
+        ),
+    )
+
+
+def _exclusion_reasons(excluded_by_node, host):
+    return sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
+
+
 def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     """Measure cross-node NIC bandwidth and flag pairs below the cluster median."""
     globals.error_list = []
@@ -166,23 +234,32 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     inventory, excluded_by_node, discovery_failures, ib_port, probed = _collect_inventory(orch, settings)
 
+    # Every reason a node went unvalidated is collected here rather than only
+    # raised, so the deck and topology.json carry the same verdict pytest does.
+    node_failures = {}
+
+    def record_failure(node, message):
+        node_failures.setdefault(node, []).append(message)
+        fail_test(f'{node} {message}')
+
     # A node CVS could not fully discover was never validated, whichever probe
     # failed. Reporting the cluster as healthy because the remaining nodes
     # measured well would answer a question the user did not ask, so every
     # such node fails the test whether or not enough nodes survived to measure.
     for node, reason in sorted(discovery_failures.items()):
-        fail_test(f'{node} was not validated: {reason}')
+        record_failure(node, f'was not validated: {reason}')
 
     # A node that reported NICs but none we can address is a hardware or
     # configuration fault, not a reason the suite does not apply: every
     # backend link down cluster-wide must read as FAIL, never as SKIP.
     unusable = sorted(probed - set(inventory) - set(discovery_failures))
     for host in unusable:
-        reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
-        fail_test(f'{host} has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
+        reasons = _exclusion_reasons(excluded_by_node, host)
+        record_failure(host, f'has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
 
     if len(inventory) < 2:
         if discovery_failures or unusable:
+            _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures)
             update_test_result()
             return
         # Nothing reported a NIC at all, so there is genuinely nothing here
@@ -191,11 +268,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
     # fine, so the kernel log is scanned over the window the workload ran in.
-    dmesg_window, unscanned = _dmesg_window(orch)
-    # A host whose kernel log cannot be read is not kernel-error validated;
-    # leaving that as a log line would let the suite pass with no scan at all.
-    for host in unscanned:
-        fail_test(f'{host} was not checked for kernel errors: the kernel log needs passwordless sudo')
+    dmesg_window, scanned, unscanned = _dmesg_window(orch)
     if dmesg_window:
         dmesg_window.open()
     try:
@@ -205,6 +278,15 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         # fell over mid-measurement is exactly when the kernel log matters.
         if dmesg_window:
             dmesg_window.close_and_scan()
+            # The collector keeps no per-host status and an unreadable log
+            # yields no lines rather than an error, so a host that lost access
+            # mid-run would otherwise scan clean.
+            unscanned = sorted(set(unscanned) | (set(scanned) - set(_dmesg_readable_hosts(orch, scanned))))
+
+    # A host whose kernel log could not be read is not kernel-error validated;
+    # leaving that as a log line would let the suite pass with no scan at all.
+    for host in unscanned:
+        record_failure(host, 'was not checked for kernel errors: reading the kernel log needs passwordless sudo')
 
     for problem in problems:
         log.warning('reduced coverage: %s', problem)
@@ -217,8 +299,20 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # still says which nodes went untested, rather than only that it failed.
     measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
     for host in sorted(set(inventory) - measured):
-        reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
-        fail_test(f'{host} was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
+        reasons = _exclusion_reasons(excluded_by_node, host)
+        record_failure(host, f'was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
+
+    flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {}
+    if matrix:
+        log.info(
+            'Measured %d cross-node NIC pair(s); median %.2f GB/s, flagging below %.2f GB/s (traffic class %s)',
+            len(pairs),
+            flags['median'],
+            flags['threshold'],
+            settings['traffic_class'],
+        )
+
+    _publish(cvs_results_dict, cluster_dict, settings, matrix, flags, len(pairs), excluded_by_node, node_failures)
 
     if not matrix:
         # problems carries why -- staging, or no host left to rank -- and is
@@ -232,39 +326,6 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         fail_test(f'no bandwidth was measured: {detail}')
         update_test_result()
         return
-
-    flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median'])
-    log.info(
-        'Measured %d cross-node NIC pair(s); median %.2f GB/s, flagging below %.2f GB/s (traffic class %s)',
-        len(pairs),
-        flags['median'],
-        flags['threshold'],
-        settings['traffic_class'],
-    )
-
-    meta = nic_reporting.make_meta(cluster_dict, 'nic_bandwidth')
-    nic_reporting.record_results(
-        cvs_results_dict,
-        matrix,
-        flags,
-        meta=meta,
-        excluded_by_node=excluded_by_node,
-        discovery_failures=discovery_failures,
-    )
-    _write_topology_json(
-        nic_matrix.to_topology_json(
-            matrix,
-            flags,
-            meta={
-                'coverage': settings['coverage'],
-                'traffic_class': settings['traffic_class'],
-                'message_size': settings['message_size'],
-                'queue_pairs': settings['queue_pairs'],
-                'flag_below_pct_of_median': settings['flag_below_pct_of_median'],
-                'pairs_measured': len(pairs),
-            },
-        ),
-    )
 
     for message in nic_matrix.describe_flags(flags):
         fail_test(message)

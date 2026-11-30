@@ -809,7 +809,17 @@ class DeckCardRenderer:
         except (TypeError, ValueError):
             threshold = None
         direction = str(heat.get("direction") or "")
-        header = "<th></th>" + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
+        # A square grid of NIC names says nothing about which axis sends and
+        # which receives, so a directional fault cannot be read off it. The
+        # corner cell names both axes when the data supplies them.
+        row_label = str(heat.get("row_label") or "")
+        col_label = str(heat.get("col_label") or "")
+        if row_label or col_label:
+            corner = html.escape(" \\ ".join(label for label in (row_label, col_label) if label))
+            corner_html = f"<th class='hm-corner'>{corner}</th>"
+        else:
+            corner_html = "<th></th>"
+        header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
         for index, row_name in enumerate(rows):
             row_values = values[index] if index < len(values) and isinstance(values[index], list) else []

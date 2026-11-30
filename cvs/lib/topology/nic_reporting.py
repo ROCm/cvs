@@ -167,22 +167,28 @@ def _node_status(node, flags):
     return 'pass'
 
 
-def record_results(results_store, matrix, flags, meta=None, excluded_by_node=None, discovery_failures=None):
+def record_results(results_store, matrix, flags, meta=None, excluded_by_node=None, node_failures=None):
     """Record the matrix as a deck group, one record per node plus the cluster grids.
 
     Every node the run knows about gets a record, measured or not. A node whose
     NICs were all excluded, and a node CVS could not discover at all, each carry
     the only report of why they went unmeasured; leaving either out would show
-    a deck of healthy nodes for a cluster that was never fully tested. The
-    node-to-node rollup is cluster-wide, so it is published once beside the
+    a deck of healthy nodes for a cluster that was never fully tested.
+
+    ``node_failures`` maps a node to the reasons it failed validation. Those
+    nodes are marked failed and keep whatever heatmaps they have: a node whose
+    bandwidth was fine but whose kernel log could not be read did not pass, and
+    a record saying otherwise contradicts the suite's own verdict.
+
+    The node-to-node rollup is cluster-wide, so it is published once beside the
     cluster grid rather than copied into all N node records, which would put
     N^3 cells in the deck.
     """
     median = flags.get('median')
     threshold_pct = flags.get('threshold_pct')
     measured = {source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)}
-    discovery_failures = discovery_failures or {}
-    nodes = sorted(measured | set(excluded_by_node or {}) | set(discovery_failures))
+    node_failures = node_failures or {}
+    nodes = sorted(measured | set(excluded_by_node or {}) | set(node_failures))
 
     node_records = {}
     for node in nodes:
@@ -190,13 +196,14 @@ def record_results(results_store, matrix, flags, meta=None, excluded_by_node=Non
         excluded = (excluded_by_node or {}).get(node) or []
         # The status-matrix builder reads 'message'; a 'detail' key renders blank.
         items = [{'name': f'{nic["nic"]} excluded', 'status': 'na', 'message': nic['reason']} for nic in excluded]
-        if node in discovery_failures:
-            # A node CVS could not discover was not measured and not excluded
-            # on purpose; 'na' would read as "does not apply" for what is a
-            # node the user still has to look at.
-            items.insert(0, {'name': 'discovery', 'status': 'fail', 'message': discovery_failures[node]})
+        if node in node_failures:
+            # 'na' would read as "does not apply" for a node the user still
+            # has to look at, and 'pass' on surviving bandwidth would
+            # contradict the suite's verdict.
+            reasons = list(node_failures[node])
+            items = [{'name': 'validation', 'status': 'fail', 'message': reason} for reason in reasons] + items
             status = 'fail'
-            summary = f'not validated: {discovery_failures[node]}'
+            summary = '; '.join(reasons)
         elif node in measured:
             status = _node_status(node, flags)
             summary = f'{len(heatmaps)} heatmap(s)'
