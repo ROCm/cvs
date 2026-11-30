@@ -63,6 +63,45 @@ TB_TABLE = {
 }
 
 
+class TestTheSelectedPortReachesDiscovery(unittest.TestCase):
+    """The port is chosen from the probe, then used for both TransferBench
+    calls. If the table were queried on a different port from the one the
+    measurement uses, the indices CVS addresses NICs by would come from a
+    different enumeration than the run."""
+
+    PROBE_PORT_2 = '\n'.join(
+        [
+            'CVSNIC|nic0|0001:44:00.0|1|1: DOWN|400 Gb/sec (4X NDR)',
+            'CVSNIC|nic0|0001:44:00.0|2|2: ACTIVE|400 Gb/sec (4X NDR)',
+        ]
+    )
+
+    def test_the_table_is_queried_on_the_port_the_run_will_use(self):
+        mapping = {'nodeA': {'card0': {'PCI Bus': '0001:01:00.0'}}}
+        table = {'nodeA': [{'nic': 'nic0', 'index': 0, 'closest_gpus': [0]}]}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})) as query,
+        ):
+            result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE_PORT_2}), SETTINGS)
+        ib_port = result[3]
+        self.assertEqual(ib_port, 2, 'port 1 is down, so port 2 must be selected')
+        self.assertEqual(query.call_args.kwargs['extra_env']['IB_PORT_NUMBER'], str(ib_port))
+
+    def test_a_configured_port_does_not_override_the_selected_one(self):
+        # The selection already ruled out the down port; honouring a stale
+        # configured value here would query the table on a link that is down.
+        mapping = {'nodeA': {'card0': {'PCI Bus': '0001:01:00.0'}}}
+        table = {'nodeA': [{'nic': 'nic0', 'index': 0, 'closest_gpus': [0]}]}
+        settings = {**SETTINGS, 'transferbench_env': {'IB_PORT_NUMBER': '1'}}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})) as query,
+        ):
+            nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE_PORT_2}), settings)
+        self.assertEqual(query.call_args.kwargs['extra_env']['IB_PORT_NUMBER'], '2')
+
+
 class TestCollectInventory(unittest.TestCase):
     def _collect(self, mapping, table=None, failures=None):
         with (

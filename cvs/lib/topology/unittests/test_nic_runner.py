@@ -311,6 +311,22 @@ class TestIbPortReachesTheCommand(unittest.TestCase):
     def test_no_port_is_forced_when_none_was_selected(self):
         self.assertNotIn('IB_PORT_NUMBER', nic_runner.build_run_env(nic_runner.build_settings({})))
 
+    def test_the_selected_port_wins_over_the_same_key_in_transferbench_env(self):
+        # transferbench_env is exported ahead of the binary while the selected
+        # port is a command-local assignment, so the selection takes effect.
+        # Were that order reversed, a stale configured port would silently
+        # measure the link CVS deliberately ruled out.
+        settings = nic_runner.build_settings({'transferbench_env': {'IB_PORT_NUMBER': '1'}})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        nic_runner.run_matrix(_orch(phdl), INVENTORY, settings, ib_port=2)
+        command = phdl.cmd_lists[0][0]
+        self.assertIn('IB_PORT_NUMBER=2', command)
+        self.assertLess(
+            command.index('export IB_PORT_NUMBER=1'),
+            command.index('IB_PORT_NUMBER=2'),
+            'the selected port must be the assignment nearest the binary',
+        )
+
 
 class TestThresholdValidation(unittest.TestCase):
     """flag_outliers multiplies by this, so an unvalidated value raises only
