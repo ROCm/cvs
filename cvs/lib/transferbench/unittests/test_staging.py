@@ -258,7 +258,11 @@ class TestChunkedStaging(unittest.TestCase):
         self.assertEqual(paths, {'n1': '/tmp/cvs_x_n1'})
         issued = [orch.exec.call_args.args[0]] + [c[0] for c in self.commands]
         self.assertGreater(len(issued), 1, 'a 200 KB file must not go in one command')
-        self.assertLess(max(len(c) for c in issued), 131072, 'every command must fit one argv entry')
+        self.assertLess(
+            max(len(c.encode()) for c in issued),
+            staging.MAX_ARG_STRLEN,
+            'every rendered command, wrapper included, must fit one argv entry',
+        )
 
     def test_a_small_file_still_takes_exactly_one_command(self):
         orch = self._orch(['n1'])
@@ -308,7 +312,36 @@ class TestTheChunkBudgetIsMeasuredOnQuotedBytes(unittest.TestCase):
         self.assertEqual(staging._split_for_argv(''), [''])
 
     def test_the_budget_leaves_room_under_max_arg_strlen(self):
-        self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, 128 * 1024)
+        self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, staging.MAX_ARG_STRLEN)
+
+
+class TestTheWrapperFitsBesideTheChunk(unittest.TestCase):
+    """The budget bounds the chunk; the cap applies to the whole command the
+    chunk is embedded in. The headroom between them has to cover the wrapper
+    for the largest chunk the budget allows, not just for a small one."""
+
+    def _orch(self, hosts):
+        orch = MagicMock()
+        orch.all = MagicMock()
+        orch.all.reachable_hosts = list(hosts)
+        orch.exec.return_value = {h: {'output': f'{staging.PATH_MARKER}|/tmp/cvs_x_{h}', 'exit_code': 0} for h in hosts}
+        self.commands = []
+
+        def exec_cmd_list(cmd_list, **kwargs):
+            self.commands.append(list(cmd_list))
+            return {h: f'{staging.APPEND_SENTINEL}=0' for h in hosts}
+
+        orch.exec_cmd_list.side_effect = exec_cmd_list
+        return orch
+
+    def test_a_full_sized_chunk_plus_its_wrapper_stays_under_the_cap(self):
+        orch = self._orch(['n1'])
+        staging.stage_file(orch, 'a' * staging.MAX_QUOTED_CONTENT_BYTES, 'cvs-tb', timeout=5)
+        issued = [cmd for call in self.commands for cmd in call]
+        issued += [call.args[0] for call in orch.exec.call_args_list]
+        self.assertTrue(issued, 'the staging commands must be observed')
+        worst = max(len(cmd.encode()) for cmd in issued)
+        self.assertLess(worst, staging.MAX_ARG_STRLEN, f'largest rendered command was {worst} bytes')
 
 
 if __name__ == '__main__':

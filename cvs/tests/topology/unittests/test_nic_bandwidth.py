@@ -1082,5 +1082,112 @@ class TestAnUnmeasuredNodeNamesTheRun(unittest.TestCase):
         self.assertNotIn(nic_inventory.EXCLUDED_NO_LOCAL_GPU, failure)
 
 
+class TestPublicationSurvivesAnUnexpectedError(unittest.TestCase):
+    """The deck and topology.json are the only record of which nodes went
+    untested. An error the suite did not anticipate must not take that with
+    it, and must not be replaced by a failure in the recording itself."""
+
+    SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
+
+    def _run(self, run_matrix_side_effect=None, scan_side_effect=None):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        window = MagicMock()
+        if scan_side_effect:
+            window.close_and_scan.side_effect = scan_side_effect
+        else:
+            window.close_and_scan.return_value = {}
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+        run_matrix = (
+            {'side_effect': run_matrix_side_effect}
+            if run_matrix_side_effect
+            else {'return_value': (matrix, [1, 2], [])}
+        )
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', **run_matrix),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, store)
+                raised = None
+            except pytest.fail.Exception:
+                raised = 'fail'
+            except RuntimeError as exc:
+                raised = str(exc)
+        return raised, store
+
+    def test_an_unexpected_error_still_leaves_a_record(self):
+        raised, store = self._run(run_matrix_side_effect=RuntimeError('ssh transport died'))
+        self.assertEqual(raised, 'ssh transport died', 'the original error must still reach the user')
+        self.assertEqual(sorted(store['groups'][nic_reporting.GROUP]['nodes']), ['A', 'B'])
+
+    def test_a_failing_kernel_scan_does_not_replace_the_real_error(self):
+        raised, _store = self._run(
+            run_matrix_side_effect=RuntimeError('ssh transport died'),
+            scan_side_effect=RuntimeError('dmesg blew up'),
+        )
+        self.assertEqual(raised, 'ssh transport died', 'the scan failure must not mask the cause')
+
+    def test_a_failing_kernel_scan_alone_is_reported_not_raised(self):
+        raised, store = self._run(scan_side_effect=RuntimeError('dmesg blew up'))
+        self.assertEqual(raised, 'fail')
+        self.assertTrue(store['groups'][nic_reporting.GROUP]['nodes'])
+
+
+class TestOneFaultIsReportedOnce(unittest.TestCase):
+    def test_a_host_that_died_mid_run_is_not_also_failed_for_not_measuring(self):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B', 'C')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B', 'C']
+        window = MagicMock()
+        window.close_and_scan.return_value = {}
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+        with (
+            patch.object(
+                nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B', 'C'}, set(), False)
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B', 'C'], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], ['C'])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+                failure = ''
+            except pytest.fail.Exception as exc:
+                failure = str(exc)
+        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, failure)
+        self.assertNotIn('C was not measured', failure, 'one fault must not be reported as two')
+
+
+class TestOutOfScopeNodesStandOnTheirOwnParameter(unittest.TestCase):
+    def test_record_results_records_them_without_help_from_excluded_by_node(self):
+        from cvs.lib.topology import nic_matrix
+
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}}
+        store = {}
+        nic_reporting.record_results(
+            store,
+            matrix,
+            nic_matrix.flag_outliers(matrix),
+            meta={'suite': 'nic_bandwidth'},
+            out_of_scope={'C'},
+        )
+        nodes = store['groups'][nic_reporting.GROUP]['nodes']
+        self.assertIn('C', nodes, 'the docstring promises these nodes a record')
+        self.assertEqual(nodes['C']['status'], 'na')
+
+
 if __name__ == '__main__':
     unittest.main()

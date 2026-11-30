@@ -20,8 +20,13 @@ APPEND_SENTINEL = '__CVS_TB_APPEND__'
 # Linux caps one argv entry at MAX_ARG_STRLEN (128 KiB) however large ARG_MAX
 # is, and the whole command is one `bash -c` argument. The budget is measured
 # on the *quoted* bytes rather than the raw text, so content that quotes badly
-# costs chunks instead of overrunning the cap; what is left of the 128 KiB
-# covers the rest of the command and the container backend's re-quoting.
+# costs chunks instead of overrunning the cap.
+#
+# It bounds the chunk alone, not the command it lands in: the first chunk is
+# embedded in the mktemp/trap/printf wrapper and the rest in an append. The
+# 28 KiB left over covers both wrappers and the container backend's
+# re-quoting, which is why the budget is not the full cap.
+MAX_ARG_STRLEN = 128 * 1024
 MAX_QUOTED_CONTENT_BYTES = 100 * 1024
 
 # The staged path is echoed behind a marker because a login shell may print a

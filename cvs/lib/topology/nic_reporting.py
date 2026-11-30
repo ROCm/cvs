@@ -195,7 +195,7 @@ def record_results(
     measured = {source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)}
     node_failures = node_failures or {}
     out_of_scope = set(out_of_scope or ())
-    nodes = sorted(measured | set(excluded_by_node or {}) | set(node_failures))
+    nodes = sorted(measured | set(excluded_by_node or {}) | set(node_failures) | out_of_scope)
 
     node_records = {}
     for node in nodes:

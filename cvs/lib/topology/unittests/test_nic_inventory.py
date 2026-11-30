@@ -464,5 +464,34 @@ class TestTheFilterIsAppliedBeforeAnythingDependsOnIt(unittest.TestCase):
         self.assertEqual(dropped, {})
 
 
+class TestThePortReturnedMatchesTheNicsKept(unittest.TestCase):
+    """The NICs are filtered on the chosen label and the caller measures on
+    the returned integer. If those two can disagree, every kept NIC is
+    measured on a link the selection never checked."""
+
+    @staticmethod
+    def _nic(name, port):
+        return {'nic': name, 'port': port, 'active': True, 'port_state': {port: {'active': True}}}
+
+    def test_a_port_label_that_is_not_a_number_is_never_selected(self):
+        port, kept, dropped = nic_inventory.select_common_port({'A': [self._nic('n0', '1a')]})
+        self.assertEqual(kept, {}, 'a port the run cannot address must keep no NIC')
+        self.assertEqual(dropped['A'][0]['nic'], 'n0')
+        self.assertEqual(port, nic_inventory.DEFAULT_IB_PORT)
+
+    def test_a_numeric_port_wins_over_an_unaddressable_one(self):
+        nics = [self._nic('bad', '1a'), self._nic('bad2', '1a'), self._nic('good', '2')]
+        port, kept, _dropped = nic_inventory.select_common_port({'A': nics})
+        self.assertEqual(port, 2, 'the majority label is unaddressable, so it cannot win')
+        self.assertEqual([nic['nic'] for nic in kept['A']], ['good'])
+
+    def test_every_kept_nic_reports_the_port_the_caller_is_given(self):
+        nics = {'A': [self._nic('n0', '2')], 'B': [self._nic('n1', '2')]}
+        port, kept, _dropped = nic_inventory.select_common_port(nics)
+        for node, items in kept.items():
+            for nic in items:
+                self.assertEqual(nic['port'], port, f'{node}/{nic["nic"]} disagrees with the run port')
+
+
 if __name__ == '__main__':
     unittest.main()

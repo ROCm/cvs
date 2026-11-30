@@ -333,7 +333,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         fail_test(f'nic_filter {settings.get("nic_filter")!r} matched no NIC on any node')
 
     if len(inventory) < 2:
-        if globals.error_list:
+        if node_failures or filter_kept_nothing:
             _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures, out_of_scope)
             update_test_result()
             return
@@ -346,98 +346,143 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     dmesg_window, scanned, unscanned = _dmesg_window(orch, set(inventory))
     if dmesg_window:
         dmesg_window.open()
+    matrix, pairs, problems = {}, [], []
+    published = False
     try:
-        matrix, pairs, problems = nic_runner.run_matrix(orch, inventory, settings, ib_port=ib_port)
-    finally:
-        # Bracketed in a finally so a failed run is still scanned: a host that
-        # fell over mid-measurement is exactly when the kernel log matters.
-        if dmesg_window:
-            # verify_dmesg_for_errors has already called fail_test for each
-            # matched line, so the verdict is set; what the record needs is
-            # which node it was. Without this a node with healthy bandwidth
-            # and a PCIe error in the window is written to the deck as a pass
-            # while the suite fails, which is the contradiction the per-node
-            # failures exist to prevent.
-            for host, lines in sorted((dmesg_window.close_and_scan() or {}).items()):
-                if lines:
-                    node_failures.setdefault(host, []).append(
-                        f'kernel errors during the measurement ({len(lines)} matching line(s))'
-                    )
-            # The collector keeps no per-host status and an unreadable log
-            # yields no lines rather than an error, so a host that lost access
-            # mid-run would otherwise scan clean. A host that died during the
-            # measurement lands here, which is why the re-probe tells that
-            # apart from a sudo refusal instead of blaming them both on sudo.
-            _readable, denied, gone = _dmesg_probe(orch, scanned)
-            # These hosts answered the first probe, so "needs passwordless
-            # sudo" is the one cause already ruled out for them.
-            for host in denied:
-                unscanned.setdefault(host, KERNEL_LOG_ACCESS_LOST)
-            for host in gone:
-                unscanned[host] = KERNEL_LOG_HOST_GONE
+        try:
+            matrix, pairs, problems = nic_runner.run_matrix(orch, inventory, settings, ib_port=ib_port)
+        finally:
+            # Bracketed in a finally so a failed run is still scanned: a host that
+            # fell over mid-measurement is exactly when the kernel log matters.
+            if dmesg_window:
+                # verify_dmesg_for_errors has already called fail_test for each
+                # matched line, so the verdict is set; what the record needs is
+                # which node it was. Without this a node with healthy bandwidth
+                # and a PCIe error in the window is written to the deck as a pass
+                # while the suite fails, which is the contradiction the per-node
+                # failures exist to prevent.
+                try:
+                    scan_result = dmesg_window.close_and_scan() or {}
+                except Exception as exc:
+                    # Raised from a finally, this would replace whatever took
+                    # the measurement down -- the error the user needs. The
+                    # hosts it covered go unverified either way, so they are
+                    # reported as unscanned rather than left to a log line.
+                    scan_result = {}
+                    log.warning('kernel-log scan failed: %s', exc)
+                    for host in scanned:
+                        unscanned.setdefault(host, f'the kernel log could not be scanned ({exc})')
+                for host, lines in sorted(scan_result.items()):
+                    if lines:
+                        node_failures.setdefault(host, []).append(
+                            f'kernel errors during the measurement ({len(lines)} matching line(s))'
+                        )
+                # The collector keeps no per-host status and an unreadable log
+                # yields no lines rather than an error, so a host that lost access
+                # mid-run would otherwise scan clean. A host that died during the
+                # measurement lands here, which is why the re-probe tells that
+                # apart from a sudo refusal instead of blaming them both on sudo.
+                _readable, denied, gone = _dmesg_probe(orch, scanned)
+                # These hosts answered the first probe, so "needs passwordless
+                # sudo" is the one cause already ruled out for them.
+                for host in denied:
+                    unscanned.setdefault(host, KERNEL_LOG_ACCESS_LOST)
+                for host in gone:
+                    unscanned[host] = KERNEL_LOG_HOST_GONE
 
-    # A host whose kernel log could not be read is not kernel-error validated;
-    # leaving that as a log line would let the suite pass with no scan at all.
-    for host, reason in sorted(unscanned.items()):
-        record_failure(host, f'was not checked for kernel errors: {reason}')
+        # A host whose kernel log could not be read is not kernel-error validated;
+        # leaving that as a log line would let the suite pass with no scan at all.
+        for host, reason in sorted(unscanned.items()):
+            record_failure(host, f'was not checked for kernel errors: {reason}')
 
-    for problem in problems:
-        log.warning('reduced coverage: %s', problem)
+        for problem in problems:
+            log.warning('reduced coverage: %s', problem)
 
-    # A node can drop out between discovery and the run, or arrive with every
-    # backend link down, and neither is a discovery failure. Measuring the
-    # survivors and reporting PASS would certify a cluster a node of which was
-    # never tested, so anything that produced no measurement is named here.
-    # This runs before the empty-matrix check so a run that measured nothing
-    # still says which nodes went untested, rather than only that it failed.
-    measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
-    # Its own NIC exclusions say nothing here: this host is in the inventory,
-    # so it had addressable NICs, and every real node carries a reason for its
-    # management NIC. Quoting those would blame a front-end NIC for a
-    # TransferBench crash. What went wrong is in problems, or nothing specific
-    # is known.
-    unmeasured_reason = '; '.join(problems) if problems else 'it contributed no measurable NIC pair'
-    for host in sorted(set(inventory) - measured):
-        record_failure(host, f'was not measured: {unmeasured_reason}')
+        # A node can drop out between discovery and the run, or arrive with every
+        # backend link down, and neither is a discovery failure. Measuring the
+        # survivors and reporting PASS would certify a cluster a node of which was
+        # never tested, so anything that produced no measurement is named here.
+        # This runs before the empty-matrix check so a run that measured nothing
+        # still says which nodes went untested, rather than only that it failed.
+        measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
+        # Its own NIC exclusions say nothing here: this host is in the inventory,
+        # so it had addressable NICs, and every real node carries a reason for its
+        # management NIC. Quoting those would blame a front-end NIC for a
+        # TransferBench crash. What went wrong is in problems, or nothing specific
+        # is known.
+        unmeasured_reason = '; '.join(problems) if problems else 'it contributed no measurable NIC pair'
+        for host in sorted(set(inventory) - measured):
+            if unscanned.get(host) == KERNEL_LOG_HOST_GONE:
+                # Already reported as having stopped answering, which is also why
+                # it was not measured. One fault, one line.
+                continue
+            record_failure(host, f'was not measured: {unmeasured_reason}')
 
-    flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {}
-    if matrix:
-        log.info(
-            'Measured %d cross-node NIC pair(s); median %.2f GB/s, flagging below %.2f GB/s (traffic class %s)',
+        flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {}
+        if matrix:
+            log.info(
+                'Measured %d cross-node NIC pair(s); median %.2f GB/s, flagging below %.2f GB/s (traffic class %s)',
+                len(pairs),
+                flags['median'],
+                flags['threshold'],
+                settings['traffic_class'],
+            )
+
+        _publish(
+            cvs_results_dict,
+            cluster_dict,
+            settings,
+            matrix,
+            flags,
             len(pairs),
-            flags['median'],
-            flags['threshold'],
-            settings['traffic_class'],
+            excluded_by_node,
+            node_failures,
+            out_of_scope,
         )
+        published = True
 
-    _publish(
-        cvs_results_dict,
-        cluster_dict,
-        settings,
-        matrix,
-        flags,
-        len(pairs),
-        excluded_by_node,
-        node_failures,
-        out_of_scope,
-    )
+        if not matrix:
+            # problems carries why -- staging, or no host left to rank -- and is
+            # otherwise only logged, so it is put in front of the reader here.
+            if problems:
+                detail = '; '.join(problems)
+            elif pairs:
+                detail = f'{len(pairs)} pair(s) were planned but none returned a result'
+            else:
+                detail = 'no cross-node NIC pair could be planned'
+            fail_test(f'no bandwidth was measured: {detail}')
+            update_test_result()
+            return
 
-    if not matrix:
-        # problems carries why -- staging, or no host left to rank -- and is
-        # otherwise only logged, so it is put in front of the reader here.
-        if problems:
-            detail = '; '.join(problems)
-        elif pairs:
-            detail = f'{len(pairs)} pair(s) were planned but none returned a result'
-        else:
-            detail = 'no cross-node NIC pair could be planned'
-        fail_test(f'no bandwidth was measured: {detail}')
+        for message in nic_matrix.describe_flags(flags):
+            fail_test(message)
         update_test_result()
-        return
-
-    for message in nic_matrix.describe_flags(flags):
-        fail_test(message)
-    update_test_result()
+    finally:
+        # The deck and topology.json are the only record of which nodes went
+        # untested. An unexpected error out of the measurement -- a transport
+        # fault, say -- would otherwise leave the user a traceback and nothing
+        # else, which is the one outcome this publication exists to prevent.
+        if not published:
+            # Reached only when something unexpected ended the run, so no node
+            # here was validated. Naming them is the whole value of the record
+            # on this path; an empty group would say the opposite.
+            for host in sorted(set(inventory) - set(node_failures)):
+                node_failures[host] = ['the measurement did not complete']
+            try:
+                _publish(
+                    cvs_results_dict,
+                    cluster_dict,
+                    settings,
+                    matrix,
+                    {},
+                    len(pairs),
+                    excluded_by_node,
+                    node_failures,
+                    out_of_scope,
+                )
+            except Exception as exc:
+                # Raised here it would replace the original error.
+                log.warning('the results could not be recorded: %s', exc)
 
 
 def test_teardown_containers(orch, lifecycle):

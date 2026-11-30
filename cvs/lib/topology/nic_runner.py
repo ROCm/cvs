@@ -32,6 +32,10 @@ DEFAULT_WARMUP_ITERATIONS = 3
 # real cost one way, and a run killed at the wire discards every result.
 SECONDS_PER_PAIR_ALLOWANCE = 3
 MIN_RUN_TIMEOUT = 900
+
+# Above any real configuration; keeps a typo out of the transfer file and the
+# timeout arithmetic.
+MAX_COUNT = 100000
 # Purely a guard against an absurd configuration producing an effectively
 # infinite timeout. It is set well clear of any real cluster -- a 256-node
 # quick run estimates about 27 hours -- so reaching it means the settings,
@@ -92,16 +96,20 @@ def validate_optional_timeout(value):
     return value
 
 
-def validate_count(config_key, value, minimum=1):
+def validate_count(config_key, value, minimum=1, maximum=MAX_COUNT):
     """Validate a whole-number setting that later reaches arithmetic.
 
     Same reason as the threshold: these feed the timeout estimate and the
     rendered command, so an unchecked string surfaces either as a crash
     part-way through a long run or as a nonsense value handed to
-    TransferBench.
+    TransferBench. Bounded above for the same reason: the timeout cap absorbs
+    an absurd iteration count, but a queue-pair count goes into the transfer
+    file unmediated, and no real run needs more than this.
     """
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f'{config_key} must be a whole number, got {value!r}')
+    if value > maximum:
+        raise ValueError(f'{config_key} must be at most {maximum}, got {value}')
     if value < minimum:
         raise ValueError(f'{config_key} must be at least {minimum}, got {value}')
     return value
@@ -184,14 +192,13 @@ def _duration(seconds):
     return f'{seconds}s (~{seconds / 86400:.1f} days)'
 
 
-def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
-    """Seconds to allow a run of this many pairs.
+def work_estimate(pair_count, settings=None):
+    """Seconds the measurement itself is expected to take.
 
-    The allowance was calibrated against the shipped defaults, so it is scaled
-    by how far the configured workload departs from them: a pair costs roughly
-    its byte count times the number of passes over it. Without this, raising
-    iterations from 10 to 1000 would leave the timeout untouched and kill a
-    healthy run.
+    Unfloored, unlike :func:`estimate_timeout`. The floor is padding for a
+    timeout the suite derives on its own; judging a deliberate
+    ``advanced.timeout`` against it would tell a four-pair run that its
+    300-second cap cannot cover 900 seconds of work it does not have.
     """
     factor = 1.0
     if settings:
@@ -202,7 +209,19 @@ def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
         size = _bytes_from_size(settings.get('message_size', DEFAULT_MESSAGE_SIZE))
         base_size = _bytes_from_size(DEFAULT_MESSAGE_SIZE)
         factor = (passes / base_passes) * (size / base_size)
-    estimated = max(MIN_RUN_TIMEOUT, int(pair_count * SECONDS_PER_PAIR_ALLOWANCE * max(factor, 1.0)))
+    return int(pair_count * SECONDS_PER_PAIR_ALLOWANCE * max(factor, 1.0))
+
+
+def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
+    """Seconds to allow a run of this many pairs.
+
+    The allowance was calibrated against the shipped defaults, so it is scaled
+    by how far the configured workload departs from them: a pair costs roughly
+    its byte count times the number of passes over it. Without this, raising
+    iterations from 10 to 1000 would leave the timeout untouched and kill a
+    healthy run.
+    """
+    estimated = max(MIN_RUN_TIMEOUT, work_estimate(pair_count, settings))
     if estimated > MAX_DERIVED_TIMEOUT:
         # Past this the estimate has stopped being a safety margin. Capping it
         # keeps an absurd configuration from being handed to the exec layer as
@@ -226,11 +245,11 @@ def resolve_timeout(configured, pair_count, settings=None):
     rather than silently discarding the results at the wire.
     """
     # The cap's advice is "set advanced.timeout explicitly", so it has nothing
-    # to tell a user who already did; the estimate is still needed, to judge
-    # whether the configured value covers the work.
-    estimated = estimate_timeout(pair_count, settings, warn_when_capped=configured is None)
+    # to tell a user who already did.
     if configured is None:
-        return estimated
+        return estimate_timeout(pair_count, settings)
+    # Judged against the work, not the derived default's floor.
+    estimated = min(work_estimate(pair_count, settings), MAX_DERIVED_TIMEOUT)
     if configured < estimated:
         log.warning(
             'configured timeout %s may not cover %d pair(s); around %s is expected, '

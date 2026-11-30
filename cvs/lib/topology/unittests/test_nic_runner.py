@@ -525,5 +525,38 @@ class TestTheCapCeasesAdvisingWhatTheUserAlreadyDid(unittest.TestCase):
         self.assertEqual(nic_runner._duration(60), '60s')
 
 
+class TestAConfiguredTimeoutIsJudgedAgainstTheWork(unittest.TestCase):
+    """MIN_RUN_TIMEOUT is padding for the timeout the suite derives itself.
+    Measuring a deliberate cap against it warns on small runs that are
+    nowhere near it."""
+
+    def test_a_small_run_with_a_deliberate_cap_does_not_warn(self):
+        st = nic_runner.build_settings({})
+        with self.assertNoLogs(nic_runner.log, level='WARNING'):
+            self.assertEqual(nic_runner.resolve_timeout(300, 4, st), 300)
+
+    def test_a_cap_that_really_cannot_cover_the_work_still_warns(self):
+        st = nic_runner.build_settings({})
+        with self.assertLogs(nic_runner.log, level='WARNING') as captured:
+            nic_runner.resolve_timeout(60, 8064, st)
+        self.assertIn('may not cover', ' '.join(captured.output))
+
+    def test_the_derived_default_still_has_its_floor(self):
+        self.assertEqual(nic_runner.resolve_timeout(None, 4, nic_runner.build_settings({})), nic_runner.MIN_RUN_TIMEOUT)
+
+    def test_the_work_estimate_is_unfloored(self):
+        self.assertLess(nic_runner.work_estimate(4, nic_runner.build_settings({})), nic_runner.MIN_RUN_TIMEOUT)
+
+
+class TestCountsAreBoundedAbove(unittest.TestCase):
+    def test_an_absurd_queue_pair_count_is_refused(self):
+        # It reaches the transfer file unmediated; nothing downstream caps it.
+        with self.assertRaises(ValueError):
+            nic_runner.build_settings({'advanced': {'queue_pairs': 10**9}})
+
+    def test_a_realistic_count_still_passes(self):
+        self.assertEqual(nic_runner.build_settings({'advanced': {'queue_pairs': 8}})['queue_pairs'], 8)
+
+
 if __name__ == '__main__':
     unittest.main()

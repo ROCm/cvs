@@ -89,6 +89,14 @@ def apply_nic_filter(nics_by_node, pattern):
     return kept, dropped
 
 
+def _port_number(port):
+    """The port as the integer TransferBench needs, or None if it is not one."""
+    try:
+        return int(str(port).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def _active_ports(nic):
     """Ports this NIC has up, from the per-port records the probe kept."""
     detail = nic.get('port_state') or {}
@@ -120,6 +128,13 @@ def select_common_port(nics_by_node):
     for node, nics in nics_by_node.items():
         for nic in nics:
             for port in _active_ports(nic):
+                # Only a label the run can actually address is a candidate.
+                # TransferBench takes IB_PORT_NUMBER as an integer, so a port
+                # that does not parse cannot be selected -- and must not be,
+                # or the NICs kept for it would be measured on whatever the
+                # conversion fell back to, a link nothing checked.
+                if not _port_number(port):
+                    continue
                 reach[port] = reach.get(port, 0) + 1
                 nodes_reached.setdefault(port, set()).add(node)
     if not reach:
@@ -160,10 +175,9 @@ def select_common_port(nics_by_node):
             kept[node] = on_port
         if off_port:
             dropped[node] = off_port
-    try:
-        port_number = int(str(chosen).strip())
-    except (TypeError, ValueError):
-        port_number = DEFAULT_IB_PORT
+    # Selection already rejected anything unparseable, so this cannot
+    # disagree with the port the kept NICs were chosen for.
+    port_number = _port_number(chosen)
     # The records carry the same value the caller is handed, so a reader of
     # one NIC's 'port' cannot disagree with the port the run addresses.
     kept = {node: [dict(nic, port=port_number) for nic in nics] for node, nics in kept.items()}
