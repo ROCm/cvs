@@ -125,6 +125,14 @@ def _collect_inventory(orch, settings):
     for node, reason in sorted(probe_failures.items()):
         by_node.setdefault(node, []).append(reason)
     for node, reason in sorted(table_failures.items()):
+        if node in out_of_scope:
+            # The table is queried under the same filter, so a node the
+            # filter emptied is expected to list nothing. Recording that as a
+            # discovery failure would fail the very nodes the filter is there
+            # to leave out, and it is recorded before the exemption below can
+            # reach them.
+            log.info('%s: no NIC table under nic_filter, as expected for a node it excludes', node)
+            continue
         by_node.setdefault(node, []).append(f'TransferBench could not report its NIC table ({reason})')
     discovery_failures = {node: '; '.join(reasons) for node, reasons in sorted(by_node.items())}
     for node, reason in discovery_failures.items():
@@ -383,9 +391,14 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # This runs before the empty-matrix check so a run that measured nothing
     # still says which nodes went untested, rather than only that it failed.
     measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
+    # Its own NIC exclusions say nothing here: this host is in the inventory,
+    # so it had addressable NICs, and every real node carries a reason for its
+    # management NIC. Quoting those would blame a front-end NIC for a
+    # TransferBench crash. What went wrong is in problems, or nothing specific
+    # is known.
+    unmeasured_reason = '; '.join(problems) if problems else 'it contributed no measurable NIC pair'
     for host in sorted(set(inventory) - measured):
-        reasons = _exclusion_reasons(excluded_by_node, host)
-        record_failure(host, f'was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
+        record_failure(host, f'was not measured: {unmeasured_reason}')
 
     flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {}
     if matrix:

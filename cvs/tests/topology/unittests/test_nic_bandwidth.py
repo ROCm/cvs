@@ -956,5 +956,131 @@ class TestAHostThatLosesAccessIsNotToldItNeverHadIt(unittest.TestCase):
         self.assertNotIn(nic_bandwidth.KERNEL_LOG_NEEDS_SUDO, failure, 'its first probe already ruled that out')
 
 
+class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
+    """The whole point of nic_filter on a cluster whose nodes name NICs
+    differently. The table is queried under the same filter, so an excluded
+    node lists nothing -- which must not be read as a failed discovery."""
+
+    MLX = '\n'.join(
+        [
+            'CVSNIC|mlx5_0|0001:44:00.0|1|1: ACTIVE|400 Gb/sec (4X NDR)',
+            'CVSNIC|mgmt0|0000:04:00.0|1|1: ACTIVE|25 Gb/sec (1X EDR)',
+        ]
+    )
+    IONIC = '\n'.join(
+        [
+            'CVSNIC|ionic_0|0001:44:00.0|1|1: ACTIVE|400 Gb/sec (4X NDR)',
+            'CVSNIC|mgmt0|0000:04:00.0|1|1: ACTIVE|25 Gb/sec (1X EDR)',
+        ]
+    )
+    SETTINGS = {
+        'tb_binary': 'tb',
+        'use_sudo': False,
+        'transferbench_env': {},
+        'nic_filter': '^mlx5_',
+        'flag_below_pct_of_median': 90,
+        'coverage': 'full',
+        'traffic_class': 0,
+        'message_size': '64M',
+        'queue_pairs': 4,
+    }
+
+    def _table(self, _orch_arg, _binary, nic_filter=None, **_kwargs):
+        # TransferBench under TB_NIC_FILTER='^mlx5_' lists rows on A and B and
+        # nothing on C, which it reports as a missing table.
+        rows = {host: [{'nic': 'mlx5_0', 'index': 0, 'closest_gpus': [0]}] for host in ('A', 'B')}
+        return rows, {'C': 'TransferBench reported no NIC table'}
+
+    def _collect(self):
+        probes = {'A': self.MLX, 'B': self.MLX, 'C': self.IONIC}
+        mapping = {host: {'card0': {'PCI Bus': '0001:01:00.0'}} for host in probes}
+        orch = _orch(probes)
+        orch.hosts = sorted(probes)
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', side_effect=self._table),
+        ):
+            return orch, nic_bandwidth._collect_inventory(orch, self.SETTINGS)
+
+    def test_the_excluded_node_is_not_recorded_as_a_discovery_failure(self):
+        _orch_obj, result = self._collect()
+        self.assertEqual(result.out_of_scope, {'C'})
+        self.assertNotIn('C', result.failures, 'an empty table is expected for a node the filter excludes')
+
+    def test_the_run_passes_with_the_matching_nodes(self):
+        # Documented behaviour: "A node with no matching NIC is left out of
+        # the run rather than failed."
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch, _result = self._collect()
+        matrix = {('A', 'mlx5_0'): {('B', 'mlx5_0'): 100.0}, ('B', 'mlx5_0'): {('A', 'mlx5_0'): 100.0}}
+        mapping = {host: {'card0': {'PCI Bus': '0001:01:00.0'}} for host in ('A', 'B', 'C')}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', side_effect=self._table),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, {})
+                failure = ''
+            except pytest.fail.Exception as exc:
+                failure = str(exc)
+        self.assertEqual(failure, '', 'node C is out of scope, not broken')
+
+    def test_a_real_table_failure_on_an_in_scope_node_still_fails(self):
+        probes = {'A': self.MLX, 'B': self.MLX}
+        mapping = {host: {'card0': {'PCI Bus': '0001:01:00.0'}} for host in probes}
+        orch = _orch(probes)
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(
+                nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {'B': 'TransferBench exited 127'})
+            ),
+        ):
+            result = nic_bandwidth._collect_inventory(orch, self.SETTINGS)
+        self.assertIn('B', result.failures, 'B matches the filter, so its missing table is a real failure')
+
+
+class TestAnUnmeasuredNodeNamesTheRun(unittest.TestCase):
+    """A host in the inventory had addressable NICs, so its own NIC
+    exclusions explain nothing -- and on real hardware they always include
+    the management NIC, which would blame a front-end NIC for a crashed run."""
+
+    def _run(self, problems):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        inv = {host: [{'nic': 'mlx5_0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        excluded = {host: [{'nic': 'mgmt0', 'reason': nic_inventory.EXCLUDED_NO_LOCAL_GPU}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with (
+            patch.object(
+                nic_bandwidth, '_collect_inventory', return_value=(inv, excluded, {}, 1, {'A', 'B'}, set(), False)
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, [1, 2], problems)),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+            except pytest.fail.Exception as exc:
+                return str(exc)
+        return ''
+
+    def test_a_crashed_run_is_named_instead_of_the_management_nic(self):
+        failure = self._run(['TransferBench exited 134 on rank 0'])
+        self.assertIn('A was not measured: TransferBench exited 134 on rank 0', failure)
+        self.assertNotIn(nic_inventory.EXCLUDED_NO_LOCAL_GPU, failure, 'the management NIC did not cause the crash')
+
+    def test_with_nothing_known_it_says_so_rather_than_inventing_a_cause(self):
+        failure = self._run([])
+        self.assertIn('was not measured: it contributed no measurable NIC pair', failure)
+        self.assertNotIn(nic_inventory.EXCLUDED_NO_LOCAL_GPU, failure)
+
+
 if __name__ == '__main__':
     unittest.main()
