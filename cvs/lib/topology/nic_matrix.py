@@ -260,7 +260,13 @@ def flag_outliers(matrix, flag_below_pct_of_median=DEFAULT_FLAG_BELOW_PCT_OF_MED
         by_source_nic.setdefault(source, []).append((source, destination))
         by_dest_nic.setdefault(destination, []).append((source, destination))
 
-    flagged_nodes = sorted(key for key, members in by_node_pair.items() if all(m in low for m in members))
+    # A broader shape only means something when it aggregates more than one
+    # measurement: "low on every NIC" backed by a single cell is
+    # indistinguishable from one bad link, and naming it an uplink problem
+    # sends the reader to the switch instead of the cable.
+    flagged_nodes = sorted(
+        key for key, members in by_node_pair.items() if len(members) > 1 and all(m in low for m in members)
+    )
     explained = {m for key in flagged_nodes for m in by_node_pair[key]}
 
     # Sending and receiving are separate faults -- the ticket's own wording is
@@ -272,7 +278,7 @@ def flag_outliers(matrix, flag_below_pct_of_median=DEFAULT_FLAG_BELOW_PCT_OF_MED
         for nic, members in groups.items():
             # A NIC whose every cell is already covered by a flagged node pair
             # adds no information, so the broader shape keeps the report.
-            if all(m in low for m in members) and any(m not in explained for m in members):
+            if len(members) > 1 and all(m in low for m in members) and any(m not in explained for m in members):
                 directions.setdefault(nic, []).append(direction)
 
     flagged_nics = []

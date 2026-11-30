@@ -20,6 +20,7 @@ Prerequisites
 - ``amd-smi`` on every node, on ``PATH`` or at ``/opt/rocm/bin``. GPU discovery uses it.
 - TransferBench on every node, on ``PATH`` or at the path you set in ``tb_binary``. The health suite's ``install_transferbench`` test can install it.
 - Backend NICs with the link up. A NIC whose link is down, or that has no GPU in its own PCI domain (typically the management NIC), is left out and listed in the report with the reason.
+- One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that is up on the most NICs and leaves out any NIC that does not have that port up, again with the reason in the report.
 - Passwordless ``sudo`` on every node, for the host OS. The suite reads the kernel log around the measurement, because a GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy. A host whose kernel log cannot be read is reported as not checked and fails the test. This is separate from the ``use_sudo`` setting, which only decides whether TransferBench itself is launched under ``sudo``; leaving ``use_sudo`` at ``false`` does not remove this requirement.
 
 Set up config
@@ -50,17 +51,28 @@ See :doc:`/how-to/run-on-managed-compute` for running CVS under a scheduler. Thi
 Test results
 ============
 
-The test fails when any pair, NIC, or node pair falls below ``flag_below_pct_of_median`` percent of the cluster median. Each failure names the pairs, NICs, or nodes involved.
+The test fails when any pair, NIC, or node pair falls below ``flag_below_pct_of_median`` percent of the cluster median. Each failure names what is involved, and a NIC says whether it is slow sending, receiving, or both, because the two are separate faults.
+
+It also fails, naming the node, when:
+
+- a node could not be fully discovered: its NIC probe did not complete, no GPU PCI addresses were found, or TransferBench could not report its NIC table
+- a node produced no measurement, for example because it became unreachable after discovery or every backend link is down
+- the kernel log could not be read on a host, so that host was not checked for errors
+- the kernel log shows GPU, NIC or PCIe errors during the measurement
+
+A node CVS could not measure is never silently dropped: good bandwidth on the remaining nodes does not certify a node that was never tested.
 
 The run writes ``topology.json`` with the full matrix and the flagged entries, next to the run's other artefacts.
 
 The Run Deck adds a ``nic_bandwidth`` group:
 
 - a **cluster-wide NIC-to-NIC grid**, every source NIC against every destination NIC
-- a **per-node heatmap** for each node, its own NICs against every peer NIC
+- a **per-node heatmap** for each node, its own NICs against every peer NIC. Under ``quick`` coverage only the reference nodes send, so every other node gets the reverse view instead, its own NICs against each source NIC, with the axes labelled accordingly
 - a **node-to-node rollup**, the worst NIC pair between each ordered node pair
 
 Cells show bandwidth as a percentage of the cluster median, so one threshold reads the same on any cluster. Colour runs from red through orange and yellow-green to green as a pair approaches the median; red is below the threshold.
+
+A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC.
 
 Same-node cells are blank. Only cross-node pairs are measured: TransferBench's ``nicp2p`` preset cannot skip NIC self-loopback, and a loopback run has been implicated in a host-fatal machine check, so CVS generates its own transfer list that never pairs a node with itself.
 

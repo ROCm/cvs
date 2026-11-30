@@ -394,5 +394,41 @@ class TestNicDirectionIsNotCollapsed(unittest.TestCase):
         self.assertEqual(doc['flagged']['nics'], [{'node': 'A', 'nic': 'x', 'direction': 'outgoing'}])
 
 
+class TestAggregateShapesNeedMoreThanOneCell(unittest.TestCase):
+    """A broader shape is a claim about a pattern. Backed by one measurement
+    it is indistinguishable from a single bad link, and names the wrong part."""
+
+    @staticmethod
+    def _matrix(nics_per_node):
+        inv = {node: [{'nic': f'n{i}', 'index': i, 'gpu': i} for i in range(nics_per_node)] for node in ('A', 'B')}
+        matrix = {}
+        for pair in nic_matrix.build_pairs(inv):
+            src = (pair['src_node'], pair['src_nic'])
+            matrix.setdefault(src, {})[(pair['dst_node'], pair['dst_nic'])] = 100.0
+        return matrix
+
+    def test_one_bad_link_on_a_single_nic_cluster_is_a_pair_not_an_uplink(self):
+        matrix = self._matrix(1)
+        matrix[('A', 'n0')][('B', 'n0')] = 10.0
+        flags = nic_matrix.flag_outliers(matrix)
+
+        self.assertEqual(flags['nodes'], [], 'one cell is not evidence of an uplink problem')
+        self.assertEqual(flags['nics'], [], 'one cell is not evidence of a bad NIC')
+        self.assertEqual(flags['pairs'], [(('A', 'n0'), ('B', 'n0'))])
+        self.assertIn('NIC pair', nic_matrix.describe_flags(flags)[0])
+
+    def test_a_real_node_pair_fault_still_escalates(self):
+        matrix = self._matrix(2)
+        for source in matrix:
+            if source[0] == 'A':
+                for dest in list(matrix[source]):
+                    if dest[0] == 'B':
+                        matrix[source][dest] = 10.0
+        flags = nic_matrix.flag_outliers(matrix)
+
+        self.assertEqual(flags['nodes'], [('A', 'B')])
+        self.assertIn('uplink or placement', nic_matrix.describe_flags(flags)[0])
+
+
 if __name__ == '__main__':
     unittest.main()
