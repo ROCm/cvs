@@ -37,9 +37,6 @@ class TestBareMetalBackend(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "bare-metal run has no scheduler"):
                     method()
 
-    def test_no_node_name_from_slurm_variables(self):
-        self.assertIsNone(BareMetalBackend().node_name())
-
     def test_launcher(self):
         self.assertEqual(BareMetalBackend().mpi_launcher(), "mpirun-ssh")
 

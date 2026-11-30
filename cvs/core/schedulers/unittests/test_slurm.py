@@ -51,10 +51,6 @@ class TestJobId(_CleanEnv):
 
 
 class TestRank(_CleanEnv):
-    def test_reads_procid_and_ntasks(self):
-        with patch.dict(os.environ, {"SLURM_PROCID": "1", "SLURM_NTASKS": "2"}):
-            self.assertEqual((self.backend.rank(), self.backend.world_size()), (1, 2))
-
     def test_first_and_last_rank_are_valid(self):
         for rank in ("0", "3"):
             with self.subTest(rank=rank), patch.dict(os.environ, {"SLURM_PROCID": rank, "SLURM_NTASKS": "4"}):

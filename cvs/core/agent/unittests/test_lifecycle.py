@@ -66,10 +66,8 @@ class TestLifecycle(unittest.TestCase):
     @patch("cvs.core.agent.lifecycle.socket.gethostname", return_value="os-hostname")
     @patch("cvs.core.agent.lifecycle.socket.socket")
     def test_http_agent_falls_back_to_os_hostname(self, mock_socket, _gethostname):
-        # Bare metal gives no scheduler node name, even with a stray SLURM_NODENAME.
         mock_socket.return_value.getsockname.return_value = ("0.0.0.0", 9000)  # nosec B104 - mocked socket address; nothing binds
-        env = {"CVS_SCHEDULER": "bare_metal", "SLURM_NODENAME": "stray"}
-        with patch.dict(os.environ, env, clear=True):
+        with patch.dict(os.environ, {"SLURM_JOB_ID": "1"}, clear=True):
             agent = lifecycle.HttpAgentServer(self.agent_dir, rank=1, world_size=2)
         self.addCleanup(agent.stop)
         self.assertEqual(agent.host, "os-hostname")

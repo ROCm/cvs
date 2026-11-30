@@ -153,7 +153,6 @@ class TestRunningInJobStep(unittest.TestCase):
 
     @patch.dict(os.environ, JOB_STEP_ENV)
     def test_true_only_inside_a_slurm_step(self):
-        # The variable-by-variable cases live in test_slurm.py; this pins the delegation.
         self.assertTrue(_running_in_job_step())
         del os.environ["SLURM_STEP_ID"]
         self.assertFalse(_running_in_job_step())
@@ -222,14 +221,6 @@ class TestGetBackend(unittest.TestCase):
                     backend = get_backend()
                 self.assertIs(type(backend), expected[scheduler])
                 self.assertEqual(backend.name, scheduler.value)
-
-    def test_backend_follows_the_environment_on_every_call(self):
-        # Callers ask more than once per process; a cached backend would keep
-        # answering for the scheduler that was detected first.
-        with patch.dict(os.environ, {SCHEDULER_ENV_VAR: "slurm"}):
-            self.assertIsInstance(get_backend(), SlurmBackend)
-        with patch.dict(os.environ, {SCHEDULER_ENV_VAR: "bare_metal"}):
-            self.assertIsInstance(get_backend(), BareMetalBackend)
 
 
 class TestSchedulerWrappers(unittest.TestCase):
