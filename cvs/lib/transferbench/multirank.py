@@ -119,14 +119,22 @@ def render_env_assignments(env):
     return rendered
 
 
-class LaunchCapacityError(ValueError):
-    """The parallel layer cannot start every rank of a collective at once.
+class DispatchRefused(ValueError):
+    """The dispatch will not start, and no rank has run.
 
     Its own class so a caller can report it as one more way the run produced
     no results, instead of letting it escape and abandon a run mid-flight.
     Still a ValueError, because that is what callers written before it was
     named already handle.
     """
+
+
+class LaunchCapacityError(DispatchRefused):
+    """The parallel layer cannot start every rank of a collective at once."""
+
+
+class RankSetChanged(DispatchRefused):
+    """A node named in the caller's rank set is no longer reachable."""
 
 
 def build_command(
@@ -282,14 +290,29 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
         # results. Refusing up front turns a silent multi-hour hang into a
         # message naming the setting to change.
         raise LaunchCapacityError(shortfall)
-    participants = [host for host in reachable if host in set(hosts)] if hosts is not None else list(reachable)
-    if not participants:
-        return {}
-    master = resolve_master_node(participants, preferred_master)
-    if not master:
-        return {}
-
-    ordered = rank_order(participants, master)
+    if hosts is not None:
+        # The caller numbered these ranks and may already have staged a file
+        # against that numbering. Re-deriving the order here would let a node
+        # pruned in the window between the two shift every later rank, so the
+        # file would name ranks belonging to other hosts. Refuse instead, and
+        # say so, rather than leaving TransferBench to reject a dangling rank.
+        lost = sorted(host for host in hosts if host not in set(reachable))
+        if lost:
+            raise RankSetChanged(
+                f'{", ".join(lost)} stopped being reachable after the ranks were numbered, '
+                'so the staged transfer file no longer matches the rank set'
+            )
+        ordered = list(hosts)
+        if not ordered:
+            return {}
+        # rank_order puts the master first, which is how the caller numbered.
+        master = ordered[0]
+    else:
+        participants = list(reachable)
+        master = resolve_master_node(participants, preferred_master)
+        if not master:
+            return {}
+        ordered = rank_order(participants, master)
     num_ranks = len(ordered)
     per_node = {}
     for rank, node in enumerate(ordered):

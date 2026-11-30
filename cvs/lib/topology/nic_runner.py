@@ -311,7 +311,15 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
 
     transfer_file = nic_matrix.render_transfer_file(pairs, settings['queue_pairs'])
     paths, failures = staging.stage_file(orch, transfer_file, STAGED_FILE_PREFIX, timeout=60)
-    problems = [f'{node}: {reason}' for node, reason in sorted(failures.items())]
+    # Staging runs on every reachable host, ranked or not. A host with no
+    # rank takes no part in this run, so its failure is not a reduction in
+    # coverage -- and the caller quotes these per node, which would point the
+    # user at a machine that is fine.
+    ranked = set(node_by_rank)
+    for node, reason in sorted(failures.items()):
+        if node not in ranked:
+            log.info('%s: staging failed on a host that has no rank in this run (%s)', node, reason)
+    problems = [f'{node}: {reason}' for node, reason in sorted(failures.items()) if node in ranked]
     if not paths:
         return {}, pairs, problems
 
@@ -349,7 +357,7 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
             hosts=node_by_rank,
             executor=orch,
         )
-    except multirank.LaunchCapacityError as exc:
+    except multirank.DispatchRefused as exc:
         # Reported like every other way the run yields no matrix, so the
         # caller still publishes the deck and names the untested nodes. An
         # escaping exception would leave the user a traceback and no report.

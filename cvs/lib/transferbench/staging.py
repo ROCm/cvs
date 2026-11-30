@@ -27,7 +27,11 @@ APPEND_SENTINEL = '__CVS_TB_APPEND__'
 # 28 KiB left over covers both wrappers and the container backend's
 # re-quoting, which is why the budget is not the full cap.
 MAX_ARG_STRLEN = 128 * 1024
-MAX_QUOTED_CONTENT_BYTES = 100 * 1024
+# What the wrapper around the content needs: mktemp, the trap, printf, the
+# staged path, the sentinel, and the container backend's re-quoting of the
+# whole command.
+COMMAND_WRAPPER_RESERVE = 28 * 1024
+MAX_QUOTED_CONTENT_BYTES = MAX_ARG_STRLEN - COMMAND_WRAPPER_RESERVE
 
 # The staged path is echoed behind a marker because a login shell may print a
 # banner or MOTD ahead of the command's own output.
@@ -77,8 +81,13 @@ def _split_for_argv(content, budget=MAX_QUOTED_CONTENT_BYTES):
         return ['']
     chunks = []
     start = 0
+    # Seeded from the span that fitted last time. Restarting from the whole
+    # remainder would re-quote everything still unsent on every pass, which
+    # is quadratic in the file size: a 26 MB transfer file would copy and
+    # scan gigabytes before the first command goes out.
+    span = len(content)
     while start < len(content):
-        end = len(content)
+        end = min(len(content), start + span)
         while end > start + 1:
             size = _quoted_size(content[start:end])
             if size <= budget:
@@ -87,6 +96,7 @@ def _split_for_argv(content, budget=MAX_QUOTED_CONTENT_BYTES):
             # at a time; a 10 MB file would otherwise take millions of passes.
             end = start + max(1, int((end - start) * budget / size))
         chunks.append(content[start:end])
+        span = max(1, end - start)
         start = end
     return chunks
 

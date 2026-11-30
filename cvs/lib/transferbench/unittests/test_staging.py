@@ -311,6 +311,25 @@ class TestTheChunkBudgetIsMeasuredOnQuotedBytes(unittest.TestCase):
     def test_empty_content_still_writes_one_chunk(self):
         self.assertEqual(staging._split_for_argv(''), [''])
 
+    def test_splitting_does_not_re_quote_the_whole_remainder_each_pass(self):
+        # Restarting from the whole remainder is quadratic: a 26 MB transfer
+        # file would copy and scan gigabytes before the first command is sent.
+        seen = []
+        real = staging._quoted_size
+        try:
+            staging._quoted_size = lambda text: (seen.append(len(text)), real(text))[1]
+            content = '1 4 (R0G1->R0I1.1->R1G1)\n' * 200000
+            chunks = staging._split_for_argv(content)
+        finally:
+            staging._quoted_size = real
+        self.assertEqual(''.join(chunks), content)
+        scanned = sum(seen)
+        self.assertLess(
+            scanned,
+            4 * len(content),
+            f'quoted {scanned / 1e6:.0f} MB to split {len(content) / 1e6:.0f} MB',
+        )
+
     def test_the_budget_leaves_room_under_max_arg_strlen(self):
         self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, staging.MAX_ARG_STRLEN)
 

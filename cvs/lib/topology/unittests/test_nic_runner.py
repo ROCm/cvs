@@ -558,5 +558,41 @@ class TestCountsAreBoundedAbove(unittest.TestCase):
         self.assertEqual(nic_runner.build_settings({'advanced': {'queue_pairs': 8}})['queue_pairs'], 8)
 
 
+class TestStagingFailuresAreAttributedToTheRightHost(unittest.TestCase):
+    """Staging runs on every reachable host. A host with no rank takes no
+    part in the run, so quoting its failure against a ranked node sends the
+    user to a machine that is fine."""
+
+    def test_an_unranked_hosts_staging_failure_is_not_a_run_problem(self):
+        # nodeC has no backend NIC, so it is never ranked; its full disk is
+        # not this run's coverage problem.
+        phdl = _Phdl(['nodeA', 'nodeB', 'nodeC'], run_output={'nodeA': _results(2), 'nodeB': '', 'nodeC': ''})
+        inventory = dict(INVENTORY)
+        with patch.object(
+            nic_runner.staging,
+            'stage_file',
+            return_value=(
+                {'nodeA': '/tmp/a', 'nodeB': '/tmp/b'},
+                {'nodeC': 'could not create staged file: no space left on device'},
+            ),
+        ):
+            _matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), inventory, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertEqual(problems, [], f'nodeC has no rank; got {problems}')
+
+    def test_a_ranked_hosts_staging_failure_is_still_reported(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        with patch.object(
+            nic_runner.staging,
+            'stage_file',
+            return_value=({'nodeA': '/tmp/a'}, {'nodeB': 'could not create staged file'}),
+        ):
+            _matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertTrue(any('nodeB' in problem for problem in problems), problems)
+
+
 if __name__ == '__main__':
     unittest.main()

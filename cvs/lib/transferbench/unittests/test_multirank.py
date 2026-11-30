@@ -394,5 +394,49 @@ class TestTheCapacityGuardCoversEveryCollectiveCaller(unittest.TestCase):
         multirank.dispatch_multi_rank(orch, lambda rank, n, addr: 'true')
 
 
+class TestTheCallersRankNumberingIsHonoured(unittest.TestCase):
+    """A caller that passes ``hosts`` has already numbered the ranks and may
+    have staged a file against those numbers. Re-deriving the order here lets
+    a node pruned in between shift every later rank, so the file names ranks
+    belonging to other hosts."""
+
+    def _orch(self, reachable):
+        orch = MagicMock()
+        orch.all.reachable_hosts = list(reachable)
+        orch.all.config = SimpleNamespace(hosts_per_shard=64, max_workers=64)
+        orch.all.exec_cmd_list.return_value = {host: '' for host in reachable}
+        return orch
+
+    def test_the_given_order_is_used_verbatim(self):
+        # Deliberately not sorted, and not the orchestrator's order.
+        hosts = ['n2', 'n0', 'n1']
+        orch = self._orch(['n0', 'n1', 'n2'])
+        seen = {}
+
+        def command_for_rank(rank, num_ranks, master_addr):
+            seen[rank] = master_addr
+            return 'true'
+
+        result = multirank.dispatch_multi_rank(orch, command_for_rank, hosts=hosts)
+        self.assertEqual([result[host]['rank'] for host in hosts], [0, 1, 2])
+        self.assertEqual(set(seen.values()), {'n2'}, 'rank 0 is the caller\'s first host')
+
+    def test_a_node_pruned_after_numbering_is_refused_not_renumbered(self):
+        orch = self._orch(['n0', 'n2'])
+        with self.assertRaises(multirank.RankSetChanged) as caught:
+            multirank.dispatch_multi_rank(orch, lambda rank, n, addr: 'true', hosts=['n0', 'n1', 'n2'])
+        self.assertIn('n1', str(caught.exception))
+
+    def test_both_refusals_share_a_base_so_one_catch_covers_them(self):
+        self.assertTrue(issubclass(multirank.LaunchCapacityError, multirank.DispatchRefused))
+        self.assertTrue(issubclass(multirank.RankSetChanged, multirank.DispatchRefused))
+        self.assertTrue(issubclass(multirank.DispatchRefused, ValueError))
+
+    def test_a_caller_without_hosts_still_derives_the_order(self):
+        orch = self._orch(['n1', 'n0'])
+        result = multirank.dispatch_multi_rank(orch, lambda rank, n, addr: 'true')
+        self.assertEqual(result['n0']['rank'], 0, 'unchanged for callers that do not number')
+
+
 if __name__ == '__main__':
     unittest.main()
