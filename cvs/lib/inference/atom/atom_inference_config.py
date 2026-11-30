@@ -49,24 +49,24 @@ ATOM_DRIVERS = ("atom", "vllm_atom", "sglang")
 _IB_HCA_NETDEV_RE = re.compile(r"^mlx5_\d+$", re.IGNORECASE)
 
 # Shared fields ATOM does not run yet, one entry each so a later ticket can drop
-# one without touching the others, in the order the error names them.
+# one without touching the others, in the order the error names them. ATOM runs
+# custom_eval (its NIAH long-context cells) and quant_parity and mtp_quality.
 _NOT_IMPLEMENTED_FIELDS = (
     "server_params.dp",
     "server_params.ep",
     "server_params.prefill_nnodes",
     "server_params.long_context",
-    "accuracy.custom_eval",
 )
-# Accuracy threshold sections that count when not empty.
-_NOT_IMPLEMENTED_THRESHOLD_SECTIONS = ("custom_eval",)
-# Shared gated metrics ATOM cannot report under the shared names: queue and
-# prefill times, and the GPU poll, which ATOM records under a ``gpu.`` prefix.
-UNREPORTED_METRICS = frozenset(
+# Queue and prefill timings are refused as threshold specs on the atom and sglang
+# drivers only; the vLLM-backed driver reports them (AIMVT-779 adds the rest).
+_QUEUE_PREFILL_METRICS = frozenset(
+    {"p50_queue_time_ms", "p95_queue_time_ms", "p50_prefill_time_ms", "p95_prefill_time_ms"}
+)
+_DRIVERS_WITHOUT_QUEUE_PREFILL = frozenset({"atom", "sglang"})
+# The GPU poll reports these as ``gpu.<name>`` when platform.gpu_metrics_poll is on,
+# so the shared unprefixed fill never applies to them.
+GPU_METRICS = frozenset(
     {
-        "p50_queue_time_ms",
-        "p95_queue_time_ms",
-        "p50_prefill_time_ms",
-        "p95_prefill_time_ms",
         "peak_gpu_memory_mb",
         "model_load_memory_mb",
         "model_load_s",
@@ -78,7 +78,11 @@ UNREPORTED_METRICS = frozenset(
 # has a value. Shipped threshold files still hold p90 specs, which stay accepted
 # and are never filled in.
 UNRECORDED_P90_METRICS = frozenset({"p90_ttft_ms", "p90_tpot_ms", "p90_e2el_ms"})
-# With thresholds enforced, every run needs a spec for each of these, as before.
+# Shared gated metrics the fill skips: ATOM does not record them under the shared name.
+UNFILLED_METRICS = _QUEUE_PREFILL_METRICS | GPU_METRICS | UNRECORDED_P90_METRICS
+# With thresholds enforced, every run needs a spec for each of these, as on main.
+# This includes the p90 metrics, which ATOM never records (AIMVT-778), so an enforced
+# config must carry a p90 spec that cannot pass; no shipped config enforces.
 REQUIRED_METRICS = frozenset(GATED_METRICS)
 
 
@@ -130,14 +134,10 @@ def _fill_runs_from_sweeps(cls, data):
 
 
 def _check_atom(self):
+    refused_metrics = _QUEUE_PREFILL_METRICS if self.atom.driver in _DRIVERS_WITHOUT_QUEUE_PREFILL else frozenset()
     check_not_implemented(
         "ATOM",
-        not_implemented_names(
-            self,
-            fields=_NOT_IMPLEMENTED_FIELDS,
-            metrics=UNREPORTED_METRICS,
-            threshold_sections=_NOT_IMPLEMENTED_THRESHOLD_SECTIONS,
-        ),
+        not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS, metrics=refused_metrics),
     )
     server = self.server_params
     atom = self.atom
@@ -361,6 +361,6 @@ def load_inference_config(config_path, cluster_dict, warn=True):
         resolve_old=resolve_old,
         gated=UNIFIED_GATED_METRICS,
         required=REQUIRED_METRICS,
-        unreported=UNREPORTED_METRICS | UNRECORDED_P90_METRICS,
+        unreported=UNFILLED_METRICS,
         warn=warn,
     )

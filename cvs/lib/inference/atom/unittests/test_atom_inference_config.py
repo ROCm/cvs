@@ -5,8 +5,10 @@ import warnings
 from pathlib import Path
 
 from cvs.lib.inference.atom.atom_inference_config import (
+    _QUEUE_PREFILL_METRICS,
     REQUIRED_METRICS,
-    UNREPORTED_METRICS,
+    UNFILLED_METRICS,
+    GPU_METRICS,
     ConfigError,
     load_inference_config,
 )
@@ -215,7 +217,6 @@ class TestNotImplemented(unittest.TestCase):
             "server_params",
             {"model": "m", "tp": 8, "long_context": {"max_prefill_tokens": 1}},
         ),
-        "accuracy.custom_eval": ("accuracy", {"custom_eval": [{"type": "niah", "id": "n", "isl": 128}]}),
     }
 
     def test_each_refused_field_fails_naming_it(self):
@@ -234,42 +235,51 @@ class TestNotImplemented(unittest.TestCase):
         self.assertEqual(loaded.server_params.dp, 1)
 
     def test_several_problems_give_one_error_naming_all_of_them(self):
-        config = _new_config(
-            server_params={"model": "m", "tp": 8, "dp": 2, "ep": True},
-            accuracy={"custom_eval": [{"type": "niah", "id": "n", "isl": 128}]},
-        )
+        config = _new_config(server_params={"model": "m", "tp": 8, "dp": 2, "ep": True, "prefill_nnodes": 1})
         with self.assertRaises(ConfigError) as caught:
             _load(config)
         self.assertEqual(len(caught.exception.problems), 1)
-        for name in ("server_params.dp", "server_params.ep", "accuracy.custom_eval"):
+        for name in ("server_params.dp", "server_params.ep", "server_params.prefill_nnodes"):
             self.assertIn(name, caught.exception.problems[0])
 
-    def test_a_threshold_spec_for_each_unreported_metric_family_fails(self):
-        families = {
-            "queue": "p50_queue_time_ms",
-            "prefill": "p95_prefill_time_ms",
-            "gpu memory": "peak_gpu_memory_mb",
-            "gpu utilization": "gpu_compute_util_pct",
-            "model load": "model_load_s",
-        }
-        for family, metric in families.items():
-            with self.subTest(family=family):
-                thresholds = {CELL: {metric: {"kind": "info", "value": 0}}}
-                with self.assertRaises(ConfigError) as caught:
-                    _load(_new_config(enforce_thresholds=False), thresholds)
-                self.assertIn(f"thresholds {CELL}.{metric}", str(caught.exception))
+    def test_queue_and_prefill_specs_fail_on_the_atom_and_sglang_drivers_only(self):
+        metrics = ["p50_queue_time_ms", "p95_prefill_time_ms"]
+        for driver in ("atom", "sglang"):
+            for metric in metrics:
+                with self.subTest(driver=driver, metric=metric):
+                    config = _new_config(enforce_thresholds=False)
+                    if driver == "atom":
+                        config["atom"] = {"driver": "atom", "atom_args": ["-tp", "8"]}
+                    else:
+                        config["atom"] = {"driver": "sglang"}
+                    with self.assertRaises(ConfigError) as caught:
+                        _load(config, {CELL: {metric: {"kind": "info", "value": 0}}})
+                    self.assertIn(f"thresholds {CELL}.{metric}", str(caught.exception))
+        for metric in metrics:
+            with self.subTest(driver="vllm_atom", metric=metric):
+                loaded, _ = _load(_new_config(enforce_thresholds=False), {CELL: {metric: {"kind": "info", "value": 0}}})
+                self.assertIn(metric, loaded.thresholds.get(CELL))
 
-    def test_a_threshold_section_for_an_unrun_accuracy_kind_fails(self):
+    def test_gpu_specs_are_not_refused_and_stay_out_of_the_fill(self):
+        thresholds = {CELL: {"peak_gpu_memory_mb": {"kind": "max", "value": 1}}}
+        loaded, _ = _load(_new_config(enforce_thresholds=False), thresholds)
+        self.assertIn("peak_gpu_memory_mb", loaded.thresholds.get(CELL))
+        self.assertEqual(set(GPU_METRICS) & set(loaded.thresholds.get(CELL)), {"peak_gpu_memory_mb"})
+
+    def test_custom_eval_niah_cells_load_and_their_threshold_section_is_accepted(self):
+        config = _new_config(
+            accuracy={"custom_eval": [{"type": "niah", "id": "n", "isl": 128}]},
+            enforce_thresholds=False,
+        )
         thresholds = {CELL: {}, "accuracy": {"custom_eval": {"n": {"recall": {"kind": "min", "value": 1}}}}}
-        with self.assertRaises(ConfigError) as caught:
-            _load(_new_config(enforce_thresholds=False), thresholds)
-        self.assertIn("thresholds accuracy.custom_eval", str(caught.exception))
+        loaded, _ = _load(config, thresholds)
+        self.assertEqual(loaded.accuracy.custom_eval[0].id, "n")
 
-    def test_reported_metrics_never_appear_in_the_unreported_list(self):
+    def test_refused_and_unfilled_lists_are_consistent(self):
         reportable = {name for name, _unit in CLIENT_METRICS}
-        self.assertEqual(UNREPORTED_METRICS & reportable, set())
-        self.assertEqual(UNREPORTED_METRICS & REQUIRED_METRICS, set())
-        self.assertLessEqual(UNREPORTED_METRICS, UNIFIED_GATED_METRICS)
+        self.assertEqual(set(_QUEUE_PREFILL_METRICS) & reportable, set())
+        self.assertEqual(GPU_METRICS & REQUIRED_METRICS, set())
+        self.assertLessEqual(UNFILLED_METRICS, UNIFIED_GATED_METRICS)
 
     def test_a_shipped_p90_spec_is_accepted(self):
         thresholds = {CELL: {"p90_ttft_ms": {"kind": "max", "value": 100}}}
