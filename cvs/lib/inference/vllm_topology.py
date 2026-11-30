@@ -69,7 +69,7 @@ def resolve_vllm_topology(mode, variant, hosts) -> EffectiveVllmTopology:
 
     is_ray = variant.vllm.distributed_executor_backend == "ray"
     effective_pp = variant.server_params.pp
-    if effective_pp == 1 and not is_ray:
+    if effective_pp == 1 and not is_ray and variant.server_params.dp == 1:
         raise ValueError("vllm_distributed requires server_params.pp>1 unless vllm.distributed_executor_backend=ray")
     if not _socket_netdev_configured(variant):
         raise ValueError("vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters")

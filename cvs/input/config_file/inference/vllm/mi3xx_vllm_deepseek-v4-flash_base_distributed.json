@@ -1,5 +1,5 @@
 {
-    "_comment": "MI325X distributed serving workload, TP16/PP1 on two sixteen-GPU nodes. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+    "_comment": "MI325X distributed wide-EP serving workload, EP16 and attention DP16 on two eight-GPU nodes. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
     "enforce_thresholds": false,
     "threshold_json": "mi325x_vllm_deepseek-v4-flash_base_distributed_threshold.json",
     "paths": {
@@ -67,7 +67,11 @@
       "server_poll_iterations": 360,
       "server_poll_wait_s": 10,
       "server_warmup_wait_s": 30,
-      "distributed_executor_backend": "ray",
+      "distributed_executor_backend": "mp",
+      "enable_expert_parallel": true,
+      "data_parallel_size": 16,
+      "all2all_backend": "deepep_high_throughput",
+      "_comment_wide_ep": "Wide-EP: tensor_parallel_size is the total GPU count, so each of the data_parallel_size ranks runs tensor_parallel_size / data_parallel_size GPUs. Requires enable_expert_parallel true, pipeline_parallel_size 1 and distributed_executor_backend mp. Omit data_parallel_size (or set 1) for plain distributed serving.",
       "trust_remote_code": true,
       "kv_cache_dtype": "fp8_e4m3",
       "max_model_len": 2056,
