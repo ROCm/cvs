@@ -12,6 +12,7 @@ from cvs.lib.benchmark.aorta.aorta_config_loader import AortaVariantConfig
 from cvs.lib.benchmark.aorta.unittests.fixtures import variant_dict
 from cvs.parsers.schemas import (
     InferenceVariantConfig,
+    _ForbidWithHfId,
     PreflightConfigFile,
     check_container_network_env,
     check_not_implemented,
@@ -447,6 +448,95 @@ class TestValidateConfigFileErrors(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("node_dict: ", message)
         self.assertNotIn("s3cr3t-value", message)
+
+
+VALID_HF_IDS = (
+    "deepseek-ai/DeepSeek-R1-0528",
+    "amd/Qwen3.5-397B-A17B-FP8",
+    "a/b",
+    "_org/name_",
+    "o/" + "x" * 96,
+    "o" * 96 + "/n",
+)
+
+INVALID_HF_IDS = {
+    "absolute path": "/models/DeepSeek-R1",
+    "nested path": "models/DeepSeek/R1",
+    "relative dot path": "./weights",
+    "bare name": "gpt2",
+    "empty name": "acme/",
+    "placeholder": "{models_dir}/x",
+    "double dash": "a--b/c",
+    "double dot": "a/b..c",
+    "leading dash": "-acme/llama",
+    "trailing dot": "acme/llama.",
+    "name over 96": "o/" + "x" * 97,
+    "org over 96": "o" * 97 + "/n",
+    "empty": "",
+    "leading space": " acme/llama",
+    "trailing newline": "acme/llama\n",
+}
+
+
+def hf_id_problems(model, raw):
+    try:
+        model.model_validate(raw)
+    except ValidationError as exc:
+        return validation_problem_lines(exc)
+    return []
+
+
+class TestHfId(unittest.TestCase):
+    def test_hf_id_accepts_org_name_as_written(self):
+        # Guards against normalizing (lower-casing, stripping) the ID the matrix matches on.
+        for value in VALID_HF_IDS:
+            with self.subTest(value=value):
+                self.assertEqual(_ForbidWithHfId(hf_id=value).hf_id, value)
+
+    def test_hf_id_rejects_paths_bare_names_and_hub_forbidden_forms(self):
+        # Each case fails if one rule (org required, 96-char cap, no "--"/"..", word-char ends,
+        # full match) is dropped from the check.
+        for case, value in INVALID_HF_IDS.items():
+            with self.subTest(case=case):
+                lines = hf_id_problems(_ForbidWithHfId, {"hf_id": value})
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith("hf_id: "))
+                if value.strip():
+                    self.assertNotIn(value.strip(), lines[0])
+
+    def test_hf_id_is_optional_and_typed(self):
+        self.assertIsNone(_ForbidWithHfId().hf_id)
+        self.assertIsNone(_ForbidWithHfId(hf_id=None).hf_id)
+        self.assertEqual(len(hf_id_problems(_ForbidWithHfId, {"hf_id": 123})), 1)
+
+    def test_inference_config_carries_optional_checked_hf_id(self):
+        self.assertIsNone(InferenceVariantConfig.model_validate(inference_config()).hf_id)
+        config = InferenceVariantConfig.model_validate(inference_config(hf_id="deepseek-ai/DeepSeek-R1-0528"))
+        self.assertEqual(config.hf_id, "deepseek-ai/DeepSeek-R1-0528")
+        lines = problems(inference_config(hf_id="/models/DeepSeek-R1-0528"))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("hf_id: "))
+        self.assertNotIn("/models/", lines[0])
+
+    def test_changeme_hf_id_in_inference_config_names_the_field(self):
+        lines = problems(inference_config(hf_id="<changeme>"))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("hf_id: "))
+        self.assertIn("replace <changeme>", lines[0])
+
+    def test_hf_id_is_not_taken_from_the_model_path(self):
+        # The served path looks like an HF ID here; hf_id must still stay unset.
+        config = InferenceVariantConfig.model_validate(inference_config())
+        self.assertEqual(config.server_params.model, "meta-llama/Llama-3.3-70B")
+        self.assertIsNone(config.hf_id)
+
+    def test_suite_on_base_variant_config_reaches_hf_id(self):
+        raw = variant_dict()
+        self.assertIsNone(AortaVariantConfig.model_validate(raw).hf_id)
+        raw["hf_id"] = "org/name"
+        self.assertEqual(AortaVariantConfig.model_validate(raw).hf_id, "org/name")
+        raw["hf_id"] = "/models/name"
+        self.assertEqual(len(hf_id_problems(AortaVariantConfig, raw)), 1)
 
 
 INFO = {"kind": "info", "value": 0}
