@@ -218,10 +218,6 @@ class TestRemoveFiles(unittest.TestCase):
         self.assertEqual(outstanding, ['nodeB'])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestPrefixValidation(unittest.TestCase):
     def test_a_prefix_starting_with_a_hyphen_is_refused(self):
         # Not shell syntax, but mktemp would parse it as its own option.
@@ -281,3 +277,7 @@ class TestChunkedStaging(unittest.TestCase):
         _, failures = staging.stage_file(orch, 'x' * 200_000, 'cvs_x_')
         self.assertIn('could not be removed', failures['n1'])
         self.assertIn('/tmp/cvs_x_n1', failures['n1'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -7,6 +7,8 @@ import inspect
 import os
 import sys
 import unittest
+
+import pytest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
@@ -121,10 +123,6 @@ class TestCollectInventory(unittest.TestCase):
         self.assertIn('NIC table', failures['nodeA'])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestGpuDiscoveryDoesNotRequireSudo(unittest.TestCase):
     def test_gpu_addresses_are_read_without_sudo(self):
         # The shipped config sets use_sudo: false, so discovery must not
@@ -139,6 +137,7 @@ class TestDmesgWindow(unittest.TestCase):
         # A GPU reset is a host kernel event; the container's view is not it.
         orch = MagicMock()
         orch.hosts = ['n1']
+        orch.all.reachable_hosts = ['n1']
         with patch.object(nic_bandwidth, 'get_passwordless_sudo_status', return_value={'n1': True}):
             window, unscanned = nic_bandwidth._dmesg_window(orch)
         self.assertIsNotNone(window)
@@ -153,6 +152,7 @@ class TestDmesgWindow(unittest.TestCase):
         # no kernel-error check at all.
         orch = MagicMock()
         orch.hosts = ['n1', 'n2']
+        orch.all.reachable_hosts = ['n1', 'n2']
         with patch.object(nic_bandwidth, 'get_passwordless_sudo_status', return_value={'n1': True, 'n2': False}):
             window, unscanned = nic_bandwidth._dmesg_window(orch)
         self.assertIsNotNone(window, 'the readable host must still be scanned')
@@ -160,8 +160,11 @@ class TestDmesgWindow(unittest.TestCase):
         self.assertEqual(unscanned, ['n2'], 'the unreadable host must be reported, not ignored')
 
     def test_no_window_when_nothing_is_readable_and_every_host_is_reported(self):
+        # A probe that answered for nobody leaves every reachable host
+        # unverified; reporting none of them would be a silent gap.
         orch = MagicMock()
         orch.hosts = ['n1', 'n2']
+        orch.all.reachable_hosts = ['n1', 'n2']
         with patch.object(nic_bandwidth, 'get_passwordless_sudo_status', return_value={}):
             window, unscanned = nic_bandwidth._dmesg_window(orch)
         self.assertIsNone(window)
@@ -195,3 +198,80 @@ class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
             _, _, failures, _ = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
         self.assertIn('GPU PCI addresses', failures['nodeA'])
         self.assertIn('NIC table', failures['nodeA'])
+
+
+class TestUnreachableHostsAreNotBlamedOnSudo(unittest.TestCase):
+    def test_an_unreachable_host_is_not_reported_as_missing_sudo(self):
+        orch = MagicMock()
+        orch.hosts = ['n1', 'n2', 'gone']
+        orch.all.reachable_hosts = ['n1', 'n2']
+        with patch.object(nic_bandwidth, 'get_passwordless_sudo_status', return_value={'n1': True, 'n2': True}):
+            window, unscanned = nic_bandwidth._dmesg_window(orch)
+        self.assertIsNotNone(window)
+        self.assertEqual(unscanned, [], 'an unreachable host has a different problem')
+
+
+class TestEveryNodeIsAccountedFor(unittest.TestCase):
+    """A validation suite must never certify a cluster a node of which was
+    never measured."""
+
+    def _run(self, hosts, inventory, matrix, excluded=None):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch = MagicMock()
+        orch.hosts = list(hosts)
+        settings = {
+            'flag_below_pct_of_median': 90,
+            'coverage': 'full',
+            'traffic_class': 0,
+            'message_size': '64M',
+            'queue_pairs': 4,
+        }
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded or {}, {}, 1)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+            patch.object(nic_bandwidth.nic_reporting, 'record_results'),
+            patch.object(nic_bandwidth.nic_reporting, 'make_meta', return_value={}),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, settings, {}, {})
+            except pytest.fail.Exception as exc:
+                # pytest's Failed derives from BaseException, so a bare
+                # `except Exception` would let it escape the harness.
+                return str(exc)
+        return ''
+
+    @staticmethod
+    def _matrix(nodes):
+        m = {}
+        for src in nodes:
+            for dst in nodes:
+                if src != dst:
+                    m.setdefault((src, 'n0'), {})[(dst, 'n0')] = 100.0
+        return m
+
+    def test_a_node_that_vanished_before_the_run_is_reported(self):
+        # In inventory at discovery, gone from the matrix by the time it ran.
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B', 'C')}
+        failure = self._run(['A', 'B', 'C'], inv, self._matrix(['A', 'B']))
+        self.assertIn('C was not measured', failure, 'a dropped node must not pass silently')
+
+    def test_a_node_whose_links_are_all_down_is_reported_with_that_reason(self):
+        # Probes fine, has GPUs, answers the table query -- but nothing is up.
+        # Not a discovery failure, so only this check catches it.
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        excluded = {'C': [{'nic': 'n0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN}]}
+        failure = self._run(['A', 'B', 'C'], inv, self._matrix(['A', 'B']), excluded=excluded)
+        self.assertIn('C was not measured', failure)
+        self.assertIn(nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN, failure, 'the real reason must be named')
+
+    def test_a_fully_measured_cluster_still_passes(self):
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        self.assertEqual(self._run(['A', 'B'], inv, self._matrix(['A', 'B'])), '')
+
+
+if __name__ == '__main__':
+    unittest.main()

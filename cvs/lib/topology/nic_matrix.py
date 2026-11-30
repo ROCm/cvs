@@ -263,16 +263,28 @@ def flag_outliers(matrix, flag_below_pct_of_median=DEFAULT_FLAG_BELOW_PCT_OF_MED
     flagged_nodes = sorted(key for key, members in by_node_pair.items() if all(m in low for m in members))
     explained = {m for key in flagged_nodes for m in by_node_pair[key]}
 
+    # Sending and receiving are separate faults -- the ticket's own wording is
+    # "a whole NIC row or column" -- so each direction is judged on its own.
+    # Collapsing them would both overstate the verdict and hide a genuinely
+    # low pair in the direction that was healthy.
+    directions = {}
+    for direction, groups in (('outgoing', by_source_nic), ('incoming', by_dest_nic)):
+        for nic, members in groups.items():
+            # A NIC whose every cell is already covered by a flagged node pair
+            # adds no information, so the broader shape keeps the report.
+            if all(m in low for m in members) and any(m not in explained for m in members):
+                directions.setdefault(nic, []).append(direction)
+
     flagged_nics = []
-    for nic, members in list(by_source_nic.items()) + list(by_dest_nic.items()):
-        # A NIC whose every cell is already covered by a flagged node pair adds
-        # no information, so the broader shape keeps the report.
-        if all(m in low for m in members) and any(m not in explained for m in members) and nic not in flagged_nics:
-            flagged_nics.append(nic)
-    flagged_nics.sort()
-    for nic in flagged_nics:
-        explained.update(by_source_nic.get(nic, []))
-        explained.update(by_dest_nic.get(nic, []))
+    for nic in sorted(directions):
+        found = directions[nic]
+        flagged_nics.append((nic[0], nic[1], 'both' if len(found) > 1 else found[0]))
+        # Only the direction actually found low is accounted for; the other
+        # one stays eligible to be reported as an individual pair.
+        if 'outgoing' in found:
+            explained.update(by_source_nic.get(nic, []))
+        if 'incoming' in found:
+            explained.update(by_dest_nic.get(nic, []))
 
     flagged_pairs = sorted(cell for cell in low if cell not in explained)
 
@@ -293,8 +305,9 @@ def describe_flags(flags):
     messages = []
     for src_node, dst_node in flags['nodes']:
         messages.append(f'node pair {src_node} -> {dst_node} is below threshold on every NIC (uplink or placement)')
-    for node, nic in flags['nics']:
-        messages.append(f'NIC {nic} on {node} is below threshold on every pair (NIC or cable)')
+    for node, nic, direction in flags['nics']:
+        scope = 'pair' if direction == 'both' else f'{direction} pair'
+        messages.append(f'NIC {nic} on {node} is below threshold on every {scope} (NIC or cable)')
     for (src_node, src_nic), (dst_node, dst_nic) in flags['pairs']:
         messages.append(f'NIC pair {src_node}:{src_nic} -> {dst_node}:{dst_nic} is below threshold')
     return messages
@@ -318,7 +331,7 @@ def to_topology_json(matrix, flags, meta=None):
         ],
         'flagged': {
             'nodes': [{'src_node': a, 'dst_node': b} for a, b in flags.get('nodes', [])],
-            'nics': [{'node': a, 'nic': b} for a, b in flags.get('nics', [])],
+            'nics': [{'node': a, 'nic': b, 'direction': d} for a, b, d in flags.get('nics', [])],
             'pairs': [
                 {'src_node': s[0], 'src_nic': s[1], 'dst_node': d[0], 'dst_nic': d[1]}
                 for s, d in flags.get('pairs', [])

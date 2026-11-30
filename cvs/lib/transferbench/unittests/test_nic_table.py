@@ -216,10 +216,6 @@ class TestQueryNicTable(unittest.TestCase):
         self.assertIn('LD_LIBRARY_PATH', cmd)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestRealToolOutputAcrossVersions(unittest.TestCase):
     """The table gains columns between TransferBench releases, so the parser
     is pinned against output captured from each version we have run on."""
@@ -252,3 +248,7 @@ class TestRealToolOutputAcrossVersions(unittest.TestCase):
         # v1.71.01 prints an ESMI warning before its own banner.
         noisy = '\tESMI Not initialized, drivers not found \nTransferBench v1.71.01\n' + self.V171
         self.assertEqual(len(nic_table.parse_nic_table(noisy)), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

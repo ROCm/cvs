@@ -330,10 +330,6 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("n25", html)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestGradedRejectsNonFinite(unittest.TestCase):
     """NaN loses every `<` comparison, so an ungated NaN lands on the healthy
     colour -- the most misleading answer the ramp can give."""
@@ -358,3 +354,7 @@ class TestGradedRejectsNonFinite(unittest.TestCase):
 
     def test_ordinary_values_still_grade(self):
         self.assertEqual(graded_heat_class(95, 90), 'hm-g3')
+
+
+if __name__ == "__main__":
+    unittest.main()

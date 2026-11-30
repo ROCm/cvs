@@ -131,10 +131,6 @@ class TestRecordResults(unittest.TestCase):
         self.assertEqual(store['_meta'][nic_reporting.CLUSTER_GRID_META_KEY], {})
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestExplanationsReachTheRenderedReport(unittest.TestCase):
     """Asserting on the dict is not enough: the deck reads a specific key."""
 
@@ -184,3 +180,7 @@ class TestDestinationOnlyNodes(unittest.TestCase):
         self.assertEqual(heat['row_label'], 'destination NIC')
         self.assertEqual(heat['col_label'], 'source NIC')
         self.assertTrue(all(cell is not None for row in heat['values'] for cell in row))
+
+
+if __name__ == '__main__':
+    unittest.main()

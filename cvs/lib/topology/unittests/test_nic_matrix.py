@@ -285,9 +285,12 @@ class TestFlagOutliers(unittest.TestCase):
             matrix[('nodeA', 'nic0')][destination] = 50.0
         flags = nic_matrix.flag_outliers(matrix)
 
-        self.assertEqual(flags['nics'], [('nodeA', 'nic0')])
+        self.assertEqual(flags['nics'], [('nodeA', 'nic0', 'outgoing')])
         self.assertEqual(flags['pairs'], [])
-        self.assertIn('NIC nic0 on nodeA', nic_matrix.describe_flags(flags)[0])
+        message = nic_matrix.describe_flags(flags)[0]
+        self.assertIn('NIC nic0 on nodeA', message)
+        # Sending and receiving are separate faults; the message must say which.
+        self.assertIn('outgoing', message)
 
     def test_a_destination_nic_low_on_every_pair_is_reported_as_that_nic(self):
         matrix = _uniform_matrix()
@@ -296,8 +299,9 @@ class TestFlagOutliers(unittest.TestCase):
                 matrix[source][('nodeB', 'nic1')] = 50.0
         flags = nic_matrix.flag_outliers(matrix)
 
-        self.assertEqual(flags['nics'], [('nodeB', 'nic1')])
+        self.assertEqual(flags['nics'], [('nodeB', 'nic1', 'incoming')])
         self.assertEqual(flags['pairs'], [])
+        self.assertIn('incoming', nic_matrix.describe_flags(flags)[0])
 
     def test_a_node_pair_low_on_every_nic_is_reported_as_the_node_pair(self):
         matrix = _uniform_matrix()
@@ -339,6 +343,55 @@ class TestToTopologyJson(unittest.TestCase):
             document['flagged']['pairs'],
             [{'src_node': 'nodeA', 'src_nic': 'nic0', 'dst_node': 'nodeB', 'dst_nic': 'nic1'}],
         )
+
+
+class TestNicDirectionIsNotCollapsed(unittest.TestCase):
+    """Sending and receiving are separate faults. Flagging a NIC for one
+    direction must not absorb a genuine fault in the other."""
+
+    @staticmethod
+    def _healthy():
+        matrix = {}
+        for src_node in ('A', 'B', 'C'):
+            for src in ('x', 'y'):
+                for dst_node in ('A', 'B', 'C'):
+                    if dst_node == src_node:
+                        continue
+                    for dst in ('x', 'y'):
+                        matrix.setdefault((src_node, src), {})[(dst_node, dst)] = 100.0
+        return matrix
+
+    def test_an_outgoing_fault_does_not_hide_a_low_incoming_pair(self):
+        matrix = self._healthy()
+        for dst_node in ('B', 'C'):
+            for dst in ('x', 'y'):
+                matrix[('A', 'x')][(dst_node, dst)] = 10.0
+        matrix[('B', 'y')][('A', 'x')] = 10.0
+
+        flags = nic_matrix.flag_outliers(matrix)
+        self.assertEqual(flags['nics'], [('A', 'x', 'outgoing')])
+        self.assertIn((('B', 'y'), ('A', 'x')), flags['pairs'], 'the incoming fault must still be reported')
+
+    def test_a_nic_bad_both_ways_is_reported_once(self):
+        matrix = self._healthy()
+        for dst_node in ('B', 'C'):
+            for dst in ('x', 'y'):
+                matrix[('A', 'x')][(dst_node, dst)] = 10.0
+        for src_node in ('B', 'C'):
+            for src in ('x', 'y'):
+                matrix[(src_node, src)][('A', 'x')] = 10.0
+
+        flags = nic_matrix.flag_outliers(matrix)
+        self.assertEqual(flags['nics'], [('A', 'x', 'both')])
+        self.assertEqual(flags['pairs'], [])
+
+    def test_topology_json_records_the_direction(self):
+        matrix = self._healthy()
+        for dst_node in ('B', 'C'):
+            for dst in ('x', 'y'):
+                matrix[('A', 'x')][(dst_node, dst)] = 10.0
+        doc = nic_matrix.to_topology_json(matrix, nic_matrix.flag_outliers(matrix))
+        self.assertEqual(doc['flagged']['nics'], [{'node': 'A', 'nic': 'x', 'direction': 'outgoing'}])
 
 
 if __name__ == '__main__':

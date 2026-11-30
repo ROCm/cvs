@@ -312,10 +312,6 @@ class TestDispatchMultiRank(unittest.TestCase):
         self.assertEqual(per_node['nodeZ']['output'], 'late')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestLaunchCapacity(unittest.TestCase):
     """Only process-sharded execution can queue a rank. Everything else runs
     the fan-out in one process, so nothing is held back."""
@@ -369,3 +365,7 @@ class TestLaunchCapacityFailsOpen(unittest.TestCase):
         self.assertIsNone(
             multirank.launch_capacity_shortfall(SimpleNamespace(sharder=object(), config=object()), 10**6)
         )
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -134,9 +134,14 @@ def _dmesg_window(orch):
     readable hosts are scanned on their own and the rest are returned for the
     caller to report as lacking kernel-error validation.
     """
-    sudo_status = get_passwordless_sudo_status(orch.all)
-    readable = sorted(host for host, allowed in (sudo_status or {}).items() if allowed)
-    unscanned = sorted(host for host in orch.hosts if host not in readable)
+    # Judged over the reachable hosts: an unreachable one has a different
+    # problem and naming sudo would send the user after it, while a probe that
+    # answered for nobody leaves every reachable host unverified rather than
+    # none of them.
+    sudo_status = get_passwordless_sudo_status(orch.all) or {}
+    reachable = list(getattr(orch.all, 'reachable_hosts', None) or orch.hosts)
+    readable = sorted(host for host in reachable if sudo_status.get(host))
+    unscanned = sorted(host for host in reachable if host not in readable)
     if not readable:
         return None, unscanned
     return DmesgWindow(_HostSubsetHandle(orch, readable), 'nic_bandwidth', False), unscanned
@@ -197,6 +202,15 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         fail_test(f'TransferBench returned no results for {len(pairs)} NIC pair(s)')
         update_test_result()
         return
+
+    # A node can drop out between discovery and the run, or arrive with every
+    # backend link down, and neither is a discovery failure. Measuring the
+    # survivors and reporting PASS would certify a cluster a node of which was
+    # never tested, so anything that produced no measurement is named here.
+    measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
+    for host in sorted(set(orch.hosts) - measured - set(discovery_failures)):
+        reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
+        fail_test(f'{host} was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
 
     flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median'])
     log.info(

@@ -279,10 +279,6 @@ class TestCollectNicInventory(unittest.TestCase):
         self.assertIn(nic_inventory.PROBE_MARKER, cmd)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestAnnotateTransferbenchIndices(unittest.TestCase):
     """The transfer file addresses devices by TransferBench's own numbering."""
 
@@ -421,3 +417,7 @@ class TestNoActivePortAnywhere(unittest.TestCase):
 
     def test_an_empty_inventory_reports_nothing_dropped(self):
         self.assertEqual(nic_inventory.select_common_port({'n': []}), (nic_inventory.DEFAULT_IB_PORT, {}, {}))
+
+
+if __name__ == '__main__':
+    unittest.main()

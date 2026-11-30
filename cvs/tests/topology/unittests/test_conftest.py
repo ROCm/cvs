@@ -89,5 +89,19 @@ class TestOrchFixture(unittest.TestCase):
         orch.close.assert_called_once_with()
 
 
+class TestFailedTeardownKeepsTheLeakGuard(unittest.TestCase):
+    def test_a_teardown_that_returns_false_leaves_the_guard_armed(self):
+        # Marking the teardown done before it succeeded switches off the very
+        # retry that exists to catch a failed teardown.
+        orch = MagicMock(orchestrator_type='container')
+        orch.teardown_containers.return_value = False
+        lifecycle = conftest.lifecycle.__wrapped__()
+        with self.assertRaises(pytest.fail.Exception):
+            conftest.teardown_containers(orch, lifecycle)
+        self.assertFalse(lifecycle.torn_down, 'the leak guard must stay armed')
+        conftest.close_orch(orch, lifecycle)
+        self.assertEqual(orch.teardown_containers.call_count, 2, 'the guard must retry the teardown')
+
+
 if __name__ == '__main__':
     unittest.main()

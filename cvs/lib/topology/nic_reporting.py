@@ -158,7 +158,7 @@ def _node_status(node, flags):
     for src_node, dst_node in flags.get('nodes', []):
         if node in (src_node, dst_node):
             return 'fail'
-    for flagged_node, _ in flags.get('nics', []):
+    for flagged_node, _, _ in flags.get('nics', []):
         if flagged_node == node:
             return 'fail'
     for source, dest in flags.get('pairs', []):

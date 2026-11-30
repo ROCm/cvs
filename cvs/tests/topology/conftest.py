@@ -75,11 +75,15 @@ def launch_containers(orch, lifecycle):
 
 
 def teardown_containers(orch, lifecycle):
-    lifecycle.torn_down = True
     if orch.orchestrator_type != 'container':
+        lifecycle.torn_down = True
         pytest.skip('baremetal orchestrator: no container to tear down')
     if not orch.teardown_containers():
+        # Deliberately leaves torn_down False: the orch fixture's leak guard
+        # exists for exactly this, and marking the teardown done before it
+        # succeeded would switch off the retry that is meant to catch it.
         pytest.fail('teardown_containers() returned False')
+    lifecycle.torn_down = True
 
 
 def close_orch(o, lifecycle):

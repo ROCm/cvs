@@ -215,10 +215,6 @@ class TestRunMatrix(unittest.TestCase):
         self.assertTrue(phdl.removed, 'staged files must still be cleaned up')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestValidateMessageSize(unittest.TestCase):
     def test_plain_and_suffixed_sizes_are_accepted(self):
         for good in ('64M', '1024', '2G', '512k'):
@@ -442,3 +438,7 @@ class TestDerivedTimeoutIsBounded(unittest.TestCase):
     def test_an_explicit_timeout_is_still_honoured_past_the_cap(self):
         big = nic_runner.MAX_DERIVED_TIMEOUT * 3
         self.assertEqual(nic_runner.resolve_timeout(big, 1920, nic_runner.build_settings({})), big)
+
+
+if __name__ == '__main__':
+    unittest.main()
