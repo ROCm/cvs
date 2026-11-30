@@ -273,5 +273,50 @@ class TestEveryNodeIsAccountedFor(unittest.TestCase):
         self.assertEqual(self._run(['A', 'B'], inv, self._matrix(['A', 'B'])), '')
 
 
+class TestAnEmptyRunStillNamesTheNodes(TestEveryNodeIsAccountedFor):
+    """A run that measured nothing must still say which nodes went untested
+    and why, not just that it failed."""
+
+    def _run_empty(self, hosts, problems, pairs):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch = MagicMock()
+        orch.hosts = list(hosts)
+        inv = {h: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for h in hosts}
+        settings = {
+            'flag_below_pct_of_median': 90,
+            'coverage': 'full',
+            'traffic_class': 0,
+            'message_size': '64M',
+            'queue_pairs': 4,
+        }
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, pairs, problems)),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, settings, {}, {})
+            except pytest.fail.Exception as exc:
+                return str(exc)
+        return ''
+
+    def test_every_node_is_named_even_when_nothing_was_measured(self):
+        failure = self._run_empty(['A', 'B'], [], [1, 2])
+        self.assertIn('A was not measured', failure)
+        self.assertIn('B was not measured', failure)
+
+    def test_the_reason_the_run_produced_nothing_reaches_the_verdict(self):
+        # problems is otherwise only logged, so the staging reason would be
+        # invisible to anyone reading the failure.
+        failure = self._run_empty(['A', 'B'], ['staging incomplete, no measurement attempted'], [1, 2])
+        self.assertIn('staging incomplete', failure)
+
+    def test_no_planned_pairs_says_so_rather_than_blaming_transferbench(self):
+        failure = self._run_empty(['A', 'B'], [], [])
+        self.assertIn('no cross-node NIC pair could be planned', failure)
+
+
 if __name__ == '__main__':
     unittest.main()

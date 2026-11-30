@@ -198,19 +198,30 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     for problem in problems:
         log.warning('reduced coverage: %s', problem)
-    if not matrix:
-        fail_test(f'TransferBench returned no results for {len(pairs)} NIC pair(s)')
-        update_test_result()
-        return
 
     # A node can drop out between discovery and the run, or arrive with every
     # backend link down, and neither is a discovery failure. Measuring the
     # survivors and reporting PASS would certify a cluster a node of which was
     # never tested, so anything that produced no measurement is named here.
+    # This runs before the empty-matrix check so a run that measured nothing
+    # still says which nodes went untested, rather than only that it failed.
     measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
     for host in sorted(set(orch.hosts) - measured - set(discovery_failures)):
         reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
         fail_test(f'{host} was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
+
+    if not matrix:
+        # problems carries why -- staging, or no host left to rank -- and is
+        # otherwise only logged, so it is put in front of the reader here.
+        if problems:
+            detail = '; '.join(problems)
+        elif pairs:
+            detail = f'{len(pairs)} pair(s) were planned but none returned a result'
+        else:
+            detail = 'no cross-node NIC pair could be planned'
+        fail_test(f'no bandwidth was measured: {detail}')
+        update_test_result()
+        return
 
     flags = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median'])
     log.info(
