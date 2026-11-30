@@ -177,9 +177,6 @@ KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could b
 KERNEL_LOG_ACCESS_LOST = 'the kernel log was readable before the measurement but not after'
 
 
-UNREACHABLE_MARKER = 'ABORT: Host Unreachable Error'
-
-
 def _dmesg_probe(orch, hosts):
     """Classify ``hosts`` by whether the kernel log can be collected there.
 
@@ -277,6 +274,8 @@ def _publish(
             nic_matrix.to_topology_json(
                 matrix,
                 flags or {},
+                node_failures=node_failures,
+                out_of_scope=out_of_scope,
                 meta={
                     'coverage': settings['coverage'],
                     'traffic_class': settings['traffic_class'],

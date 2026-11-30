@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
+from cvs.lib.parallel import phandle
 from cvs.lib.topology import nic_inventory, nic_reporting
 from cvs.tests.topology import nic_bandwidth
 
@@ -699,7 +700,7 @@ class TestADeadHostIsNotBlamedOnSudo(unittest.TestCase):
         orch.exec_on_host.return_value = {
             'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0',
             'denied': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1',
-            'gone': nic_bandwidth.UNREACHABLE_MARKER,
+            'gone': phandle.UNREACHABLE_MARKER,
         }
         readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'denied', 'gone'])
         self.assertEqual((readable, denied, unreachable), (['alive'], ['denied'], ['gone']))
@@ -730,7 +731,7 @@ class TestADeadHostIsNotBlamedOnSudo(unittest.TestCase):
         orch.hosts = ['denied', 'gone']
         orch.exec_on_host.return_value = {
             'denied': f'{nic_bandwidth.DMESG_PROBE_MARKER}=1',
-            'gone': nic_bandwidth.UNREACHABLE_MARKER,
+            'gone': phandle.UNREACHABLE_MARKER,
         }
         _window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, {'denied', 'gone'})
         self.assertEqual(unscanned['denied'], nic_bandwidth.KERNEL_LOG_NEEDS_SUDO)

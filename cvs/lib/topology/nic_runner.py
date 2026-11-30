@@ -212,7 +212,7 @@ def work_estimate(pair_count, settings=None):
     return int(pair_count * SECONDS_PER_PAIR_ALLOWANCE * max(factor, 1.0))
 
 
-def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
+def estimate_timeout(pair_count, settings=None):
     """Seconds to allow a run of this many pairs.
 
     The allowance was calibrated against the shipped defaults, so it is scaled
@@ -226,13 +226,12 @@ def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
         # Past this the estimate has stopped being a safety margin. Capping it
         # keeps an absurd configuration from being handed to the exec layer as
         # an effectively infinite timeout, and says what to set instead.
-        if warn_when_capped:
-            log.warning(
-                'this workload estimates %s, beyond the %s the suite will derive on its own; '
-                'set advanced.timeout explicitly if the run really needs longer',
-                _duration(estimated),
-                _duration(MAX_DERIVED_TIMEOUT),
-            )
+        log.warning(
+            'this workload estimates %s, beyond the %s the suite will derive on its own; '
+            'set advanced.timeout explicitly if the run really needs longer',
+            _duration(estimated),
+            _duration(MAX_DERIVED_TIMEOUT),
+        )
         return MAX_DERIVED_TIMEOUT
     return estimated
 

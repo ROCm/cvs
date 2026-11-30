@@ -430,5 +430,27 @@ class TestAggregateShapesNeedMoreThanOneCell(unittest.TestCase):
         self.assertIn('uplink or placement', nic_matrix.describe_flags(flags)[0])
 
 
+class TestTopologyJsonNamesWhatWentUntested(unittest.TestCase):
+    """The file is written even when nothing was measured, so a reader has to
+    be able to tell a healthy cluster from one that was never tested."""
+
+    def test_a_run_that_measured_nothing_still_names_the_failed_nodes(self):
+        doc = nic_matrix.to_topology_json(
+            {}, {}, meta={'coverage': 'full'}, node_failures={'C': ['was not validated: host unreachable']}
+        )
+        self.assertEqual(doc['matrix'], [])
+        self.assertEqual(doc['unvalidated'], [{'node': 'C', 'reasons': ['was not validated: host unreachable']}])
+
+    def test_filtered_nodes_are_listed_apart_from_failures(self):
+        doc = nic_matrix.to_topology_json({}, {}, out_of_scope={'D', 'E'})
+        self.assertEqual(doc['out_of_scope'], ['D', 'E'])
+        self.assertEqual(doc['unvalidated'], [])
+
+    def test_a_healthy_run_lists_neither(self):
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}}
+        doc = nic_matrix.to_topology_json(matrix, nic_matrix.flag_outliers(matrix))
+        self.assertEqual((doc['unvalidated'], doc['out_of_scope']), ([], []))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -322,10 +322,21 @@ def describe_flags(flags):
     return messages
 
 
-def to_topology_json(matrix, flags, meta=None):
-    """Serialize the full matrix and its flags."""
+def to_topology_json(matrix, flags, meta=None, node_failures=None, out_of_scope=None):
+    """Serialize the full matrix, its flags, and the nodes it never covered.
+
+    A run that measured nothing writes this file too, and a reader of it has
+    to be able to tell "the cluster is fine" from "most of it was never
+    tested". ``unvalidated`` names each node that failed and why;
+    ``out_of_scope`` names those the configured ``nic_filter`` left out,
+    which is not a fault.
+    """
     return {
         'meta': dict(meta or {}),
+        'unvalidated': [
+            {'node': node, 'reasons': list(reasons)} for node, reasons in sorted((node_failures or {}).items())
+        ],
+        'out_of_scope': sorted(out_of_scope or ()),
         'median_gbps': flags.get('median'),
         'threshold_gbps': flags.get('threshold'),
         'matrix': [

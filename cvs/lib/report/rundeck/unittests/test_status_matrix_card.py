@@ -79,11 +79,14 @@ class TestStatusMatrixCard(unittest.TestCase):
         html = self.renderer.render_status_matrix({}, {}, {"nodes": [], "groups": [], "grid": {}})
         self.assertIn("No node results", html)
 
-    def test_item_message_only_on_fail(self):
+    def test_item_message_is_hidden_only_on_a_passing_row(self):
+        # A passing row needs no explanation; every other status is there
+        # because something happened, and the message is what says what.
         item_pass = DeckCardRenderer._status_item_html({"name": "x", "status": "pass", "message": "should hide"})
         self.assertNotIn("should hide", item_pass)
-        item_fail = DeckCardRenderer._status_item_html({"name": "y", "status": "fail", "message": "shown"})
-        self.assertIn("shown", item_fail)
+        for status in ("fail", "na", "skip", "warn"):
+            rendered = DeckCardRenderer._status_item_html({"name": "y", "status": status, "message": "shown"})
+            self.assertIn("shown", rendered, f"a {status} item must keep its reason")
 
     def test_card_registered_in_renderer_map(self):
         self.assertIn("status_matrix", self.renderer.card_renderers())
@@ -390,6 +393,35 @@ class TestHeatmapAxisLabels(unittest.TestCase):
     def test_the_corner_class_is_styled(self):
         self.assertIn('hm-corner', self._panel(self.HEAT))
         self.assertIn('hm-corner', report_css())
+
+
+class TestAnNaCellKeepsWhatTheCallerSaid(unittest.TestCase):
+    """A reason recorded and then discarded by the renderer is the same as no
+    reason at all. 'group not on node' is the fallback for a suite that did
+    not run here, not an answer for one that explained itself."""
+
+    def test_a_reason_on_an_na_cell_is_rendered(self):
+        cell = {
+            "status": "na",
+            "items_summary": "not in scope: no NIC matches nic_filter",
+            "items": [{"name": "mlx0 excluded", "status": "na", "message": "nic_filter does not match this device"}],
+        }
+        rendered = DeckCardRenderer._status_cell_html(cell)
+        self.assertIn("no NIC matches nic_filter", rendered)
+        self.assertIn("nic_filter does not match this device", rendered)
+        self.assertNotIn("group not on node", rendered, 'the group did apply to this node')
+
+    def test_an_na_cell_with_nothing_to_say_is_unchanged(self):
+        rendered = DeckCardRenderer._status_cell_html({"status": "na"})
+        self.assertIn("group not on node", rendered)
+
+    def test_an_excluded_nic_reason_shows_on_a_failed_node_too(self):
+        cell = {
+            "status": "fail",
+            "items_summary": "kernel errors during the measurement",
+            "items": [{"name": "mgmt0 excluded", "status": "na", "message": "no GPU in the same PCI domain"}],
+        }
+        self.assertIn("no GPU in the same PCI domain", DeckCardRenderer._status_cell_html(cell))
 
 
 if __name__ == "__main__":

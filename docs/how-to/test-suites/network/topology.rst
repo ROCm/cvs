@@ -63,7 +63,7 @@ It also fails, naming the node, when:
 
 A node CVS could not measure is never silently dropped: good bandwidth on the remaining nodes does not certify a node that was never tested.
 
-The run writes ``topology.json`` with the full matrix and the flagged entries, next to the run's other artefacts.
+The run writes ``topology.json`` with the full matrix, the flagged entries, and any node the run could not validate or left out of scope, next to the run's other artefacts.
 
 The Run Deck adds a ``nic_bandwidth`` group:
 
@@ -75,7 +75,7 @@ Cells show bandwidth as a percentage of the cluster median, so one threshold rea
 
 A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node your ``nic_filter`` left out is marked as not in scope instead, since it does have backend NICs. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log could not be read. A node whose bandwidth was fine but whose kernel log was not read is marked failed and keeps its heatmap, so the report never disagrees with the test result.
 
-The Run Deck group and ``topology.json`` are written even when nothing could be measured, so a failed run still says which nodes went untested and why.
+The Run Deck group and ``topology.json`` are written even when nothing could be measured, so a failed run still says which nodes went untested and why: the deck marks each node, and ``topology.json`` lists them under ``unvalidated`` and ``out_of_scope``.
 
 Same-node cells are blank. Only cross-node pairs are measured: TransferBench's ``nicp2p`` preset cannot skip NIC self-loopback, and a loopback run has been implicated in a host-fatal machine check, so CVS generates its own transfer list that never pairs a node with itself.
 

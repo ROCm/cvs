@@ -455,11 +455,11 @@ class DeckCardRenderer:
         status = html.escape(str(item.get("status", "na")))
         name = html.escape(str(item.get("name", "")))
         msg = item.get("message")
-        msg_html = (
-            f"<span class='sm-imsg'>{html.escape(str(msg))}</span> "
-            if str(item.get("status")) == "fail" and msg
-            else ""
-        )
+        # Hidden on a passing row, which needs no explanation, and shown on
+        # every other: a caller that attached a message to a skipped or
+        # excluded item wrote it for the reader, and dropping it leaves a
+        # bare name that explains nothing.
+        msg_html = f"<span class='sm-imsg'>{html.escape(str(msg))}</span> " if msg and status != "pass" else ""
         return (
             f"<div class='sm-item'><span class='sm-iname'>{name}</span>"
             f"<span class='sm-iright'>{msg_html}<span class='chip chip-{status}'>{status}</span></span></div>"
@@ -471,7 +471,10 @@ class DeckCardRenderer:
         summary = cell.get("items_summary") or ""
         items = cell.get("items") or []
 
-        if status == "na":
+        if status == "na" and not summary and not items:
+            # Nothing to say about this node: the suite genuinely did not run
+            # here. A caller that did say why falls through and keeps its
+            # reason, which is otherwise discarded along with its items.
             return (
                 "<td class='sm-cell sm-na'><span class='chip chip-na'>n/a</span>"
                 "<div class='sm-count'>group not on node</div></td>"
