@@ -18,6 +18,7 @@ from cvs.lib import globals
 from cvs.lib.report.consolidate.discovery import ATTACHMENTS_SUFFIX
 from cvs.lib.report.consolidate.warning_log import UNREADABLE_FILE
 from cvs.lib.report.rundeck.runtime.theme import OVERVIEW_LINK_MARKER, THEME_BOOT_SCRIPT, tokens_css
+from cvs.lib.report.viewer.chart_libs import chart_scripts
 
 log = globals.log
 
@@ -158,12 +159,13 @@ def add_back_link(page, report_root):
     return True
 
 
-def _render_page(template, css_files, js_files, page_data, title=None):
+def _render_page(template, css_files, js_files, page_data, title=None, chart_libs=""):
     page = (PAGE_DIR / template).read_text(encoding="utf-8")
     css = tokens_css() + "".join((PAGE_DIR / name).read_text(encoding="utf-8") for name in css_files)
     script = "\n".join((PAGE_DIR / name).read_text(encoding="utf-8") for name in js_files)
     payload = json.dumps(page_data, separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c")
-    page = page.replace("__THEME_BOOT__", THEME_BOOT_SCRIPT).replace("__CSS__", css).replace("__JS__", script)
+    page = page.replace("__THEME_BOOT__", THEME_BOOT_SCRIPT).replace("__CHART_LIBS__", chart_libs)
+    page = page.replace("__CSS__", css).replace("__JS__", script)
     if title is not None:
         page = page.replace("__TITLE__", html.escape(title))
     return page.replace("__DATA__", payload)
@@ -177,7 +179,9 @@ def render_index(page_data):
 def render_suite_page(page_data):
     '''One suite's page in the AI Lab deck layout, built from its Run Deck JSON, with its data embedded.'''
     title = "%s \u00b7 CVS consolidated report" % page_data["suite"]["name"]
-    return _render_page("suite.html", ("overview.css", "suite.css"), ("shared.js", "suite.js"), page_data, title)
+    return _render_page(
+        "suite.html", ("overview.css", "suite.css"), ("shared.js", "suite.js"), page_data, title, chart_scripts()
+    )
 
 
 def write_json(path, data):
