@@ -58,8 +58,8 @@ It also fails, naming the node, when:
 - a node could not be fully discovered: it was unreachable, its NIC probe found no RDMA devices or did not finish, no GPU PCI addresses were found, or TransferBench could not report its NIC table
 - a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips. A node left out only by your own ``nic_filter`` is out of scope rather than failed, but a filter that matches no NIC on any node fails the run
 - a node produced no measurement, for example because it became unreachable after discovery
-- the kernel log could not be read on a host, so that host was not checked for errors. The failure says whether ``sudo`` refused or the host stopped answering, because those need different follow-up
-- the kernel log shows GPU, NIC or PCIe errors during the measurement
+- the kernel log could not be read on a host, so that host was not checked for errors. The failure says whether ``sudo`` refused, the host stopped answering, or access was lost between the two checks, because those need different follow-up
+- the kernel log shows GPU, NIC or PCIe errors during the measurement. The node they were found on is marked failed in the report, even where its bandwidth was fine
 
 A node CVS could not measure is never silently dropped: good bandwidth on the remaining nodes does not certify a node that was never tested.
 

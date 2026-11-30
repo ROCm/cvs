@@ -78,7 +78,7 @@ Under ``topology.advanced``:
      - Meaning
    * - ``message_size``
      - ``64M``
-     - Transfer size per measurement.
+     - Transfer size per measurement: digits with an optional ``K``, ``M`` or ``G`` suffix, at most 1 TiB. A bare byte count must be a multiple of 4. Zero is rejected, with or without a suffix, because it makes TransferBench sweep a range of sizes instead of measuring one.
    * - ``queue_pairs``
      - ``4``
      - RDMA queue pairs per transfer.

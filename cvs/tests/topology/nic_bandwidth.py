@@ -23,7 +23,7 @@ TOPOLOGY_JSON = 'topology.json'
 
 # Named rather than a widening tuple: the caller needs six different answers
 # about discovery and a positional unpack had stopped being readable.
-Inventory = namedtuple('Inventory', 'nics excluded failures ib_port probed out_of_scope')
+Inventory = namedtuple('Inventory', 'nics excluded failures ib_port probed out_of_scope filter_kept_nothing')
 
 
 def test_launch_containers(orch, lifecycle):
@@ -84,6 +84,12 @@ def _collect_inventory(orch, settings):
     # also carries a reason for its management NIC, so no node on real
     # hardware has the filter as its only reason.
     out_of_scope = had_candidates - set(selected_by_node)
+    # Decided here too, for the same reason: downstream, "no node ended up
+    # addressable" is not the same question. Nodes the filter kept can still
+    # lose every NIC later -- to the port choice or to TransferBench's table --
+    # and telling the user their filter matched nothing would send them to
+    # edit a filter that worked.
+    filter_kept_nothing = bool(had_candidates) and had_candidates == out_of_scope
 
     # One global IB_PORT_NUMBER serves the whole run, so the port is settled
     # before the table is queried and the same value is used to measure.
@@ -123,7 +129,15 @@ def _collect_inventory(orch, settings):
     discovery_failures = {node: '; '.join(reasons) for node, reasons in sorted(by_node.items())}
     for node, reason in discovery_failures.items():
         log.warning('%s: %s', node, reason)
-    return Inventory(inventory, excluded_by_node, discovery_failures, ib_port, set(nics_by_node), out_of_scope)
+    return Inventory(
+        inventory,
+        excluded_by_node,
+        discovery_failures,
+        ib_port,
+        set(nics_by_node),
+        out_of_scope,
+        filter_kept_nothing,
+    )
 
 
 class _HostSubsetHandle:
@@ -152,6 +166,7 @@ DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DM
 
 KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
 KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could be read'
+KERNEL_LOG_ACCESS_LOST = 'the kernel log was readable before the measurement but not after'
 
 
 UNREACHABLE_MARKER = 'ABORT: Host Unreachable Error'
@@ -173,18 +188,18 @@ def _dmesg_probe(orch, hosts):
         output = str(out_dict.get(host) or '')
         # Matched on its own line: a login banner or a sudo lecture can print
         # ahead of the command's own output.
-        if any(line.strip() == f'{DMESG_PROBE_MARKER}=0' for line in output.splitlines()):
+        statuses = [line.strip() for line in output.splitlines() if line.strip().startswith(f'{DMESG_PROBE_MARKER}=')]
+        if f'{DMESG_PROBE_MARKER}=0' in statuses:
             readable.append(host)
-        elif UNREACHABLE_MARKER in output or host not in out_dict:
-            unreachable.append(host)
-        else:
+        elif statuses:
+            # The command ran and dmesg refused it.
             denied.append(host)
+        else:
+            # The probe always echoes its status, so no status line at all
+            # means it never finished -- an unreachable host, a reset
+            # connection, or a timeout. None of those is a sudo problem.
+            unreachable.append(host)
     return sorted(readable), sorted(denied), sorted(unreachable)
-
-
-def _dmesg_readable_hosts(orch, hosts):
-    """The subset of ``hosts`` where the kernel log can actually be collected."""
-    return _dmesg_probe(orch, hosts)[0]
 
 
 def _dmesg_window(orch, hosts):
@@ -271,7 +286,9 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     if len(orch.hosts) < 2:
         pytest.skip('cross-node NIC bandwidth needs at least 2 nodes')
 
-    inventory, excluded_by_node, discovery_failures, ib_port, probed, out_of_scope = _collect_inventory(orch, settings)
+    inventory, excluded_by_node, discovery_failures, ib_port, probed, out_of_scope, filter_kept_nothing = (
+        _collect_inventory(orch, settings)
+    )
 
     # Every reason a node went unvalidated is collected here rather than only
     # raised, so the deck and topology.json carry the same verdict pytest does.
@@ -295,18 +312,16 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # the filter doing its job, and on a cluster whose nodes name NICs
     # differently it would otherwise be a failure no edit to the cluster can
     # clear.
-    unusable = []
     for host in sorted(probed - set(inventory) - set(discovery_failures)):
         if host in out_of_scope:
             log.info('%s: no NIC matches nic_filter, so it is not part of this run', host)
             continue
         reasons = _exclusion_reasons(excluded_by_node, host)
-        unusable.append(host)
         record_failure(host, f'has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
 
     # A filter that matches nothing anywhere is a mistake in the config rather
     # than a narrower run, and silently measuring nothing would hide it.
-    if out_of_scope and not inventory:
+    if filter_kept_nothing:
         fail_test(f'nic_filter {settings.get("nic_filter")!r} matched no NIC on any node')
 
     if len(inventory) < 2:
@@ -329,15 +344,27 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         # Bracketed in a finally so a failed run is still scanned: a host that
         # fell over mid-measurement is exactly when the kernel log matters.
         if dmesg_window:
-            dmesg_window.close_and_scan()
+            # verify_dmesg_for_errors has already called fail_test for each
+            # matched line, so the verdict is set; what the record needs is
+            # which node it was. Without this a node with healthy bandwidth
+            # and a PCIe error in the window is written to the deck as a pass
+            # while the suite fails, which is the contradiction the per-node
+            # failures exist to prevent.
+            for host, lines in sorted((dmesg_window.close_and_scan() or {}).items()):
+                if lines:
+                    node_failures.setdefault(host, []).append(
+                        f'kernel errors during the measurement ({len(lines)} matching line(s))'
+                    )
             # The collector keeps no per-host status and an unreadable log
             # yields no lines rather than an error, so a host that lost access
             # mid-run would otherwise scan clean. A host that died during the
             # measurement lands here, which is why the re-probe tells that
             # apart from a sudo refusal instead of blaming them both on sudo.
             _readable, denied, gone = _dmesg_probe(orch, scanned)
+            # These hosts answered the first probe, so "needs passwordless
+            # sudo" is the one cause already ruled out for them.
             for host in denied:
-                unscanned.setdefault(host, KERNEL_LOG_NEEDS_SUDO)
+                unscanned.setdefault(host, KERNEL_LOG_ACCESS_LOST)
             for host in gone:
                 unscanned[host] = KERNEL_LOG_HOST_GONE
 

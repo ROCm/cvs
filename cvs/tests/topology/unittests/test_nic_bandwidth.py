@@ -347,7 +347,7 @@ class _NodeAccountingCase(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {}), set()),
+                return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {}), set(), False),
             ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
@@ -417,7 +417,7 @@ class TestAnEmptyRunStillNamesTheNodes(_NodeAccountingCase):
             'queue_pairs': 4,
         }
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv), set())),
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv), set(), False)),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, pairs, problems)),
             patch.object(nic_bandwidth, '_write_topology_json'),
@@ -463,7 +463,9 @@ class TestADeadFabricFailsRatherThanSkips(unittest.TestCase):
         }
         with (
             patch.object(
-                nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, set(probed), set())
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inventory, excluded, {}, 1, set(probed), set(), False),
             ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth, '_write_topology_json'),
@@ -545,14 +547,14 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inventory, excluded or {}, failures or {}, 1, probed, set()),
+                return_value=(inventory, excluded or {}, failures or {}, 1, probed, set(), False),
             ),
             patch.object(
                 nic_bandwidth,
                 '_dmesg_window',
                 return_value=(window, [], {host: nic_bandwidth.KERNEL_LOG_NEEDS_SUDO for host in (unscanned or [])}),
             ),
-            patch.object(nic_bandwidth, '_dmesg_readable_hosts', return_value=[]),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=([], [], [])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], problems or [])),
             patch.object(nic_bandwidth, '_write_topology_json') as topology,
         ):
@@ -627,7 +629,7 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
     MGMT = {'nic': 'mgmt0', 'reason': nic_inventory.EXCLUDED_NO_LOCAL_GPU}
     FILTERED = {'nic': 'mlx0', 'reason': nic_inventory.EXCLUDED_BY_FILTER}
 
-    def _run(self, inventory, excluded, matrix, out_of_scope=()):
+    def _run(self, inventory, excluded, matrix, out_of_scope=(), filter_kept_nothing=False):
         from cvs.lib import globals as cvs_globals
 
         cvs_globals.error_list = []
@@ -639,7 +641,7 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inventory, excluded, {}, 1, probed, set(out_of_scope)),
+                return_value=(inventory, excluded, {}, 1, probed, set(out_of_scope), filter_kept_nothing),
             ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth, '_dmesg_probe', return_value=([], [], [])),
@@ -683,7 +685,7 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
     def test_a_filter_that_matches_nothing_anywhere_is_a_config_error(self):
         # Narrowing to nothing is a typo, not a narrower run.
         excluded = {n: [self.MGMT, self.FILTERED] for n in ('A', 'B')}
-        failure, _ = self._run({}, excluded, {}, out_of_scope=['A', 'B'])
+        failure, _ = self._run({}, excluded, {}, out_of_scope=['A', 'B'], filter_kept_nothing=True)
         self.assertIn('matched no NIC on any node', failure)
 
 
@@ -707,6 +709,21 @@ class TestADeadHostIsNotBlamedOnSudo(unittest.TestCase):
         orch.exec_on_host.return_value = {'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
         _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'vanished'])
         self.assertEqual((denied, unreachable), ([], ['vanished']))
+
+    def test_a_host_that_printed_no_status_line_is_not_called_a_sudo_problem(self):
+        # The probe always echoes its status, so silence means it never
+        # finished -- a reset connection or a timeout on a large ring buffer.
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {'quiet': '', 'noise': 'Welcome to Ubuntu\nlast login: today'}
+        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['quiet', 'noise'])
+        self.assertEqual(denied, [], 'no status line is not a refusal')
+        self.assertEqual(unreachable, ['noise', 'quiet'])
+
+    def test_a_nonzero_status_line_is_a_refusal(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {'denied': f'{nic_bandwidth.DMESG_PROBE_MARKER}=1'}
+        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['denied'])
+        self.assertEqual((denied, unreachable), (['denied'], []))
 
     def test_the_window_reports_each_host_with_its_own_reason(self):
         orch = MagicMock()
@@ -774,7 +791,7 @@ class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_collect_inventory',
-                return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}, set()),
+                return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}, set(), False),
             ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})) as window,
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
@@ -785,6 +802,158 @@ class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
             except pytest.fail.Exception:
                 pass
         self.assertEqual(window.call_args.args[1], {'A', 'B'}, 'the unreachable node must not be scanned too')
+
+
+class TestKernelErrorsReachTheRecord(unittest.TestCase):
+    """The scan fails the test on its own, so the verdict was never the gap:
+    the node it happened on has to reach the record too, or a node with
+    healthy bandwidth and a PCIe error is written to the deck as a pass."""
+
+    SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
+
+    def _run(self, matrix, scan_result):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        window = MagicMock()
+        window.close_and_scan.return_value = scan_result
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, store)
+            except pytest.fail.Exception:
+                pass
+        return store['groups'][nic_reporting.GROUP]['nodes']
+
+    @staticmethod
+    def _matrix():
+        return {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+
+    def test_a_node_with_kernel_errors_is_not_recorded_as_passing(self):
+        records = self._run(self._matrix(), {'A': ['pcieport 0000:00:01.0: AER: Corrected error']})
+        self.assertEqual(records['A']['status'], 'fail', 'bandwidth was fine, the kernel log was not')
+        self.assertEqual(records['B']['status'], 'pass')
+        self.assertIn('kernel errors', str(records['A']['items']))
+
+    def test_a_clean_scan_leaves_every_node_passing(self):
+        records = self._run(self._matrix(), {'A': [], 'B': []})
+        self.assertEqual({r['status'] for r in records.values()}, {'pass'})
+
+    def test_a_scan_returning_nothing_is_not_an_error(self):
+        records = self._run(self._matrix(), None)
+        self.assertEqual({r['status'] for r in records.values()}, {'pass'})
+
+
+class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
+    """ "No node ended up addressable" is not "the filter matched nothing".
+    Nodes the filter kept can still lose every NIC to the port choice or to
+    TransferBench's table, and blaming the filter sends the user to edit one
+    that worked instead of reading the reasons already recorded."""
+
+    PROBE = '\n'.join(
+        [
+            'CVSNIC|rdma0|0001:44:00.0|1|1: ACTIVE|400 Gb/sec (4X NDR)',
+            'CVSNIC|mgmt0|0000:04:00.0|1|1: ACTIVE|25 Gb/sec (1X EDR)',
+        ]
+    )
+    OTHER_PROBE = '\n'.join(
+        [
+            'CVSNIC|mlx0|0001:44:00.0|1|1: ACTIVE|400 Gb/sec (4X NDR)',
+            'CVSNIC|mgmt0|0000:04:00.0|1|1: ACTIVE|25 Gb/sec (1X EDR)',
+        ]
+    )
+    MAPPING = {node: {'card0': {'PCI Bus': '0001:01:00.0'}} for node in ('A', 'B')}
+
+    def _collect(self, nic_filter, table):
+        settings = {**SETTINGS, 'nic_filter': nic_filter}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
+        ):
+            return nic_bandwidth._collect_inventory(_orch({'A': self.PROBE, 'B': self.PROBE}), settings)
+
+    def test_a_filter_that_kept_nics_is_not_blamed_when_the_table_drops_them(self):
+        # The filter matched rdma0 on both nodes; TransferBench then lists
+        # neither, so nothing is addressable -- but not because of the filter.
+        result = self._collect('^rdma', {})
+        self.assertEqual(result.nics, {})
+        self.assertFalse(result.filter_kept_nothing, 'the filter did match; the table is what dropped them')
+
+    def test_a_filter_that_kept_nothing_anywhere_is_reported(self):
+        result = self._collect('^(no-such-nic)$', {})
+        self.assertTrue(result.filter_kept_nothing)
+
+    def test_no_filter_is_never_blamed(self):
+        self.assertFalse(self._collect(None, {}).filter_kept_nothing)
+
+    def test_the_suite_does_not_blame_a_working_filter_when_the_table_empties_it(self):
+        # Four nodes: the filter keeps rdma0 on A and B and matches nothing on
+        # C and D. TransferBench then lists none of them, so no node is
+        # addressable -- the condition that used to read as "the filter
+        # matched no NIC on any node".
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        hosts = ['A', 'B', 'C', 'D']
+        probes = {'A': self.PROBE, 'B': self.PROBE, 'C': self.OTHER_PROBE, 'D': self.OTHER_PROBE}
+        mapping = {node: {'card0': {'PCI Bus': '0001:01:00.0'}} for node in hosts}
+        orch = _orch(probes)
+        orch.hosts = hosts
+        settings = {**SETTINGS, **TestAFilterIsIntentNotAFault.SETTINGS, 'nic_filter': '^rdma'}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, settings, {}, {})
+                failure = ''
+            except pytest.fail.Exception as exc:
+                failure = str(exc)
+        self.assertNotIn('matched no NIC on any node', failure, 'the filter did match on A and B')
+        self.assertIn(nic_inventory.EXCLUDED_NOT_IN_TB_TABLE, failure, 'the real reason must be named instead')
+
+
+class TestAHostThatLosesAccessIsNotToldItNeverHadIt(unittest.TestCase):
+    """The post-run probe only covers hosts whose first probe succeeded, so
+    "needs passwordless sudo" is the one cause already ruled out for them."""
+
+    def test_a_host_that_passes_then_fails_is_reported_as_having_lost_access(self):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        window = MagicMock()
+        window.close_and_scan.return_value = {}
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['B'], ['A'], [])),
+            patch.object(
+                nic_bandwidth.nic_runner,
+                'run_matrix',
+                return_value=({('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}, [1], []),
+            ),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+            except pytest.fail.Exception as exc:
+                failure = str(exc)
+        self.assertIn(nic_bandwidth.KERNEL_LOG_ACCESS_LOST, failure)
+        self.assertNotIn(nic_bandwidth.KERNEL_LOG_NEEDS_SUDO, failure, 'its first probe already ruled that out')
 
 
 if __name__ == '__main__':

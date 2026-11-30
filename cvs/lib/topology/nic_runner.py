@@ -13,6 +13,10 @@ from cvs.lib.transferbench import multirank, staging
 # it, so a value that is not in this form has to be rejected here.
 _MESSAGE_SIZE_RE = re.compile(r'^[0-9]+[KMG]?$', re.IGNORECASE)
 
+# Far above any real transfer, and low enough that the derived timeout's
+# arithmetic stays in range.
+MAX_MESSAGE_BYTES = 1024**4
+
 log = globals.log
 
 STAGED_FILE_PREFIX = 'cvs_topo_nic_'
@@ -109,18 +113,26 @@ def validate_message_size(value):
     The tool's own constraints, from its usage text: the count must be a
     multiple of 4 bytes, and 0 means "benchmark a range of sizes", which
     changes the shape of the output and would break the result count check.
-    A K/M/G suffix is always a multiple of 4, so only a bare number is
-    checked. Rejecting here rather than remotely saves a staged run.
+    A K/M/G suffix is always a multiple of 4, so only a bare number is checked
+    for that; zero is rejected whatever the suffix, since 0M is the same zero.
+
+    The byte count is also bounded. Nothing downstream wants an unbounded
+    integer: the timeout estimate divides by it in floating point, where a
+    value of a few hundred digits raises OverflowError and takes the run down
+    with a traceback instead of the cap that exists for exactly this.
+    Rejecting here rather than remotely saves a staged run.
     """
     text = str(value).strip()
     if not _MESSAGE_SIZE_RE.fullmatch(text):
         raise ValueError(f'message_size must be digits with an optional K/M/G suffix, got {value!r}')
-    if text[-1].upper() not in ('K', 'M', 'G'):
-        count = int(text)
-        if count == 0:
-            raise ValueError('message_size 0 makes TransferBench sweep a range of sizes; give an explicit size')
-        if count % 4:
-            raise ValueError(f'message_size must be a multiple of 4 bytes, got {value!r}')
+    suffixed = text[-1].upper() in ('K', 'M', 'G')
+    count = int(text[:-1]) if suffixed else int(text)
+    if count == 0:
+        raise ValueError('message_size 0 makes TransferBench sweep a range of sizes; give an explicit size')
+    if not suffixed and count % 4:
+        raise ValueError(f'message_size must be a multiple of 4 bytes, got {value!r}')
+    if _bytes_from_size(text) > MAX_MESSAGE_BYTES:
+        raise ValueError(f'message_size must be at most {MAX_MESSAGE_BYTES} bytes (1 TiB), got {value!r}')
     return text
 
 

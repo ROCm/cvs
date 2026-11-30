@@ -445,6 +445,13 @@ class TestMessageSizeMatchesTheToolsContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             nic_runner.validate_message_size('0')
 
+    def test_zero_is_refused_whatever_the_suffix(self):
+        # 0 makes TransferBench sweep a range of sizes; 0M is the same zero,
+        # and it also collapses the timeout estimate's workload factor.
+        for bad in ('0', '0K', '0M', '0G'):
+            with self.assertRaises(ValueError, msg=f'{bad} must be refused'):
+                nic_runner.validate_message_size(bad)
+
     def test_suffixed_and_aligned_sizes_pass(self):
         for good in ('64M', '1G', '512K', '1024', '4'):
             self.assertEqual(nic_runner.validate_message_size(good), good)
@@ -452,8 +459,16 @@ class TestMessageSizeMatchesTheToolsContract(unittest.TestCase):
 
 class TestDerivedTimeoutIsBounded(unittest.TestCase):
     def test_an_absurd_workload_does_not_yield_an_unbounded_timeout(self):
-        st = nic_runner.build_settings({'advanced': {'message_size': '9' * 20 + 'G'}})
-        self.assertEqual(nic_runner.resolve_timeout(None, 1920, st), nic_runner.MAX_DERIVED_TIMEOUT)
+        # The largest workload the validator will accept, on a cluster-sized
+        # pair count: the estimate must still land on the cap.
+        st = nic_runner.build_settings({'advanced': {'message_size': '1024G', 'iterations': 10000}})
+        self.assertEqual(nic_runner.resolve_timeout(None, 100000, st), nic_runner.MAX_DERIVED_TIMEOUT)
+
+    def test_a_size_too_large_to_estimate_with_is_refused_at_load(self):
+        # Unbounded digits reached a float division that raised OverflowError
+        # and took the run down instead of reaching the cap above.
+        with self.assertRaises(ValueError):
+            nic_runner.build_settings({'advanced': {'message_size': '9' * 400 + 'G'}})
 
     def test_an_explicit_timeout_is_still_honoured_past_the_cap(self):
         big = nic_runner.MAX_DERIVED_TIMEOUT * 3
