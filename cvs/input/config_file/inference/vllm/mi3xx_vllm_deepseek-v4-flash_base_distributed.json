@@ -67,7 +67,7 @@
       "server_poll_iterations": 360,
       "server_poll_wait_s": 10,
       "server_warmup_wait_s": 30,
-      "distributed_executor_backend": "mp",
+      "distributed_executor_backend": "ray",
       "trust_remote_code": true,
       "kv_cache_dtype": "fp8_e4m3",
       "max_model_len": 2056,
