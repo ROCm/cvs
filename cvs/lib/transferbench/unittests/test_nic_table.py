@@ -218,3 +218,37 @@ class TestQueryNicTable(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRealToolOutputAcrossVersions(unittest.TestCase):
+    """The table gains columns between TransferBench releases, so the parser
+    is pinned against output captured from each version we have run on."""
+
+    # v1.69.01, captured on MI325X.
+    V169 = """ NIC | Device Name | Active | PCIe Bus ID  | NUMA | Closest GPU(s) | GID Index | GID Descriptor
+-----+-------------+--------+--------------+------+----------------+-----------+-------------------
+ 0   | rdma3       | Yes    | 0000:76:00.0 | 0    | 0              | 3         | RoCEv2 IPv4-mapped IPv6
+ 1   | rdma0       | Yes    | 0000:06:00.0 | 0    | 1              | 3         | RoCEv2 IPv4-mapped IPv6
+"""
+
+    # v1.71.01, same hardware: a MaxMsgSz column appears after Closest GPU(s).
+    V171 = """ NIC | Device Name | Active | PCIe Bus ID  | NUMA | Closest GPU(s) | MaxMsgSz   | GID Index | GID Descriptor
+-----+-------------+--------+--------------+------+----------------+------------+-----------+-------------------
+ 0   | rdma3       | Yes    | 0000:76:00.0 | 0    | 0              | 1073741824 | 3         | RoCEv2 IPv4-mapped IPv6
+ 1   | rdma0       | Yes    | 0000:06:00.0 | 0    | 1              | 1073741824 | 3         | RoCEv2 IPv4-mapped IPv6
+"""
+
+    def test_both_captured_versions_parse_to_the_same_mapping(self):
+        for label, text in (('v1.69.01', self.V169), ('v1.71.01', self.V171)):
+            nics = nic_table.parse_nic_table(text)
+            got = {n['index']: (n['nic'], n['bdf'], n['closest_gpus']) for n in nics}
+            self.assertEqual(
+                got,
+                {0: ('rdma3', '0000:76:00.0', [0]), 1: ('rdma0', '0000:06:00.0', [1])},
+                f'{label} parsed differently',
+            )
+
+    def test_a_banner_before_the_table_is_ignored(self):
+        # v1.71.01 prints an ESMI warning before its own banner.
+        noisy = '\tESMI Not initialized, drivers not found \nTransferBench v1.71.01\n' + self.V171
+        self.assertEqual(len(nic_table.parse_nic_table(noisy)), 2)

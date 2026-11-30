@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
@@ -316,23 +317,55 @@ if __name__ == '__main__':
 
 
 class TestLaunchCapacity(unittest.TestCase):
-    """Socket-comm is collective: a rank queued behind a busy worker never
-    starts, and the started ranks wait for it until the timeout."""
+    """Only process-sharded execution can queue a rank. Everything else runs
+    the fan-out in one process, so nothing is held back."""
 
     class _Cfg:
         def __init__(self, hosts_per_shard, max_workers):
             self.hosts_per_shard = hosts_per_shard
             self.max_workers = max_workers
 
+    def _handle(self, cfg, sharded=True):
+        # The real handle sets .sharder only when it process-shards, and keeps
+        # the config it actually decided with.
+        return SimpleNamespace(config=cfg, sharder=object() if sharded else None)
+
     def test_capacity_that_fits_is_allowed(self):
-        self.assertIsNone(multirank.launch_capacity_shortfall(256, self._Cfg(32, 64)))
+        self.assertIsNone(multirank.launch_capacity_shortfall(self._handle(self._Cfg(32, 64)), 256))
 
     def test_more_shards_than_workers_is_refused_before_dispatch(self):
-        msg = multirank.launch_capacity_shortfall(256, self._Cfg(2, 16))
+        msg = multirank.launch_capacity_shortfall(self._handle(self._Cfg(2, 16)), 256)
         self.assertIsNotNone(msg)
         self.assertIn('CVS_HOSTS_PER_SHARD', msg, 'the message must name the setting to change')
 
     def test_the_boundary_is_not_off_by_one(self):
-        # Exactly as many shards as workers still all start together.
-        self.assertIsNone(multirank.launch_capacity_shortfall(64, self._Cfg(2, 32)))
-        self.assertIsNotNone(multirank.launch_capacity_shortfall(66, self._Cfg(2, 32)))
+        self.assertIsNone(multirank.launch_capacity_shortfall(self._handle(self._Cfg(2, 32)), 64))
+        self.assertIsNotNone(multirank.launch_capacity_shortfall(self._handle(self._Cfg(2, 32)), 66))
+
+    def test_a_handle_that_does_not_shard_is_never_refused(self):
+        # Managed compute runs over an HTTP agent, which never process-shards
+        # however CVS_HOSTS_PER_SHARD is tuned. Refusing it would block a
+        # launch that could not deadlock.
+        unsharded = self._handle(self._Cfg(2, 16), sharded=False)
+        self.assertIsNone(multirank.launch_capacity_shortfall(unsharded, 100000))
+
+    def test_the_handles_own_config_is_used_not_the_environment(self):
+        # An override on the handle must win; re-deriving from the environment
+        # would both miss a real shortfall and invent one.
+        tight = self._handle(self._Cfg(2, 4))
+        roomy = self._handle(self._Cfg(4096, 4096))
+        self.assertIsNotNone(multirank.launch_capacity_shortfall(tight, 64))
+        self.assertIsNone(multirank.launch_capacity_shortfall(roomy, 64))
+
+    def test_a_handle_without_a_config_is_not_refused(self):
+        self.assertIsNone(multirank.launch_capacity_shortfall(SimpleNamespace(sharder=object()), 10**6))
+
+
+class TestLaunchCapacityFailsOpen(unittest.TestCase):
+    def test_an_unreadable_config_lets_the_launch_through(self):
+        # A false refusal blocks a run that would have worked; the scenario
+        # this guards is rare enough that letting it through is the safer way
+        # to be wrong.
+        self.assertIsNone(
+            multirank.launch_capacity_shortfall(SimpleNamespace(sharder=object(), config=object()), 10**6)
+        )

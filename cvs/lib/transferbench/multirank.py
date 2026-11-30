@@ -187,27 +187,41 @@ def rank_order(reachable_hosts, master):
     return [master] + sorted(host for host in reachable_hosts if host != master)
 
 
-def launch_capacity_shortfall(host_count, config=None):
+def launch_capacity_shortfall(handle, host_count):
     """Explain why these hosts cannot all be launched at once, or return None.
 
-    The parallel layer splits hosts into shards and runs them through a pool
-    of worker processes. A shard that does not get a worker immediately waits,
+    Only process-sharded execution can queue a rank: it runs shards through a
+    pool of worker processes, and a shard that does not get a worker waits,
     which is fine for independent commands and fatal for a collective one.
+    Every other mode runs the whole fan-out in this process, so nothing can
+    be held back.
+
+    Whether that mode is in use is asked of the handle rather than re-derived
+    from the environment. The handle decides it from its own config *and* its
+    transport -- an HTTP agent, which is what managed compute uses, never
+    shards however the environment is tuned -- so recomputing the answer here
+    would both miss a real shortfall under a config override and refuse
+    launches that were never at risk.
 
     The count is every reachable host, not just the ranked ones: shards are
     cut over the whole host list, so a rank can sit in a queued shard even
     when few hosts carry ranks. That makes the check conservative rather than
     exact, which is the right direction for a deadlock.
     """
-    if config is None:
-        from cvs.lib.parallel.config import ParallelConfig
-
-        config = ParallelConfig.from_env()
-    per_shard = max(1, config.hosts_per_shard)
-    shards = -(-host_count // per_shard)
-    workers = config.max_workers
+    if getattr(handle, 'sharder', None) is None:
+        return None
+    config = getattr(handle, 'config', None)
+    per_shard = getattr(config, 'hosts_per_shard', None)
+    workers = getattr(config, 'max_workers', None)
+    if not isinstance(per_shard, int) or not isinstance(workers, int):
+        # Nothing legible to judge by. This guard's false positive refuses a
+        # launch that would have worked, which is worse than the rare case it
+        # catches, so anything it cannot read is let through.
+        return None
+    shards = -(-host_count // max(1, per_shard))
     if shards <= workers:
         return None
+    per_shard = max(1, per_shard)
     return (
         f'{host_count} reachable hosts span {shards} SSH shards but only {workers} can run at once, '
         f'so a rank in a queued shard would never start while the started ranks wait for it. '
@@ -245,7 +259,7 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     reachable = list(orch.all.reachable_hosts)
     if not reachable:
         return {}
-    shortfall = launch_capacity_shortfall(len(reachable))
+    shortfall = launch_capacity_shortfall(orch.all, len(reachable))
     if shortfall:
         # Socket-comm is collective: rank 0 waits for every other rank before
         # any transfer starts. If the parallel layer can only run some shards
