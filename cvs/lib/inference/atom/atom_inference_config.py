@@ -1,0 +1,366 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved.
+
+ATOM config model and loader on the shared inference blocks.
+
+`AtomConfig` is the shared `InferenceVariantConfig` plus the `atom` block and
+the checks only ATOM needs. `load_inference_config` loads a config through the
+shared inference load path with ATOM's old-key tables below, so a config in the
+current ATOM serving dialect still loads, with one warning.
+'''
+
+import re
+import warnings
+from typing import Dict, List, Literal, Optional, Union
+
+from pydantic import Field, create_model, field_validator, model_validator
+
+from cvs.lib import globals
+from cvs.lib.inference.atom.atom_config_loader import (
+    AtomRunCard,
+    gpu_arch_from_config_path,
+    merge_mxfp4_triton_env,
+)
+from cvs.lib.inference.atom.atom_parsing import GATED_METRICS
+from cvs.lib.inference.utils.functional_config import FunctionalConfig
+from cvs.lib.inference.utils.long_context_accuracy_config import LongContextAccuracyConfig
+from cvs.lib.inference.utils.platform_config import PlatformConfig
+from cvs.lib.utils.config_loader import ConfigError  # noqa: F401 - re-exported for ATOM callers
+from cvs.lib.utils.config_loader import load_variant as load_inference_variant
+from cvs.parsers.schemas import (
+    OLD_KEY_DROPPED,
+    UNIFIED_GATED_METRICS,
+    InferenceVariantConfig,
+    ModelSpec,
+    OldKey,
+    ServingServerParams,
+    _Forbid,
+    check_not_implemented,
+    not_implemented_names,
+    old_accuracy_rule,
+    old_cell_kind_rule,
+    resolve_old_keys,
+)
+
+log = globals.log
+
+ATOM_DRIVERS = ("atom", "vllm_atom", "sglang")
+_IB_HCA_NETDEV_RE = re.compile(r"^mlx5_\d+$", re.IGNORECASE)
+
+# Shared fields ATOM does not run yet, one entry each so a later ticket can drop
+# one without touching the others, in the order the error names them.
+_NOT_IMPLEMENTED_FIELDS = (
+    "server_params.dp",
+    "server_params.ep",
+    "server_params.prefill_nnodes",
+    "server_params.long_context",
+    "accuracy.custom_eval",
+)
+# Accuracy threshold sections that count when not empty.
+_NOT_IMPLEMENTED_THRESHOLD_SECTIONS = ("custom_eval",)
+# Shared gated metrics ATOM cannot report under the shared names: queue and
+# prefill times, and the GPU poll, which ATOM records under a ``gpu.`` prefix.
+UNREPORTED_METRICS = frozenset(
+    {
+        "p50_queue_time_ms",
+        "p95_queue_time_ms",
+        "p50_prefill_time_ms",
+        "p95_prefill_time_ms",
+        "peak_gpu_memory_mb",
+        "model_load_memory_mb",
+        "model_load_s",
+        "gpu_bandwidth_util_pct",
+        "gpu_compute_util_pct",
+    }
+)
+# ATOM asks the client for the 95 and 99 percentiles only, so a p90 spec never
+# has a value. Shipped threshold files still hold p90 specs, which stay accepted
+# and are never filled in.
+UNRECORDED_P90_METRICS = frozenset({"p90_ttft_ms", "p90_tpot_ms", "p90_e2el_ms"})
+# With thresholds enforced, every run needs a spec for each of these, as before.
+REQUIRED_METRICS = frozenset(GATED_METRICS)
+
+
+def _normalize_ib_netdev(cls, value):
+    raw = (value or "").strip()
+    if raw and raw.lower() != "auto" and _IB_HCA_NETDEV_RE.match(raw):
+        log.warning(
+            "atom.ib_netdev=%r looks like an IB HCA name; coercing to 'auto' "
+            "(socket netdev is discovered from cluster IPs at runtime)",
+            raw,
+        )
+        return "auto"
+    return value
+
+
+AtomBlock = create_model(
+    "AtomBlock",
+    __base__=_Forbid,
+    __validators__={"_normalize_ib_netdev": field_validator("ib_netdev", mode="after")(_normalize_ib_netdev)},
+    driver=(Literal["atom", "vllm_atom", "sglang"], "atom"),
+    # CLI tokens appended to ``python -m atom.entrypoints.openai_server`` (driver atom).
+    atom_args=(List[str], Field(default_factory=list)),
+    # CLI tokens appended to ``python3 -m sglang.launch_server`` (driver sglang).
+    sglang_args=(List[str], Field(default_factory=list)),
+    # "auto" or absent uses what ibv_devinfo reports; a list is checked against it.
+    ib_hca_devices=(Union[Literal["auto"], List[str], None], None),
+    # "auto" or absent resolves the socket netdev from cluster IPs at runtime.
+    ib_netdev=(Optional[str], None),
+    master_addr=(str, ""),
+    env=(Dict[str, str], Field(default_factory=dict)),
+    reuse_server_across_sweep=(bool, True),
+    server_precheck_wait_s=(int, 30),
+    server_warmup_wait_s=(int, 330),
+    server_poll_count=(int, 60),
+    server_poll_wait_s=(int, 60),
+    client_initial_wait_s=(int, 120),
+    client_poll_count=(int, 80),
+    client_poll_wait_s=(int, 60),
+)
+
+# ATOM serves on 8000 unless the config says otherwise.
+AtomServerParams = create_model("AtomServerParams", __base__=ServingServerParams, port=(int, 8000))
+
+
+def _fill_runs_from_sweeps(cls, data):
+    if isinstance(data, dict) and not data.get("runs") and isinstance(data.get("sweeps"), dict):
+        return {**data, "runs": list(data["sweeps"])}
+    return data
+
+
+def _check_atom(self):
+    check_not_implemented(
+        "ATOM",
+        not_implemented_names(
+            self,
+            fields=_NOT_IMPLEMENTED_FIELDS,
+            metrics=UNREPORTED_METRICS,
+            threshold_sections=_NOT_IMPLEMENTED_THRESHOLD_SECTIONS,
+        ),
+    )
+    server = self.server_params
+    atom = self.atom
+    nnodes = server.nnodes or 1
+    atom.env = merge_mxfp4_triton_env(self.model.precision, atom.env, gpu_arch=self.gpu_arch)
+
+    if atom.driver == "atom" and nnodes > 1 and server.pp > 1:
+        raise ValueError(
+            "atom.driver='atom' with nnodes>1 uses ATOM SPMD data parallel (-dp); "
+            "standalone ATOM cannot execute pipeline parallel. For true PP>1 use "
+            "atom.driver='vllm_atom' or 'sglang'."
+        )
+    if atom.driver in ("vllm_atom", "sglang"):
+        is_ray = server.engine_args.get("distributed_executor_backend") == "ray"
+        if nnodes > 1 and server.pp == 1 and not is_ray:
+            raise ValueError(
+                f"atom.driver={atom.driver!r} with nnodes={nnodes} requires server_params.pp>1 "
+                f"(got pp={server.pp}) for multinode pipeline parallel"
+            )
+        if server.pp > 1 and nnodes == 1:
+            raise ValueError(
+                f"server_params.pp={server.pp} > 1 requires nnodes > 1 (got nnodes={nnodes}) "
+                f"for atom.driver={atom.driver!r}"
+            )
+    if atom.driver == "atom" and not atom.atom_args:
+        raise ValueError(
+            "atom.driver='atom' requires atom.atom_args (inline ATOM openai_server CLI tokens, vLLM-style)"
+        )
+
+    cells = self.thresholds.cells
+    if self.enforce_thresholds:
+        missing = {
+            key: sorted(REQUIRED_METRICS - set(cells[key]))
+            for key in self.runs
+            if key in cells and REQUIRED_METRICS - set(cells[key])
+        }
+        if missing:
+            raise ValueError(f"threshold cells missing required metric specs: {missing}")
+    if nnodes > 1 and self.benchmark_params.scaling_baseline_output_throughput is not None:
+        lacking = [key for key in self.runs if "scaling.efficiency_pct" not in cells.get(key, {})]
+        if lacking:
+            message = (
+                "multinode config with scaling_baseline_output_throughput requires "
+                f"scaling.efficiency_pct in every run cell; missing: {lacking}"
+            )
+            if self.enforce_thresholds:
+                raise ValueError(message)
+            warnings.warn(f"{message} (enforce_thresholds=false -> record-only)", stacklevel=2)
+    return self
+
+
+class _AtomVariant(InferenceVariantConfig):
+    @property
+    def model_id(self):
+        return self.server_params.model
+
+    def expected_cells(self):
+        return list(self.runs)
+
+    def cell_key(self, isl, osl, concurrency, **_unused):
+        return f"ISL={isl},OSL={osl},TP={self.server_params.tp},PP={self.server_params.pp},CONC={concurrency}"
+
+
+AtomConfig = create_model(
+    "AtomConfig",
+    __base__=_AtomVariant,
+    __validators__={
+        "_fill_runs_from_sweeps": model_validator(mode="before")(_fill_runs_from_sweeps),
+        "_check_atom": model_validator(mode="after")(_check_atom),
+    },
+    # Filled from the config file name ({gpu}_atom_*.json) when the file omits it.
+    gpu_arch=(str, ...),
+    model=(ModelSpec, ...),
+    server_params=(AtomServerParams, ...),
+    atom=(AtomBlock, Field(default_factory=AtomBlock)),
+    run_card=(AtomRunCard, Field(default_factory=AtomRunCard)),
+    platform=(PlatformConfig, Field(default_factory=PlatformConfig)),
+    functional=(FunctionalConfig, Field(default_factory=FunctionalConfig)),
+    long_context_accuracy=(LongContextAccuracyConfig, Field(default_factory=LongContextAccuracyConfig)),
+)
+
+
+# ---------- old ATOM keys ----------
+
+_OLD_BACKEND_DRIVERS = {"atom": "atom", "vllm": "vllm_atom", "vllm_atom": "vllm_atom", "sglang": "sglang"}
+_OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
+_OLD_KEYS = {
+    "server_params.tensor_parallelism": "server_params.tp",
+    "server_params.pipeline_parallelism": "server_params.pp",
+    "server_params.context_length": "server_params.max_model_length",
+    "benchmark_params.max_model_length": "server_params.max_model_length",
+    "server_params.master_addr": "atom.master_addr",
+    "server_params.ib_hca_devices": "atom.ib_hca_devices",
+    "server_params.ib_netdev": "atom.ib_netdev",
+    "server_params.env": "atom.env",
+    "benchmark_params.reuse_server_across_sweep": "atom.reuse_server_across_sweep",
+    "server_params.server_precheck_wait_s": "atom.server_precheck_wait_s",
+    "server_params.server_warmup_wait_s": "atom.server_warmup_wait_s",
+    "server_params.server_poll_count": "atom.server_poll_count",
+    "server_params.server_poll_wait_time": "atom.server_poll_wait_s",
+    "benchmark_params.server_precheck_wait_s": "atom.server_precheck_wait_s",
+    "benchmark_params.server_warmup_wait_s": "atom.server_warmup_wait_s",
+    "benchmark_params.server_poll_count": "atom.server_poll_count",
+    "benchmark_params.server_poll_wait_time": "atom.server_poll_wait_s",
+    "benchmark_params.client_poll_count": "atom.client_poll_count",
+    "benchmark_params.client_poll_wait_time": "atom.client_poll_wait_s",
+    "accuracy.tasks": "accuracy.lm_eval.tasks",
+    "thresholds.quant_parity": "thresholds.accuracy.quant_parity",
+}
+
+
+def _section(config, name):
+    value = config.get(name) if isinstance(config, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _old_driver(config):
+    backend = _section(config, "server_params").get("backend", "atom")
+    driver = _OLD_BACKEND_DRIVERS.get(str(backend).lower())
+    if driver is None:
+        raise ValueError(f"unsupported server_params.backend for atom suite: {backend!r}")
+    return driver
+
+
+def _backend_rule(config):
+    if "backend" not in _section(config, "server_params"):
+        return {}
+    return {"server_params.backend": OldKey("atom.driver", value=_old_driver(config))}
+
+
+def _first_set(section, *names):
+    for name in names:
+        value = section.get(name)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _ports_rule(config):
+    server = _section(config, "server_params")
+    rows = {}
+    # The proxy router port wins over port_no, and master_port over dist_init_port.
+    port = _first_set(server, "proxy_router_serv_port", "port_no")
+    for name in ("proxy_router_serv_port", "port_no"):
+        if name in server and port is not None:
+            rows[f"server_params.{name}"] = OldKey("server_params.port", value=port)
+    master = _first_set(server, "master_port", "dist_init_port")
+    if "dist_init_port" in server and master is not None:
+        rows["server_params.dist_init_port"] = OldKey("server_params.master_port", value=master)
+    return rows
+
+
+def _flags_rule(config):
+    server = _section(config, "server_params")
+    rows = {}
+    if "serve_args" in server and isinstance(server["serve_args"], dict):
+        if _old_driver(config) != "vllm_atom":
+            raise ValueError("server_params.serve_args is only read by the vllm_atom driver")
+        snake = {str(name).replace("-", "_"): value for name, value in server["serve_args"].items()}
+        rows["server_params.serve_args"] = OldKey("server_params.engine_args", value=snake)
+    if "add_flags" in server:
+        if _old_driver(config) != "sglang":
+            raise ValueError("server_params.add_flags is only read by the sglang driver")
+        rows["server_params.add_flags"] = OldKey("atom.sglang_args")
+    return rows
+
+
+def _client_rule(config):
+    benchmark = _section(config, "benchmark_params")
+    if "data_set_name" not in benchmark:
+        return {}
+    if benchmark["data_set_name"] == "random":
+        return {"benchmark_params.data_set_name": OLD_KEY_DROPPED}
+    return {"benchmark_params.data_set_name": OldKey("benchmark_params.client_args.dataset_name")}
+
+
+def resolve_old_atom_keys(raw):
+    """Map an old ATOM config, with its attached ``thresholds``, to the current names.
+
+    Returns the converted config and one warning message, or the input and
+    ``None`` when it holds no old key.
+    """
+    return resolve_old_keys(
+        raw,
+        _OLD_KEYS,
+        rules=(
+            _backend_rule,
+            _ports_rule,
+            _flags_rule,
+            _client_rule,
+            old_cell_kind_rule(_OLD_THRESHOLD_KINDS),
+            old_accuracy_rule(_OLD_THRESHOLD_KINDS),
+        ),
+        message="Deprecated ATOM config keys: {keys}. Use the new names; old keys will be removed in a future release.",
+        label="ATOM config",
+    )
+
+
+def load_inference_config(config_path, cluster_dict, warn=True):
+    """Load and validate one ATOM config against its resolved cluster dict.
+
+    Runs the shared inference load path with `AtomConfig` and ATOM's old-key
+    tables: placeholders, the threshold file it names (none records every
+    metric without gating), one warning naming each old key unless ``warn`` is
+    false, then validation. ``gpu_arch`` comes from the ``{gpu}_atom_*.json``
+    file name when the config omits it. A config that does not validate raises
+    `ConfigError` naming each field, never a value.
+    """
+
+    def resolve_old(raw):
+        converted, message = resolve_old_atom_keys(raw)
+        if not str(converted.get("gpu_arch") or "").strip():
+            converted = {**converted, "gpu_arch": gpu_arch_from_config_path(config_path)}
+        return converted, message
+
+    return load_inference_variant(
+        config_path,
+        cluster_dict,
+        AtomConfig,
+        "ATOM",
+        resolve_old=resolve_old,
+        gated=UNIFIED_GATED_METRICS,
+        required=REQUIRED_METRICS,
+        unreported=UNREPORTED_METRICS | UNRECORDED_P90_METRICS,
+        warn=warn,
+    )
