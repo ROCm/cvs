@@ -5,8 +5,8 @@
   "suite_id": "host_configs_cvs",
   "report_basename": "host_configs_run_deck",
   "title": "Host Config Run Deck",
-  "subtitle": "Platform host configuration · checks across the cluster",
-  "footer": "CVS host configs · render-only · per-node verdict from the collected host checks (pass / fail)",
+  "subtitle": "Platform host configuration \u00b7 checks across the cluster",
+  "footer": "CVS host configs \u00b7 render-only \u00b7 per-node verdict from the collected host checks (pass / fail)",
   "link_name": "Host Config Run Deck",
   "sources": {
     "results": "host_res_dict"
@@ -30,7 +30,8 @@
       "dmesg_driver",
       "dmesg_reset",
       "ifoe_fw",
-      "ifoe_kmod"
+      "ifoe_kmod",
+      "rdma_qos"
     ]
   }
 }

@@ -43,6 +43,7 @@ DMESG_DRIVER = 'dmesg_driver'
 DMESG_RESET = 'dmesg_reset'
 IFOE_FW = 'ifoe_fw'
 IFOE_KMOD = 'ifoe_kmod'
+RDMA_QOS = 'rdma_qos'
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -62,6 +63,7 @@ CHECK_IDS = (
     DMESG_RESET,
     IFOE_FW,
     IFOE_KMOD,
+    RDMA_QOS,
 )
 
 _OS_ACTUAL_RE = re.compile(r'VERSION="(([0-9.\-_A-Z]+)\s+)', re.I)
@@ -861,4 +863,24 @@ def eval_dmesg_driver_events(events_by_node):
 def eval_dmesg_reset_events(events_by_node):
     '''Return (node_records, fail_messages) for reset/hang node-scraper events.'''
     _, _, records, messages = eval_dmesg_node_events(events_by_node)
+    return records, messages
+
+
+def eval_rdma_qos(result):
+    '''Return (node_records, fail_messages) for RDMA QoS validation.'''
+    records = {}
+    messages = []
+    for node, data in result.items():
+        status = data.get('status', 'SKIPPED')
+        vendor = data.get('vendor', 'unknown')
+        if status == 'SKIPPED':
+            records[str(node)] = build_node_record('na', [], f'skipped ({vendor})')
+        elif status == 'PASS':
+            records[str(node)] = _pass_record(f'{vendor} QoS settings matched')
+        else:
+            errors = data.get('errors', [])
+            summary = f'{len(errors)} mismatch(es)'
+            message = f'RDMA QoS mismatch on node {node} ({vendor}): {"; ".join(errors)}'
+            records[str(node)] = _fail_record('rdma_qos', message, summary)
+            messages.append(message)
     return records, messages

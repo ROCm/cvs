@@ -1,78 +1,200 @@
 {
-
     "_comment": "Replace every <changeme> with this cluster's value before running. Keys whose names start with _ are examples or comments and are ignored.",
-
-    "host":
-    {
-       "os_version": "<changeme>",
-       "_example_os_version": "Ubuntu 24.04.1 LTS",
-       "kernel_version": "<changeme>",
-       "_example_kernel_version": "6.8.0-60-generic",
-       "rocm_version": "<changeme>",
-       "_example_rocm_version": "7.0.2",
-       "bios_version": "<changeme>",
-       "_example_bios_version": "20171212",
-       "pci_realloc": "<changeme>",
-       "_example_pci_realloc": "off",
-       "online_memory": "<changeme>",
-       "_example_online_memory": "1.3T",
-       "gpu_count": "<changeme>",
-       "_example_gpu_count": "8",
-       "gpu_pcie_speed": "<changeme>",
-       "_example_gpu_pcie_speed": "32",
-       "gpu_pcie_width": "<changeme>",
-       "_example_gpu_pcie_width": "16",
-       "nic_pcie_speed": "<changeme>",
-       "_example_nic_pcie_speed": "32",
+    "host": {
+        "os_version": "<changeme>",
+        "_example_os_version": "Ubuntu 24.04.1 LTS",
+        "kernel_version": "<changeme>",
+        "_example_kernel_version": "6.8.0-60-generic",
+        "rocm_version": "<changeme>",
+        "_example_rocm_version": "7.0.2",
+        "bios_version": "<changeme>",
+        "_example_bios_version": "20171212",
+        "pci_realloc": "<changeme>",
+        "_example_pci_realloc": "off",
+        "online_memory": "<changeme>",
+        "_example_online_memory": "1.3T",
+        "gpu_count": "<changeme>",
+        "_example_gpu_count": "8",
+        "gpu_pcie_speed": "<changeme>",
+        "_example_gpu_pcie_speed": "32",
+        "gpu_pcie_width": "<changeme>",
+        "_example_gpu_pcie_width": "16",
+        "nic_pcie_speed": "<changeme>",
+        "_example_nic_pcie_speed": "32",
         "_comment_nic_pcie_speed": "If the NIC is connected via UALink (for example, MI450) delete nic_pcie_speed. Otherwise replace <changeme> with the NIC PCIe speed.",
-       "nic_pcie_width": "<changeme>",
-       "_example_nic_pcie_width": "16",
+        "nic_pcie_width": "<changeme>",
+        "_example_nic_pcie_width": "16",
         "_comment_nic_pcie_width": "If the NIC is connected via UALink (for example, MI450) delete nic_pcie_width. Otherwise replace <changeme> with the NIC PCIe width.",
-       "nic_link_speed": "400000",
+        "nic_link_speed": "400000",
         "_comment_nic_link_speed": "Expected backend NIC link speed in Mb/s as reported by /sys/class/net/<iface>/speed. 400000 (400 Gb/s) is the AMD Instinct acceptance requirement; change it only for a different NIC generation.",
-       "backend_nic_count": "<changeme>",
-       "_example_backend_nic_count": "8",
-       "_comment_backend_nic_count": "Number of backend (scale-out) NICs every node must have, for example 8 on MI355X. Must equal the length of nic_link_interfaces when that list is set.",
-       "nic_link_interfaces": ["<changeme>"],
-       "_example_nic_link_interfaces": ["enp28s0np0", "enp62s0np0", "enp79s0np0", "enp96s0np0", "enp158s0np0", "enp190s0np0", "enp206s0np0", "enp222s0np0"],
+        "backend_nic_count": "<changeme>",
+        "_example_backend_nic_count": "8",
+        "_comment_backend_nic_count": "Number of backend (scale-out) NICs every node must have, for example 8 on MI355X. Must equal the length of nic_link_interfaces when that list is set.",
+        "nic_link_interfaces": [
+            "<changeme>"
+        ],
+        "_example_nic_link_interfaces": [
+            "enp28s0np0",
+            "enp62s0np0",
+            "enp79s0np0",
+            "enp96s0np0",
+            "enp158s0np0",
+            "enp190s0np0",
+            "enp206s0np0",
+            "enp222s0np0"
+        ],
         "_comment_nic_link_interfaces": "Backend (scale-out) NIC netdev names as listed in /sys/class/net (not RDMA device names such as rocep28s0 or mlx5_0). Set to [] to auto-detect per node; auto-detect leaves out netdevs carrying the default route or SSH session (management NIC). Every node must have exactly backend_nic_count NICs. List names to rule out any other non-backend NIC.",
-       "fw_dict":
-       {
-           "CP_MEC1": "<changeme>",
-           "_example_CP_MEC1": "32945",
-           "CP_MEC2": "<changeme>",
-           "_example_CP_MEC2": "32945",
-           "RLC": "<changeme>",
-           "_example_RLC": "65",
-           "SDMA0": "<changeme>",
-           "_example_SDMA0": "24",
-           "SDMA1": "<changeme>",
-           "_example_SDMA1": "24",
-           "VCN": "<changeme>",
-           "_example_VCN": "09.11.70.09",
-           "RLC_RESTORE_LIST_GPM_MEM": "<changeme>",
-           "_example_RLC_RESTORE_LIST_GPM_MEM": "4",
-           "RLC_RESTORE_LIST_SRM_MEM": "<changeme>",
-           "_example_RLC_RESTORE_LIST_SRM_MEM": "4",
-           "RLC_RESTORE_LIST_CNTL": "<changeme>",
-           "_example_RLC_RESTORE_LIST_CNTL": "4",
-           "PSP_SOSDRV": "<changeme>",
-           "_example_PSP_SOSDRV": "00.36.02.56",
-           "TA_RAS": "<changeme>",
-           "_example_TA_RAS": "1B.36.02.14",
-           "TA_XGMI": "<changeme>",
-           "_example_TA_XGMI": "20.00.00.14",
-           "PM": "<changeme>",
-           "_example_PM": "07.85.11.01",
-           "PLDM_BUNDLE": "<changeme>",
-           "_example_PLDM_BUNDLE": "01.25.06.08"
-       },
-       "ifoe_fw_version": "",
-       "_example_ifoe_fw_version": "0.14.15",
+        "fw_dict": {
+            "CP_MEC1": "<changeme>",
+            "_example_CP_MEC1": "32945",
+            "CP_MEC2": "<changeme>",
+            "_example_CP_MEC2": "32945",
+            "RLC": "<changeme>",
+            "_example_RLC": "65",
+            "SDMA0": "<changeme>",
+            "_example_SDMA0": "24",
+            "SDMA1": "<changeme>",
+            "_example_SDMA1": "24",
+            "VCN": "<changeme>",
+            "_example_VCN": "09.11.70.09",
+            "RLC_RESTORE_LIST_GPM_MEM": "<changeme>",
+            "_example_RLC_RESTORE_LIST_GPM_MEM": "4",
+            "RLC_RESTORE_LIST_SRM_MEM": "<changeme>",
+            "_example_RLC_RESTORE_LIST_SRM_MEM": "4",
+            "RLC_RESTORE_LIST_CNTL": "<changeme>",
+            "_example_RLC_RESTORE_LIST_CNTL": "4",
+            "PSP_SOSDRV": "<changeme>",
+            "_example_PSP_SOSDRV": "00.36.02.56",
+            "TA_RAS": "<changeme>",
+            "_example_TA_RAS": "1B.36.02.14",
+            "TA_XGMI": "<changeme>",
+            "_example_TA_XGMI": "20.00.00.14",
+            "PM": "<changeme>",
+            "_example_PM": "07.85.11.01",
+            "PLDM_BUNDLE": "<changeme>",
+            "_example_PLDM_BUNDLE": "01.25.06.08"
+        },
+        "ifoe_fw_version": "",
+        "_example_ifoe_fw_version": "0.14.15",
         "_comment_ifoe_fw_version": "Expected IFoE/AFM device firmware version from 'afmctl show device'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
-       "ifoe_kmod_version": "",
-       "_example_ifoe_kmod_version": "1.0.0",
+        "ifoe_kmod_version": "",
+        "_example_ifoe_kmod_version": "1.0.0",
         "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match."
+    },
+    "_comment_rdma_qos": "RDMA QoS control-plane validation. NIC vendor is auto-detected from loaded kernel modules (ionic_rdma=AINIC, bnxt_re=Thor2, mlx5_core=Mellanox). Enable only the block matching your hardware.",
+    "rdma_qos": {
+        "enabled": false,
+        "_comment_ainic": "AINIC QoS settings validated via nicctl. Applies when ionic_rdma kernel module is loaded.",
+        "ainic": {
+            "enabled": false,
+            "_comment_pfc": "Per-port PFC settings validated via: nicctl show port",
+            "pfc": {
+                "pause_type": "pfc",
+                "rx_pause": "enable",
+                "tx_pause": "enable"
+            },
+            "_comment_qos": "QoS DSCP/priority mapping and scheduling settings validated via: nicctl show qos",
+            "qos": {
+                "cts_dscp": 46,
+                "cts_prio": 6,
+                "data_dscp": 24,
+                "data_prio": 0,
+                "default_prio": 3,
+                "cnp_dscp": 46,
+                "cnp_prio": 6,
+                "classification_type": "dscp",
+                "_comment_scheduling": "Per-priority scheduling. priorities, dwrr, and rate_limit lists must be the same length. rate_limit 0 means unlimited.",
+                "scheduling": {
+                    "priorities": [
+                        0,
+                        3,
+                        6
+                    ],
+                    "dwrr": [
+                        99,
+                        1,
+                        0
+                    ],
+                    "rate_limit": [
+                        0,
+                        0,
+                        10
+                    ]
+                }
+            },
+            "_comment_dcqcn": "DCQCN parameters validated via: nicctl show dcqcn -r <device> -i 1",
+            "dcqcn": {
+                "token_bucket_size": 800000,
+                "ai_rate": 160,
+                "alpha_update_interval": 1,
+                "alpha_update_g": 512,
+                "initial_alpha_value": 64,
+                "rate_increase_byte_count": 431068,
+                "hai_rate": 300,
+                "rate_reduce_monitor_period": 1,
+                "rate_increase_threshold": 1,
+                "rate_increase_interval": 1,
+                "cnp_dscp": 46
+            }
+        },
+        "_comment_thor2": "Broadcom Thor2 NIC settings validated via niccli. Applies when bnxt_re kernel module is loaded. Loops through all GPU NICs per node.",
+        "thor2": {
+            "enabled": false,
+            "_comment_qos": "ETS/PFC/APP settings validated via: niccli --dev <pci> qos --ets --show",
+            "qos": {
+                "prio_map": "0:0 1:0 2:0 3:1 4:0 5:0 6:0 7:2",
+                "_comment_prio_map": "Expected PRIO_MAP from IEEE 8021QAZ ETS Configuration TLV.",
+                "tc_bandwidth": "50% 50% 0%",
+                "_comment_tc_bandwidth": "Expected TC Bandwidth from ETS TLV.",
+                "tsa_map": "0:ets 1:ets 2:strict",
+                "_comment_tsa_map": "Expected TSA_MAP from ETS TLV.",
+                "pfc_enabled": "3",
+                "_comment_pfc_enabled": "Expected PFC enabled value from IEEE 8021QAZ PFC TLV.",
+                "_comment_app_tlv": "Expected APP TLV entries. Use dscp for Selector 5 entries, udp_or_dccp for Selector 3 entries.",
+                "app_tlv": [
+                    {
+                        "priority": 7,
+                        "sel": 5,
+                        "dscp": 48
+                    },
+                    {
+                        "priority": 3,
+                        "sel": 5,
+                        "dscp": 26
+                    },
+                    {
+                        "priority": 3,
+                        "sel": 3,
+                        "udp_or_dccp": 4791
+                    }
+                ],
+                "tc_rate_limit": "100% 100% 100% 0% 0% 0% 0% 0%",
+                "_comment_tc_rate_limit": "Expected TC Rate Limit line from qos --ets --show output.",
+                "dscp_roce": "priority:3 dscp:26",
+                "_comment_dscp_roce": "Expected DSCP-to-priority entry for RoCE data traffic. Validated via: niccli -i <idx> qos --dscp2prio",
+                "dscp_cnp": "priority:7 dscp:48",
+                "_comment_dscp_cnp": "Expected DSCP-to-priority entry for CNP traffic. Validated via: niccli -i <idx> qos --dscp2prio",
+                "pri3_tc1": "3         1",
+                "_comment_pri3_tc1": "Expected priority 3 to TC 1 mapping. Validated via: niccli -i <idx> qos --listmap --pri2cos",
+                "pri7_tc2": "7         2",
+                "_comment_pri7_tc2": "Expected priority 7 to TC 2 mapping. Validated via: niccli -i <idx> qos --listmap --pri2cos",
+                "bidi_optimization": "RoCE Bi-Di Optimization : Enabled",
+                "_comment_bidi_optimization": "Expected RoCE Bi-Di Optimization status. Validated via: niccli -i <idx> qos --listmap --pri2cos"
+            },
+            "_comment_nvm": "NVM option settings validated via: niccli --dev <pci> nvm --getoption <option>",
+            "nvm": {
+                "support_rdma": "True",
+                "performance_profile": "RoCE",
+                "pcie_relaxed_ordering": "Enabled",
+                "enable_sriov": null,
+                "_comment_enable_sriov": "Set to Enabled or Disabled to validate SR-IOV setting. null skips this check."
+            },
+            "_comment_nic_indices": "Backend NIC indices for niccli -i <idx>. Leave empty to auto-detect via ibv_devices cross-reference with niccli --list.",
+            "nic_indices": []
+        },
+        "_comment_mellanox": "Placeholder for future Mellanox RDMA QoS support.",
+        "mellanox": {
+            "enabled": false
+        }
     }
-
 }
