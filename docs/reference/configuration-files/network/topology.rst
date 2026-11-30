@@ -59,7 +59,7 @@ TransferBench
      - Executable name or absolute path. A bare name is resolved on each node.
    * - ``use_sudo``
      - ``false``
-     - Run TransferBench under ``sudo``. Needs passwordless sudo on every node.
+     - Run TransferBench itself under ``sudo``. This setting covers only the measurement binary. The suite always needs passwordless ``sudo`` on the host to read the kernel log around the run, whatever this is set to; see the suite page's prerequisites.
    * - ``transferbench_env``
      - ``{}``
      - Extra environment for the TransferBench process, such as ``LD_LIBRARY_PATH``. Keys must be valid shell environment variable names.

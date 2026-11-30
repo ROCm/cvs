@@ -2,7 +2,7 @@
 
 import unittest
 
-from cvs.lib.report.rundeck.runtime.cards import DeckCardRenderer
+from cvs.lib.report.rundeck.runtime.cards import graded_heat_class, _heat_style, DeckCardRenderer
 from cvs.lib.report.rundeck.runtime.theme import report_css
 
 
@@ -332,3 +332,29 @@ class TestStatusMatrixCard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGradedRejectsNonFinite(unittest.TestCase):
+    """NaN loses every `<` comparison, so an ungated NaN lands on the healthy
+    colour -- the most misleading answer the ramp can give."""
+
+    def test_a_nan_value_is_not_graded_green(self):
+        self.assertIsNone(graded_heat_class(float('nan'), 90))
+
+    def test_a_nan_threshold_is_not_graded_green(self):
+        self.assertIsNone(graded_heat_class(95, float('nan')))
+
+    def test_infinities_are_refused(self):
+        self.assertIsNone(graded_heat_class(float('inf'), 90))
+        self.assertIsNone(graded_heat_class(95, float('-inf')))
+
+    def test_graded_renders_a_nan_exactly_as_the_ungraded_path_does(self):
+        # The ramp is opt-in; it must never change how a value renders.
+        nan = float('nan')
+        self.assertEqual(
+            _heat_style(nan, 90, 'higher', 0, 100, 'graded'),
+            _heat_style(nan, 90, 'higher', 0, 100, None),
+        )
+
+    def test_ordinary_values_still_grade(self):
+        self.assertEqual(graded_heat_class(95, 90), 'hm-g3')

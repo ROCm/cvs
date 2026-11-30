@@ -313,3 +313,26 @@ class TestDispatchMultiRank(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestLaunchCapacity(unittest.TestCase):
+    """Socket-comm is collective: a rank queued behind a busy worker never
+    starts, and the started ranks wait for it until the timeout."""
+
+    class _Cfg:
+        def __init__(self, hosts_per_shard, max_workers):
+            self.hosts_per_shard = hosts_per_shard
+            self.max_workers = max_workers
+
+    def test_capacity_that_fits_is_allowed(self):
+        self.assertIsNone(multirank.launch_capacity_shortfall(256, self._Cfg(32, 64)))
+
+    def test_more_shards_than_workers_is_refused_before_dispatch(self):
+        msg = multirank.launch_capacity_shortfall(256, self._Cfg(2, 16))
+        self.assertIsNotNone(msg)
+        self.assertIn('CVS_HOSTS_PER_SHARD', msg, 'the message must name the setting to change')
+
+    def test_the_boundary_is_not_off_by_one(self):
+        # Exactly as many shards as workers still all start together.
+        self.assertIsNone(multirank.launch_capacity_shortfall(64, self._Cfg(2, 32)))
+        self.assertIsNotNone(multirank.launch_capacity_shortfall(66, self._Cfg(2, 32)))

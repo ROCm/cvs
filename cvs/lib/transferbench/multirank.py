@@ -187,6 +187,34 @@ def rank_order(reachable_hosts, master):
     return [master] + sorted(host for host in reachable_hosts if host != master)
 
 
+def launch_capacity_shortfall(host_count, config=None):
+    """Explain why these hosts cannot all be launched at once, or return None.
+
+    The parallel layer splits hosts into shards and runs them through a pool
+    of worker processes. A shard that does not get a worker immediately waits,
+    which is fine for independent commands and fatal for a collective one.
+
+    The count is every reachable host, not just the ranked ones: shards are
+    cut over the whole host list, so a rank can sit in a queued shard even
+    when few hosts carry ranks. That makes the check conservative rather than
+    exact, which is the right direction for a deadlock.
+    """
+    if config is None:
+        from cvs.lib.parallel.config import ParallelConfig
+
+        config = ParallelConfig.from_env()
+    per_shard = max(1, config.hosts_per_shard)
+    shards = -(-host_count // per_shard)
+    workers = config.max_workers
+    if shards <= workers:
+        return None
+    return (
+        f'{host_count} reachable hosts span {shards} SSH shards but only {workers} can run at once, '
+        f'so a rank in a queued shard would never start while the started ranks wait for it. '
+        f'Raise CVS_HOSTS_PER_SHARD (currently {per_shard}) or CVS_WORKERS_PER_CPU to launch every rank together.'
+    )
+
+
 def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=None, hosts=None, executor=None):
     """Start one rank per participating node in a single parallel call.
 
@@ -217,6 +245,15 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     reachable = list(orch.all.reachable_hosts)
     if not reachable:
         return {}
+    shortfall = launch_capacity_shortfall(len(reachable))
+    if shortfall:
+        # Socket-comm is collective: rank 0 waits for every other rank before
+        # any transfer starts. If the parallel layer can only run some shards
+        # at a time, the ranks in a queued shard never start, the started
+        # ranks wait for them, and the whole call dies at its timeout with no
+        # results. Refusing up front turns a silent multi-hour hang into a
+        # message naming the setting to change.
+        raise ValueError(shortfall)
     participants = [host for host in reachable if host in set(hosts)] if hosts is not None else list(reachable)
     if not participants:
         return {}

@@ -8,6 +8,7 @@ Profile-driven card renderers for Run Deck static HTML.
 from __future__ import annotations
 
 import html
+import math
 from typing import Any
 
 from cvs.lib.report.formatting import fmt_num, link_or_text_html
@@ -72,8 +73,16 @@ def graded_heat_class(value, threshold):
 
     Used where a pass/fail split hides useful shape: the bands between the
     threshold and the reference separate a marginal link from a healthy one.
-    Returns None when the threshold leaves no room to grade.
+    Returns None when the value cannot be graded, so the caller falls back to
+    its own handling.
+
+    NaN is rejected rather than compared: every ``<`` against it is false, so
+    it would fall past all three bands and land on the healthy colour, which
+    is the most misleading answer available. The same holds for a NaN
+    threshold, and for the infinities.
     """
+    if not math.isfinite(value) or not math.isfinite(threshold):
+        return None
     span = 100.0 - threshold
     if span <= 0:
         return None

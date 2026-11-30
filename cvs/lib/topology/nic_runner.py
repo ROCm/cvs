@@ -1,5 +1,6 @@
 """Drive one TransferBench run for the cross-node NIC bandwidth matrix."""
 
+import math
 import re
 
 from cvs.lib import globals
@@ -27,13 +28,99 @@ DEFAULT_WARMUP_ITERATIONS = 3
 # real cost one way, and a run killed at the wire discards every result.
 SECONDS_PER_PAIR_ALLOWANCE = 3
 MIN_RUN_TIMEOUT = 900
+# Purely a guard against an absurd configuration producing an effectively
+# infinite timeout. It is set well clear of any real cluster -- a 256-node
+# quick run estimates about 27 hours -- so reaching it means the settings,
+# not the cluster, need attention. An explicit advanced.timeout overrides it.
+MAX_DERIVED_TIMEOUT = 7 * 86400
+
+
+def validate_threshold_pct(value):
+    """Validate the outlier threshold, as a percentage of the cluster median.
+
+    Checked here rather than where it is used: ``flag_outliers`` multiplies by
+    it, so a string or None raises only after the whole matrix has been
+    measured, throwing away a run that can take hours.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'flag_below_pct_of_median must be a number, got {value!r}')
+    if not math.isfinite(value):
+        raise ValueError(f'flag_below_pct_of_median must be finite, got {value!r}')
+    if not 0 < value <= 100:
+        raise ValueError(f'flag_below_pct_of_median must be above 0 and at most 100, got {value!r}')
+    return value
+
+
+def validate_nic_filter(value):
+    """Validate the TransferBench NIC filter.
+
+    The pattern is TransferBench's own regex, not Python's, so it is not
+    compiled here; only the type is checked, because a non-string would be
+    stringified into the command as something the tool cannot match, and
+    every NIC would then be reported as one it does not list.
+    """
+    if value is None or value == '':
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f'nic_filter must be a string pattern, got {value!r}')
+    return value
+
+
+def validate_coverage(value):
+    """Validate the coverage mode here rather than deep inside pair building.
+
+    ``build_pairs`` rejects an unknown mode, but only after discovery has
+    already queried every node.
+    """
+    if value not in nic_matrix.COVERAGE_CHOICES:
+        raise ValueError(f'coverage must be one of {nic_matrix.COVERAGE_CHOICES}, got {value!r}')
+    return value
+
+
+def validate_optional_timeout(value):
+    """Validate an explicitly configured timeout; ``None`` means derive it."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'timeout must be a number of seconds, got {value!r}')
+    if value <= 0:
+        raise ValueError(f'timeout must be greater than zero, got {value}')
+    return value
+
+
+def validate_count(config_key, value, minimum=1):
+    """Validate a whole-number setting that later reaches arithmetic.
+
+    Same reason as the threshold: these feed the timeout estimate and the
+    rendered command, so an unchecked string surfaces either as a crash
+    part-way through a long run or as a nonsense value handed to
+    TransferBench.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f'{config_key} must be a whole number, got {value!r}')
+    if value < minimum:
+        raise ValueError(f'{config_key} must be at least {minimum}, got {value}')
+    return value
 
 
 def validate_message_size(value):
-    """Validate the per-transfer byte count handed to TransferBench."""
+    """Validate the per-transfer byte count handed to TransferBench.
+
+    The tool's own constraints, from its usage text: the count must be a
+    multiple of 4 bytes, and 0 means "benchmark a range of sizes", which
+    changes the shape of the output and would break the result count check.
+    A K/M/G suffix is always a multiple of 4, so only a bare number is
+    checked. Rejecting here rather than remotely saves a staged run.
+    """
     text = str(value).strip()
     if not _MESSAGE_SIZE_RE.fullmatch(text):
         raise ValueError(f'message_size must be digits with an optional K/M/G suffix, got {value!r}')
+    if text[-1].upper() not in ('K', 'M', 'G'):
+        count = int(text)
+        if count == 0:
+            raise ValueError('message_size 0 makes TransferBench sweep a range of sizes; give an explicit size')
+        if count % 4:
+            raise ValueError(f'message_size must be a multiple of 4 bytes, got {value!r}')
     return text
 
 
@@ -44,35 +131,74 @@ def build_settings(config_dict, cluster_dict=None):
     cluster_env = (cluster_dict or {}).get('env_vars')
 
     return {
-        'coverage': config.get('coverage', nic_matrix.COVERAGE_AUTO),
-        'flag_below_pct_of_median': config.get('flag_below_pct_of_median', nic_matrix.DEFAULT_FLAG_BELOW_PCT_OF_MEDIAN),
+        'coverage': validate_coverage(config.get('coverage', nic_matrix.COVERAGE_AUTO)),
+        'flag_below_pct_of_median': validate_threshold_pct(
+            config.get('flag_below_pct_of_median', nic_matrix.DEFAULT_FLAG_BELOW_PCT_OF_MEDIAN)
+        ),
         'traffic_class': nic_matrix.resolve_traffic_class(config.get('traffic_class', 'auto'), cluster_env),
         'tb_binary': multirank.validate_binary_name('tb_binary', config.get('tb_binary', 'TransferBench')),
         'use_sudo': bool(config.get('use_sudo', False)),
         'transferbench_env': multirank.validate_extra_env(config.get('transferbench_env')),
-        'nic_filter': config.get('nic_filter'),
+        'nic_filter': validate_nic_filter(config.get('nic_filter')),
         'message_size': validate_message_size(advanced.get('message_size', DEFAULT_MESSAGE_SIZE)),
-        'queue_pairs': advanced.get('queue_pairs', DEFAULT_QUEUE_PAIRS),
-        'iterations': advanced.get('iterations', DEFAULT_ITERATIONS),
-        'warmup_iterations': advanced.get('warmup_iterations', DEFAULT_WARMUP_ITERATIONS),
-        'timeout': advanced.get('timeout'),
+        'queue_pairs': validate_count('queue_pairs', advanced.get('queue_pairs', DEFAULT_QUEUE_PAIRS)),
+        'iterations': validate_count('iterations', advanced.get('iterations', DEFAULT_ITERATIONS)),
+        'warmup_iterations': validate_count(
+            'warmup_iterations', advanced.get('warmup_iterations', DEFAULT_WARMUP_ITERATIONS), minimum=0
+        ),
+        'timeout': validate_optional_timeout(advanced.get('timeout')),
         'master_port': multirank.resolve_socket_master_port(advanced.get('master_port')),
     }
 
 
-def estimate_timeout(pair_count):
-    """Seconds to allow a run of this many pairs."""
-    return max(MIN_RUN_TIMEOUT, int(pair_count * SECONDS_PER_PAIR_ALLOWANCE))
+def _bytes_from_size(text):
+    """Byte count for a validated message_size like ``64M``."""
+    units = {'K': 1024, 'M': 1024**2, 'G': 1024**3}
+    text = str(text).strip()
+    return int(text[:-1]) * units[text[-1].upper()] if text[-1].upper() in units else int(text)
 
 
-def resolve_timeout(configured, pair_count):
+def estimate_timeout(pair_count, settings=None):
+    """Seconds to allow a run of this many pairs.
+
+    The allowance was calibrated against the shipped defaults, so it is scaled
+    by how far the configured workload departs from them: a pair costs roughly
+    its byte count times the number of passes over it. Without this, raising
+    iterations from 10 to 1000 would leave the timeout untouched and kill a
+    healthy run.
+    """
+    factor = 1.0
+    if settings:
+        passes = int(settings.get('iterations', DEFAULT_ITERATIONS)) + int(
+            settings.get('warmup_iterations', DEFAULT_WARMUP_ITERATIONS)
+        )
+        base_passes = DEFAULT_ITERATIONS + DEFAULT_WARMUP_ITERATIONS
+        size = _bytes_from_size(settings.get('message_size', DEFAULT_MESSAGE_SIZE))
+        base_size = _bytes_from_size(DEFAULT_MESSAGE_SIZE)
+        factor = (passes / base_passes) * (size / base_size)
+    estimated = max(MIN_RUN_TIMEOUT, int(pair_count * SECONDS_PER_PAIR_ALLOWANCE * max(factor, 1.0)))
+    if estimated > MAX_DERIVED_TIMEOUT:
+        # Past this the estimate has stopped being a safety margin. Capping it
+        # keeps an absurd configuration from being handed to the exec layer as
+        # an effectively infinite timeout, and says what to set instead.
+        log.warning(
+            'this workload estimates %ss, beyond the %ss the suite will derive on its own; '
+            'set advanced.timeout explicitly if the run really needs longer',
+            estimated,
+            MAX_DERIVED_TIMEOUT,
+        )
+        return MAX_DERIVED_TIMEOUT
+    return estimated
+
+
+def resolve_timeout(configured, pair_count, settings=None):
     """Timeout for this run, derived from its size unless one is configured.
 
     A configured value is honoured as given, because an operator may have a
     reason to cap the run, but one that cannot cover the work is called out
     rather than silently discarding the results at the wire.
     """
-    estimated = estimate_timeout(pair_count)
+    estimated = estimate_timeout(pair_count, settings)
     if configured is None:
         return estimated
     if configured < estimated:
@@ -171,7 +297,7 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
         per_node = multirank.dispatch_multi_rank(
             orch,
             command_for_rank,
-            timeout=resolve_timeout(settings['timeout'], len(pairs)),
+            timeout=resolve_timeout(settings['timeout'], len(pairs), settings),
             hosts=node_by_rank,
             executor=orch,
         )

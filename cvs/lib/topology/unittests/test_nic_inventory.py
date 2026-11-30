@@ -328,17 +328,31 @@ class TestAnnotateTransferbenchIndices(unittest.TestCase):
 class TestSelectCommonPort(unittest.TestCase):
     """TransferBench takes one global IB_PORT_NUMBER for the whole run."""
 
+    @staticmethod
+    def _nic(name, *ports):
+        """A record shaped like the one parse_nic_probe really produces."""
+        active = {port: {'state': '4: ACTIVE', 'rate': '400 Gb/sec', 'active': True} for port in ports}
+        first = ports[0]
+        return {
+            'nic': name,
+            'bdf': '0001:44:00.0',
+            'port': first,
+            'state': '4: ACTIVE',
+            'rate': '400 Gb/sec',
+            'active': True,
+            'ports': list(ports),
+            'port_state': active,
+        }
+
     def test_a_cluster_all_up_on_port_two_is_addressed_on_port_two(self):
-        nics = {'n1': [{'nic': 'a', 'port': '2'}, {'nic': 'b', 'port': '2'}]}
+        nics = {'n1': [self._nic('a', '2'), self._nic('b', '2')]}
         port, kept, dropped = nic_inventory.select_common_port(nics)
         self.assertEqual(port, 2)
         self.assertEqual([n['nic'] for n in kept['n1']], ['a', 'b'])
         self.assertEqual(dropped, {})
 
     def test_a_nic_on_another_port_is_excluded_with_a_reason(self):
-        # One env var cannot serve both, and measuring the odd one out on the
-        # chosen port would drive a link that is down.
-        nics = {'n1': [{'nic': 'a', 'port': '1'}, {'nic': 'b', 'port': '1'}, {'nic': 'c', 'port': '2'}]}
+        nics = {'n1': [self._nic('a', '1'), self._nic('b', '1'), self._nic('c', '2')]}
         port, kept, dropped = nic_inventory.select_common_port(nics)
         self.assertEqual(port, 1)
         self.assertEqual([n['nic'] for n in kept['n1']], ['a', 'b'])
@@ -346,8 +360,64 @@ class TestSelectCommonPort(unittest.TestCase):
         self.assertEqual(dropped['n1'][0]['reason'], nic_inventory.EXCLUDED_OTHER_PORT)
 
     def test_a_tie_is_broken_by_the_lower_port_so_the_choice_is_stable(self):
-        nics = {'n1': [{'nic': 'a', 'port': '2'}], 'n2': [{'nic': 'b', 'port': '1'}]}
+        nics = {'n1': [self._nic('a', '2')], 'n2': [self._nic('b', '1')]}
         self.assertEqual(nic_inventory.select_common_port(nics)[0], 1)
 
     def test_an_empty_inventory_falls_back_to_the_transferbench_default(self):
         self.assertEqual(nic_inventory.select_common_port({})[0], nic_inventory.DEFAULT_IB_PORT)
+
+
+class TestCommonPortUsesEveryActivePort(unittest.TestCase):
+    """The port a run addresses must be chosen over all ports each NIC has up."""
+
+    @staticmethod
+    def _probe(*rows):
+        return '\n'.join(f'CVSNIC|{n}|{b}|{p}|{s}|400 Gb/sec' for n, b, p, s in rows)
+
+    def test_a_port_up_everywhere_is_preferred_over_a_lower_one(self):
+        # nodeA is up on 1 and 2; nodeB only on 2. Port 2 is common, so both
+        # nodes stay measurable. Choosing 1 would drop nodeB and skip the run.
+        a = nic_inventory.parse_nic_probe(
+            self._probe(('mlx5_0', '0001:44:00.0', '1', '4: ACTIVE'), ('mlx5_0', '0001:44:00.0', '2', '4: ACTIVE'))
+        )
+        b = nic_inventory.parse_nic_probe(self._probe(('mlx5_0', '0002:44:00.0', '2', '4: ACTIVE')))
+        port, kept, dropped = nic_inventory.select_common_port({'nodeA': a, 'nodeB': b})
+
+        self.assertEqual(port, 2)
+        self.assertEqual(sorted(kept), ['nodeA', 'nodeB'])
+        self.assertEqual(dropped, {})
+
+    def test_a_retained_nic_reports_the_chosen_ports_own_state(self):
+        nics = nic_inventory.parse_nic_probe(
+            self._probe(('mlx5_0', '0001:44:00.0', '1', '1: DOWN'), ('mlx5_0', '0001:44:00.0', '2', '4: ACTIVE'))
+        )
+        _, kept, _ = nic_inventory.select_common_port({'n': nics})
+        self.assertEqual(kept['n'][0]['port'], '2')
+        self.assertIn('ACTIVE', kept['n'][0]['state'])
+
+    def test_a_down_port_is_never_chosen(self):
+        nics = nic_inventory.parse_nic_probe(
+            self._probe(('a', '0001:44:00.0', '1', '1: DOWN'), ('a', '0001:44:00.0', '2', '4: ACTIVE'))
+        )
+        self.assertEqual(nic_inventory.select_common_port({'n': nics})[0], 2)
+
+    def test_a_nic_with_no_port_in_common_is_excluded_with_a_reason(self):
+        a = nic_inventory.parse_nic_probe(self._probe(('m', '0001:44:00.0', '1', '4: ACTIVE')))
+        b = nic_inventory.parse_nic_probe(self._probe(('m', '0002:44:00.0', '2', '4: ACTIVE')))
+        _, kept, dropped = nic_inventory.select_common_port({'nA': a, 'nB': b})
+        self.assertEqual(sorted(kept) + sorted(dropped), ['nA', 'nB'])
+        self.assertEqual(next(iter(dropped.values()))[0]['reason'], nic_inventory.EXCLUDED_OTHER_PORT)
+
+
+class TestNoActivePortAnywhere(unittest.TestCase):
+    def test_every_nic_down_is_dropped_with_a_reason_not_silently(self):
+        # Returning an empty result would read to the caller like a node that
+        # had no NICs at all, which is a different problem to investigate.
+        nics = nic_inventory.parse_nic_probe('CVSNIC|m0|0001:44:00.0|1|1: DOWN|2.5 Gb/sec')
+        port, kept, dropped = nic_inventory.select_common_port({'n': nics})
+        self.assertEqual(port, nic_inventory.DEFAULT_IB_PORT)
+        self.assertEqual(kept, {})
+        self.assertEqual(dropped['n'][0]['reason'], nic_inventory.EXCLUDED_NO_ACTIVE_PORT)
+
+    def test_an_empty_inventory_reports_nothing_dropped(self):
+        self.assertEqual(nic_inventory.select_common_port({'n': []}), (nic_inventory.DEFAULT_IB_PORT, {}, {}))

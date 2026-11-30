@@ -177,3 +177,21 @@ class TestErrorListIsolation(unittest.TestCase):
         src = inspect.getsource(nic_bandwidth.test_nic_bandwidth)
         self.assertIn('globals.error_list = []', src, 'the suite must clear the shared error list')
         cvs_globals.error_list = []
+
+
+class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
+    def test_a_node_failing_two_ways_reports_both(self):
+        # GPU discovery and the NIC table failing call for different
+        # follow-up; keeping only the last would send the user after one.
+        mapping = {'nodeA': {}}
+        with (
+            patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
+            patch.object(
+                nic_bandwidth.nic_table,
+                'query_nic_table',
+                return_value=({}, {'nodeA': 'TransferBench exited 127'}),
+            ),
+        ):
+            _, _, failures, _ = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
+        self.assertIn('GPU PCI addresses', failures['nodeA'])
+        self.assertIn('NIC table', failures['nodeA'])

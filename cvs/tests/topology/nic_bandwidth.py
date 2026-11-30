@@ -50,6 +50,15 @@ def _collect_inventory(orch, settings):
     nics_by_node, probe_failures = nic_inventory.collect_nic_inventory(orch)
     gpu_bdfs = _gpu_bdfs_by_node(orch)
 
+    # A node that reported NICs but no GPU addresses was not discovered, it
+    # merely answered: every NIC would be excluded as having no local GPU,
+    # which reads like a cabling verdict rather than a failed GPU probe.
+    gpu_failures = {
+        node: 'no GPU PCI addresses were discovered, so NIC affinity cannot be decided'
+        for node in nics_by_node
+        if not gpu_bdfs.get(node)
+    }
+
     selected_by_node = {}
     excluded_by_node = {}
     for node, nics in nics_by_node.items():
@@ -84,11 +93,16 @@ def _collect_inventory(orch, settings):
             len(inventory.get(node, [])),
             len(excluded_by_node.get(node, [])),
         )
-    discovery_failures = {}
+    # A node can fail discovery more than one way, and the causes call for
+    # different follow-up; keeping only the last would hide the others.
+    by_node = {}
+    for node, reason in sorted(gpu_failures.items()):
+        by_node.setdefault(node, []).append(reason)
     for node, reason in sorted(probe_failures.items()):
-        discovery_failures[node] = f'NIC probe did not complete ({reason})'
+        by_node.setdefault(node, []).append(f'NIC probe did not complete ({reason})')
     for node, reason in sorted(table_failures.items()):
-        discovery_failures[node] = f'TransferBench could not report its NIC table ({reason})'
+        by_node.setdefault(node, []).append(f'TransferBench could not report its NIC table ({reason})')
+    discovery_failures = {node: '; '.join(reasons) for node, reasons in sorted(by_node.items())}
     for node, reason in discovery_failures.items():
         log.warning('%s: %s', node, reason)
     return inventory, excluded_by_node, discovery_failures, ib_port

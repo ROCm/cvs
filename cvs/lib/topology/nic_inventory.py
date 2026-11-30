@@ -41,34 +41,74 @@ EXCLUDED_NO_TB_GPU = 'TransferBench reports no closest GPU for this device'
 
 DEFAULT_IB_PORT = 1
 EXCLUDED_OTHER_PORT = 'its active port is not the one the run addresses'
+EXCLUDED_NO_ACTIVE_PORT = 'no port on this device is active'
+
+
+def _active_ports(nic):
+    """Ports this NIC has up, from the per-port records the probe kept."""
+    detail = nic.get('port_state') or {}
+    if detail:
+        return {port for port, info in detail.items() if info.get('active')}
+    # A record built before the per-port detail existed carries only the one
+    # port it settled on.
+    return {nic['port']} if nic.get('active') else set()
 
 
 def select_common_port(nics_by_node):
     """Pick the one IB port the run can address, and drop NICs that disagree.
 
     TransferBench takes a single global ``IB_PORT_NUMBER``, so every NIC in
-    one run has to be measured on the same port. A cluster whose adapters are
-    all up on port 2 is served by setting it; a cluster that mixes ports
-    cannot be, so the minority is excluded with a reason rather than measured
-    on a port that is down.
+    one run has to be measured on the same port. The choice is made over every
+    port each NIC has *up*, not over the single port the probe happened to
+    settle on: a dual-port adapter up on both 1 and 2, beside a single-port
+    adapter up only on 2, has port 2 in common, and picking 1 would exclude a
+    node that was perfectly measurable.
+
+    A NIC with no port in common is excluded with a reason rather than
+    measured on a link that is down. Each retained NIC is rewritten to carry
+    the chosen port's own state and rate.
 
     Returns ``(port, kept_by_node, dropped_by_node)``.
     """
-    counts = {}
+    reach = {}
     for nics in nics_by_node.values():
         for nic in nics:
-            counts[nic.get('port')] = counts.get(nic.get('port'), 0) + 1
-    if not counts:
-        return DEFAULT_IB_PORT, {}, {}
+            for port in _active_ports(nic):
+                reach[port] = reach.get(port, 0) + 1
+    if not reach:
+        # No NIC has any port up. Returning an empty result would drop every
+        # one of them without saying why, which reads to the caller like a
+        # node that had no NICs at all.
+        dropped = {
+            node: [dict(nic, reason=EXCLUDED_NO_ACTIVE_PORT) for nic in nics]
+            for node, nics in nics_by_node.items()
+            if nics
+        }
+        return DEFAULT_IB_PORT, {}, dropped
 
-    # Most-used port first, lowest port number as the tie-break so the choice
-    # does not move between runs on a symmetric cluster.
-    chosen = sorted(counts, key=lambda port: (-counts[port], _port_sort_key(port)))[0]
+    # The port up on the most NICs wins; lowest port number breaks a tie so
+    # the choice does not move between runs on a symmetric cluster.
+    chosen = sorted(reach, key=lambda port: (-reach[port], _port_sort_key(port)))[0]
+
     kept = {}
     dropped = {}
     for node, nics in nics_by_node.items():
-        on_port = [nic for nic in nics if nic.get('port') == chosen]
-        off_port = [dict(nic, reason=EXCLUDED_OTHER_PORT) for nic in nics if nic.get('port') != chosen]
+        on_port = []
+        off_port = []
+        for nic in nics:
+            if chosen not in _active_ports(nic):
+                off_port.append(dict(nic, reason=EXCLUDED_OTHER_PORT))
+                continue
+            info = (nic.get('port_state') or {}).get(chosen, {})
+            on_port.append(
+                dict(
+                    nic,
+                    port=chosen,
+                    state=info.get('state', nic.get('state')),
+                    rate=info.get('rate', nic.get('rate')),
+                    active=True,
+                )
+            )
         if on_port:
             kept[node] = on_port
         if off_port:
@@ -167,6 +207,14 @@ def parse_nic_probe(output):
                 'rate': chosen['rate'],
                 'active': chosen['active'],
                 'ports': [entry['port'] for entry in ports],
+                # Every port's own state is kept, not just the chosen one's.
+                # The run addresses a single port cluster-wide, and the port
+                # that is up everywhere can only be found by comparing all of
+                # them: collapsing to one here would hide it.
+                'port_state': {
+                    entry['port']: {'state': entry['state'], 'rate': entry['rate'], 'active': entry['active']}
+                    for entry in ports
+                },
             }
         )
     nics.sort(key=lambda nic: nic['nic'])

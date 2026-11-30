@@ -310,3 +310,135 @@ class TestIbPortReachesTheCommand(unittest.TestCase):
 
     def test_no_port_is_forced_when_none_was_selected(self):
         self.assertNotIn('IB_PORT_NUMBER', nic_runner.build_run_env(nic_runner.build_settings({})))
+
+
+class TestThresholdValidation(unittest.TestCase):
+    """flag_outliers multiplies by this, so an unvalidated value raises only
+    after the whole matrix has been measured."""
+
+    def test_a_non_numeric_threshold_is_refused_at_load(self):
+        for bad in ('ninety', None, [90], True):
+            with self.assertRaises(ValueError):
+                nic_runner.build_settings({'flag_below_pct_of_median': bad})
+
+    def test_an_out_of_range_or_non_finite_threshold_is_refused(self):
+        for bad in (0, -5, 101, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                nic_runner.build_settings({'flag_below_pct_of_median': bad})
+
+    def test_sensible_thresholds_pass(self):
+        for good in (90, 99.5, 100, 1):
+            self.assertEqual(
+                nic_runner.build_settings({'flag_below_pct_of_median': good})['flag_below_pct_of_median'], good
+            )
+
+
+class TestTimeoutTracksTheWorkload(unittest.TestCase):
+    def _settings(self, **advanced):
+        return nic_runner.build_settings({'advanced': advanced})
+
+    def test_more_iterations_buy_more_time(self):
+        base = self._settings(iterations=10)
+        heavy = self._settings(iterations=1000)
+        self.assertGreater(
+            nic_runner.resolve_timeout(None, 1920, heavy),
+            nic_runner.resolve_timeout(None, 1920, base) * 10,
+        )
+
+    def test_a_larger_message_buys_more_time(self):
+        small = self._settings(message_size='64M')
+        large = self._settings(message_size='1G')
+        self.assertGreater(
+            nic_runner.resolve_timeout(None, 1920, large),
+            nic_runner.resolve_timeout(None, 1920, small),
+        )
+
+    def test_a_lighter_workload_never_drops_below_the_calibrated_allowance(self):
+        light = self._settings(iterations=1, warmup_iterations=0, message_size='1K')
+        self.assertEqual(
+            nic_runner.resolve_timeout(None, 1920, light),
+            nic_runner.resolve_timeout(None, 1920, None),
+        )
+
+
+class TestCountSettingsValidation(unittest.TestCase):
+    """Same class as the threshold: these reach arithmetic and the command."""
+
+    def test_non_numeric_counts_are_refused_at_load(self):
+        for key in ('queue_pairs', 'iterations', 'warmup_iterations'):
+            for bad in ('ten', None, 1.5, True):
+                with self.assertRaises(ValueError, msg=f'{key}={bad!r}'):
+                    nic_runner.build_settings({'advanced': {key: bad}})
+
+    def test_counts_below_their_floor_are_refused(self):
+        for key in ('queue_pairs', 'iterations'):
+            with self.assertRaises(ValueError):
+                nic_runner.build_settings({'advanced': {key: 0}})
+        with self.assertRaises(ValueError):
+            nic_runner.build_settings({'advanced': {'warmup_iterations': -1}})
+
+    def test_zero_warmups_are_allowed(self):
+        self.assertEqual(nic_runner.build_settings({'advanced': {'warmup_iterations': 0}})['warmup_iterations'], 0)
+
+
+class TestRemainingSettingsValidation(unittest.TestCase):
+    """Second instances of the threshold class: both reached a later crash."""
+
+    def test_an_unknown_coverage_is_refused_at_load_not_after_discovery(self):
+        with self.assertRaises(ValueError):
+            nic_runner.build_settings({'coverage': 'fll'})
+        for good in ('full', 'quick', 'auto'):
+            self.assertEqual(nic_runner.build_settings({'coverage': good})['coverage'], good)
+
+    def test_a_non_numeric_timeout_is_refused_at_load(self):
+        for bad in ('soon', [1], float('nan'), 0, -5, True):
+            with self.assertRaises(ValueError):
+                nic_runner.build_settings({'advanced': {'timeout': bad}})
+
+    def test_an_absent_timeout_still_means_derive_it(self):
+        self.assertIsNone(nic_runner.build_settings({})['timeout'])
+        self.assertEqual(nic_runner.build_settings({'advanced': {'timeout': 900}})['timeout'], 900)
+
+
+class TestNicFilterValidation(unittest.TestCase):
+    def test_a_non_string_filter_is_refused(self):
+        for bad in (['ionic'], 5, {'a': 1}):
+            with self.assertRaises(ValueError):
+                nic_runner.build_settings({'nic_filter': bad})
+
+    def test_absent_or_empty_means_no_filter(self):
+        self.assertIsNone(nic_runner.build_settings({})['nic_filter'])
+        self.assertIsNone(nic_runner.build_settings({'nic_filter': ''})['nic_filter'])
+        self.assertNotIn('TB_NIC_FILTER', nic_runner.build_run_env(nic_runner.build_settings({'nic_filter': ''})))
+
+    def test_a_pattern_still_reaches_the_environment(self):
+        env = nic_runner.build_run_env(nic_runner.build_settings({'nic_filter': '^(rdma0)$'}))
+        self.assertEqual(env['TB_NIC_FILTER'], '^(rdma0)$')
+
+
+class TestMessageSizeMatchesTheToolsContract(unittest.TestCase):
+    """TransferBench's own usage text: a multiple of 4 bytes, and 0 sweeps a
+    range of sizes rather than measuring one."""
+
+    def test_a_count_that_is_not_a_multiple_of_four_is_refused(self):
+        for bad in ('1', '2', '6', '1023'):
+            with self.assertRaises(ValueError, msg=bad):
+                nic_runner.validate_message_size(bad)
+
+    def test_zero_is_refused_because_it_sweeps_a_range(self):
+        with self.assertRaises(ValueError):
+            nic_runner.validate_message_size('0')
+
+    def test_suffixed_and_aligned_sizes_pass(self):
+        for good in ('64M', '1G', '512K', '1024', '4'):
+            self.assertEqual(nic_runner.validate_message_size(good), good)
+
+
+class TestDerivedTimeoutIsBounded(unittest.TestCase):
+    def test_an_absurd_workload_does_not_yield_an_unbounded_timeout(self):
+        st = nic_runner.build_settings({'advanced': {'message_size': '9' * 20 + 'G'}})
+        self.assertEqual(nic_runner.resolve_timeout(None, 1920, st), nic_runner.MAX_DERIVED_TIMEOUT)
+
+    def test_an_explicit_timeout_is_still_honoured_past_the_cap(self):
+        big = nic_runner.MAX_DERIVED_TIMEOUT * 3
+        self.assertEqual(nic_runner.resolve_timeout(big, 1920, nic_runner.build_settings({})), big)
