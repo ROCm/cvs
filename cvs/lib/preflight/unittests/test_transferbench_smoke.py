@@ -1102,5 +1102,22 @@ class TestTransferBenchSmokeCheck(unittest.TestCase):
         self.assertTrue(any('No reachable hosts' in e for e in results['errors']))
 
 
+class TestALaunchRefusalBecomesAFailNotACrash(unittest.TestCase):
+    """The multi-rank smoketest is the same socket-comm collective as the
+    topology run, so it is covered by the same launch-capacity guard. The
+    refusal has to arrive as a FAIL naming the setting, not as a traceback."""
+
+    def test_the_refusal_is_reported_as_a_dispatch_failure(self):
+        from cvs.lib.transferbench.multirank import LaunchCapacityError
+
+        phdl = MagicMock()
+        phdl.reachable_hosts = ['n0', 'n1']
+        check = TransferBenchSmokeCheck(_make_orch(phdl), rank_mode='multi_rank', skip_pod_check=True)
+        with patch.object(check, '_dispatch_multi_rank', side_effect=LaunchCapacityError('Raise CVS_HOSTS_PER_SHARD')):
+            results = check.run()
+        self.assertEqual(results['status'], 'FAIL')
+        self.assertIn('Raise CVS_HOSTS_PER_SHARD', '; '.join(results['errors']))
+
+
 if __name__ == '__main__':
     unittest.main()

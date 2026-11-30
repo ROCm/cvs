@@ -18,9 +18,11 @@ REMOVE_SENTINEL = '__CVS_TB_RM__'
 APPEND_SENTINEL = '__CVS_TB_APPEND__'
 
 # Linux caps one argv entry at MAX_ARG_STRLEN (128 KiB) however large ARG_MAX
-# is. Quoting can expand content, so the raw budget leaves room for the worst
-# case and for the rest of the command around it.
-MAX_CONTENT_BYTES_PER_COMMAND = 16 * 1024
+# is, and the whole command is one `bash -c` argument. The budget is measured
+# on the *quoted* bytes rather than the raw text, so content that quotes badly
+# costs chunks instead of overrunning the cap; what is left of the 128 KiB
+# covers the rest of the command and the container backend's re-quoting.
+MAX_QUOTED_CONTENT_BYTES = 100 * 1024
 
 # The staged path is echoed behind a marker because a login shell may print a
 # banner or MOTD ahead of the command's own output.
@@ -53,17 +55,35 @@ def _extract_path(output):
     return ''
 
 
-def _split_for_argv(content, budget=MAX_CONTENT_BYTES_PER_COMMAND):
+def _quoted_size(text):
+    return len(shlex.quote(text).encode())
+
+
+def _split_for_argv(content, budget=MAX_QUOTED_CONTENT_BYTES):
     """Split content into pieces small enough to quote into one command.
 
-    Linux caps a single argv entry at 128 KiB regardless of how large ARG_MAX
-    is, and the whole command is one ``bash -c`` argument. A cluster-sized
-    transfer file passes that cap on its own, so the content is written in
-    bounded appends rather than embedded whole.
+    A cluster-sized transfer file passes MAX_ARG_STRLEN on its own, so it is
+    written in bounded appends rather than embedded whole. Each append is one
+    parallel round across the cluster, so the pieces are as large as the cap
+    allows: measuring the quoted bytes is what makes a large piece safe, since
+    the expansion is accounted for rather than guessed at.
     """
     if not content:
         return ['']
-    return [content[start : start + budget] for start in range(0, len(content), budget)]
+    chunks = []
+    start = 0
+    while start < len(content):
+        end = len(content)
+        while end > start + 1:
+            size = _quoted_size(content[start:end])
+            if size <= budget:
+                break
+            # Shrink in proportion to the overshoot rather than one character
+            # at a time; a 10 MB file would otherwise take millions of passes.
+            end = start + max(1, int((end - start) * budget / size))
+        chunks.append(content[start:end])
+        start = end
+    return chunks
 
 
 def stage_file(orch, content, prefix, timeout=30):

@@ -20,7 +20,7 @@ Prerequisites
 - ``amd-smi`` on every node, on ``PATH`` or at ``/opt/rocm/bin``. GPU discovery uses it.
 - TransferBench on every node, on ``PATH`` or at the path you set in ``tb_binary``. The health suite's ``install_transferbench`` test can install it.
 - Backend NICs with the link up. A NIC whose link is down, or that has no GPU in its own PCI domain (typically the management NIC), is left out and listed in the report with the reason.
-- One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that is up on the most NICs and leaves out any NIC that does not have that port up, again with the reason in the report. When ``nic_filter`` is set, the port is chosen over the NICs the filter keeps, so a filter naming a NIC on a less common port is measured on that port.
+- One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that reaches the most nodes, breaking a tie on the number of NICs, and leaves out any NIC that does not have that port up, again with the reason in the report. When ``nic_filter`` is set, the port is chosen over the NICs the filter keeps, so a filter naming a NIC on a less common port is measured on that port.
 - Passwordless ``sudo`` for ``dmesg`` on every node, for the host OS. The suite reads the kernel log around the measurement, because a GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy. It checks by running ``dmesg`` itself, before and after the measurement, rather than assuming a general ``sudo`` rule covers it: a sudoers entry can permit other commands and still deny ``dmesg``. A host whose kernel log cannot be read is reported as not checked and fails the test. This is separate from the ``use_sudo`` setting, which only decides whether TransferBench itself is launched under ``sudo``; leaving ``use_sudo`` at ``false`` does not remove this requirement.
 
 Set up config
@@ -56,7 +56,7 @@ The test fails when any pair, NIC, or node pair falls below ``flag_below_pct_of_
 It also fails, naming the node, when:
 
 - a node could not be fully discovered: it was unreachable, its NIC probe found no RDMA devices or did not finish, no GPU PCI addresses were found, or TransferBench could not report its NIC table
-- a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips
+- a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips. A node left out only by your own ``nic_filter`` is out of scope rather than failed, but a filter that matches no NIC on any node fails the run
 - a node produced no measurement, for example because it became unreachable after discovery
 - the kernel log could not be read on a host, so that host was not checked for errors
 - the kernel log shows GPU, NIC or PCIe errors during the measurement

@@ -42,7 +42,7 @@ Fabric
      - RDMA traffic class, passed to TransferBench as ``NIC_TRAFFIC_CLASS``. ``auto`` uses ``NCCL_IB_TC`` from the cluster file's ``env_vars`` when set, otherwise ``0``. You can also set an integer from 0 to 255. The report prints the class used.
    * - ``nic_filter``
      - ``""``
-     - Restricts TransferBench to matching NICs (``TB_NIC_FILTER``). Empty means every selected backend NIC.
+     - Restricts the run to matching NICs (``TB_NIC_FILTER``). Empty means every selected backend NIC. The filter is applied before the IB port is chosen, so a NIC on a less common port is still measured. A node with no matching NIC is left out of the run rather than failed; a filter matching no NIC on any node fails the run.
 
 TransferBench
 =============

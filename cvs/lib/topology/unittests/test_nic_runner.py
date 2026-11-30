@@ -3,7 +3,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
@@ -458,6 +458,56 @@ class TestDerivedTimeoutIsBounded(unittest.TestCase):
     def test_an_explicit_timeout_is_still_honoured_past_the_cap(self):
         big = nic_runner.MAX_DERIVED_TIMEOUT * 3
         self.assertEqual(nic_runner.resolve_timeout(big, 1920, nic_runner.build_settings({})), big)
+
+
+class TestALaunchRefusalIsReportedNotRaised(unittest.TestCase):
+    """A refusal that escapes run_matrix skips the caller's publish step, so
+    the user gets a traceback and no deck -- the failure the parse_results
+    catch exists to prevent, by a different door."""
+
+    def test_a_capacity_shortfall_comes_back_as_a_problem(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        with patch.object(
+            nic_runner.multirank,
+            'dispatch_multi_rank',
+            side_effect=nic_runner.multirank.LaunchCapacityError('only 2 of 4 shards can run at once'),
+        ):
+            matrix, pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertEqual(matrix, {})
+        self.assertTrue(pairs, 'the planned pairs must still be reported')
+        self.assertIn('only 2 of 4 shards can run at once', '; '.join(problems))
+
+    def test_the_staged_files_are_still_removed(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        with patch.object(
+            nic_runner.multirank,
+            'dispatch_multi_rank',
+            side_effect=nic_runner.multirank.LaunchCapacityError('no capacity'),
+        ):
+            nic_runner.run_matrix(_orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1)
+        self.assertTrue(phdl.removed, 'the staged file must not be left behind')
+
+
+class TestTheCapCeasesAdvisingWhatTheUserAlreadyDid(unittest.TestCase):
+    def test_no_cap_warning_when_a_timeout_is_configured(self):
+        # The advice is "set advanced.timeout explicitly"; it has nothing to
+        # say to someone who did.
+        settings = nic_runner.build_settings({'advanced': {'message_size': '1G', 'iterations': 1000}})
+        with self.assertLogs(nic_runner.log, level='WARNING') as captured:
+            nic_runner.resolve_timeout(600, 10**9, settings)
+        self.assertNotIn('set advanced.timeout explicitly', ' '.join(captured.output))
+
+    def test_the_cap_still_warns_when_the_timeout_is_derived(self):
+        settings = nic_runner.build_settings({'advanced': {'message_size': '1G', 'iterations': 1000}})
+        with self.assertLogs(nic_runner.log, level='WARNING') as captured:
+            nic_runner.resolve_timeout(None, 10**9, settings)
+        self.assertIn('set advanced.timeout explicitly', ' '.join(captured.output))
+
+    def test_an_absurd_estimate_is_reported_on_a_human_scale(self):
+        self.assertIn('days', nic_runner._duration(9216000000000000000000000))
+        self.assertEqual(nic_runner._duration(60), '60s')
 
 
 if __name__ == '__main__':

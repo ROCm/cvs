@@ -5,7 +5,7 @@
   "report_basename": "nic_bandwidth_run_deck",
   "title": "Topology NIC Bandwidth Run Deck",
   "subtitle": "cross-node RDMA bandwidth for every NIC pair, as a percentage of the cluster median",
-  "footer": "CVS topology \u00b7 render-only \u00b7 does not affect validation gates",
+  "footer": "CVS topology · render-only · does not affect validation gates",
   "link_name": "NIC Bandwidth Run Deck",
   "dataset_builder": "status_matrix",
   "interactive_viewer": false,

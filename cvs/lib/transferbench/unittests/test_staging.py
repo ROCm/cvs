@@ -279,5 +279,37 @@ class TestChunkedStaging(unittest.TestCase):
         self.assertIn('/tmp/cvs_x_n1', failures['n1'])
 
 
+class TestTheChunkBudgetIsMeasuredOnQuotedBytes(unittest.TestCase):
+    """Each chunk is one parallel round across the cluster, so the pieces are
+    as large as MAX_ARG_STRLEN allows. Measuring the quoted bytes is what
+    makes a large piece safe: the expansion is accounted for, not guessed."""
+
+    def _check(self, content):
+        chunks = staging._split_for_argv(content)
+        self.assertEqual(''.join(chunks), content, 'content must round-trip')
+        for chunk in chunks:
+            self.assertLessEqual(staging._quoted_size(chunk), staging.MAX_QUOTED_CONTENT_BYTES)
+        return chunks
+
+    def test_a_cluster_sized_transfer_file_takes_few_rounds(self):
+        line = '1 4 (R0G1->R0I1.1->R1G1)\n'
+        chunks = self._check(line * 15000)
+        self.assertLess(len(chunks), 8, f'15k pairs should not cost {len(chunks)} cluster-wide rounds')
+
+    def test_content_that_quotes_badly_costs_chunks_not_an_overrun(self):
+        self._check("it's " * 40000)
+
+    def test_multibyte_content_is_budgeted_in_bytes_not_codepoints(self):
+        # One codepoint is two bytes here, so a codepoint-counted budget would
+        # let the command run to twice the cap.
+        self._check('\u00fc' * 60000)
+
+    def test_empty_content_still_writes_one_chunk(self):
+        self.assertEqual(staging._split_for_argv(''), [''])
+
+    def test_the_budget_leaves_room_under_max_arg_strlen(self):
+        self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, 128 * 1024)
+
+
 if __name__ == '__main__':
     unittest.main()

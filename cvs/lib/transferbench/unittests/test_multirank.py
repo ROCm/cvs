@@ -367,5 +367,32 @@ class TestLaunchCapacityFailsOpen(unittest.TestCase):
         )
 
 
+class TestTheCapacityGuardCoversEveryCollectiveCaller(unittest.TestCase):
+    """Every caller of dispatch_multi_rank runs the same socket-comm
+    rendezvous, so a caller that does not number its own ranks deadlocks in
+    exactly the same way. Keying the guard on `hosts` exempted the preflight
+    smoketest from a guard written for the fault it has."""
+
+    def _orch(self, hosts, per_shard, workers):
+        orch = MagicMock()
+        orch.all.reachable_hosts = list(hosts)
+        orch.all.config = SimpleNamespace(hosts_per_shard=per_shard, max_workers=workers)
+        orch.all.transport = 'ssh'
+        return orch
+
+    def test_a_caller_without_hosts_is_still_guarded(self):
+        orch = self._orch([f'n{i}' for i in range(8)], per_shard=1, workers=2)
+        with self.assertRaises(multirank.LaunchCapacityError):
+            multirank.dispatch_multi_rank(orch, lambda rank, n, addr: 'true')
+
+    def test_the_refusal_is_a_valueerror_for_callers_written_before_it(self):
+        self.assertTrue(issubclass(multirank.LaunchCapacityError, ValueError))
+
+    def test_ample_capacity_is_not_refused(self):
+        orch = self._orch(['n0', 'n1'], per_shard=64, workers=16)
+        orch.all.exec_cmd_list.return_value = {'n0': '', 'n1': ''}
+        multirank.dispatch_multi_rank(orch, lambda rank, n, addr: 'true')
+
+
 if __name__ == '__main__':
     unittest.main()

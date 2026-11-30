@@ -388,7 +388,7 @@ class TestCommonPortUsesEveryActivePort(unittest.TestCase):
             self._probe(('mlx5_0', '0001:44:00.0', '1', '1: DOWN'), ('mlx5_0', '0001:44:00.0', '2', '4: ACTIVE'))
         )
         _, kept, _ = nic_inventory.select_common_port({'n': nics})
-        self.assertEqual(kept['n'][0]['port'], '2')
+        self.assertEqual(kept['n'][0]['port'], 2, 'the record must carry the same port the caller is handed')
         self.assertIn('ACTIVE', kept['n'][0]['state'])
 
     def test_a_down_port_is_never_chosen(self):
@@ -413,10 +413,55 @@ class TestNoActivePortAnywhere(unittest.TestCase):
         port, kept, dropped = nic_inventory.select_common_port({'n': nics})
         self.assertEqual(port, nic_inventory.DEFAULT_IB_PORT)
         self.assertEqual(kept, {})
-        self.assertEqual(dropped['n'][0]['reason'], nic_inventory.EXCLUDED_NO_ACTIVE_PORT)
+        self.assertEqual(dropped['n'][0]['reason'], nic_inventory.EXCLUDED_LINK_DOWN)
 
     def test_an_empty_inventory_reports_nothing_dropped(self):
         self.assertEqual(nic_inventory.select_common_port({'n': []}), (nic_inventory.DEFAULT_IB_PORT, {}, {}))
+
+
+class TestThePortChoiceKeepsNodesNotNics(unittest.TestCase):
+    """A matrix needs nodes to pair. A port up on one NIC-dense node must not
+    beat one up on many smaller nodes and drop them all to keep the one."""
+
+    @staticmethod
+    def _nic(name, port):
+        return {'nic': name, 'port': port, 'active': True, 'port_state': {port: {'active': True}}}
+
+    def test_one_dense_node_does_not_outvote_many_smaller_ones(self):
+        nics_by_node = {'dense': [self._nic(f'd{i}', '1') for i in range(16)]}
+        for node in range(7):
+            nics_by_node[f'n{node}'] = [self._nic(f'a{node}', '2'), self._nic(f'b{node}', '2')]
+        port, kept, _dropped = nic_inventory.select_common_port(nics_by_node)
+        self.assertEqual(port, 2, 'port 2 keeps seven nodes; port 1 keeps one')
+        self.assertEqual(len(kept), 7, 'the seven measurable nodes must survive')
+
+    def test_nic_count_still_breaks_a_node_count_tie(self):
+        nics_by_node = {
+            'a': [self._nic('a0', '1'), self._nic('a1', '2'), self._nic('a2', '2')],
+            'b': [self._nic('b0', '1'), self._nic('b1', '2'), self._nic('b2', '2')],
+        }
+        port, _kept, _dropped = nic_inventory.select_common_port(nics_by_node)
+        self.assertEqual(port, 2, 'both ports reach both nodes, so the NIC count decides')
+
+    def test_a_symmetric_cluster_picks_the_same_port_every_run(self):
+        nics_by_node = {n: [self._nic('x', '1'), self._nic('y', '2')] for n in ('a', 'b')}
+        self.assertEqual(nic_inventory.select_common_port(nics_by_node)[0], 1)
+
+
+class TestTheFilterIsAppliedBeforeAnythingDependsOnIt(unittest.TestCase):
+    def test_a_node_with_no_matching_nic_drops_out_with_that_reason(self):
+        nics = {'a': [{'nic': 'rdma0'}], 'b': [{'nic': 'mlx0'}]}
+        kept, dropped = nic_inventory.apply_nic_filter(nics, '^rdma')
+        self.assertEqual(sorted(kept), ['a'])
+        self.assertEqual(dropped['b'][0]['reason'], nic_inventory.EXCLUDED_BY_FILTER)
+
+    def test_a_pattern_python_cannot_compile_filters_nothing(self):
+        # TransferBench's table stays the authority; keeping too few here
+        # would drop a NIC the run could have addressed.
+        nics = {'a': [{'nic': 'rdma0'}]}
+        kept, dropped = nic_inventory.apply_nic_filter(nics, '[unterminated')
+        self.assertEqual(kept, nics)
+        self.assertEqual(dropped, {})
 
 
 if __name__ == '__main__':

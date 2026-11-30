@@ -119,6 +119,16 @@ def render_env_assignments(env):
     return rendered
 
 
+class LaunchCapacityError(ValueError):
+    """The parallel layer cannot start every rank of a collective at once.
+
+    Its own class so a caller can report it as one more way the run produced
+    no results, instead of letting it escape and abandon a run mid-flight.
+    Still a ValueError, because that is what callers written before it was
+    named already handle.
+    """
+
+
 def build_command(
     binary,
     args,
@@ -218,10 +228,10 @@ def launch_capacity_shortfall(handle, host_count):
         # launch that would have worked, which is worse than the rare case it
         # catches, so anything it cannot read is let through.
         return None
-    shards = -(-host_count // max(1, per_shard))
+    per_shard = max(1, per_shard)
+    shards = -(-host_count // per_shard)
     if shards <= workers:
         return None
-    per_shard = max(1, per_shard)
     return (
         f'{host_count} reachable hosts span {shards} SSH shards but only {workers} can run at once, '
         f'so a rank in a queued shard would never start while the started ranks wait for it. '
@@ -259,10 +269,11 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     reachable = list(orch.all.reachable_hosts)
     if not reachable:
         return {}
-    # Only a caller that numbers ranks itself (``hosts``) is running a
-    # collective whose ranks must all start together; a caller that does
-    # not is unaffected and must not be refused on its behalf.
-    shortfall = launch_capacity_shortfall(orch.all, len(reachable)) if hosts is not None else None
+    # Every caller of this function is running the same socket-comm
+    # collective, whether or not it numbers its own ranks, so the guard is
+    # not keyed on that: the preflight smoketest dispatches the same way and
+    # deadlocks the same way.
+    shortfall = launch_capacity_shortfall(orch.all, len(reachable))
     if shortfall:
         # Socket-comm is collective: rank 0 waits for every other rank before
         # any transfer starts. If the parallel layer can only run some shards
@@ -270,7 +281,7 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
         # ranks wait for them, and the whole call dies at its timeout with no
         # results. Refusing up front turns a silent multi-hour hang into a
         # message naming the setting to change.
-        raise ValueError(shortfall)
+        raise LaunchCapacityError(shortfall)
     participants = [host for host in reachable if host in set(hosts)] if hosts is not None else list(reachable)
     if not participants:
         return {}

@@ -158,7 +158,21 @@ def _bytes_from_size(text):
     return int(text[:-1]) * units[text[-1].upper()] if text[-1].upper() in units else int(text)
 
 
-def estimate_timeout(pair_count, settings=None):
+def _duration(seconds):
+    """Seconds, with a human scale beside them once they stop being readable.
+
+    An estimate can reach twenty-two digits on an absurd config, and a bare
+    number that long tells the reader nothing about what went wrong.
+    """
+    seconds = int(seconds)
+    if seconds < 3600:
+        return f'{seconds}s'
+    if seconds < 86400:
+        return f'{seconds}s (~{seconds / 3600:.1f} hours)'
+    return f'{seconds}s (~{seconds / 86400:.1f} days)'
+
+
+def estimate_timeout(pair_count, settings=None, warn_when_capped=True):
     """Seconds to allow a run of this many pairs.
 
     The allowance was calibrated against the shipped defaults, so it is scaled
@@ -181,12 +195,13 @@ def estimate_timeout(pair_count, settings=None):
         # Past this the estimate has stopped being a safety margin. Capping it
         # keeps an absurd configuration from being handed to the exec layer as
         # an effectively infinite timeout, and says what to set instead.
-        log.warning(
-            'this workload estimates %ss, beyond the %ss the suite will derive on its own; '
-            'set advanced.timeout explicitly if the run really needs longer',
-            estimated,
-            MAX_DERIVED_TIMEOUT,
-        )
+        if warn_when_capped:
+            log.warning(
+                'this workload estimates %s, beyond the %s the suite will derive on its own; '
+                'set advanced.timeout explicitly if the run really needs longer',
+                _duration(estimated),
+                _duration(MAX_DERIVED_TIMEOUT),
+            )
         return MAX_DERIVED_TIMEOUT
     return estimated
 
@@ -198,16 +213,19 @@ def resolve_timeout(configured, pair_count, settings=None):
     reason to cap the run, but one that cannot cover the work is called out
     rather than silently discarding the results at the wire.
     """
-    estimated = estimate_timeout(pair_count, settings)
+    # The cap's advice is "set advanced.timeout explicitly", so it has nothing
+    # to tell a user who already did; the estimate is still needed, to judge
+    # whether the configured value covers the work.
+    estimated = estimate_timeout(pair_count, settings, warn_when_capped=configured is None)
     if configured is None:
         return estimated
     if configured < estimated:
         log.warning(
-            'configured timeout %ss may not cover %d pair(s); around %ss is expected, '
+            'configured timeout %s may not cover %d pair(s); around %s is expected, '
             'and a run killed at the timeout reports no results',
-            configured,
+            _duration(configured),
             pair_count,
-            estimated,
+            _duration(estimated),
         )
     return configured
 
@@ -301,6 +319,11 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
             hosts=node_by_rank,
             executor=orch,
         )
+    except multirank.LaunchCapacityError as exc:
+        # Reported like every other way the run yields no matrix, so the
+        # caller still publishes the deck and names the untested nodes. An
+        # escaping exception would leave the user a traceback and no report.
+        return {}, pairs, problems + [str(exc)]
     finally:
         staging.remove_files(orch, paths)
 

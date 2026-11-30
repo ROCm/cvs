@@ -46,7 +46,6 @@ EXCLUDED_NO_TB_GPU = 'TransferBench reports no closest GPU for this device'
 
 DEFAULT_IB_PORT = 1
 EXCLUDED_OTHER_PORT = 'its active port is not the one the run addresses'
-EXCLUDED_NO_ACTIVE_PORT = 'no port on this device is active'
 EXCLUDED_BY_FILTER = 'nic_filter does not match this device'
 
 
@@ -77,8 +76,12 @@ def apply_nic_filter(nics_by_node, pattern):
     kept = {}
     dropped = {}
     for node, nics in nics_by_node.items():
-        matched = [nic for nic in nics if matcher.search(nic['nic'])]
-        missed = [dict(nic, reason=EXCLUDED_BY_FILTER) for nic in nics if not matcher.search(nic['nic'])]
+        matched, missed = [], []
+        for nic in nics:
+            if matcher.search(nic['nic']):
+                matched.append(nic)
+            else:
+                missed.append(dict(nic, reason=EXCLUDED_BY_FILTER))
         if matched:
             kept[node] = matched
         if missed:
@@ -113,24 +116,26 @@ def select_common_port(nics_by_node):
     Returns ``(port, kept_by_node, dropped_by_node)``.
     """
     reach = {}
-    for nics in nics_by_node.values():
+    nodes_reached = {}
+    for node, nics in nics_by_node.items():
         for nic in nics:
             for port in _active_ports(nic):
                 reach[port] = reach.get(port, 0) + 1
+                nodes_reached.setdefault(port, set()).add(node)
     if not reach:
         # No NIC has any port up. Returning an empty result would drop every
         # one of them without saying why, which reads to the caller like a
         # node that had no NICs at all.
         dropped = {
-            node: [dict(nic, reason=EXCLUDED_NO_ACTIVE_PORT) for nic in nics]
-            for node, nics in nics_by_node.items()
-            if nics
+            node: [dict(nic, reason=EXCLUDED_LINK_DOWN) for nic in nics] for node, nics in nics_by_node.items() if nics
         }
         return DEFAULT_IB_PORT, {}, dropped
 
-    # The port up on the most NICs wins; lowest port number breaks a tie so
-    # the choice does not move between runs on a symmetric cluster.
-    chosen = sorted(reach, key=lambda port: (-reach[port], _port_sort_key(port)))[0]
+    # Nodes first, then NICs: a matrix needs nodes to pair, so a port up on
+    # one 16-NIC node must not beat one up on seven 2-NIC nodes and drop six
+    # measurable nodes to keep one. Lowest port number breaks a tie so the
+    # choice does not move between runs on a symmetric cluster.
+    chosen = sorted(reach, key=lambda port: (-len(nodes_reached[port]), -reach[port], _port_sort_key(port)))[0]
 
     kept = {}
     dropped = {}
@@ -159,6 +164,9 @@ def select_common_port(nics_by_node):
         port_number = int(str(chosen).strip())
     except (TypeError, ValueError):
         port_number = DEFAULT_IB_PORT
+    # The records carry the same value the caller is handed, so a reader of
+    # one NIC's 'port' cannot disagree with the port the run addresses.
+    kept = {node: [dict(nic, port=port_number) for nic in nics] for node, nics in kept.items()}
     return port_number, kept, dropped
 
 

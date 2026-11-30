@@ -3,7 +3,6 @@
 Node names and PCI addresses are synthetic; no orchestrator or cluster is used.
 """
 
-import inspect
 import os
 import sys
 import unittest
@@ -234,7 +233,7 @@ class TestDmesgWindow(unittest.TestCase):
     def test_the_kernel_log_is_scanned_on_the_host_handle(self):
         # A GPU reset is a host kernel event; the container's view is not it.
         orch = _dmesg_probe_orch(['n1'], {'n1'})
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window)
         self.assertEqual((scanned, unscanned), (['n1'], []))
         window.handle.exec('dmesg')
@@ -246,7 +245,7 @@ class TestDmesgWindow(unittest.TestCase):
         # Otherwise a single sudo-less node lets the whole cluster pass with
         # no kernel-error check at all.
         orch = _dmesg_probe_orch(['n1', 'n2'], {'n1'})
-        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window, 'the readable host must still be scanned')
         self.assertEqual(window.handle.hosts, ['n1'])
         self.assertEqual(unscanned, ['n2'], 'the unreadable host must be reported, not ignored')
@@ -255,7 +254,7 @@ class TestDmesgWindow(unittest.TestCase):
         # A probe that answered for nobody leaves every reachable host
         # unverified; reporting none of them would be a silent gap.
         orch = _dmesg_probe_orch(['n1', 'n2'], set())
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNone(window)
         self.assertEqual((scanned, unscanned), ([], ['n1', 'n2']))
 
@@ -267,7 +266,7 @@ class TestDmesgWindow(unittest.TestCase):
         orch.hosts = ['n1']
         orch.all.reachable_hosts = ['n1']
         orch.exec_on_host.return_value = {'n1': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1'}
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNone(window)
         self.assertEqual((scanned, unscanned), ([], ['n1']))
         self.assertIn('dmesg', orch.exec_on_host.call_args.args[0], 'the probe must run dmesg itself')
@@ -277,7 +276,7 @@ class TestDmesgWindow(unittest.TestCase):
         orch.hosts = ['n1']
         orch.all.reachable_hosts = ['n1']
         orch.exec_on_host.return_value = {'n1': f'Welcome to Ubuntu\n{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
-        _window, scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        _window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertEqual((scanned, unscanned), (['n1'], []))
 
 
@@ -287,9 +286,15 @@ class TestErrorListIsolation(unittest.TestCase):
         # own contract is that each test starts it empty.
         from cvs.lib import globals as cvs_globals
 
-        src = inspect.getsource(nic_bandwidth.test_nic_bandwidth)
-        self.assertIn('globals.error_list = []', src, 'the suite must clear the shared error list')
-        cvs_globals.error_list = []
+        cvs_globals.error_list = ['a failure left behind by an earlier test']
+        orch = MagicMock()
+        orch.hosts = ['only-one']
+        try:
+            # One host is the shortest path through to the end of the suite.
+            nic_bandwidth.test_nic_bandwidth(orch, {}, {}, {})
+        except pytest.skip.Exception:
+            pass
+        self.assertEqual(cvs_globals.error_list, [], 'the suite must clear the shared error list')
 
 
 class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
@@ -314,7 +319,7 @@ class TestUnreachableHostsAreNotBlamedOnSudo(unittest.TestCase):
     def test_an_unreachable_host_is_not_reported_as_missing_sudo(self):
         orch = _dmesg_probe_orch(['n1', 'n2'], {'n1', 'n2'})
         orch.hosts = ['n1', 'n2', 'gone']
-        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch)
+        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
         self.assertIsNotNone(window)
         self.assertEqual(unscanned, [], 'an unreachable host has a different problem')
 
@@ -591,6 +596,99 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
         store, _ = self._run(['A', 'B', 'C'], inv, self._matrix(['A', 'B']))
         records = self._records(store)
         self.assertEqual(records['C']['status'], 'fail', "'na' reads as \"does not apply\"")
+
+
+class TestAFilterIsIntentNotAFault(unittest.TestCase):
+    """nic_filter is the user narrowing the run. A node it leaves out is out
+    of scope, not broken -- on a cluster whose nodes name NICs differently,
+    failing it would be a verdict no change to that node can clear."""
+
+    SETTINGS = {
+        'flag_below_pct_of_median': 90,
+        'coverage': 'full',
+        'traffic_class': 0,
+        'message_size': '64M',
+        'queue_pairs': 4,
+        'nic_filter': '^rdma',
+    }
+
+    def _run(self, inventory, excluded, matrix):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch = MagicMock()
+        orch.hosts = sorted(set(inventory) | set(excluded))
+        probed = set(inventory) | set(excluded)
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, probed)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])),
+            patch.object(nic_bandwidth, '_dmesg_readable_hosts', return_value=[]),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, {})
+            except pytest.fail.Exception as exc:
+                return str(exc)
+        return ''
+
+    @staticmethod
+    def _matrix(nodes):
+        m = {}
+        for src in nodes:
+            for dst in nodes:
+                if src != dst:
+                    m.setdefault((src, 'n0'), {})[(dst, 'n0')] = 100.0
+        return m
+
+    def test_a_node_the_filter_excludes_does_not_fail_the_run(self):
+        inv = {n: [{'nic': 'rdma0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        excluded = {'C': [{'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER}]}
+        self.assertEqual(self._run(inv, excluded, self._matrix(['A', 'B'])), '')
+
+    def test_a_node_excluded_for_a_real_fault_still_fails(self):
+        inv = {n: [{'nic': 'rdma0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        excluded = {
+            'C': [
+                {'nic': 'rdma0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN},
+                {'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER},
+            ]
+        }
+        self.assertIn('C has no addressable backend NIC', self._run(inv, excluded, self._matrix(['A', 'B'])))
+
+    def test_a_filter_that_matches_nothing_anywhere_is_a_config_error(self):
+        # Narrowing to nothing is a typo, not a narrower run.
+        excluded = {n: [{'nic': 'mlx0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_BY_FILTER}] for n in ('A', 'B')}
+        self.assertIn('matched no NIC on any node', self._run({}, excluded, {}))
+
+
+class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
+    def test_the_window_is_asked_for_the_measured_nodes_not_every_host(self):
+        # A node that already failed discovery has its verdict; failing it
+        # again for an unread kernel log reports one fault as two.
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch = MagicMock()
+        orch.hosts = ['A', 'B', 'gone']
+        orch.all.reachable_hosts = ['A', 'B', 'gone']
+        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+        with (
+            patch.object(
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}),
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], [])) as window,
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+            except pytest.fail.Exception:
+                pass
+        self.assertEqual(window.call_args.args[1], {'A', 'B'}, 'the unreachable node must not be scanned too')
 
 
 if __name__ == '__main__':

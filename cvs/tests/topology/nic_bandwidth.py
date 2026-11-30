@@ -154,7 +154,7 @@ def _dmesg_readable_hosts(orch, hosts):
     return sorted(readable)
 
 
-def _dmesg_window(orch):
+def _dmesg_window(orch, hosts):
     """Kernel-log window for the measurement, plus the hosts it cannot cover.
 
     Returns ``(window_or_None, readable_hosts, unscanned_hosts)``. Reading the
@@ -163,14 +163,15 @@ def _dmesg_window(orch):
     scan everywhere, so the readable hosts are scanned on their own and the
     rest are returned for the caller to report as lacking kernel-error
     validation.
+
+    ``hosts`` is the set taking part in the measurement, not every reachable
+    host: a node that already failed discovery has its own verdict, and
+    failing it a second time for an unread kernel log would report one fault
+    as two.
     """
-    # Judged over the reachable hosts: an unreachable one has a different
-    # problem and naming sudo would send the user after it, while a probe that
-    # answered for nobody leaves every reachable host unverified rather than
-    # none of them.
-    reachable = list(getattr(orch.all, 'reachable_hosts', None) or orch.hosts)
-    readable = _dmesg_readable_hosts(orch, reachable)
-    unscanned = sorted(host for host in reachable if host not in readable)
+    candidates = sorted(hosts)
+    readable = _dmesg_readable_hosts(orch, candidates)
+    unscanned = sorted(host for host in candidates if host not in readable)
     if not readable:
         return None, [], unscanned
     return DmesgWindow(_HostSubsetHandle(orch, readable), 'nic_bandwidth', False), readable, unscanned
@@ -252,13 +253,28 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # A node that reported NICs but none we can address is a hardware or
     # configuration fault, not a reason the suite does not apply: every
     # backend link down cluster-wide must read as FAIL, never as SKIP.
-    unusable = sorted(probed - set(inventory) - set(discovery_failures))
-    for host in unusable:
+    # A node left out by the user's own nic_filter is the exception -- that is
+    # the filter doing its job, and on a cluster whose nodes name NICs
+    # differently it would otherwise be a failure no edit to the cluster can
+    # clear.
+    unusable = []
+    out_of_scope = []
+    for host in sorted(probed - set(inventory) - set(discovery_failures)):
         reasons = _exclusion_reasons(excluded_by_node, host)
+        if reasons == [nic_inventory.EXCLUDED_BY_FILTER]:
+            out_of_scope.append(host)
+            log.info('%s: no NIC matches nic_filter, so it is not part of this run', host)
+            continue
+        unusable.append(host)
         record_failure(host, f'has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
 
+    # A filter that matches nothing anywhere is a mistake in the config rather
+    # than a narrower run, and silently measuring nothing would hide it.
+    if out_of_scope and not inventory:
+        fail_test(f'nic_filter {settings.get("nic_filter")!r} matched no NIC on any node')
+
     if len(inventory) < 2:
-        if discovery_failures or unusable:
+        if globals.error_list:
             _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures)
             update_test_result()
             return
@@ -268,7 +284,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
     # fine, so the kernel log is scanned over the window the workload ran in.
-    dmesg_window, scanned, unscanned = _dmesg_window(orch)
+    dmesg_window, scanned, unscanned = _dmesg_window(orch, set(inventory))
     if dmesg_window:
         dmesg_window.open()
     try:
