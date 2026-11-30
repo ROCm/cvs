@@ -55,8 +55,9 @@ The test fails when any pair, NIC, or node pair falls below ``flag_below_pct_of_
 
 It also fails, naming the node, when:
 
-- a node could not be fully discovered: its NIC probe did not complete, no GPU PCI addresses were found, or TransferBench could not report its NIC table
-- a node produced no measurement, for example because it became unreachable after discovery or every backend link is down
+- a node could not be fully discovered: it was unreachable, its NIC probe found no RDMA devices or did not finish, no GPU PCI addresses were found, or TransferBench could not report its NIC table
+- a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips
+- a node produced no measurement, for example because it became unreachable after discovery
 - the kernel log could not be read on a host, so that host was not checked for errors
 - the kernel log shows GPU, NIC or PCIe errors during the measurement
 
@@ -72,7 +73,7 @@ The Run Deck adds a ``nic_bandwidth`` group:
 
 Cells show bandwidth as a percentage of the cluster median, so one threshold reads the same on any cluster. Colour runs from red through orange and yellow-green to green as a pair approaches the median; red is below the threshold.
 
-A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC.
+A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node CVS could not discover appears too, marked failed, with the reason it could not be discovered.
 
 Same-node cells are blank. Only cross-node pairs are measured: TransferBench's ``nicp2p`` preset cannot skip NIC self-loopback, and a loopback run has been implicated in a host-fatal machine check, so CVS generates its own transfer list that never pairs a node with itself.
 

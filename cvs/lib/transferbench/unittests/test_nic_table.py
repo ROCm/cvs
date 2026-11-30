@@ -67,14 +67,14 @@ class TestParseNicTable(unittest.TestCase):
     def test_tool_index_order_is_not_device_name_order(self):
         # The defect this module exists to prevent: assuming sorted device
         # names map to the tool's indices mis-addresses most NICs here.
-        mapping = nic_table.index_by_name(nic_table.parse_nic_table(BROADCOM_TABLE))
+        mapping = {row['nic']: row['index'] for row in nic_table.parse_nic_table(BROADCOM_TABLE)}
         self.assertEqual(mapping, {'rdma3': 0, 'rdma0': 1, 'rdma2': 2, 'rdma1': 3})
 
         naive = {name: i for i, name in enumerate(sorted(mapping))}
         self.assertNotEqual(naive, mapping, 'fixture must exercise a scrambled order')
 
     def test_filtered_table_is_renumbered_from_zero(self):
-        mapping = nic_table.index_by_name(nic_table.parse_nic_table(FILTERED_TABLE))
+        mapping = {row['nic']: row['index'] for row in nic_table.parse_nic_table(FILTERED_TABLE)}
         self.assertEqual(mapping, {'ionic_4': 0, 'ionic_6': 1, 'ionic_7': 2})
 
     def test_banner_and_preamble_are_ignored(self):
@@ -92,38 +92,6 @@ class TestParseNicTable(unittest.TestCase):
 
     def test_non_string_output_yields_nothing(self):
         self.assertEqual(nic_table.parse_nic_table(None), [])
-
-
-class TestBuildNicFilter(unittest.TestCase):
-    def test_matches_exactly_the_requested_devices(self):
-        pattern = re.compile(nic_table.build_nic_filter(['ionic_4', 'ionic_6']))
-        self.assertTrue(pattern.search('ionic_4'))
-        self.assertTrue(pattern.search('ionic_6'))
-        self.assertFalse(pattern.search('ionic_5'))
-
-    def test_anchors_prevent_a_prefix_collision(self):
-        # Without anchors, ionic_1 would also select ionic_10 on a node with
-        # ten or more NICs.
-        pattern = re.compile(nic_table.build_nic_filter(['ionic_1']))
-        self.assertTrue(pattern.search('ionic_1'))
-        self.assertFalse(pattern.search('ionic_10'))
-
-    def test_regex_metacharacters_in_a_name_are_escaped(self):
-        pattern = re.compile(nic_table.build_nic_filter(['mlx5.0']))
-        self.assertTrue(pattern.search('mlx5.0'))
-        self.assertFalse(pattern.search('mlx5x0'))
-
-    def test_matches_the_filter_that_was_verified_on_hardware(self):
-        self.assertEqual(
-            nic_table.build_nic_filter(['ionic_4', 'ionic_6', 'ionic_7']),
-            '^(ionic_4|ionic_6|ionic_7)$',
-        )
-
-    def test_empty_selection_is_an_error_not_a_match_everything_filter(self):
-        # An empty alternation would match every NIC, silently widening the run.
-        for empty in [[], ['', '  ']]:
-            with self.assertRaises(ValueError):
-                nic_table.build_nic_filter(empty)
 
 
 def _with_sentinel(output, exit_code):

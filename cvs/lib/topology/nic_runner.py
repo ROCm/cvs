@@ -323,4 +323,13 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
         problems = problems + [f'TransferBench exited {exit_code} on rank 0']
         return {}, pairs, problems
 
-    return nic_matrix.parse_results(output, pairs), pairs, problems
+    try:
+        matrix = nic_matrix.parse_results(output, pairs)
+    except ValueError as exc:
+        # Raising here would abandon a run that can take tens of minutes:
+        # update_test_result never runs, the deck is never recorded and the
+        # problems collected so far are lost. Report it like any other way
+        # the run can fail to produce a matrix.
+        problems.append(f'TransferBench output could not be matched to the transfer file ({exc})')
+        return {}, pairs, problems
+    return matrix, pairs, problems

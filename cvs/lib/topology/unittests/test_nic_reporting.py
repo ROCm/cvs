@@ -161,6 +161,26 @@ class TestExplanationsReachTheRenderedReport(unittest.TestCase):
         row = next(row for row in self._results_rows(store) if 'nic9 excluded' in row)
         self.assertIn('link is not ACTIVE', row, f'the reason must render in the row, got {row}')
 
+    def test_a_node_that_failed_discovery_reaches_the_rendered_report(self):
+        # It never reached the inventory, so neither the matrix nor the
+        # exclusions carry it. Without its own record the deck shows a
+        # cluster of healthy nodes and no sign the node went untested.
+        matrix = _matrix()
+        store = {}
+        nic_reporting.record_results(
+            store,
+            matrix,
+            nic_matrix.flag_outliers(matrix),
+            meta={'suite': 'nic_bandwidth'},
+            discovery_failures={'nodeZ': 'the NIC probe could not run: host unreachable'},
+        )
+        nodes = store['groups'][nic_reporting.GROUP]['nodes']
+        self.assertIn('nodeZ', nodes, 'a node that failed discovery must still get a record')
+        self.assertEqual(nodes['nodeZ']['status'], 'fail', "'na' would read as \"does not apply\"")
+        rows = [row for row in self._results_rows(store) if 'nodeZ' in str(row)]
+        self.assertTrue(rows, 'the node must appear in the rendered report')
+        self.assertIn('host unreachable', str(rows), f'the reason must render, got {rows}')
+
 
 class TestDestinationOnlyNodes(unittest.TestCase):
     def test_a_node_measured_only_as_a_destination_still_gets_a_heatmap(self):

@@ -116,7 +116,7 @@ class TestCollectInventory(unittest.TestCase):
                 return_value=({}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
-            inventory, _, failures, _port = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
+            inventory, _, failures, _port, _probed = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
 
         self.assertEqual(inventory, {})
         self.assertEqual(list(failures), ['nodeA'])
@@ -195,7 +195,7 @@ class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
                 return_value=({}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
-            _, _, failures, _ = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
+            _, _, failures, _, _ = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
         self.assertIn('GPU PCI addresses', failures['nodeA'])
         self.assertIn('NIC table', failures['nodeA'])
 
@@ -229,7 +229,11 @@ class TestEveryNodeIsAccountedFor(unittest.TestCase):
             'queue_pairs': 4,
         }
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded or {}, {}, 1)),
+            patch.object(
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {})),
+            ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
@@ -261,11 +265,12 @@ class TestEveryNodeIsAccountedFor(unittest.TestCase):
 
     def test_a_node_whose_links_are_all_down_is_reported_with_that_reason(self):
         # Probes fine, has GPUs, answers the table query -- but nothing is up.
-        # Not a discovery failure, so only this check catches it.
+        # Not a discovery failure, so it is caught as having nothing
+        # addressable, which must fail rather than read as "not applicable".
         inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
         excluded = {'C': [{'nic': 'n0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN}]}
         failure = self._run(['A', 'B', 'C'], inv, self._matrix(['A', 'B']), excluded=excluded)
-        self.assertIn('C was not measured', failure)
+        self.assertIn('C has no addressable backend NIC', failure)
         self.assertIn(nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN, failure, 'the real reason must be named')
 
     def test_a_fully_measured_cluster_still_passes(self):
@@ -292,7 +297,7 @@ class TestAnEmptyRunStillNamesTheNodes(TestEveryNodeIsAccountedFor):
             'queue_pairs': 4,
         }
         with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1)),
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv))),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, pairs, problems)),
         ):
@@ -316,6 +321,78 @@ class TestAnEmptyRunStillNamesTheNodes(TestEveryNodeIsAccountedFor):
     def test_no_planned_pairs_says_so_rather_than_blaming_transferbench(self):
         failure = self._run_empty(['A', 'B'], [], [])
         self.assertIn('no cross-node NIC pair could be planned', failure)
+
+
+class TestADeadFabricFailsRatherThanSkips(unittest.TestCase):
+    """ "Every backend link is down" is the fault this suite exists to find.
+    Reporting it as "not applicable" would hide a dead cluster."""
+
+    def _run(self, probed, inventory, excluded):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        orch = MagicMock()
+        orch.hosts = sorted(probed)
+        settings = {
+            'flag_below_pct_of_median': 90,
+            'coverage': 'full',
+            'traffic_class': 0,
+            'message_size': '64M',
+            'queue_pairs': 4,
+        }
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inventory, excluded, {}, 1, set(probed))),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [])),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, settings, {}, {})
+            except pytest.fail.Exception as exc:
+                return 'FAIL', str(exc)
+            except pytest.skip.Exception as exc:
+                return 'SKIP', str(exc)
+        return 'PASS', ''
+
+    def test_every_link_down_cluster_wide_fails(self):
+        down = [{'nic': 'n0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN}]
+        verdict, detail = self._run({'A', 'B'}, {}, {'A': down, 'B': down})
+        self.assertEqual(verdict, 'FAIL', 'a dead fabric must not read as "not applicable"')
+        self.assertIn('no addressable backend NIC', detail)
+
+    def test_a_node_with_no_addressable_nic_is_named_once_not_twice(self):
+        # It must not also be reported by the later "was not measured" check:
+        # one fault, one line.
+        down = [{'nic': 'n0', 'reason': nic_bandwidth.nic_inventory.EXCLUDED_LINK_DOWN}]
+        _, detail = self._run({'A', 'B'}, {}, {'A': down, 'B': down})
+        self.assertNotIn('was not measured', detail)
+
+
+class TestDiscoveryReasonsReadCorrectly(unittest.TestCase):
+    """The reason is quoted verbatim into the failure, so each one has to be a
+    true sentence on its own -- a wrapper saying the probe did not complete
+    contradicts "found no RDMA devices" and doubles up on the timeout case."""
+
+    def _reason_for(self, probe_result):
+        orch = MagicMock()
+        orch.exec.return_value = {'nodeA': probe_result}
+        _, failures = nic_bandwidth.nic_inventory.collect_nic_inventory(orch)
+        return failures['nodeA']
+
+    def test_each_probe_outcome_reads_as_one_true_statement(self):
+        cases = [
+            {'output': 'ABORT: Host Unreachable Error', 'exit_code': 0},
+            {'output': 'partial', 'exit_code': 255},
+            {'output': '', 'exit_code': 0},
+        ]
+        for case in cases:
+            reason = self._reason_for(case)
+            with self.subTest(reason=reason):
+                self.assertNotIn('did not complete (', reason, 'reason must not be double-wrapped')
+                self.assertEqual(reason.count('probe'), 1, 'the probe must be mentioned exactly once')
+
+    def test_a_node_with_no_rdma_device_does_not_claim_the_probe_failed(self):
+        reason = self._reason_for({'output': '', 'exit_code': 0})
+        self.assertIn('no RDMA devices', reason)
+        self.assertNotIn('did not complete', reason, 'the probe completed; it found nothing')
 
 
 if __name__ == '__main__':

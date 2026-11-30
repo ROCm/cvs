@@ -87,8 +87,11 @@ def select_reference_nodes(nodes, switch_by_node=None, count=DEFAULT_QUICK_REFER
     """Pick the source nodes for quick coverage.
 
     Nodes on different switches are preferred so a quick run still crosses the
-    fabric. ``switch_by_node`` is optional; without it the choice is simply
-    deterministic.
+    fabric. ``switch_by_node`` is optional and **nothing supplies it yet** --
+    the per-NIC switch map comes from the LLDP work, which has not landed, so
+    today every caller takes the fallback and the choice is simply the lowest
+    node names in sorted order. The parameter is the integration point for
+    that map, not a behaviour the suite currently has.
     """
     ordered = sorted(nodes)
     if count <= 0 or not ordered:

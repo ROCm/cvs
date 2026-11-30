@@ -186,15 +186,19 @@ class TestRunMatrix(unittest.TestCase):
         matrix, pairs, problems = nic_runner.run_matrix(_orch(phdl), {'nodeA': INVENTORY['nodeA']}, self._settings())
         self.assertEqual((matrix, pairs, problems), ({}, [], []))
 
-    def test_staged_files_are_removed_even_when_parsing_fails(self):
+    def test_output_that_does_not_match_the_transfer_file_is_reported_not_raised(self):
         # Clean exit recovered (so the sentinel check passes), but TransferBench's
-        # own output does not match the transfer file: a genuine tool-level
-        # anomaly, distinct from a run that never completed.
+        # own output does not match the transfer file. Raising here would
+        # abandon a run of tens of minutes: the deck is never recorded and the
+        # problems collected so far are lost.
         bad_output = f'no results at all\n{multirank.EXIT_SENTINEL}=0\n'
         phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': bad_output, 'nodeB': ''})
-        with self.assertRaises(ValueError):
-            nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
-        self.assertTrue(phdl.removed)
+        matrix, pairs, problems = nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
+
+        self.assertEqual(matrix, {})
+        self.assertTrue(pairs)
+        self.assertTrue(any('could not be matched' in p for p in problems), problems)
+        self.assertTrue(phdl.removed, 'the staged files must still be cleaned up')
 
     def test_missing_exit_sentinel_is_reported_as_a_problem_not_treated_as_success(self):
         # dispatch_multi_rank's own contract: non-empty output is not proof the

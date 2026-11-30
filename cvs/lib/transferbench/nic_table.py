@@ -66,23 +66,6 @@ def parse_nic_table(output):
     return nics
 
 
-def build_nic_filter(names):
-    """Build a TB_NIC_FILTER regex matching exactly the given device names.
-
-    Anchored alternation rather than a character class, so a name can never
-    match a longer device name that happens to share a prefix.
-    """
-    cleaned = [str(name).strip() for name in names if str(name).strip()]
-    if not cleaned:
-        raise ValueError('cannot build a NIC filter from an empty device list')
-    return '^(' + '|'.join(re.escape(name) for name in cleaned) + ')$'
-
-
-def index_by_name(nics):
-    """Map device name to TransferBench's index for the current filter."""
-    return {nic['nic']: nic['index'] for nic in nics}
-
-
 def query_nic_table(orch, binary, nic_filter=None, extra_env=None, use_sudo=False, timeout=120):
     """Run TransferBench with no config so it prints its NIC table.
 

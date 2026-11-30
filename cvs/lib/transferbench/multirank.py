@@ -259,7 +259,10 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     reachable = list(orch.all.reachable_hosts)
     if not reachable:
         return {}
-    shortfall = launch_capacity_shortfall(orch.all, len(reachable))
+    # Only a caller that numbers ranks itself (``hosts``) is running a
+    # collective whose ranks must all start together; a caller that does
+    # not is unaffected and must not be refused on its behalf.
+    shortfall = launch_capacity_shortfall(orch.all, len(reachable)) if hosts is not None else None
     if shortfall:
         # Socket-comm is collective: rank 0 waits for every other rank before
         # any transfer starts. If the parallel layer can only run some shards

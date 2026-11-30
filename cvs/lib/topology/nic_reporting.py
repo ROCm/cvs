@@ -167,19 +167,22 @@ def _node_status(node, flags):
     return 'pass'
 
 
-def record_results(results_store, matrix, flags, meta=None, excluded_by_node=None):
+def record_results(results_store, matrix, flags, meta=None, excluded_by_node=None, discovery_failures=None):
     """Record the matrix as a deck group, one record per node plus the cluster grids.
 
-    A node that was measured, and a node whose every NIC was excluded, both get
-    a record: dropping the second would lose the only report of why it was left
-    out. The node-to-node rollup is cluster-wide, so it is published once beside
-    the cluster grid rather than copied into all N node records, which would put
+    Every node the run knows about gets a record, measured or not. A node whose
+    NICs were all excluded, and a node CVS could not discover at all, each carry
+    the only report of why they went unmeasured; leaving either out would show
+    a deck of healthy nodes for a cluster that was never fully tested. The
+    node-to-node rollup is cluster-wide, so it is published once beside the
+    cluster grid rather than copied into all N node records, which would put
     N^3 cells in the deck.
     """
     median = flags.get('median')
     threshold_pct = flags.get('threshold_pct')
     measured = {source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)}
-    nodes = sorted(measured | set(excluded_by_node or {}))
+    discovery_failures = discovery_failures or {}
+    nodes = sorted(measured | set(excluded_by_node or {}) | set(discovery_failures))
 
     node_records = {}
     for node in nodes:
@@ -187,7 +190,14 @@ def record_results(results_store, matrix, flags, meta=None, excluded_by_node=Non
         excluded = (excluded_by_node or {}).get(node) or []
         # The status-matrix builder reads 'message'; a 'detail' key renders blank.
         items = [{'name': f'{nic["nic"]} excluded', 'status': 'na', 'message': nic['reason']} for nic in excluded]
-        if node in measured:
+        if node in discovery_failures:
+            # A node CVS could not discover was not measured and not excluded
+            # on purpose; 'na' would read as "does not apply" for what is a
+            # node the user still has to look at.
+            items.insert(0, {'name': 'discovery', 'status': 'fail', 'message': discovery_failures[node]})
+            status = 'fail'
+            summary = f'not validated: {discovery_failures[node]}'
+        elif node in measured:
             status = _node_status(node, flags)
             summary = f'{len(heatmaps)} heatmap(s)'
         else:

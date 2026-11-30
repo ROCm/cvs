@@ -99,13 +99,13 @@ def _collect_inventory(orch, settings):
     for node, reason in sorted(gpu_failures.items()):
         by_node.setdefault(node, []).append(reason)
     for node, reason in sorted(probe_failures.items()):
-        by_node.setdefault(node, []).append(f'NIC probe did not complete ({reason})')
+        by_node.setdefault(node, []).append(reason)
     for node, reason in sorted(table_failures.items()):
         by_node.setdefault(node, []).append(f'TransferBench could not report its NIC table ({reason})')
     discovery_failures = {node: '; '.join(reasons) for node, reasons in sorted(by_node.items())}
     for node, reason in discovery_failures.items():
         log.warning('%s: %s', node, reason)
-    return inventory, excluded_by_node, discovery_failures, ib_port
+    return inventory, excluded_by_node, discovery_failures, ib_port, set(nics_by_node)
 
 
 class _HostSubsetHandle:
@@ -164,7 +164,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     if len(orch.hosts) < 2:
         pytest.skip('cross-node NIC bandwidth needs at least 2 nodes')
 
-    inventory, excluded_by_node, discovery_failures, ib_port = _collect_inventory(orch, settings)
+    inventory, excluded_by_node, discovery_failures, ib_port, probed = _collect_inventory(orch, settings)
 
     # A node CVS could not fully discover was never validated, whichever probe
     # failed. Reporting the cluster as healthy because the remaining nodes
@@ -173,10 +173,20 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     for node, reason in sorted(discovery_failures.items()):
         fail_test(f'{node} was not validated: {reason}')
 
+    # A node that reported NICs but none we can address is a hardware or
+    # configuration fault, not a reason the suite does not apply: every
+    # backend link down cluster-wide must read as FAIL, never as SKIP.
+    unusable = sorted(probed - set(inventory) - set(discovery_failures))
+    for host in unusable:
+        reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
+        fail_test(f'{host} has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
+
     if len(inventory) < 2:
-        if discovery_failures:
+        if discovery_failures or unusable:
             update_test_result()
             return
+        # Nothing reported a NIC at all, so there is genuinely nothing here
+        # for this suite to measure.
         pytest.skip(f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}')
 
     # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
@@ -206,7 +216,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     # This runs before the empty-matrix check so a run that measured nothing
     # still says which nodes went untested, rather than only that it failed.
     measured = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
-    for host in sorted(set(orch.hosts) - measured - set(discovery_failures)):
+    for host in sorted(set(inventory) - measured):
         reasons = sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
         fail_test(f'{host} was not measured: {"; ".join(reasons) or "it contributed no measurable NIC pair"}')
 
@@ -233,7 +243,14 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
     )
 
     meta = nic_reporting.make_meta(cluster_dict, 'nic_bandwidth')
-    nic_reporting.record_results(cvs_results_dict, matrix, flags, meta=meta, excluded_by_node=excluded_by_node)
+    nic_reporting.record_results(
+        cvs_results_dict,
+        matrix,
+        flags,
+        meta=meta,
+        excluded_by_node=excluded_by_node,
+        discovery_failures=discovery_failures,
+    )
     _write_topology_json(
         nic_matrix.to_topology_json(
             matrix,

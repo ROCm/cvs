@@ -232,7 +232,7 @@ class TestCollectNicInventory(unittest.TestCase):
 
         self.assertEqual(len(nics_by_node['nodeA']), len(NIC_LAYOUT))
         self.assertNotIn('nodeB', nics_by_node)
-        self.assertEqual(failures['nodeB'], 'no RDMA devices found')
+        self.assertEqual(failures['nodeB'], 'the NIC probe found no RDMA devices')
 
     def test_uses_detailed_results_so_the_exit_code_is_available(self):
         orch = self._orch({'nodeA': _done(_probe_output())})
@@ -251,7 +251,7 @@ class TestCollectNicInventory(unittest.TestCase):
         # The two causes call for different follow-up and must not read alike.
         orch = self._orch({'nodeA': _failed('\nABORT: Host Unreachable Error', exit_code=-1)})
         _, failures = nic_inventory.collect_nic_inventory(orch)
-        self.assertEqual(failures['nodeA'], 'host unreachable')
+        self.assertEqual(failures['nodeA'], 'the NIC probe could not run: host unreachable')
 
     def test_partial_output_from_a_dropped_connection_is_not_accepted_as_the_full_inventory(self):
         # The node really has 8 NICs; only 2 lines were ever printed before the
