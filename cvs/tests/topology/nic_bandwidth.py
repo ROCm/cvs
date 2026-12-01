@@ -243,46 +243,34 @@ def _write_topology_json(document):
     return str(path)
 
 
-def _publish(
-    cvs_results_dict,
-    cluster_dict,
-    settings,
-    matrix,
-    flags,
-    pair_count,
-    excluded_by_node,
-    node_failures,
-    out_of_scope,
-    recorded=None,
-):
-    """Record the Run Deck group and topology.json, measured or not.
+def _record_deck(cvs_results_dict, cluster_dict, matrix, flags, excluded_by_node, node_failures, out_of_scope):
+    """Write the Run Deck group: the run's verdict, one record per node.
 
-    Called on every exit, before the verdict is raised. A run that measured
-    nothing still has the thing the user needs -- which nodes went untested
-    and why -- and dropping it on the way out would leave only a pytest
-    message. ``node_failures`` maps a node to the reasons it failed, so the
-    deck marks it failed rather than passed on its surviving bandwidth or
-    'na' as though the suite did not apply to it.
+    This is the output that must exist whatever else happens. A run that
+    measured nothing still has the thing the user needs -- which nodes went
+    untested and why -- and dropping it on the way out would leave only a
+    pytest message. ``node_failures`` maps a node to the reasons it failed,
+    so the deck marks it failed rather than passed on its surviving
+    bandwidth or 'na' as though the suite did not apply to it.
     """
-    meta = nic_reporting.make_meta(cluster_dict, 'nic_bandwidth')
     nic_reporting.record_results(
         cvs_results_dict,
         matrix,
         flags or {},
-        meta=meta,
+        meta=nic_reporting.make_meta(cluster_dict, 'nic_bandwidth'),
         excluded_by_node=excluded_by_node,
         node_failures=node_failures,
         out_of_scope=out_of_scope,
     )
-    # Flagged the instant the records exist, not when this function returns:
-    # anything that raises below leaves them correct, and a caller that then
-    # republished would replace a measured cluster with "nothing measured".
-    if recorded is not None:
-        recorded.append(True)
-    # The deck now holds the run's verdict. The artefact is a second,
-    # independent output: a read-only run directory must cost the file, not
-    # the records, which the caller would otherwise replace with a blanket
-    # failure.
+
+
+def _write_artefact(settings, matrix, flags, pair_count, node_failures, out_of_scope):
+    """Write topology.json: a second output, independent of the deck.
+
+    Kept apart from :func:`_record_deck` so that the order is explicit and a
+    failure here costs the file alone. A read-only run directory must not
+    discard records the deck already holds correctly.
+    """
     try:
         _write_topology_json(
             nic_matrix.to_topology_json(
@@ -302,7 +290,6 @@ def _publish(
         )
     except OSError as exc:
         fail_test(f'{TOPOLOGY_JSON} could not be written: {exc}')
-    return True
 
 
 def _exclusion_reasons(excluded_by_node, host, skip=()):
@@ -368,7 +355,8 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
 
     if len(inventory) < 2:
         if node_failures or filter_kept_nothing:
-            _publish(cvs_results_dict, cluster_dict, settings, {}, {}, 0, excluded_by_node, node_failures, out_of_scope)
+            _record_deck(cvs_results_dict, cluster_dict, {}, {}, excluded_by_node, node_failures, out_of_scope)
+            _write_artefact(settings, {}, {}, 0, node_failures, out_of_scope)
             update_test_result()
             return
         # Nothing reported a NIC at all, so there is genuinely nothing here
@@ -376,7 +364,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         pytest.skip(f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}')
 
     matrix, pairs, problems = {}, [], []
-    recorded = []
+    recorded = False
     try:
         # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
         # fine, so the kernel log is scanned over the window the workload ran in.
@@ -470,18 +458,12 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 settings['traffic_class'],
             )
 
-        _publish(
-            cvs_results_dict,
-            cluster_dict,
-            settings,
-            matrix,
-            flags,
-            len(pairs),
-            excluded_by_node,
-            node_failures,
-            out_of_scope,
-            recorded=recorded,
-        )
+        _record_deck(cvs_results_dict, cluster_dict, matrix, flags, excluded_by_node, node_failures, out_of_scope)
+        # Set between the two, not after both: the deck now holds the
+        # verdict, so the guard below must not replace it if the artefact
+        # write fails.
+        recorded = True
+        _write_artefact(settings, matrix, flags, len(pairs), node_failures, out_of_scope)
 
         if not matrix:
             # problems carries why -- staging, or no host left to rank -- and is
@@ -508,21 +490,18 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
             # Reached only when something ended the run before the records
             # were written. A node with results keeps them; the rest are
             # named, which is the whole value of the record on this path.
-            measured_hosts = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
-            for host in sorted(set(inventory) - set(node_failures) - measured_hosts):
-                node_failures[host] = ['the measurement did not complete']
             try:
-                _publish(
-                    cvs_results_dict,
-                    cluster_dict,
-                    settings,
-                    matrix,
-                    nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {},
-                    len(pairs),
-                    excluded_by_node,
-                    node_failures,
-                    out_of_scope,
+                # Everything here runs inside the guard, flagging included:
+                # this is a finally, so anything that escapes replaces the
+                # error that brought the run here.
+                measured_hosts = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
+                for host in sorted(set(inventory) - set(node_failures) - measured_hosts):
+                    node_failures[host] = ['the measurement did not complete']
+                salvaged = nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {}
+                _record_deck(
+                    cvs_results_dict, cluster_dict, matrix, salvaged, excluded_by_node, node_failures, out_of_scope
                 )
+                _write_artefact(settings, matrix, salvaged, len(pairs), node_failures, out_of_scope)
             except Exception as exc:
                 # Raised here it would replace the original error.
                 log.warning('the results could not be recorded: %s', exc)

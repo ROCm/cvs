@@ -1356,5 +1356,91 @@ class TestTheFilterIsNotQuotedBackAsAFault(unittest.TestCase):
         self.assertNotIn(nic_inventory.EXCLUDED_BY_FILTER, failure, 'the filter did its job here')
 
 
+class TestNothingInTheGuardCanMaskTheRealError(unittest.TestCase):
+    """The guard runs in a finally. Every statement in it -- the salvage
+    bookkeeping as much as the two writes -- can replace the error that
+    brought the run there, which is the one the user needs.
+
+    The matrix has to be non-empty to reach that bookkeeping at all, so the
+    original failure here is the deck write itself: the one thing that can
+    fail after a successful measurement and before the guard is disarmed.
+    """
+
+    MATRIX = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+
+    def _run(self, secondary, owner=None):
+        from contextlib import ExitStack
+
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        patchers = [
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+            # The original error: a successful measurement whose deck write
+            # fails, which is what leaves the guard armed with real results.
+            patch.object(nic_bandwidth, '_record_deck', side_effect=RuntimeError('deck write died')),
+        ]
+        if secondary:
+            patchers.append(patch.object(owner or nic_bandwidth, secondary, side_effect=ValueError('secondary')))
+        with ExitStack() as stack:
+            for patcher in patchers:
+                stack.enter_context(patcher)
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+            except Exception as exc:  # noqa: BLE001 - what surfaces is the point
+                return f'{type(exc).__name__}: {exc}'
+        return ''
+
+    def test_the_original_error_surfaces_when_nothing_else_fails(self):
+        self.assertIn('deck write died', self._run(None))
+
+    def test_a_failing_salvage_flag_computation_does_not_replace_it(self):
+        # flag_outliers runs twice: once on the main path, once in the guard
+        # to salvage the measured results. Only the second may fail here --
+        # a failure on the first would be the original error, not a mask.
+        from contextlib import ExitStack
+
+        from cvs.lib import globals as cvs_globals
+
+        real = nic_bandwidth.nic_matrix.flag_outliers
+        calls = []
+
+        def once_then_raise(matrix, *args, **kwargs):
+            calls.append(1)
+            if len(calls) > 1:
+                raise ValueError('secondary')
+            return real(matrix, *args, **kwargs)
+
+        cvs_globals.error_list = []
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with ExitStack() as stack:
+            for patcher in (
+                patch.object(
+                    nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)
+                ),
+                patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+                patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
+                patch.object(nic_bandwidth, '_write_topology_json'),
+                patch.object(nic_bandwidth, '_record_deck', side_effect=RuntimeError('deck write died')),
+                patch.object(nic_bandwidth.nic_matrix, 'flag_outliers', side_effect=once_then_raise),
+            ):
+                stack.enter_context(patcher)
+            with self.assertRaises(RuntimeError) as caught:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+        self.assertIn('deck write died', str(caught.exception))
+        self.assertEqual(len(calls), 2, 'the guard must have attempted the salvage')
+
+    def test_a_failing_artefact_write_does_not_replace_it(self):
+        self.assertIn('deck write died', self._run('_write_artefact'))
+
+
 if __name__ == '__main__':
     unittest.main()
