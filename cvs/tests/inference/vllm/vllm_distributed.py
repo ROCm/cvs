@@ -3,13 +3,17 @@
 Tests performed (in order):
 1. test_launch_container          - Launch the vLLM container on every node
 2. test_setup_sshd                - Always skipped; vLLM needs no in-container sshd
-3. test_discover_topology         - Resolve and validate IB HCAs across nodes
-4. test_model_fetch               - Verify every node's model cache has weights
-5. test_openai_compatible_smoke   - Short-lived server answers the OpenAI-compatible API
-6. test_vllm_inference[cell]      - Benchmark one sweep cell and verify its metrics
-7. test_accuracy_eval[task]       - lm-eval accuracy tasks, if configured
-8. test_print_results_table       - Console summary table
-9. test_teardown                  - Tear the containers down
+3. test_wide_ep_mori              - Wide-EP only: import mori on every node, pip install it if missing
+4. test_discover_topology         - Resolve and validate IB HCAs across nodes
+5. test_model_fetch               - Verify every node's model cache has weights
+6. test_openai_compatible_smoke   - Short-lived server answers the OpenAI-compatible API
+7. test_vllm_inference[cell]      - Benchmark one sweep cell and verify its metrics
+8. test_accuracy_eval[task]       - lm-eval accuracy tasks, if configured
+9. test_print_results_table       - Console summary table
+10. test_teardown                 - Tear the containers down
+
+Wide-EP is on when the config sets `enable_expert_parallel` true and
+`data_parallel_size` above 1; otherwise test_wide_ep_mori is skipped.
 
 Cells are parametrized from the config's `runs`; the shared stage logic lives
 in _common.py.
@@ -34,6 +38,11 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
     """Stop the run if this framework/model is unsupported on the detected GPU
     arch or ROCm version (CVS_SUPPORT_MATRIX_GATE controls enforcement)."""
     return _common.support_matrix_gate(orch, variant_config, lifecycle, request)
+
+
+def test_wide_ep_mori(orch, variant_config, lifecycle, request):
+    """With wide-EP enabled, check mori imports on every node and pip install it when missing."""
+    return _common.wide_ep_mori(orch, variant_config, lifecycle, request)
 
 
 def test_discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
