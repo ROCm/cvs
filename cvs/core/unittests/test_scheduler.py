@@ -15,14 +15,18 @@ import unittest
 from unittest.mock import patch
 
 from cvs.core.scheduler import (
+    SCHEDULER_ENV_VAR,
     Scheduler,
-    _expand_hostlist,
-    _running_in_job_step,
     detect_scheduler,
+    get_backend,
     is_managed_compute,
     scheduler_hosts,
     scheduler_rank,
 )
+from cvs.core.schedulers.bare_metal import BareMetalBackend
+from cvs.core.schedulers.kubernetes import KubernetesBackend
+from cvs.core.schedulers.slurm import SlurmBackend
+from cvs.core.schedulers.spur import SpurBackend
 
 JOB_STEP_ENV = {"SLURM_JOB_ID": "123", "SLURM_STEP_ID": "0", "SLURM_PROCID": "0"}
 
@@ -105,10 +109,44 @@ class TestDetectScheduler(unittest.TestCase):
     def test_env_override_normalizes_case_and_whitespace(self):
         self.assertEqual(detect_scheduler(), Scheduler.SPUR)
 
-    @patch.dict(os.environ, {"CVS_SCHEDULER": "kubernetes"})
+    @patch("cvs.core.scheduler.subprocess.run")
+    @patch.dict(os.environ, {"CVS_SCHEDULER": " Kubernetes "})
+    def test_env_override_accepts_kubernetes(self, mock_run):
+        self.assertEqual(detect_scheduler(), Scheduler.KUBERNETES)
+        mock_run.assert_not_called()
+
+    @patch.dict(os.environ, {"CVS_SCHEDULER": "pbs"})
     def test_env_override_rejects_unknown_value(self):
-        with self.assertRaisesRegex(ValueError, "Unknown scheduler type 'kubernetes'"):
+        with self.assertRaises(ValueError) as ctx:
             detect_scheduler()
+        message = str(ctx.exception)
+        self.assertIn("Unknown scheduler type 'pbs'", message)
+        for value in ("spur", "slurm", "bare_metal", "kubernetes"):
+            self.assertIn(f"'{value}'", message)
+
+    @patch("cvs.core.scheduler.subprocess.run")
+    @patch("cvs.core.scheduler.shutil.which", side_effect=_which_only("spur", "scontrol"))
+    @patch.dict(os.environ, {"CVS_K8S_JOB_ID": "cvs-health-7f3a", "SPUR_JOB_ID": "1", "SLURM_JOB_ID": "1"})
+    def test_k8s_job_id_wins_over_spur_and_slurm(self, _mock_which, mock_run):
+        self.assertEqual(detect_scheduler(), Scheduler.KUBERNETES)
+        mock_run.assert_not_called()
+
+    @patch("cvs.core.scheduler.subprocess.run")
+    @patch("cvs.core.scheduler.shutil.which", side_effect=_which_only())
+    def test_empty_k8s_job_id_falls_through(self, _mock_which, mock_run):
+        # An exported-but-empty CVS_K8S_JOB_ID is unset, as an empty SPUR_JOB_ID is.
+        with patch.dict(os.environ, {"CVS_K8S_JOB_ID": "", "SLURM_JOB_ID": "99"}):
+            self.assertEqual(detect_scheduler(), Scheduler.SLURM)
+        mock_run.assert_not_called()
+
+    @patch("cvs.core.scheduler.subprocess.run")
+    @patch("cvs.core.scheduler.shutil.which", side_effect=_which_only())
+    @patch.dict(os.environ, {"SLURM_JOB_ID": "99", "KUBERNETES_SERVICE_HOST": "10.0.0.1", "JOB_COMPLETION_INDEX": "0"})
+    def test_slurm_inside_pod_is_slurm(self, _mock_which, mock_run):
+        # Every pod carries KUBERNETES_SERVICE_HOST; only a CVS-generated pod sets
+        # CVS_K8S_JOB_ID, so Slurm running in pods stays Slurm.
+        self.assertEqual(detect_scheduler(), Scheduler.SLURM)
+        mock_run.assert_not_called()
 
     @patch("cvs.core.scheduler.subprocess.run")
     @patch("cvs.core.scheduler.shutil.which", side_effect=_which_only())
@@ -135,39 +173,10 @@ class TestDetectScheduler(unittest.TestCase):
 
     @patch("cvs.core.scheduler.subprocess.run")
     @patch("cvs.core.scheduler.shutil.which", side_effect=_which_only())
-    @patch.dict(os.environ, {"CVS_SCHEDULER": "slurm", "SPUR_JOB_ID": "1"})
+    @patch.dict(os.environ, {"CVS_SCHEDULER": "slurm", "CVS_K8S_JOB_ID": "cvs-health-7f3a", "SPUR_JOB_ID": "1"})
     def test_env_override_takes_precedence_over_job_id(self, _mock_which, mock_run):
         self.assertEqual(detect_scheduler(), Scheduler.SLURM)
         mock_run.assert_not_called()
-
-
-class TestRunningInJobStep(unittest.TestCase):
-    def setUp(self):
-        patcher = patch.dict(os.environ, {}, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    @patch.dict(os.environ, JOB_STEP_ENV)
-    def test_true_when_all_three_vars_present(self):
-        self.assertTrue(_running_in_job_step())
-
-    def test_false_when_no_vars_present(self):
-        self.assertFalse(_running_in_job_step())
-
-    @patch.dict(os.environ, {"SLURM_STEP_ID": "0", "SLURM_PROCID": "0"})
-    def test_false_when_job_id_missing(self):
-        # e.g. plain SSH login to a scheduler-managed head node with scheduler
-        # tooling installed, but no srun step actually launched this process.
-        self.assertFalse(_running_in_job_step())
-
-    @patch.dict(os.environ, {"SLURM_JOB_ID": "123", "SLURM_PROCID": "0"})
-    def test_false_when_step_id_missing(self):
-        # e.g. salloc grants a bare allocation without launching a step.
-        self.assertFalse(_running_in_job_step())
-
-    @patch.dict(os.environ, {"SLURM_JOB_ID": "123", "SLURM_STEP_ID": "0"})
-    def test_false_when_procid_missing(self):
-        self.assertFalse(_running_in_job_step())
 
 
 class TestIsManagedCompute(unittest.TestCase):
@@ -212,66 +221,69 @@ class TestIsManagedCompute(unittest.TestCase):
         # End-to-end AIMVT-319: a spur srun step on a compute node with empty PATH.
         self.assertTrue(is_managed_compute())
 
-
-class TestExpandHostlist(unittest.TestCase):
-    def test_plain_names(self):
-        self.assertEqual(_expand_hostlist("a,b"), ["a", "b"])
-
-    def test_padded_range_and_singletons(self):
-        self.assertEqual(
-            _expand_hostlist("crsuse2-m2m-[006-007,020,093,191,289]"),
-            [
-                "crsuse2-m2m-006",
-                "crsuse2-m2m-007",
-                "crsuse2-m2m-020",
-                "crsuse2-m2m-093",
-                "crsuse2-m2m-191",
-                "crsuse2-m2m-289",
-            ],
-        )
-
-    def test_multiple_bracket_groups(self):
-        self.assertEqual(_expand_hostlist("n[01-02],gpu[1-2]"), ["n01", "n02", "gpu1", "gpu2"])
-
-    def test_rejects_unbalanced_brackets(self):
-        with self.assertRaises(ValueError):
-            _expand_hostlist("node[01-02")
+    @patch.dict(os.environ, {"CVS_SCHEDULER": "kubernetes", "CVS_K8S_JOB_ID": "cvs-health-7f3a", **JOB_STEP_ENV})
+    def test_kubernetes_ignores_a_stray_slurm_step(self):
+        # The Kubernetes backend decides; a full set of SLURM_* step variables in
+        # the pod must not make it managed.
+        self.assertFalse(is_managed_compute())
 
 
-class TestSchedulerHosts(unittest.TestCase):
-    @patch.dict(os.environ, {"SLURM_NODELIST": "node[01-02]"}, clear=True)
-    def test_expands_slurm_nodelist(self):
+class TestGetBackend(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.dict(os.environ, {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_get_backend_matches_detection(self):
+        # A swapped row in the backend table would hand a SPUR job Slurm's name, or
+        # bare metal a managed backend.
+        expected = {
+            Scheduler.SPUR: SpurBackend,
+            Scheduler.SLURM: SlurmBackend,
+            Scheduler.BARE_METAL: BareMetalBackend,
+            Scheduler.KUBERNETES: KubernetesBackend,
+        }
+        for scheduler in Scheduler:
+            with self.subTest(scheduler=scheduler):
+                with patch("cvs.core.scheduler.detect_scheduler", return_value=scheduler):
+                    backend = get_backend()
+                self.assertIs(type(backend), expected[scheduler])
+                self.assertEqual(backend.name, scheduler.value)
+
+
+class TestSchedulerWrappers(unittest.TestCase):
+    """scheduler_hosts() and scheduler_rank() answer through the detected backend."""
+
+    def setUp(self):
+        patcher = patch.dict(os.environ, {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @patch.dict(
+        os.environ,
+        {
+            "SPUR_JOB_ID": "7",
+            "SLURM_JOB_ID": "7",
+            "SPUR_NODES": "node[01-02]",
+            "SLURM_PROCID": "1",
+            "SLURM_NTASKS": "2",
+        },
+    )
+    def test_spur_step_hosts_and_rank(self):
         self.assertEqual(scheduler_hosts(), ["node01", "node02"])
+        self.assertEqual(scheduler_rank(), (1, 2))
 
-    @patch.dict(os.environ, {"SPUR_NODES": "a,b", "SLURM_NODELIST": "ignored"}, clear=True)
-    def test_prefers_spur_nodes(self):
-        self.assertEqual(scheduler_hosts(), ["a", "b"])
-
-    @patch.dict(os.environ, {"SLURM_NODELIST": "node[01-02"}, clear=True)
-    def test_invalid_hostlist_is_a_runtime_error(self):
-        with self.assertRaisesRegex(RuntimeError, "could not expand scheduler node list"):
+    @patch.dict(
+        os.environ,
+        {SCHEDULER_ENV_VAR: "bare_metal", "SLURM_NODELIST": "node[01-02]", "SLURM_PROCID": "0", "SLURM_NTASKS": "2"},
+    )
+    def test_bare_metal_ignores_slurm_variables(self):
+        # Reading SLURM_* directly instead of asking the backend would return a
+        # host list and rank for a run that has neither.
+        with self.assertRaisesRegex(RuntimeError, "bare-metal"):
             scheduler_hosts()
-
-    @patch.dict(os.environ, {}, clear=True)
-    def test_requires_a_nodelist(self):
-        with self.assertRaisesRegex(RuntimeError, "SPUR_NODES or SLURM_NODELIST"):
-            scheduler_hosts()
-
-
-class TestSchedulerRank(unittest.TestCase):
-    def test_reads_procid_and_ntasks(self):
-        with patch.dict(os.environ, {"SLURM_PROCID": "1", "SLURM_NTASKS": "2"}, clear=True):
-            self.assertEqual(scheduler_rank(), (1, 2))
-
-    def test_requires_job_step_variables(self):
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "SLURM_PROCID and SLURM_NTASKS"):
-                scheduler_rank()
-
-    def test_rejects_rank_outside_world_size(self):
-        with patch.dict(os.environ, {"SLURM_PROCID": "2", "SLURM_NTASKS": "2"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "invalid managed rank"):
-                scheduler_rank()
+        with self.assertRaisesRegex(RuntimeError, "bare-metal"):
+            scheduler_rank()
 
 
 if __name__ == "__main__":
