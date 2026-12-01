@@ -20,6 +20,7 @@ from cvs.lib.inference.utils.vllm_metrics import (
 from cvs.lib.inference.utils.vllm_server_metrics import to_prom_metrics
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
 from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
+from cvs.lib.inference.vllm_wide_ep import MORI_ENSURE_CMD, MORI_INSTALL_TIMEOUT_SEC, mori_failures, wide_ep_enabled
 from cvs.lib.utils.gpu import (
     agg_readings,
     capture_gpu_metrics,
@@ -92,6 +93,21 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
     if not result.passed:
         lifecycle.failed = True
         pytest.fail("support matrix gate blocked this run: " + "; ".join(result.violations))
+
+
+def wide_ep_mori(orch, variant_config, lifecycle, request):
+    """Wide-EP only: make sure every node's container can import mori, installing it when missing."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    if not wide_ep_enabled(variant_config):
+        pytest.skip("wide-EP is not enabled (needs enable_expert_parallel and data_parallel_size > 1)")
+    started = time.monotonic()
+    out = orch.exec(MORI_ENSURE_CMD, timeout=MORI_INSTALL_TIMEOUT_SEC, detailed=True)
+    lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)
+    failures = mori_failures(out)
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
 
 
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):

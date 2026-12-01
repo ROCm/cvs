@@ -17,6 +17,7 @@ EXPECTED_TESTS = [
     "test_print_results_table",
     "test_teardown",
 ]
+DISTRIBUTED_ONLY_TESTS = ["test_wide_ep_mori"]
 
 
 def _test_functions(module):
@@ -29,9 +30,12 @@ def _test_functions(module):
 
 class TestVllmSuiteModules(unittest.TestCase):
     def test_suites_define_every_test_in_their_own_file(self):
-        for module in (vllm_single, vllm_distributed):
+        for module, expected in (
+            (vllm_single, EXPECTED_TESTS),
+            (vllm_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS),
+        ):
             with self.subTest(module=module.__name__):
-                self.assertEqual(sorted(_test_functions(module)), sorted(EXPECTED_TESTS))
+                self.assertEqual(sorted(_test_functions(module)), sorted(expected))
                 imported = [
                     name
                     for name, obj in vars(module).items()

@@ -1,0 +1,79 @@
+import unittest
+from types import SimpleNamespace
+
+import pytest
+
+from cvs.lib.inference import vllm_wide_ep
+from cvs.tests.inference.vllm import _common
+
+_OK = {"output": "MORI_INSTALL=attempted\nMORI_VERSION=0.1\n", "exit_code": 0}
+_BAD = {"output": "ModuleNotFoundError: No module named 'mori'", "exit_code": 1}
+
+
+class _Orch:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def exec(self, cmd, **kwargs):
+        self.calls.append((cmd, kwargs))
+        return self.result
+
+
+class _Lifecycle:
+    def __init__(self, failed=False):
+        self.failed = failed
+        self.recorded = []
+
+    def record(self, nodeid, label, value, unit="s"):
+        self.recorded.append((nodeid, label, unit))
+
+
+def _variant(enable_expert_parallel=True, data_parallel_size=16):
+    return SimpleNamespace(
+        server_params=SimpleNamespace(
+            enable_expert_parallel=enable_expert_parallel,
+            data_parallel_size=data_parallel_size,
+        )
+    )
+
+
+_REQUEST = SimpleNamespace(node=SimpleNamespace(nodeid="vllm_distributed.py::test_wide_ep_mori"))
+
+
+class TestWideEpMoriStage(unittest.TestCase):
+    def test_skipped_when_wide_ep_is_off(self):
+        orch = _Orch({"node-a": _OK})
+        with self.assertRaises(pytest.skip.Exception):
+            _common.wide_ep_mori(orch, _variant(True, 1), _Lifecycle(), _REQUEST)
+        self.assertEqual(orch.calls, [])
+
+    def test_skipped_after_a_prior_stage_failed(self):
+        orch = _Orch({"node-a": _OK})
+        with self.assertRaises(pytest.skip.Exception):
+            _common.wide_ep_mori(orch, _variant(), _Lifecycle(failed=True), _REQUEST)
+        self.assertEqual(orch.calls, [])
+
+    def test_runs_ensure_command_on_all_nodes_and_passes(self):
+        orch = _Orch({"node-a": _OK, "node-b": _OK})
+        lifecycle = _Lifecycle()
+        _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
+        cmd, kwargs = orch.calls[0]
+        self.assertEqual(cmd, vllm_wide_ep.MORI_ENSURE_CMD)
+        self.assertNotIn("hosts", kwargs)
+        self.assertTrue(kwargs["detailed"])
+        self.assertEqual(kwargs["timeout"], vllm_wide_ep.MORI_INSTALL_TIMEOUT_SEC)
+        self.assertFalse(lifecycle.failed)
+        self.assertEqual([label for _, label, _ in lifecycle.recorded], ["wide_ep_mori"])
+
+    def test_fails_and_marks_lifecycle_when_a_node_lacks_mori(self):
+        orch = _Orch({"node-a": _OK, "node-b": _BAD})
+        lifecycle = _Lifecycle()
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
+        self.assertIn("node-b", str(ctx.exception))
+        self.assertTrue(lifecycle.failed)
+
+
+if __name__ == "__main__":
+    unittest.main()
