@@ -363,5 +363,71 @@ class TestTheWrapperFitsBesideTheChunk(unittest.TestCase):
         self.assertLess(worst, staging.MAX_ARG_STRLEN, f'largest rendered command was {worst} bytes')
 
 
+class TestAnAbandonedStagingRoundDoesNotLeak(unittest.TestCase):
+    """The first command disarms its own EXIT trap once it reports the path.
+    From then on the only record of the file is the return value -- which a
+    caller never binds if a later round raises."""
+
+    def _orch(self, hosts, append):
+        orch = MagicMock()
+        orch.all = MagicMock()
+        orch.all.reachable_hosts = list(hosts)
+        orch.exec.return_value = {
+            host: {'output': f'{staging.PATH_MARKER}|/tmp/cvs_topo_nic_{host}', 'exit_code': 0} for host in hosts
+        }
+        self.removed = []
+
+        def exec_cmd_list(cmd_list, **_kwargs):
+            joined = ' '.join(cmd_list)
+            if 'rm -f --' in joined:
+                self.removed.append(joined)
+                return {host: f'{staging.REMOVE_SENTINEL}=0' for host in hosts}
+            return append(cmd_list)
+
+        orch.exec_cmd_list.side_effect = exec_cmd_list
+        return orch
+
+    @staticmethod
+    def _two_chunk_content():
+        content = 'x' * (staging.MAX_QUOTED_CONTENT_BYTES + 10)
+        assert len(staging._split_for_argv(content)) > 1
+        return content
+
+    def test_a_raising_append_removes_the_files_it_already_made(self):
+        def boom(_cmd_list):
+            raise RuntimeError('container is no longer running')
+
+        orch = self._orch(['n1', 'n2'], boom)
+        with self.assertRaises(RuntimeError):
+            staging.stage_file(orch, self._two_chunk_content(), 'cvs_topo_nic', timeout=5)
+        self.assertTrue(self.removed, 'the staged files must not be left referenced nowhere')
+        for host in ('n1', 'n2'):
+            self.assertIn(f'/tmp/cvs_topo_nic_{host}', ' '.join(self.removed))
+
+    def test_the_original_error_still_reaches_the_caller(self):
+        def boom(_cmd_list):
+            raise RuntimeError('container is no longer running')
+
+        orch = self._orch(['n1'], boom)
+        with self.assertRaises(RuntimeError) as caught:
+            staging.stage_file(orch, self._two_chunk_content(), 'cvs_topo_nic', timeout=5)
+        self.assertIn('container is no longer running', str(caught.exception))
+
+    def test_a_cleanup_that_also_fails_names_the_leaked_files(self):
+        orch = self._orch(['n1'], lambda _c: (_ for _ in ()).throw(RuntimeError('gone')))
+        orch.exec_cmd_list.side_effect = RuntimeError('gone')
+        with self.assertLogs(staging.log, level='ERROR') as captured:
+            with self.assertRaises(RuntimeError):
+                staging.stage_file(orch, self._two_chunk_content(), 'cvs_topo_nic', timeout=5)
+        self.assertIn('/tmp/cvs_topo_nic_n1', ' '.join(captured.output))
+
+    def test_a_single_chunk_file_is_unaffected(self):
+        orch = self._orch(['n1'], lambda _c: {'n1': f'{staging.APPEND_SENTINEL}=0'})
+        paths, failures = staging.stage_file(orch, 'small', 'cvs_topo_nic', timeout=5)
+        self.assertEqual(failures, {})
+        self.assertEqual(paths, {'n1': '/tmp/cvs_topo_nic_n1'})
+        self.assertEqual(self.removed, [], 'nothing to clean up on the happy path')
+
+
 if __name__ == '__main__':
     unittest.main()

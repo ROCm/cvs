@@ -254,11 +254,13 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     command. All ranks must start together for the socket-comm bootstrap to
     complete, hence a single ``exec_cmd_list``.
 
-    ``hosts`` limits which reachable nodes are given a rank; the rest run a
-    no-op and are left out of the result. A caller whose payload addresses
+    ``hosts`` is the rank order itself, not a set: element 0 is rank 0, and
+    the sequence is used exactly as given. A caller whose payload addresses
     ranks by number (a TransferBench transfer file does) must pass the same
-    node set it numbered against, or the ranks it names resolve to other
-    hosts. Omitting it gives every reachable node a rank.
+    sequence it numbered against, or the ranks it names resolve to other
+    hosts; an unordered container cannot express that and is refused. Nodes
+    outside it run a no-op and are left out of the result. Omitting it gives
+    every reachable node a rank, ordered by ``rank_order``.
 
     ``executor`` is the handle the rank commands run through, and defaults to
     ``orch.all`` -- the bare-host handle, which is not container-aware. A
@@ -291,6 +293,19 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
         # message naming the setting to change.
         raise LaunchCapacityError(shortfall)
     if hosts is not None:
+        # A set or a dict view has no element 0 to honour, so a caller that
+        # passes one gets a rank order chosen by iteration order -- the same
+        # silent mismatch the check below refuses, but surfacing as wrong
+        # measurements instead of an error.
+        if not isinstance(hosts, (list, tuple)):
+            raise TypeError(f'hosts must be an ordered sequence of nodes, got {type(hosts).__name__}')
+        if preferred_master is not None and hosts and preferred_master != hosts[0]:
+            # Both say who rank 0 is; honouring either silently would
+            # contradict the other, and the caller's numbering is already
+            # baked into whatever it staged.
+            raise ValueError(
+                f'preferred_master {preferred_master!r} contradicts the given rank order, whose rank 0 is {hosts[0]!r}'
+            )
         # The caller numbered these ranks and may already have staged a file
         # against that numbering. Re-deriving the order here would let a node
         # pruned in the window between the two shift every later rank, so the

@@ -438,5 +438,38 @@ class TestTheCallersRankNumberingIsHonoured(unittest.TestCase):
         self.assertEqual(result['n0']['rank'], 0, 'unchanged for callers that do not number')
 
 
+class TestTheRankOrderContractIsEnforceable(unittest.TestCase):
+    """``hosts`` is the rank order. Anything that cannot express an order, or
+    that disagrees about rank 0, is a silent mismatch with whatever the
+    caller already staged -- so it is refused rather than guessed at."""
+
+    def _orch(self, reachable):
+        orch = MagicMock()
+        orch.all.reachable_hosts = list(reachable)
+        orch.all.config = SimpleNamespace(hosts_per_shard=64, max_workers=64)
+        orch.all.exec_cmd_list.return_value = {host: '' for host in reachable}
+        return orch
+
+    def test_an_unordered_hosts_argument_is_refused(self):
+        orch = self._orch(['n0', 'n1'])
+        with self.assertRaises(TypeError):
+            multirank.dispatch_multi_rank(orch, lambda r, n, a: 'true', hosts={'n0', 'n1'})
+
+    def test_a_preferred_master_that_contradicts_rank_zero_is_refused(self):
+        orch = self._orch(['n0', 'n1'])
+        with self.assertRaises(ValueError):
+            multirank.dispatch_multi_rank(orch, lambda r, n, a: 'true', hosts=['n0', 'n1'], preferred_master='n1')
+
+    def test_a_preferred_master_that_agrees_is_accepted(self):
+        orch = self._orch(['n0', 'n1'])
+        result = multirank.dispatch_multi_rank(orch, lambda r, n, a: 'true', hosts=['n0', 'n1'], preferred_master='n0')
+        self.assertEqual(result['n0']['rank'], 0)
+
+    def test_preferred_master_still_works_without_an_explicit_order(self):
+        orch = self._orch(['n0', 'n1'])
+        result = multirank.dispatch_multi_rank(orch, lambda r, n, a: 'true', preferred_master='n1')
+        self.assertEqual(result['n1']['rank'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

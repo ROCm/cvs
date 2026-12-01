@@ -8,6 +8,10 @@ import posixpath
 import re
 import shlex
 
+from cvs.lib import globals
+
+log = globals.log
+
 # The prefix is interpolated into the mktemp template unquoted, so it is held to
 # characters that cannot alter the command. A leading hyphen is excluded too:
 # that is not shell syntax, but mktemp would read it as one of its own options.
@@ -107,6 +111,10 @@ def stage_file(orch, content, prefix, timeout=30):
     Returns ``(paths_by_host, failures_by_host)``. A node that fails to stage is
     reported rather than raised so one bad node does not stop the run; the
     caller decides what that means for its results.
+
+    ``timeout`` bounds each parallel round, not the whole call: content larger
+    than one command is written in several appends, so a large transfer file
+    takes that long per round in the worst case.
     """
     _validate_prefix(prefix)
     if not isinstance(content, str):
@@ -140,12 +148,37 @@ def stage_file(orch, content, prefix, timeout=30):
             continue
         paths[host] = path
 
-    for index, chunk in enumerate(chunks[1:], start=2):
-        if not paths:
-            break
-        paths, append_failures = _append_chunk(orch, paths, chunk, index, len(chunks), timeout)
-        failures.update(append_failures)
+    if len(chunks) > 1:
+        log.info('staging %d bytes in %d rounds, each bounded by %ss', len(content), len(chunks), timeout)
+    try:
+        for index, chunk in enumerate(chunks[1:], start=2):
+            if not paths:
+                break
+            paths, append_failures = _append_chunk(orch, paths, chunk, index, len(chunks), timeout)
+            failures.update(append_failures)
+    except Exception:
+        # The first command disarmed its own EXIT trap as soon as it reported
+        # the path, so nothing on the node will remove these now. The caller
+        # never binds a return value when this raises, which leaves the files
+        # referenced nowhere -- so they are removed here, and named if they
+        # cannot be.
+        _discard_staged(orch, paths, timeout)
+        raise
     return paths, failures
+
+
+def _discard_staged(orch, paths_by_host, timeout):
+    """Best-effort cleanup on a path that is about to lose its only record."""
+    if not paths_by_host:
+        return
+    try:
+        leaked = remove_files(orch, paths_by_host, timeout=timeout)
+    except Exception as exc:
+        # Raised here it would replace the error that brought us in.
+        leaked = sorted(paths_by_host)
+        log.warning('staged files could not be removed (%s)', exc)
+    for host in leaked:
+        log.error('%s: staged file %s was left behind and must be removed by hand', host, paths_by_host[host])
 
 
 def _append_chunk(orch, paths_by_host, chunk, index, total, timeout):
