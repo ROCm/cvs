@@ -105,6 +105,18 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("Error: cannot reach", self.err.getvalue())
 
+    @mock.patch("cvs.cli_plugins.k8s_job_plugin.apply_run", return_value=3)
+    def test_apply_exits_with_the_leader_code(self, apply_run):
+        args = self.parser.parse_args(["k8s-job", "apply", "run.yaml", "--kubeconfig", "/tmp/kc", "--keep"])
+        args.extra_pytest_args = []
+        with self.assertRaises(SystemExit) as cm:
+            args._plugin.run(args)
+        self.assertEqual(cm.exception.code, 3)
+        kubectl, manifest = apply_run.call_args[0]
+        self.assertEqual(
+            (kubectl.kubeconfig, manifest, apply_run.call_args[1]), ("/tmp/kc", "run.yaml", {"keep": True})
+        )
+
     def test_network_flags(self):
         out, _ = self._run("--no-network-policy", "--queue", "team-a")
         job = self._manifest()[-1]

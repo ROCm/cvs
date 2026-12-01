@@ -7,7 +7,8 @@ from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
 from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, TOLERATIONS, ClusterFacts
-from cvs.k8s.kubectl import Kubectl
+from cvs.k8s.apply import ApplyError, apply_run
+from cvs.k8s.kubectl import Kubectl, KubectlError
 from cvs.k8s.manifest import (
     CONFIG_MAP_WARN_BYTES,
     ManifestError,
@@ -19,7 +20,7 @@ from cvs.k8s.naming import NamingError, RunNames
 from cvs.k8s.suites import UnsupportedSuite
 from cvs.lib.utils_lib import _resolve_placeholders_in_dict
 
-_ERRORS = (k8s_spec.SpecError, NamingError, ManifestError, UnsupportedSuite, DiscoveryError)
+_ERRORS = (k8s_spec.SpecError, NamingError, ManifestError, UnsupportedSuite, DiscoveryError, ApplyError, KubectlError)
 
 
 def _cli_version():
@@ -132,6 +133,10 @@ class K8sJobPlugin(SubcommandPlugin):
         )
         gen.add_argument("--kubeconfig", help="kubeconfig for the cluster reads (default: $KUBECONFIG, ~/.kube/config)")
         gen.add_argument("-o", "--output", required=True, help="Manifest file to write")
+        apply = commands.add_parser("apply", help="Check, submit and follow a run; exit with pytest's exit code")
+        apply.add_argument("manifest", help="Manifest written by cvs k8s-job generate")
+        apply.add_argument("--kubeconfig", help="kubeconfig to use (default: $KUBECONFIG, ~/.kube/config)")
+        apply.add_argument("--keep", action="store_true", help="Leave the run's objects in place when it ends")
         parser.set_defaults(_plugin=self)
         return parser
 
@@ -140,12 +145,14 @@ class K8sJobPlugin(SubcommandPlugin):
 Kubernetes Commands:
   cvs k8s-job generate rvs_cvs --config_file rvs.json --nodes 2 --namespace cvs \\
       --workspace pvc=cvs-shared --image <registry>/cvs:<version> -o cvs-rvs.yaml
-  kubectl apply -f cvs-rvs.yaml"""
+  cvs k8s-job apply cvs-rvs.yaml"""
 
     def run(self, args):
         if args.extra_pytest_args:
             _fail(f"unrecognized arguments: {' '.join(args.extra_pytest_args)}")
         try:
+            if args.k8s_command == "apply":
+                sys.exit(apply_run(Kubectl(args.kubeconfig), args.manifest, keep=args.keep))
             self.generate(args)
         except _ERRORS as exc:
             _fail(str(exc))
@@ -193,5 +200,5 @@ Kubernetes Commands:
         for line in facts.describe():
             print(f"  {line}")
         print(f"Wrote {args.output}")
-        print(f"Run it:    kubectl apply -f {args.output}")
+        print(f"Run it:    cvs k8s-job apply {args.output}  (or kubectl apply -f {args.output})")
         print(f"Delete it: kubectl delete -f {args.output}")
