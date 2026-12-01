@@ -3,7 +3,10 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -80,12 +83,18 @@ class FakePssh:
         vpod_by_host=None,
         station_mask='f' * 18,
         down_ports_by_host=None,
+        agent_running=True,
+        mask_attribute="stations/lane_en_bitmap",
     ):
         self.reachable_hosts = list(hosts)
         self.phase_by_host = dict(phase_by_host or {})
         self.vpod_by_host = dict(vpod_by_host or {})
+        # ``None`` reproduces a driver that exposes the UALink attribute but
+        # leaves it empty, so the probe prints the BDF with no mask after it.
         self.station_mask = station_mask
         self.down_ports_by_host = {host: set(ports) for host, ports in (down_ports_by_host or {}).items()}
+        self.agent_running = agent_running
+        self.mask_attribute = mask_attribute
         self.commands = []
 
     def exec(self, command, **_kwargs):
@@ -97,7 +106,7 @@ class FakePssh:
             elif "/dev/kfd" in command:
                 output = "1"
             elif "pgrep -af" in command:
-                output = "102 inb-node-agent --slot-id 4\n"
+                output = "102 inb-node-agent --slot-id 4\n" if self.agent_running else ""
             elif "journalctl -k" in command:
                 output = "amdgpu: initialized\n"
             elif "amd-smi" in command and " list " in f" {command} ":
@@ -110,7 +119,14 @@ class FakePssh:
                     )
                 )
             elif "lane_en_bitmap" in command:
-                output = "\n".join(f"0000:{index + 1:02x}:00.0 {self.station_mask}" for index in range(4))
+                # The node only answers when the probe names the attribute this
+                # driver actually exposes, so a probe that stopped trying both
+                # spellings would read as "no UALink at all".
+                if self.mask_attribute not in command:
+                    output = ""
+                else:
+                    mask = "" if self.station_mask is None else self.station_mask
+                    output = "\n".join(f"0000:{index + 1:02x}:00.0 {mask}" for index in range(4))
             elif "afmctl" in command and "show port" in command:
                 match = re.search(r"-b\s+([0-9a-f:.,]+)", command)
                 bdfs = match.group(1).split(',') if match else ["0000:01:00.1"]
@@ -174,13 +190,42 @@ class TestMi4xxParsers(unittest.TestCase):
         self.assertTrue(all(device['num_network_ports'] == 36 for device in devices))
 
     def test_station_masks_allow_intentional_disablement_and_reject_partial(self):
-        masks, errors = parse_station_masks("0000:01:00.0 f0f0f0f0f0f0f0f0f0\n")
+        masks, unpublished, errors = parse_station_masks("0000:01:00.0 f0f0f0f0f0f0f0f0f0\n")
         self.assertEqual(errors, [])
+        self.assertEqual(unpublished, [])
         self.assertEqual(masks["0000:01:00.0"], "f0f0f0f0f0f0f0f0f0")
 
-        masks, errors = parse_station_masks("0000:01:00.0 f0c0f0f0f0f0f0f0f0\n")
+        masks, unpublished, errors = parse_station_masks("0000:01:00.0 f0c0f0f0f0f0f0f0f0\n")
         self.assertEqual(errors, [])
+        self.assertEqual(unpublished, [])
         self.assertIn("c", masks["0000:01:00.0"])
+
+    def test_station_masks_report_an_empty_bitmap_as_unpublished_not_malformed(self):
+        # A driver that exposes lane_en_bitmap but never writes it leaves the
+        # probe printing the BDF alone.  That is an absent value, not a corrupt
+        # record, and must not be reported as a parse failure.
+        masks, unpublished, errors = parse_station_masks("0001:01:00.0 \n0002:01:00.0 \n0003:01:00.0 \n0004:01:00.0 \n")
+        self.assertEqual(masks, {})
+        self.assertEqual(unpublished, ["0001:01:00.0", "0002:01:00.0", "0003:01:00.0", "0004:01:00.0"])
+        self.assertEqual(errors, [])
+
+    def test_station_masks_still_reject_a_genuinely_corrupt_record(self):
+        masks, unpublished, errors = parse_station_masks("0000:01:00.0 ffff extra\n")
+        self.assertEqual(masks, {})
+        self.assertEqual(unpublished, [])
+        self.assertTrue(any("Malformed station-mask record" in error for error in errors))
+
+    def test_station_masks_reject_a_non_bdf_device_name(self):
+        masks, unpublished, errors = parse_station_masks("amdgpu_xcp_0 f0f0f0f0f0f0f0f0f0\n")
+        self.assertEqual(masks, {})
+        self.assertEqual(unpublished, [])
+        self.assertTrue(any("Malformed GPU BDF" in error for error in errors))
+
+    def test_station_masks_report_no_records_when_no_gpu_exposes_ualink(self):
+        masks, unpublished, errors = parse_station_masks("")
+        self.assertEqual(masks, {})
+        self.assertEqual(unpublished, [])
+        self.assertEqual(errors, ["station-mask command returned no records"])
 
 
 class TestMi4xxNodeHealthCheck(unittest.TestCase):
@@ -437,14 +482,283 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertTrue(results["node_results"]["nodeA"]["warnings"])
         self.assertEqual(results["warned_nodes"], [])
 
-    def test_empty_station_mask_fails(self):
-        # An un-provisioned UALink fabric reports an empty lane_en_bitmap rather
-        # than an 18-nibble zero mask; the malformed record must fail the gate.
-        check = self._check(FakePssh(hosts=("nodeA",)))
-        check.results = {"nodeA": {"status": "PASS", "errors": []}}
+    def test_unpublished_station_mask_warns_instead_of_failing_the_parse(self):
+        # Sideband AIFM programs the fabric without the host driver, so the
+        # bitmap stays empty on a perfectly healthy tray.  An absent mask is a
+        # warning; whether the fabric is actually up is decided by the AFM
+        # device phase and the measured port state, not by this probe.
+        check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1)
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
         check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 \n"}
+
         check._evaluate_station_masks()
-        self.assertEqual(check.results["nodeA"]["status"], "FAIL")
+
+        result = check.results["nodeA"]
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["unpublished_station_masks"], ["0000:01:00.0"])
+        self.assertTrue(any("not published" in warning for warning in result["warnings"]))
+
+    def test_unpublished_mask_fails_when_the_operator_pinned_a_mask_policy(self):
+        # Admitting on port state drops every mask-based rule. A pinned
+        # expected mask is an explicit operator requirement, so silently
+        # ignoring it would hand back a pass the config did not ask for.
+        for kwargs, expected in (
+            ({"expected_station_masks": {"0000:01:00.0": "f" * 18}}, "expected_station_masks"),
+            ({"require_uniform_station_mask": True}, "require_uniform_station_mask"),
+        ):
+            with self.subTest(policy=expected):
+                check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1, **kwargs)
+                check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
+                check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 \n"}
+
+                check._evaluate_station_masks()
+
+                result = check.results["nodeA"]
+                self.assertEqual(result["status"], "FAIL")
+                self.assertTrue(any(expected in error for error in result["errors"]))
+
+    def test_unpublished_mask_passes_when_only_default_mask_policy_applies(self):
+        # The permissive defaults are not an operator requirement, so an
+        # unpublished mask must not fail on their account.
+        check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1)
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
+        check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 \n"}
+
+        check._evaluate_station_masks()
+
+        self.assertEqual(check.results["nodeA"]["status"], "PASS")
+        self.assertEqual(check.results["nodeA"]["errors"], [])
+
+    def test_station_mask_published_for_only_some_gpus_fails(self):
+        # Half the GPUs reporting a mask and half reporting nothing is
+        # inconsistent driver state that no port reading can reconcile.
+        check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=2)
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
+        check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 " + "f" * 18 + "\n0000:02:00.0 \n"}
+
+        check._evaluate_station_masks()
+
+        result = check.results["nodeA"]
+        self.assertEqual(result["status"], "FAIL")
+        self.assertTrue(any("missing for 0000:02:00.0" in error for error in result["errors"]))
+
+    def test_no_gpu_exposing_ualink_still_fails_the_station_phase(self):
+        # Distinct from an unpublished mask: nothing exposes the attribute at
+        # all, so there is no scale-up fabric to admit.
+        check = self._check(FakePssh(hosts=("nodeA",)))
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
+        check._exec_all = lambda _command: {"nodeA": ""}
+
+        check._evaluate_station_masks()
+
+        result = check.results["nodeA"]
+        self.assertEqual(result["status"], "FAIL")
+        self.assertTrue(any("returned no records" in error for error in result["errors"]))
+        self.assertTrue(any("found 0" in error for error in result["errors"]))
+
+    def test_unpublished_mask_admits_a_healthy_sideband_tray_on_afm_port_state(self):
+        # The AIMVT-579 scenario end to end: ports are UP at the AFM, the host
+        # agent is absent by design, and the driver publishes no bitmap.  The
+        # tray is healthy and must be admitted.
+        phdl = FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False)
+        check = self._check(phdl, aifm_mode="sideband")
+
+        results = check.run()
+
+        result = results["node_results"]["nodeA"]
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(result["errors"], [])
+        # afmctl show port must actually have been issued, against the BDFs the
+        # AFM device inventory reported rather than the (absent) masks.
+        port_commands = [command for command in phdl.commands if "show port" in command]
+        self.assertEqual(len(port_commands), 1)
+        for index in range(4):
+            self.assertIn(f"0000:{index + 1:02x}:00.1", port_commands[0])
+        self.assertEqual(len(result["afm_port_inventory"]), 4)
+        self.assertIsNone(result["afm_port_inventory"]["0000:01:00.1"]["station_mask"])
+        self.assertEqual(result["afm_port_inventory"]["0000:01:00.1"]["up_ports"], 36)
+
+    def test_unpublished_mask_leaves_the_l2_ping_port_set_unrestricted(self):
+        # _admitted_ifoe_ports narrows the L2 ping to the ports node health
+        # admitted from the station policy.  With no mask there is no such
+        # subset, so the BDF must be absent from the map: publishing an empty
+        # port list instead would silently turn the ping gate into a no-op.
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+
+        from cvs.tests.preflight import preflight_checks
+
+        inventory = results["node_results"]["nodeA"]["afm_port_inventory"]["0000:01:00.1"]
+        self.assertNotIn("mask_enabled_port_ids", inventory)
+
+        previous_results = dict(preflight_checks.preflight_results)
+        try:
+            preflight_checks.preflight_results["node_health"] = results
+            self.assertEqual(preflight_checks._node_health_admitted_port_ids(), {})
+        finally:
+            preflight_checks.preflight_results.clear()
+            preflight_checks.preflight_results.update(previous_results)
+
+    def test_report_names_an_unpublished_mask_instead_of_printing_none(self):
+        # The fabric table quotes "<enabled>/<expected> mask-enabled UP".  With
+        # no mask there is no expected count, and the caption must not claim a
+        # mask-enabled subset it does not have.
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False),
+            aifm_mode="sideband",
+        )
+        results = check.run()
+
+        generator = PreflightReportGenerator(MagicMock(), {"node_health": results}, {})
+        html_report = generator._generate_node_health_html(results)
+
+        self.assertIn("0000:01:00.0: not published", html_report)
+        self.assertIn("0000:01:00.1: 36 UP (no published station mask)", html_report)
+        self.assertNotIn("mask-enabled UP", html_report)
+        self.assertNotIn("/None", html_report)
+
+    def test_no_port_bdfs_does_not_invent_an_empty_afmctl_output_error(self):
+        # Observed on a node with no afmctl: with neither a mask nor an AFM
+        # device list there is nothing to ask afmctl for, and CVS used to
+        # report "Empty afmctl show port output" for a command it never ran --
+        # the last of the seven lines in the AIMVT-579 log.
+        check = self._check(FakePssh(hosts=("nodeA",)))
+        check.results = {
+            "nodeA": {"status": "PASS", "errors": [], "warnings": [], "station_masks": {}, "afm_devices": []}
+        }
+        issued = []
+        check._exec_commands_by_host = lambda commands: (issued.append(commands), {"nodeA": ""})[1]
+
+        check._cross_check_port_inventory()
+
+        self.assertEqual(issued, [{"nodeA": "true"}])
+        self.assertEqual(check.results["nodeA"]["errors"], [])
+        self.assertEqual(check.results["nodeA"]["afm_port_inventory"], {})
+
+    def test_unpublished_mask_still_fails_when_the_afm_fabric_is_not_active(self):
+        # The guarantee PR #629 added must survive: a fabric that is not
+        # provisioned is rejected.  With no mask to judge, the AFM device phase
+        # is what carries it.
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, phase_by_host={"nodeA": "PROVIDER"}),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertTrue(
+            any("config_phase is PROVIDER" in error for error in results["node_results"]["nodeA"]["errors"])
+        )
+
+    def test_unpublished_mask_fails_a_tray_whose_ports_are_down(self):
+        # Falling back to port state must still be a gate, not a free pass.
+        check = self._check(
+            FakePssh(
+                hosts=("nodeA",),
+                station_mask=None,
+                down_ports_by_host={"nodeA": range(36)},
+            ),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertTrue(
+            any(
+                "0 UP IFoE port(s) with no published station mask" in error
+                for error in results["node_results"]["nodeA"]["errors"]
+            )
+        )
+
+    def test_sideband_mode_skips_the_host_agent_probe_entirely(self):
+        phdl = FakePssh(hosts=("nodeA",), agent_running=False)
+        check = self._check(phdl, aifm_mode="sideband")
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(results["aifm_mode"], "sideband")
+        self.assertNotIn("pgrep -af", "\n".join(phdl.commands))
+
+    def test_inband_mode_still_fails_a_node_with_no_agent(self):
+        check = self._check(FakePssh(hosts=("nodeA",), agent_running=False))
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertEqual(results["aifm_mode"], "inband")
+        self.assertTrue(
+            any("'inb-node-agent' is not running" in error for error in results["node_results"]["nodeA"]["errors"])
+        )
+
+    def test_unknown_aifm_mode_is_rejected_rather_than_silently_defaulted(self):
+        with self.assertRaises(ValueError) as caught:
+            self._check(FakePssh(hosts=("nodeA",)), aifm_mode="side-band")
+        self.assertIn("Unsupported aifm_mode", str(caught.exception))
+
+    def test_station_mask_probe_reads_the_alternate_attribute_spelling(self):
+        # Some amdgpu releases expose ualink/station_lane_en_bitmap and leave
+        # ualink/stations/ empty; the node must not read as having no fabric.
+        phdl = FakePssh(hosts=("nodeA",), mask_attribute="station_lane_en_bitmap")
+        check = self._check(phdl)
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(len(results["node_results"]["nodeA"]["station_masks"]), 4)
+
+    @unittest.skipIf(shutil.which("sh") is None, "POSIX shell unavailable")
+    def test_station_mask_probe_executed_against_a_replica_sysfs_tree(self):
+        # The attribute-name fallback and the partition filter live entirely in
+        # shell text, so asserting on substrings would not catch a syntax or
+        # quoting error. Run the real command against a replica of the layout
+        # observed on a HeliosR node and read what it actually emits.
+        command = self._check(FakePssh(hosts=("nodeA",))).build_station_mask_command()
+        with tempfile.TemporaryDirectory() as root:
+
+            def link_card(card, device):
+                os.makedirs(os.path.join(root, "drm", card))
+                os.symlink(os.path.join(root, "devices", device), os.path.join(root, "drm", card, "device"))
+
+            # A display adapter: a real BDF, but no UALink at all.
+            os.makedirs(os.path.join(root, "devices", "0000:08:00.0"))
+            link_card("card0", "0000:08:00.0")
+
+            # The GPU package, on a driver that names the attribute
+            # station_lane_en_bitmap and leaves stations/ empty and the value unset.
+            ualink = os.path.join(root, "devices", "0001:01:00.0", "ualink")
+            os.makedirs(os.path.join(ualink, "stations"))
+            with open(os.path.join(ualink, "station_lane_en_bitmap"), "w", encoding="utf-8"):
+                pass
+            link_card("card1", "0001:01:00.0")
+
+            # Partition DRM nodes, which resolve to amdgpu_xcp_N rather than a BDF.
+            for index in range(7):
+                os.makedirs(os.path.join(root, "devices", f"amdgpu_xcp_{index}", "ualink"))
+                link_card(f"card{index + 2}", f"amdgpu_xcp_{index}")
+
+            # A second GPU on a driver using the stations/lane_en_bitmap spelling.
+            legacy = os.path.join(root, "devices", "0002:01:00.0", "ualink", "stations")
+            os.makedirs(legacy)
+            with open(os.path.join(legacy, "lane_en_bitmap"), "w", encoding="utf-8") as handle:
+                handle.write("000fff333000fff333\n")
+            link_card("card9", "0002:01:00.0")
+
+            replica = command.replace("/sys/class/drm/card", os.path.join(root, "drm", "card"))
+            completed = subprocess.run(["sh", "-c", replica], capture_output=True, text=True, check=True)
+
+        masks, unpublished, errors = parse_station_masks(completed.stdout)
+        self.assertEqual(errors, [])
+        # The display adapter and all seven partition nodes are filtered out.
+        self.assertEqual(unpublished, ["0001:01:00.0"])
+        self.assertEqual(masks, {"0002:01:00.0": "000fff333000fff333"})
 
     def test_masked_station_links_do_not_fail_the_gate(self):
         # ``afmctl`` may report a physical LINK_UP on a deliberately masked
@@ -588,6 +902,7 @@ class TestNodeHealthConfigContract(unittest.TestCase):
                         "allow_disabled_stations": False,
                         "require_uniform_station_mask": True,
                         "agent_process_name": "custom-agent",
+                        "aifm_mode": "sideband",
                         "expected_station_masks": {"0000:01:00.1": "f" * 18},
                     }
                 },
@@ -600,6 +915,7 @@ class TestNodeHealthConfigContract(unittest.TestCase):
         self.assertFalse(ifoe.allow_disabled_stations)
         self.assertTrue(ifoe.require_uniform_station_mask)
         self.assertEqual(ifoe.agent_process_name, "custom-agent")
+        self.assertEqual(ifoe.aifm_mode, "sideband")
         self.assertEqual(ifoe.expected_station_masks["0000:01:00.1"], "f" * 18)
 
         with self.assertRaises(ValidationError):
@@ -667,6 +983,32 @@ class TestNodeHealthConfigContract(unittest.TestCase):
         finally:
             preflight_checks.preflight_results.clear()
             preflight_checks.preflight_results.update(previous_results)
+
+    def test_sideband_aifm_mode_reaches_the_check_from_config(self):
+        # Without this, dropping 'aifm_mode' from the station-policy key set
+        # would leave the knob silently inert: every other test still passes
+        # while a sideband cluster goes back to failing on the absent agent.
+        from cvs.tests.preflight import preflight_checks
+
+        config = {
+            "node_check": {"enabled": True},
+            "connectivity_check": {"ifoe": {"fabric_checks": True, "aifm_mode": "sideband"}},
+        }
+
+        kwargs = preflight_checks._node_health_station_policy_kwargs(config, fabric_checks=True)
+
+        self.assertEqual(kwargs["aifm_mode"], "sideband")
+        self.assertEqual(NodeHealthCheck(_make_orch(FakePssh()), **kwargs).aifm_mode, "sideband")
+
+    def test_aifm_mode_defaults_to_inband_when_config_omits_it(self):
+        from cvs.tests.preflight import preflight_checks
+
+        config = {"node_check": {"enabled": True}, "connectivity_check": {"ifoe": {"fabric_checks": True}}}
+
+        kwargs = preflight_checks._node_health_station_policy_kwargs(config, fabric_checks=True)
+
+        self.assertNotIn("aifm_mode", kwargs)
+        self.assertEqual(NodeHealthCheck(_make_orch(FakePssh()), **kwargs).aifm_mode, "inband")
 
     def test_node_health_accepts_station_policy_from_node_check_and_ifoe(self):
         from cvs.tests.preflight import preflight_checks

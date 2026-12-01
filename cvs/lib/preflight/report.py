@@ -1736,17 +1736,24 @@ class PreflightReportGenerator(PreflightCheck):
                 or 'not reported'
             )
             masks = result.get('station_masks') or {}
-            mask_text = '; '.join(f"{bdf}: {mask}" for bdf, mask in sorted(masks.items())) or 'not reported'
+            mask_items = [f"{bdf}: {mask}" for bdf, mask in sorted(masks.items())]
+            mask_items += [f"{bdf}: not published" for bdf in sorted(result.get('unpublished_station_masks') or [])]
+            mask_text = '; '.join(mask_items) or 'not reported'
             port_inventory = result.get('afm_port_inventory') or {}
-            up_port_text = (
-                '; '.join(
-                    f"{bdf}: {entry.get('enabled_station_up_ports', 0)}/"
-                    f"{entry.get('expected_enabled_ports', 0)} mask-enabled UP "
-                    f"({entry.get('up_ports', 0)} physical UP)"
-                    for bdf, entry in sorted(port_inventory.items())
-                )
-                or 'not reported'
-            )
+            up_port_items = []
+            for bdf, entry in sorted(port_inventory.items()):
+                # A present-but-null station_mask means the driver published none,
+                # so there is no mask-enabled subset to quote; an absent key is an
+                # inventory written before that distinction existed.
+                if 'station_mask' in entry and entry['station_mask'] is None:
+                    up_port_items.append(f"{bdf}: {entry.get('up_ports', 0)} UP (no published station mask)")
+                else:
+                    up_port_items.append(
+                        f"{bdf}: {entry.get('enabled_station_up_ports', 0)}/"
+                        f"{entry.get('expected_enabled_ports', 0)} mask-enabled UP "
+                        f"({entry.get('up_ports', 0)} physical UP)"
+                    )
+            up_port_text = '; '.join(up_port_items) or 'not reported'
             node_status = result.get('status', 'UNKNOWN')
             errors = result.get('errors') or []
             # A degraded-fabric warning means "fit for processing"; never render it

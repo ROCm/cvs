@@ -2821,6 +2821,12 @@ class PreflightIfoeConfig(BaseModel):
         default="inb-node-agent",
         description="Process name checked for the AIFM in-band node agent",
     )
+    aifm_mode: str = Field(
+        default="inband",
+        description="How AIFM programs the scale-up fabric: 'inband' (default; the node agent named by "
+        "agent_process_name must be running on each host) or 'sideband' (AIFM runs out of band, so no host "
+        "agent exists and the probe is skipped)",
+    )
     l2ping: PreflightL2PingConfig = Field(
         default_factory=PreflightL2PingConfig,
         description="Strict IFoE L2 connectivity admission",
