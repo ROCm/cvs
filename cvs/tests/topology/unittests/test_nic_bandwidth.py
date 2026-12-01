@@ -1670,5 +1670,82 @@ class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):
         self.assertEqual(doc['meta']['pairs_measured'], len(doc['matrix']))
 
 
+class TestTheKernelReasonSurvivesAFailedMeasurement(unittest.TestCase):
+    """The window works out exactly why each host could not be scanned. If
+    that only reaches the record on the happy path, an exception out of the
+    measurement replaces it with the salvage path's generic wording -- losing
+    the diagnosis the whole path exists to produce."""
+
+    def _run(self, run_matrix_effect):
+        from types import SimpleNamespace
+
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        window = MagicMock()
+        window.close_and_scan.return_value = {}
+        window.handle = SimpleNamespace(incomplete={'A': nic_bandwidth.KERNEL_LOG_HOST_GONE})
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(
+                nic_bandwidth,
+                '_dmesg_window',
+                return_value=(window, ['A', 'B'], {'B': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO}),
+            ),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', **run_matrix_effect),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, store)
+                raised = ''
+            except pytest.fail.Exception:
+                raised = 'fail'
+            except RuntimeError as exc:
+                raised = str(exc)
+        return raised, store['groups'][nic_reporting.GROUP]['nodes']
+
+    def test_an_unexpected_error_keeps_each_hosts_own_reason(self):
+        raised, nodes = self._run({'side_effect': RuntimeError('ssh transport died')})
+        self.assertEqual(raised, 'ssh transport died', 'the real error must still surface')
+        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, nodes['A']['items_summary'])
+        self.assertIn(nic_bandwidth.KERNEL_LOG_NEEDS_SUDO, nodes['B']['items_summary'])
+        self.assertNotIn('the measurement did not complete', str(nodes))
+
+    def test_the_normal_path_still_reports_them(self):
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+        raised, nodes = self._run({'return_value': (matrix, [1, 2], [])})
+        self.assertEqual(raised, 'fail')
+        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, nodes['A']['items_summary'])
+
+
+class TestTheProbeCoversWhatTheWindowRuns(unittest.TestCase):
+    def test_both_privileged_commands_are_probed(self):
+        # The window reads the log and writes a marker to /dev/kmsg. A rule
+        # scoped to dmesg alone passes a dmesg-only probe and then errors on
+        # every marker write.
+        self.assertIn('dmesg', nic_bandwidth.DMESG_PROBE_CMD)
+        self.assertIn('tee', nic_bandwidth.DMESG_PROBE_CMD)
+
+    def test_the_probe_is_non_interactive_throughout(self):
+        # Stricter than the collector's plain sudo, so a host that passes
+        # here cannot fail there for want of a password.
+        self.assertEqual(nic_bandwidth.DMESG_PROBE_CMD.count('sudo -n'), 2)
+        self.assertNotIn('sudo dmesg', nic_bandwidth.DMESG_PROBE_CMD)
+
+    def test_the_probe_does_not_write_to_the_kernel_log(self):
+        self.assertNotIn('/dev/kmsg', nic_bandwidth.DMESG_PROBE_CMD)
+
+    def test_a_refusal_of_either_command_fails_the_probe(self):
+        orch = MagicMock()
+        for label, status in (('dmesg denied', 1), ('tee denied', 1)):
+            orch.exec_on_host.return_value = {'n1': f'{nic_bandwidth.DMESG_PROBE_MARKER}={status}'}
+            readable, denied, _gone = nic_bandwidth._dmesg_probe(orch, ['n1'])
+            self.assertEqual((readable, denied), ([], ['n1']), label)
+
+
 if __name__ == '__main__':
     unittest.main()

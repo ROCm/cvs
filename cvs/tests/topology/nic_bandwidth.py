@@ -195,11 +195,23 @@ class _HostSubsetHandle:
 
 
 DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
-# The real collection command, not a stand-in: a sudoers rule can permit
-# `sudo -n true` and still deny dmesg, and the collector pipes dmesg into grep
-# and keeps the pipeline's status, so a denial arrives as empty output that
-# scans clean. Only running the command itself says whether it is permitted.
-DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DMESG_PROBE_MARKER}=$?'
+# Both commands the window runs, not a stand-in: a sudoers rule can permit
+# `sudo -n true` and still deny these, and the collector pipes dmesg into
+# grep and keeps the pipeline's status, so a denial arrives as output that
+# scans clean. The window also writes a marker to /dev/kmsg at open and
+# close, so a rule scoped to dmesg alone would pass a dmesg-only probe and
+# then error on every marker write.
+#
+# Probed with `-n` while the collector uses plain `sudo`; that is the strict
+# direction, so a host that passes here cannot fail there for want of a
+# password. The marker goes to /dev/null rather than /dev/kmsg: this only
+# asks whether the command is permitted, and the window writes the real
+# markers moments later.
+DMESG_PROBE_CMD = (
+    f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; _d=$?; '
+    f'echo {DMESG_PROBE_MARKER} | sudo -n tee /dev/null >/dev/null 2>&1; _t=$?; '
+    f'echo {DMESG_PROBE_MARKER}=$((_d | _t))'
+)
 
 UNREACHABLE_ABORT = 'ABORT: Host Unreachable Error'
 # A timed-out read keeps whatever it had already received and appends this,
@@ -480,11 +492,16 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 # silence as "the host is gone" failed nodes whose logs had
                 # in fact been collected and scanned clean.
                 unscanned.update(getattr(dmesg_window.handle, 'incomplete', {}))
-
-        # A host whose kernel log could not be read is not kernel-error validated;
-        # leaving that as a log line would let the suite pass with no scan at all.
-        for host, reason in sorted(unscanned.items()):
-            record_failure(host, f'was not checked for kernel errors: {reason}')
+            # Recorded inside the finally, next to where the reasons are
+            # found. Left until after the try, an exception out of the
+            # measurement would skip them and the salvage path would label
+            # these hosts with its generic "did not complete" -- discarding
+            # the specific diagnosis this whole path exists to produce.
+            # A host whose kernel log could not be read is not kernel-error
+            # validated; leaving that as a log line would let the suite pass
+            # with no scan at all.
+            for host, reason in sorted(unscanned.items()):
+                record_failure(host, f'was not checked for kernel errors: {reason}')
 
         for problem in problems:
             log.warning('reduced coverage: %s', problem)

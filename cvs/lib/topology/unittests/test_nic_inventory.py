@@ -545,5 +545,29 @@ class TestANicWithNoInverseAffinityIsStillAddressable(unittest.TestCase):
         self.assertEqual(dropped['nodeA'][0]['reason'], nic_inventory.EXCLUDED_NO_TB_GPU)
 
 
+class TestAnOffPortNicSaysWhichKindOfProblemItIs(unittest.TestCase):
+    """Why a NIC is off the chosen port decides what the user checks. One up
+    on another numbered port is a port-choice matter; one whose only active
+    ports are unnumbered cannot be addressed at all."""
+
+    @staticmethod
+    def _nic(name, port, active=True):
+        return {'nic': name, 'port': port, 'active': active, 'port_state': {port: {'active': active}}}
+
+    def _reasons(self):
+        nics = [self._nic('ok', '1'), self._nic('other', '2'), self._nic('odd', '1a'), self._nic('down', '3', False)]
+        _port, _kept, dropped = nic_inventory.select_common_port({'A': nics})
+        return {item['nic']: item['reason'] for item in dropped['A']}
+
+    def test_a_numbered_port_elsewhere_is_a_port_choice_matter(self):
+        self.assertEqual(self._reasons()['other'], nic_inventory.EXCLUDED_OTHER_PORT)
+
+    def test_an_unnumbered_port_says_it_cannot_be_addressed(self):
+        self.assertEqual(self._reasons()['odd'], nic_inventory.EXCLUDED_UNADDRESSABLE_PORT)
+
+    def test_a_down_link_still_says_so(self):
+        self.assertEqual(self._reasons()['down'], nic_inventory.EXCLUDED_LINK_DOWN)
+
+
 if __name__ == '__main__':
     unittest.main()

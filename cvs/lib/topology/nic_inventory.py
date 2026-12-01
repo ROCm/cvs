@@ -164,8 +164,20 @@ def select_common_port(nics_by_node):
         on_port = []
         off_port = []
         for nic in nics:
-            if chosen not in _active_ports(nic):
-                off_port.append(dict(nic, reason=EXCLUDED_OTHER_PORT))
+            active = _active_ports(nic)
+            if chosen not in active:
+                # Why it is off the chosen port decides what the user should
+                # check. A NIC up on another numbered port is a port-choice
+                # matter; one whose only active ports are unnumbered cannot
+                # be addressed at all, and sending the user to compare port
+                # numbers would waste the trip.
+                if any(_port_number(port) is not None for port in active):
+                    reason = EXCLUDED_OTHER_PORT
+                elif active:
+                    reason = EXCLUDED_UNADDRESSABLE_PORT
+                else:
+                    reason = EXCLUDED_LINK_DOWN
+                off_port.append(dict(nic, reason=reason))
                 continue
             info = (nic.get('port_state') or {}).get(chosen, {})
             on_port.append(
