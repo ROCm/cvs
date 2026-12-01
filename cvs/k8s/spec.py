@@ -108,3 +108,4 @@ class RunSpec:
         self.ttl_seconds = parse_duration(ttl, "--ttl", allow_infinity=True)
         self.agent_port = parse_port(agent_port, "--agent-port")
         self.node_wait_seconds = parse_duration(node_wait, "--node-wait")
+        self.node_wait = str(node_wait).strip()

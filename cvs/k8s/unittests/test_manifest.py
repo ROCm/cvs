@@ -1,0 +1,84 @@
+import os
+import unittest
+
+import yaml
+
+from cvs.k8s.facts import GPUS_PER_NODE, ClusterFacts
+from cvs.k8s.manifest import build_manifest, dump_manifest
+from cvs.k8s.naming import RunNames
+from cvs.k8s.spec import RunSpec
+from cvs.k8s.suites import Suite
+
+GOLDEN = os.path.join(os.path.dirname(__file__), "data", "health_2node.yaml")
+RUN_ID = "7f3a0b1c"
+RVS = Suite("rvs_cvs", True, False)
+
+
+def _spec(**overrides):
+    args = dict(
+        suite=RVS,
+        config={"rvs": {"path": "/opt/rocm/bin"}},
+        nodes=2,
+        image="registry.example.com/cvs:0.4.0",
+        namespace="cvs",
+        workspace="nfs=nfs.example.com,export=/export/shared",
+        node_selector={"example.com/role": "gpu"},
+        tolerations=[{"key": "amd.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}],
+        image_pull_secret="regcred",
+    )
+    args.update(overrides)
+    return RunSpec(**args)
+
+
+def _build(spec=None, facts=None):
+    spec = spec or _spec()
+    return build_manifest(spec, facts or ClusterFacts(), RunNames(spec.suite.name, spec.nodes, run_id=RUN_ID), "0.4.0")
+
+
+def _pod(objects):
+    return objects[2]["spec"]["template"]["spec"]
+
+
+class TestManifest(unittest.TestCase):
+    def test_matches_golden_file_and_loads_back(self):
+        objects = _build()
+        text = dump_manifest(objects)
+        with open(GOLDEN) as golden:
+            self.assertEqual(text, golden.read())
+        self.assertEqual(list(yaml.safe_load_all(text)), objects)
+
+    def test_ttl_infinity_writes_no_ttl(self):
+        self.assertNotIn("ttlSecondsAfterFinished", _build(_spec(ttl="infinity"))[2]["spec"])
+
+    def test_startup_probe_covers_the_node_wait_and_none_without_a_limit(self):
+        cvs = _pod(_build(_spec(node_wait="5m", agent_port=9000)))["containers"][0]
+        self.assertEqual(cvs["startupProbe"]["failureThreshold"], 100)
+        self.assertEqual(cvs["startupProbe"]["httpGet"]["port"], 9000)
+        self.assertNotIn("startupProbe", _pod(_build(_spec(node_wait="0")))["containers"][0])
+
+    def test_gpu_limit_comes_from_facts_and_a_host_only_suite_requests_none(self):
+        facts = ClusterFacts()
+        facts.set(GPUS_PER_NODE, 4, "node allocatable")
+        self.assertEqual(_pod(_build(facts=facts))["containers"][0]["resources"]["limits"], {"amd.com/gpu": 4})
+        host_only = _spec(suite=RVS._replace(name="host_configs_cvs", gpus=False))
+        self.assertNotIn("limits", _pod(_build(host_only))["containers"][0]["resources"])
+
+    def test_workspace_volume_per_kind(self):
+        cases = {
+            "pvc=shared": {"persistentVolumeClaim": {"claimName": "shared"}},
+            "hostpath=/shared/cvs": {"hostPath": {"path": "/shared/cvs", "type": "Directory"}},
+            "nfs=srv,export=/x": {"nfs": {"server": "srv", "path": "/x"}},
+        }
+        for text, source in cases.items():
+            with self.subTest(workspace=text):
+                volumes = {v["name"]: v for v in _pod(_build(_spec(workspace=text)))["volumes"]}
+                self.assertEqual(volumes["workspace"], dict(name="workspace", **source))
+
+    def test_optional_fields_left_out(self):
+        pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
+        for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
+            self.assertNotIn(key, pod)
+
+
+if __name__ == "__main__":
+    unittest.main()
