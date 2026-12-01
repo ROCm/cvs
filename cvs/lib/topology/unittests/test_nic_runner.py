@@ -61,6 +61,15 @@ def _orch(phdl):
     return orch
 
 
+def _worker_output(exit_code=0):
+    """What a non-rank-0 rank really returns: no table, but a sentinel.
+
+    ``build_command`` appends one to every rank's command, so a fixture that
+    leaves a worker silent models a rank that died, not a healthy one.
+    """
+    return f'{multirank.EXIT_SENTINEL}={exit_code}\n'
+
+
 def _results(count, exit_code=0):
     # Transfer-file order for a 2-node, 1-NIC-each cluster. Rank 0's own
     # output carries the sentinel run_matrix now requires before trusting it.
@@ -127,7 +136,7 @@ class TestRunMatrix(unittest.TestCase):
         return nic_runner.build_settings(config)
 
     def test_measures_every_pair_and_cleans_up(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         matrix, pairs, problems = nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
 
         self.assertEqual(len(pairs), 2)
@@ -136,7 +145,7 @@ class TestRunMatrix(unittest.TestCase):
         self.assertTrue(phdl.removed, 'staged transfer files must be removed')
 
     def test_each_rank_reads_its_own_staged_copy(self):
-        phdl = _Phdl(['nodeB', 'nodeA'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeB', 'nodeA'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
 
         run_cmds = phdl.cmd_lists[0]
@@ -145,7 +154,7 @@ class TestRunMatrix(unittest.TestCase):
         self.assertIn(f'/tmp/{nic_runner.STAGED_FILE_PREFIX}nodeA', run_cmds[1])
 
     def test_traffic_class_reaches_the_command(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings(traffic_class=128))
         self.assertIn('NIC_TRAFFIC_CLASS=128', phdl.cmd_lists[0][0])
 
@@ -158,7 +167,7 @@ class TestRunMatrix(unittest.TestCase):
         self.assertEqual(phdl.cmd_lists, [], 'nothing should run without a transfer file')
 
     def test_message_size_is_passed_as_the_transferbench_size_argument(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings(advanced={'message_size': '64M'}))
         command = phdl.cmd_lists[0][0]
         self.assertRegex(command, r'cvs_topo_nic_\w+ 64M', 'size must follow the transfer file as argv')
@@ -168,7 +177,7 @@ class TestRunMatrix(unittest.TestCase):
         # numbered ranks over the inventory while the launcher numbered them
         # over reachable hosts, 'R1' would mean nodeC in the file and nodeB on
         # the wire, and every measurement would name the wrong host.
-        phdl = _Phdl(['nodeA', 'nodeB', 'nodeC'], run_output={'nodeA': _results(2), 'nodeC': ''})
+        phdl = _Phdl(['nodeA', 'nodeB', 'nodeC'], run_output={'nodeA': _results(2), 'nodeC': _worker_output()})
         inventory = {'nodeA': INVENTORY['nodeA'], 'nodeC': INVENTORY['nodeB']}
         _, pairs, _ = nic_runner.run_matrix(_orch(phdl), inventory, self._settings())
 
@@ -192,7 +201,7 @@ class TestRunMatrix(unittest.TestCase):
         # abandon a run of tens of minutes: the deck is never recorded and the
         # problems collected so far are lost.
         bad_output = f'no results at all\n{multirank.EXIT_SENTINEL}=0\n'
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': bad_output, 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': bad_output, 'nodeB': _worker_output()})
         matrix, pairs, problems = nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
 
         self.assertEqual(matrix, {})
@@ -203,15 +212,18 @@ class TestRunMatrix(unittest.TestCase):
     def test_missing_exit_sentinel_is_reported_as_a_problem_not_treated_as_success(self):
         # dispatch_multi_rank's own contract: non-empty output is not proof the
         # run finished. No sentinel at all must not reach parse_results.
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': 'Executor: Rank 0 NIC 0 | 94.36 GB/s\n', 'nodeB': ''})
+        phdl = _Phdl(
+            ['nodeA', 'nodeB'], run_output={'nodeA': 'Executor: Rank 0 NIC 0 | 94.36 GB/s\n', 'nodeB': _worker_output()}
+        )
         matrix, _, problems = nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
 
         self.assertEqual(matrix, {})
-        self.assertIn('no exit status recovered', problems[0])
+        self.assertIn('did not report an exit status', problems[0])
+        self.assertIn('nodeA', problems[0], 'the rank that failed must be named')
         self.assertTrue(phdl.removed, 'staged files must still be cleaned up')
 
     def test_nonzero_exit_is_reported_as_a_problem(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2, exit_code=1), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2, exit_code=1), 'nodeB': _worker_output()})
         matrix, _, problems = nic_runner.run_matrix(_orch(phdl), INVENTORY, self._settings())
 
         self.assertEqual(matrix, {})
@@ -242,7 +254,7 @@ class TestDispatchRouting(unittest.TestCase):
     def test_ranks_run_through_the_public_interface_not_the_host_handle(self):
         # orch.all is not container-aware: dispatching through it would run the
         # ranks on the host while their transfer file sits inside a container.
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         orch = _orch(phdl)
         nic_runner.run_matrix(orch, INVENTORY, nic_runner.build_settings({'coverage': 'full'}))
         orch.all.exec_cmd_list.assert_not_called()
@@ -304,7 +316,7 @@ class TestIbPortReachesTheCommand(unittest.TestCase):
     def test_the_selected_port_is_passed_to_transferbench(self):
         # TransferBench defaults IB_PORT_NUMBER to 1; a cluster up on port 2
         # would otherwise be measured on a down link.
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         nic_runner.run_matrix(_orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=2)
         self.assertIn('IB_PORT_NUMBER=2', phdl.cmd_lists[0][0])
 
@@ -317,7 +329,7 @@ class TestIbPortReachesTheCommand(unittest.TestCase):
         # Were that order reversed, a stale configured port would silently
         # measure the link CVS deliberately ruled out.
         settings = nic_runner.build_settings({'transferbench_env': {'IB_PORT_NUMBER': '1'}})
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
         nic_runner.run_matrix(_orch(phdl), INVENTORY, settings, ib_port=2)
         command = phdl.cmd_lists[0][0]
         self.assertIn('IB_PORT_NUMBER=2', command)
@@ -481,7 +493,7 @@ class TestALaunchRefusalIsReportedNotRaised(unittest.TestCase):
     catch exists to prevent, by a different door."""
 
     def test_a_capacity_shortfall_comes_back_as_a_problem(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': _worker_output()})
         with patch.object(
             nic_runner.multirank,
             'dispatch_multi_rank',
@@ -495,7 +507,7 @@ class TestALaunchRefusalIsReportedNotRaised(unittest.TestCase):
         self.assertIn('only 2 of 4 shards can run at once', '; '.join(problems))
 
     def test_the_staged_files_are_still_removed(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': _worker_output()})
         with patch.object(
             nic_runner.multirank,
             'dispatch_multi_rank',
@@ -566,7 +578,10 @@ class TestStagingFailuresAreAttributedToTheRightHost(unittest.TestCase):
     def test_an_unranked_hosts_staging_failure_is_not_a_run_problem(self):
         # nodeC has no backend NIC, so it is never ranked; its full disk is
         # not this run's coverage problem.
-        phdl = _Phdl(['nodeA', 'nodeB', 'nodeC'], run_output={'nodeA': _results(2), 'nodeB': '', 'nodeC': ''})
+        phdl = _Phdl(
+            ['nodeA', 'nodeB', 'nodeC'],
+            run_output={'nodeA': _results(2), 'nodeB': _worker_output(), 'nodeC': _worker_output()},
+        )
         inventory = dict(INVENTORY)
         with patch.object(
             nic_runner.staging,
@@ -582,7 +597,7 @@ class TestStagingFailuresAreAttributedToTheRightHost(unittest.TestCase):
         self.assertEqual(problems, [], f'nodeC has no rank; got {problems}')
 
     def test_a_ranked_hosts_staging_failure_is_still_reported(self):
-        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': _worker_output()})
         with patch.object(
             nic_runner.staging,
             'stage_file',
@@ -592,6 +607,64 @@ class TestStagingFailuresAreAttributedToTheRightHost(unittest.TestCase):
                 _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
             )
         self.assertTrue(any('nodeB' in problem for problem in problems), problems)
+
+
+class TestEveryRanksCompletionIsChecked(unittest.TestCase):
+    """Rank 0 prints the table, so its sentinel is the one that is easy to
+    look at. A worker that dies after its transfers leaves rank 0 with a
+    complete-looking result, and accepting it reports bandwidth measured
+    against a process that was not there at the end."""
+
+    def test_a_worker_that_exits_nonzero_is_not_accepted(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output(139)})
+        matrix, _pairs, problems = nic_runner.run_matrix(
+            _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+        )
+        self.assertEqual(matrix, {}, 'a crashed worker must not yield a passing matrix')
+        self.assertIn('nodeB', '; '.join(problems))
+        self.assertIn('139', '; '.join(problems))
+
+    def test_a_worker_with_no_sentinel_is_not_accepted(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': ''})
+        matrix, _pairs, problems = nic_runner.run_matrix(
+            _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+        )
+        self.assertEqual(matrix, {})
+        self.assertIn('did not report an exit status', '; '.join(problems))
+
+    def test_every_rank_clean_is_still_accepted(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
+        matrix, _pairs, _problems = nic_runner.run_matrix(
+            _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+        )
+        self.assertTrue(matrix)
+
+
+class TestCleanupNeverCostsTheResult(unittest.TestCase):
+    """_report_cleanup runs in a finally. A transport fault while tidying up
+    must not discard a complete measurement or replace the dispatch error."""
+
+    def test_a_raising_cleanup_keeps_the_matrix(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': _results(2), 'nodeB': _worker_output()})
+        with patch.object(nic_runner.staging, 'remove_files', side_effect=RuntimeError('transport died')):
+            matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertTrue(matrix, 'a complete measurement must survive a failed cleanup')
+        self.assertIn('could not be removed', '; '.join(problems))
+
+    def test_a_raising_cleanup_does_not_replace_the_dispatch_error(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={'nodeA': '', 'nodeB': ''})
+        with (
+            patch.object(
+                nic_runner.multirank, 'dispatch_multi_rank', side_effect=nic_runner.multirank.RankSetChanged('gone')
+            ),
+            patch.object(nic_runner.staging, 'remove_files', side_effect=RuntimeError('transport died')),
+        ):
+            _matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertIn('gone', '; '.join(problems), 'the dispatch refusal must still be reported')
 
 
 if __name__ == '__main__':

@@ -287,8 +287,18 @@ def _report_cleanup(orch, paths):
     ``remove_files`` returns the hosts it could not confirm, and the rest of
     the staging layer treats that as worth saying: the file is 0600 under a
     random name, so nothing else will find it and every run leaves another.
+
+    Called from a ``finally``, so it never raises: a transport fault while
+    tidying up must not discard a complete measurement, and must not replace
+    the dispatch error that brought the run here.
     """
-    leaked = staging.remove_files(orch, paths)
+    try:
+        leaked = staging.remove_files(orch, paths)
+    except Exception as exc:
+        log.warning('the staged files could not be removed (%s)', exc)
+        for host, path in sorted(paths.items()):
+            log.error('%s: staged file %s was left behind and must be removed by hand', host, path)
+        return [f'staged files could not be removed ({exc})']
     for host in leaked:
         log.error('%s: staged file %s was left behind and must be removed by hand', host, paths[host])
     if not leaked:
@@ -390,14 +400,19 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
     # exec_cmd_list discards exit codes, so dispatch_multi_rank's own contract
     # requires recovering completion from the sentinel; non-empty output is
     # not proof the run finished (see query_nic_table, which checks the same
-    # way for the same reason).
-    exit_code = multirank.extract_exit_code(output)
-    if exit_code is None:
-        problems = problems + ['TransferBench did not complete (no exit status recovered from rank 0)']
-        return {}, pairs, problems
-    if exit_code != 0:
-        problems = problems + [f'TransferBench exited {exit_code} on rank 0']
-        return {}, pairs, problems
+    # way for the same reason). Every rank is checked, not just the one that
+    # prints the table: a worker that segfaults after its transfers still
+    # leaves rank 0 with a complete-looking result, and accepting it would
+    # report bandwidth measured against a process that died.
+    failures = []
+    for node, record in sorted(per_node.items()):
+        rank_exit = multirank.extract_exit_code(record.get('output') or '')
+        if rank_exit is None:
+            failures.append(f'{node} (rank {record.get("rank")}) did not report an exit status')
+        elif rank_exit != 0:
+            failures.append(f'{node} (rank {record.get("rank")}) exited {rank_exit}')
+    if failures:
+        return {}, pairs, problems + [f'TransferBench did not complete on every rank: {"; ".join(failures)}']
 
     try:
         matrix = nic_matrix.parse_results(output, pairs)

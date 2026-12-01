@@ -1442,5 +1442,82 @@ class TestNothingInTheGuardCanMaskTheRealError(unittest.TestCase):
         self.assertIn('deck write died', self._run('_write_artefact'))
 
 
+class TestASingleSurvivingNodeStillReports(unittest.TestCase):
+    """nic_filter matching on one node and excluding every peer leaves no
+    failure and no measurement. Skipping without recording loses the only
+    account of what discovery found."""
+
+    def test_the_exclusions_are_published_before_the_skip(self):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        inv = {'A': [{'nic': 'rdma0', 'index': 0, 'gpu': 0}]}
+        excluded = {'B': [{'nic': 'mlx0', 'reason': nic_inventory.EXCLUDED_BY_FILTER}]}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with (
+            patch.object(
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inv, excluded, {}, 1, {'A', 'B'}, {'B'}, False),
+            ),
+            patch.object(nic_bandwidth, '_write_topology_json') as artefact,
+        ):
+            with self.assertRaises(pytest.skip.Exception) as caught:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, store)
+        self.assertIn('nic_filter', str(caught.exception), 'the skip must say why there are too few peers')
+        nodes = store['groups'][nic_reporting.GROUP]['nodes']
+        self.assertIn('B', nodes, 'the excluded peer must still be recorded')
+        self.assertEqual(nodes['B']['status'], 'na')
+        artefact.assert_called_once()
+
+    def test_a_cluster_with_nothing_discovered_still_just_skips(self):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=({}, {}, {}, 1, set(), set(), False)),
+            patch.object(nic_bandwidth, '_write_topology_json') as artefact,
+        ):
+            with self.assertRaises(pytest.skip.Exception):
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, store)
+        self.assertEqual(store, {}, 'nothing was discovered, so there is nothing to record')
+        artefact.assert_not_called()
+
+
+class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
+    """The scanner returns matched lines only. A read cut short looks exactly
+    like a clean log, so the handle that carried it is the only place the
+    truth exists."""
+
+    def _handle(self, out_dict):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = out_dict
+        handle = nic_bandwidth._HostSubsetHandle(orch, sorted(out_dict))
+        handle.exec('sudo dmesg --time-format iso -x | grep -v x')
+        return handle.incomplete
+
+    def test_an_empty_read_is_recorded_as_incomplete(self):
+        incomplete = self._handle({'A': 'kernel: line\n', 'B': ''})
+        self.assertNotIn('A', incomplete)
+        self.assertIn('B', incomplete)
+        self.assertIn('not actually scanned', incomplete['B'])
+
+    def test_an_unreachable_read_is_recorded_with_that_reason(self):
+        incomplete = self._handle({'A': nic_bandwidth.UNREACHABLE_ABORT})
+        self.assertIn('became unreachable', incomplete['A'])
+
+    def test_a_non_dmesg_command_is_not_judged(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {'A': ''}
+        handle = nic_bandwidth._HostSubsetHandle(orch, ['A'])
+        handle.exec('date +"%a %b %e %H:%M:%S"')
+        self.assertEqual(handle.incomplete, {}, 'only the kernel-log read is judged here')
+
+
 if __name__ == '__main__':
     unittest.main()

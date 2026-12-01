@@ -298,7 +298,10 @@ class TestTheChunkBudgetIsMeasuredOnQuotedBytes(unittest.TestCase):
     def test_a_cluster_sized_transfer_file_takes_few_rounds(self):
         line = '1 4 (R0G1->R0I1.1->R1G1)\n'
         chunks = self._check(line * 15000)
-        self.assertLess(len(chunks), 8, f'15k pairs should not cost {len(chunks)} cluster-wide rounds')
+        # Bounded by the SSH exec-request cap, not the kernel argv limit, so
+        # the count is higher than the raw argv budget would allow -- still
+        # far below the ~24 rounds the old 16 KB budget cost.
+        self.assertLess(len(chunks), 20, f'15k pairs should not cost {len(chunks)} cluster-wide rounds')
 
     def test_content_that_quotes_badly_costs_chunks_not_an_overrun(self):
         self._check("it's " * 40000)
@@ -427,6 +430,23 @@ class TestAnAbandonedStagingRoundDoesNotLeak(unittest.TestCase):
         self.assertEqual(failures, {})
         self.assertEqual(paths, {'n1': '/tmp/cvs_topo_nic_n1'})
         self.assertEqual(self.removed, [], 'nothing to clean up on the happy path')
+
+
+class TestTheBudgetFitsTheTransportNotJustTheKernel(unittest.TestCase):
+    """MAX_ARG_STRLEN is not the binding limit. libssh2 caps an SSH exec
+    request near 30 KB, and SSH is the shipped default, so a command sized
+    for the kernel is accepted over HTTP and silently too large over SSH."""
+
+    def test_the_budget_is_under_the_ssh_exec_request_cap(self):
+        self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, staging.SSH_EXEC_REQUEST_LIMIT)
+
+    def test_a_default_six_node_matrix_fits_every_transport(self):
+        # 6 nodes x 8 NICs is 1920 pairs, inside the auto coverage cap, so
+        # this is a supported default run and it has to stage over SSH.
+        line = '1 4 (R0G1->R0I1.1->R1G1)\n'
+        content = line * (6 * 5 * 8 * 8)
+        for chunk in staging._split_for_argv(content):
+            self.assertLess(staging._quoted_size(chunk), staging.SSH_EXEC_REQUEST_LIMIT)
 
 
 if __name__ == '__main__':

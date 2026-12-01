@@ -56,9 +56,17 @@ def build_heatmap(name, rows, cols, values, threshold, row_label='', col_label='
 
 
 def _percent(value, median):
+    """A cell's bandwidth as a percentage of the cluster median.
+
+    Deliberately unrounded: the renderer compares this against the threshold
+    to pick a colour, and rounding first lifts a pair that is below it onto
+    the boundary. 41.399 of a 46 median is 89.998%, flagged by the suite and
+    shown as a healthier grade once rounded to 90.00. Formatting for display
+    is the renderer's job.
+    """
     if value is None or not median:
         return None
-    return round(value / median * 100.0, 2)
+    return value / median * 100.0
 
 
 def _sources(matrix):

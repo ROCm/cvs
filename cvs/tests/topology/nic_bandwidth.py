@@ -155,14 +155,35 @@ class _HostSubsetHandle:
     is what a kernel log needs: a GPU reset or a NIC/PCIe error is a host
     event, and a container's view of dmesg is not where it is recorded. It
     also takes a host subset, which the bare parallel handle does not.
+
+    It also watches the collection go past. The scanner returns only the
+    lines it matched, and the collector keeps no per-host status, so a read
+    that was cut short is indistinguishable from a clean log by the time the
+    caller sees the result. Every host whose collection came back empty or
+    unreachable is remembered in ``incomplete``, which is the only place that
+    fact exists.
     """
 
     def __init__(self, orch, hosts):
         self.orch = orch
         self.hosts = list(hosts)
+        self.incomplete = {}
 
     def exec(self, cmd, **kwargs):
-        return self.orch.exec_on_host(cmd, hosts=self.hosts, **kwargs)
+        out_dict = self.orch.exec_on_host(cmd, hosts=self.hosts, **kwargs)
+        if 'dmesg' in cmd and '--time-format' in cmd:
+            self._note_incomplete(out_dict)
+        return out_dict
+
+    def _note_incomplete(self, out_dict):
+        for host in self.hosts:
+            text = str((out_dict or {}).get(host) or '')
+            if UNREACHABLE_ABORT in text:
+                self.incomplete[host] = 'the host became unreachable while its kernel log was being read'
+            elif not text.strip():
+                # It passed the sudo probe moments earlier, so an empty read
+                # is a truncated transfer, not an empty kernel log.
+                self.incomplete[host] = 'the kernel log came back empty, so it was not actually scanned'
 
 
 DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
@@ -171,6 +192,8 @@ DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
 # and keeps the pipeline's status, so a denial arrives as empty output that
 # scans clean. Only running the command itself says whether it is permitted.
 DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DMESG_PROBE_MARKER}=$?'
+
+UNREACHABLE_ABORT = 'ABORT: Host Unreachable Error'
 
 KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
 KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could be read'
@@ -354,14 +377,21 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         fail_test(f'nic_filter {settings.get("nic_filter")!r} matched no NIC on any node')
 
     if len(inventory) < 2:
-        if node_failures or filter_kept_nothing:
+        # Published either way. A filter that matches on one node and
+        # excludes every peer leaves no failure and no measurement, but it
+        # did discover exclusions and out-of-scope nodes, and skipping
+        # without recording them loses the only account of what was found.
+        if excluded_by_node or node_failures or out_of_scope:
             _record_deck(cvs_results_dict, cluster_dict, {}, {}, excluded_by_node, node_failures, out_of_scope)
             _write_artefact(settings, {}, {}, 0, node_failures, out_of_scope)
+        if node_failures or filter_kept_nothing:
             update_test_result()
             return
-        # Nothing reported a NIC at all, so there is genuinely nothing here
-        # for this suite to measure.
-        pytest.skip(f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}')
+        # No fault, just too few nodes left to pair: nothing here to measure.
+        pytest.skip(
+            f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}'
+            + (f' ({len(out_of_scope)} node(s) left out by nic_filter)' if out_of_scope else '')
+        )
 
     matrix, pairs, problems = {}, [], []
     recorded = False
@@ -404,6 +434,10 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 # mid-run would otherwise scan clean. A host that died during the
                 # measurement lands here, which is why the re-probe tells that
                 # apart from a sudo refusal instead of blaming them both on sudo.
+                # What the collection itself showed. The scanner returns only
+                # the lines it matched, so a read that was cut short cannot be
+                # told from a clean log by its return value alone.
+                unscanned.update(getattr(dmesg_window.handle, 'incomplete', {}))
                 try:
                     _readable, denied, gone = _dmesg_probe(orch, scanned)
                 except Exception as exc:

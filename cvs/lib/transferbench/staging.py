@@ -31,11 +31,20 @@ APPEND_SENTINEL = '__CVS_TB_APPEND__'
 # 28 KiB left over covers both wrappers and the container backend's
 # re-quoting, which is why the budget is not the full cap.
 MAX_ARG_STRLEN = 128 * 1024
+
+# The binding limit is the transport, not the kernel: libssh2 caps an SSH
+# exec request at roughly 30 KB (see Pssh.upload_file), well below
+# MAX_ARG_STRLEN. A command sized for the kernel limit is accepted by the
+# container and HTTP-agent backends and silently too large over SSH, which
+# is the shipped default -- so the smallest limit of any transport is the
+# one that counts.
+SSH_EXEC_REQUEST_LIMIT = 30 * 1024
+
 # What the wrapper around the content needs: mktemp, the trap, printf, the
 # staged path, the sentinel, and the container backend's re-quoting of the
 # whole command.
-COMMAND_WRAPPER_RESERVE = 28 * 1024
-MAX_QUOTED_CONTENT_BYTES = MAX_ARG_STRLEN - COMMAND_WRAPPER_RESERVE
+COMMAND_WRAPPER_RESERVE = 6 * 1024
+MAX_QUOTED_CONTENT_BYTES = min(MAX_ARG_STRLEN, SSH_EXEC_REQUEST_LIMIT) - COMMAND_WRAPPER_RESERVE
 
 # The staged path is echoed behind a marker because a login shell may print a
 # banner or MOTD ahead of the command's own output.

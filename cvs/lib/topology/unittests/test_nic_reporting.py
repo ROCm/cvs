@@ -202,5 +202,28 @@ class TestDestinationOnlyNodes(unittest.TestCase):
         self.assertTrue(all(cell is not None for row in heat['values'] for cell in row))
 
 
+class TestAFlaggedPairIsNotRoundedIntoHealth(unittest.TestCase):
+    """The renderer picks a colour by comparing the cell against the
+    threshold. Rounding the percentage first lifts a pair that is below it
+    onto the boundary, so the deck shows a healthier grade than the verdict."""
+
+    def test_a_pair_just_below_threshold_keeps_its_grade(self):
+        from cvs.lib.report.rundeck.runtime.cards import graded_heat_class
+
+        # 41.399 of a 46 median is 89.998%: flagged by the suite, and shown
+        # one grade better once rounded to 90.00.
+        pct = nic_reporting._percent(41.399, 46.0)
+        self.assertLess(pct, 90.0, f'the percentage must stay below the threshold, got {pct}')
+        self.assertEqual(graded_heat_class(pct, 90), graded_heat_class(41.399 / 46.0 * 100, 90))
+
+    def test_the_rendered_number_is_still_readable(self):
+        from cvs.lib.report.rundeck.runtime.cards import fmt_num
+
+        self.assertEqual(fmt_num(nic_reporting._percent(41.399, 46.0)), '90.0')
+
+    def test_an_exact_median_is_one_hundred(self):
+        self.assertEqual(nic_reporting._percent(46.0, 46.0), 100.0)
+
+
 if __name__ == '__main__':
     unittest.main()
