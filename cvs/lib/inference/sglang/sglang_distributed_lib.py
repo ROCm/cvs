@@ -260,7 +260,7 @@ class SglangDistributed:
         if self.benchmark_serv_node not in self.server_node_list:
             self._write_server_env_on_hosts([self.benchmark_serv_node])
 
-    def _layout_flags_block(self) -> str:
+    def _layout_flags_block(self):
         """Extra parallel-layout ``launch_server`` lines (each ending in a continuation); none for plain TP/PP."""
         return ''
 
