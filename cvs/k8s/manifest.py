@@ -12,7 +12,16 @@ import re
 import yaml
 
 from cvs.k8s import suites
-from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, PRIVILEGED, QUOTA_REMAINING
+from cvs.k8s.facts import (
+    GPUS_PER_NODE,
+    LIMIT_RANGE,
+    NETWORK_POLICY,
+    NIC_RESOURCE,
+    NODE_LABELS,
+    PRIVILEGED,
+    QUEUE,
+    QUOTA_REMAINING,
+)
 from cvs.k8s.naming import RUN_LABEL
 from cvs.k8s.resources import cvs_resources
 from cvs.k8s.spec import CONFIG_DIR, ENV_DIR, SCRATCH_DIR, format_duration
@@ -25,6 +34,7 @@ CONFIG_MAP_WARN_BYTES = 512 * 1024
 CONFIG_MAP_MAX_BYTES = 1024 * 1024
 HOSTNAME_LABEL = "kubernetes.io/hostname"
 POD_SECURITY_PRIVILEGED = "pod-security.kubernetes.io/enforce=privileged"
+QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
 
 STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
@@ -93,6 +103,8 @@ def _cvs_container(spec, suite, names, facts):
         limit_range=facts.value(LIMIT_RANGE),
         quota_remaining=facts.value(QUOTA_REMAINING),
     )
+    if suites.uses_nics(suite, spec.nodes):
+        resources.setdefault("limits", {})[facts.value(NIC_RESOURCE)] = spec.nic_count
     container = {
         "name": "cvs",
         "image": spec.image,
@@ -171,6 +183,25 @@ def _affinity(spec, names):
     return affinity
 
 
+def _check_nics(spec, suite, facts):
+    if suites.uses_nics(suite, spec.nodes) and not facts.value(NIC_RESOURCE):
+        raise ManifestError(
+            f"suite {spec.suite!r} uses the backend NICs; pass --nic-resource with the NIC device plugin's "
+            "resource name, such as rdma/rdma_ionic or amd.com/nic"
+        )
+
+
+def _network_policy(spec, names, cli_version):
+    """Ingress only from the run's own pods, on every port; egress is left open."""
+    run_pods = {"podSelector": {"matchLabels": names.labels()}}
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": _metadata(names.network_policy, spec, names, cli_version),
+        "spec": {"podSelector": run_pods["podSelector"], "policyTypes": ["Ingress"], "ingress": [{"from": [run_pods]}]},
+    }
+
+
 def _check_privilege(spec, suite, facts):
     if suite.profile == suites.HOST and not facts.value(PRIVILEGED):
         raise ManifestError(
@@ -238,16 +269,14 @@ def _job(spec, suite, names, facts, cli_version):
         "metadata": {"labels": names.labels()},
         "spec": _pod_spec(spec, suite, names, facts),
     }
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": _metadata(names.job, spec, names, cli_version),
-        "spec": job_spec,
-    }
+    metadata = _metadata(names.job, spec, names, cli_version)
+    if facts.value(QUEUE):
+        metadata["labels"][QUEUE_LABEL] = facts.value(QUEUE)
+    return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata, "spec": job_spec}
 
 
 def build_manifest(spec, facts, names, cli_version):
-    """Return the run's objects in apply order: ConfigMap, Service, Job.
+    """Return the run's objects in apply order: ConfigMap, Service, NetworkPolicy (unless turned off), Job.
 
     A pure function of its arguments; it never reads the cluster.
     """
@@ -260,6 +289,7 @@ def build_manifest(spec, facts, names, cli_version):
         )
     _check_privilege(spec, suite, facts)
     _check_placement(spec, suite, facts)
+    _check_nics(spec, suite, facts)
     data = {CONFIG_KEY: json.dumps(spec.config, indent=2)}
     data.update((ENV_KEY_PREFIX + s.name, s.content) for s in spec.env_scripts)
     config_map = {
@@ -279,7 +309,10 @@ def build_manifest(spec, facts, names, cli_version):
         "metadata": _metadata(names.service, spec, names, cli_version),
         "spec": {"clusterIP": "None", "selector": names.labels()},
     }
-    return [config_map, service, _job(spec, suite, names, facts, cli_version)]
+    objects = [config_map, service]
+    if facts.value(NETWORK_POLICY):
+        objects.append(_network_policy(spec, names, cli_version))
+    return objects + [_job(spec, suite, names, facts, cli_version)]
 
 
 def config_map_bytes(config_map):

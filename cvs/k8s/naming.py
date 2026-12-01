@@ -73,6 +73,7 @@ class RunNames:
         check_dns_label(self.run_id, "Run ID")
         self.job, self.shortened = job_name(suite, self.run_id, nodes)
         self.service = self.job
+        self.network_policy = self.job
         self.config_map = f"{self.job}-config"
         self.ssh_secret = f"{self.job}-ssh"
         self.nodes = nodes

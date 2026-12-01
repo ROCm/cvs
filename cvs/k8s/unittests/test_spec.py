@@ -15,8 +15,10 @@ from cvs.k8s.spec import (
     image_tag,
     parse_data,
     parse_duration,
+    parse_label_value,
     parse_node_selector,
     parse_port,
+    parse_resource_name,
     parse_toleration,
     parse_workspace,
     ship_env_scripts,
@@ -245,6 +247,28 @@ class TestRunSpec(unittest.TestCase):
                 self._spec(host_paths=value)
         with self.assertRaisesRegex(SpecError, "only to host-check suites"):
             self._spec(suite="rccl_perf", config={}, host_paths="/sys")
+
+    def test_nic_count(self):
+        self.assertEqual(self._spec(suite="preflight_checks").nic_count, 1)
+        self.assertEqual(self._spec(suite="preflight_checks", nic_count="4").nic_count, 4)
+        for value in ("0", "many"):
+            with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--nic-count"):
+                self._spec(suite="preflight_checks", nic_count=value)
+        with self.assertRaisesRegex(SpecError, "backend NICs"):
+            self._spec(nic_count=2)
+        self.assertEqual(self._spec(suite="rccl_perf", nic_count="2").nic_count, 2)
+        with self.assertRaisesRegex(SpecError, "'rccl_perf' on 1 nodes"):
+            self._spec(suite="rccl_perf", nodes=1, nic_count="2")
+
+    def test_resource_name_and_label_value(self):
+        self.assertEqual(parse_resource_name("rdma/rdma_ionic", "--nic-resource"), "rdma/rdma_ionic")
+        for value in ("rdma_ionic", "/x", "Amd.com/nic"):
+            with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--nic-resource"):
+                parse_resource_name(value, "--nic-resource")
+        self.assertEqual(parse_label_value("team-a.gpu", "--queue"), "team-a.gpu")
+        for value in ("-a", "a" * 64, "team a"):
+            with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--queue"):
+                parse_label_value(value, "--queue")
 
     def test_nodelist_sets_the_count(self):
         spec = self._spec(nodes=None, nodelist="gpu-a, gpu-b,gpu-c")

@@ -12,6 +12,9 @@ LIMIT_RANGE = "limit_range"
 QUOTA_REMAINING = "quota_remaining"
 NODE_LABELS = "node_labels"
 PRIVILEGED = "privileged"
+NIC_RESOURCE = "nic_resource"
+NETWORK_POLICY = "network_policy"
+QUEUE = "queue"
 
 DEFAULT_SOURCE = "default"
 
@@ -23,6 +26,9 @@ _DEFAULTS = {
     QUOTA_REMAINING: None,
     NODE_LABELS: None,
     PRIVILEGED: True,
+    NIC_RESOURCE: None,
+    NETWORK_POLICY: True,
+    QUEUE: None,
 }
 
 
