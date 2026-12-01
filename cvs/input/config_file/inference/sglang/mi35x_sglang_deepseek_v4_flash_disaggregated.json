@@ -23,7 +23,7 @@
           "shm_size": "128G",
           "volumes": [
             "/home/{user-id}:/home/{user-id}",
-            "/it-share-prj2-1/models:/root/models",
+            "<changeme> /path/to/models:/root/models",
             "/dev/infiniband:/dev/infiniband",
             "/usr/lib/x86_64-linux-gnu/libionic.so.1:/usr/lib/x86_64-linux-gnu/libionic.so.1:ro",
             "/usr/lib/x86_64-linux-gnu/libionic.so:/usr/lib/x86_64-linux-gnu/libionic.so:ro",
