@@ -5,7 +5,7 @@ from importlib import metadata
 
 from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
-from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, TOLERATIONS, ClusterFacts
 from cvs.k8s.kubectl import Kubectl
 from cvs.k8s.manifest import (
@@ -176,9 +176,12 @@ Kubernetes Commands:
         cli_version = _cli_version()
         names = RunNames(run_spec.suite, run_spec.nodes)
         facts = _flag_facts(args)
-        for warning in discover(Kubectl(args.kubeconfig), run_spec, facts):
-            print(f"Warning: {warning}", file=sys.stderr)
+        kubectl = Kubectl(args.kubeconfig)
+        warnings = discover(kubectl, run_spec, facts)
         objects = build_manifest(run_spec, facts, names, cli_version)
+        warnings += check_run(kubectl, run_spec, facts, objects)
+        for warning in warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
         size = config_map_bytes(objects[0])
         if size > CONFIG_MAP_WARN_BYTES:
             print(f"Warning: the ConfigMap is {size} bytes, close to the 1 MiB limit", file=sys.stderr)

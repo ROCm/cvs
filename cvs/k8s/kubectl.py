@@ -56,11 +56,16 @@ class Kubectl:
             raise KubectlError(args, result.stderr.strip() or f"exit code {result.returncode}")
         return result.stdout
 
-    def get(self, kind, name=None, namespace=None):
+    def get(self, kind, name=None, namespace=None, all_namespaces=False, field_selector=None):
         """`kubectl get` as parsed JSON: one object for a name, else the list's items."""
-        args = ["get", kind] + ([name] if name else []) + (["-n", namespace] if namespace else []) + ["-o", "json"]
-        data = json.loads(self.run(args))
+        args = ["get", kind] + ([name] if name else []) + (["-n", namespace] if namespace else [])
+        args += (["-A"] if all_namespaces else []) + ([f"--field-selector={field_selector}"] if field_selector else [])
+        data = json.loads(self.run(args + ["-o", "json"]))
         return data if name else data.get("items", [])
+
+    def dry_run_create(self, obj):
+        """Server-side dry run of one object, with every admission check; raises KubectlError on rejection."""
+        self.run(["create", "--dry-run=server", "-o", "name", "-f", "-"], stdin=json.dumps(obj))
 
     def server_version(self):
         """(major, minor) of the API server; raises KubectlError when it cannot be reached."""
