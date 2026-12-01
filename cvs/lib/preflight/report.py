@@ -1765,8 +1765,10 @@ class PreflightReportGenerator(PreflightCheck):
                 or 'not reported'
             )
             masks = result.get('station_masks') or {}
+            unpublished_masks = sorted(result.get('unpublished_station_masks') or [])
             mask_items = [f"{bdf}: {mask}" for bdf, mask in sorted(masks.items())]
-            mask_items += [f"{bdf}: not published" for bdf in sorted(result.get('unpublished_station_masks') or [])]
+            mask_items += [f"{bdf}: not published" for bdf in unpublished_masks]
+            mask_items += [f"{bdf}: unreadable" for bdf in sorted(result.get('unreadable_station_masks') or [])]
             mask_text = '; '.join(mask_items) or 'not reported'
             port_inventory = result.get('afm_port_inventory') or {}
             up_port_items = []
@@ -1775,7 +1777,16 @@ class PreflightReportGenerator(PreflightCheck):
                 # so there is no mask-enabled subset to quote; an absent key is an
                 # inventory written before that distinction existed.
                 if 'station_mask' in entry and entry['station_mask'] is None:
-                    up_port_items.append(f"{bdf}: {entry.get('up_ports', 0)} UP (no published station mask)")
+                    # A mask that exists but could not be read is not the same
+                    # as one the driver never published; saying "no published
+                    # mask" for it is a false sentence in the one report an
+                    # operator reads while debugging that exact failure.
+                    reason = (
+                        'no published station mask'
+                        if bdf[:-1] + '0' in unpublished_masks
+                        else 'station mask unavailable'
+                    )
+                    up_port_items.append(f"{bdf}: {entry.get('up_ports', 0)} UP ({reason})")
                 else:
                     up_port_items.append(
                         f"{bdf}: {entry.get('enabled_station_up_ports', 0)}/"

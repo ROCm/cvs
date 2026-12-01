@@ -2871,7 +2871,7 @@ class PreflightIfoeConfig(BaseModel):
         default="inb-node-agent",
         description="Process name checked for the AIFM in-band node agent",
     )
-    aifm_mode: str = Field(
+    aifm_mode: Literal["inband", "sideband"] = Field(
         default="inband",
         description="How AIFM programs the scale-up fabric: 'inband' (default; the node agent named by "
         "agent_process_name must be running on each host) or 'sideband' (AIFM runs out of band, so no host "
