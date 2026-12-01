@@ -180,6 +180,8 @@ class _HostSubsetHandle:
             text = str((out_dict or {}).get(host) or '')
             if UNREACHABLE_ABORT in text:
                 self.incomplete[host] = 'the host became unreachable while its kernel log was being read'
+            elif TIMEOUT_ABORT in text:
+                self.incomplete[host] = 'reading the kernel log timed out, so only part of it was scanned'
             elif not text.strip():
                 # It passed the sudo probe moments earlier, so an empty read
                 # is a truncated transfer, not an empty kernel log.
@@ -194,6 +196,10 @@ DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
 DMESG_PROBE_CMD = f'sudo -n dmesg --time-format iso -x >/dev/null 2>&1; echo {DMESG_PROBE_MARKER}=$?'
 
 UNREACHABLE_ABORT = 'ABORT: Host Unreachable Error'
+# A timed-out read keeps whatever it had already received and appends this,
+# so the output is neither empty nor marked unreachable -- it just stops
+# part-way through the log.
+TIMEOUT_ABORT = 'ABORT: Timeout Error in Host'
 
 KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
 KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could be read'
@@ -287,7 +293,7 @@ def _record_deck(cvs_results_dict, cluster_dict, matrix, flags, excluded_by_node
     )
 
 
-def _write_artefact(settings, matrix, flags, pair_count, node_failures, out_of_scope):
+def _write_artefact(settings, matrix, flags, planned_pairs, node_failures, out_of_scope):
     """Write topology.json: a second output, independent of the deck.
 
     Kept apart from :func:`_record_deck` so that the order is explicit and a
@@ -307,7 +313,13 @@ def _write_artefact(settings, matrix, flags, pair_count, node_failures, out_of_s
                     'message_size': settings['message_size'],
                     'queue_pairs': settings['queue_pairs'],
                     'flag_below_pct_of_median': settings['flag_below_pct_of_median'],
-                    'pairs_measured': pair_count,
+                    # Counted from the matrix, not from the plan: run_matrix
+                    # returns the pairs it planned even when staging or
+                    # dispatch failed before any of them ran, and a file
+                    # saying 128 pairs measured beside an empty matrix
+                    # contradicts itself.
+                    'pairs_measured': sum(len(row) for row in matrix.values()),
+                    'pairs_planned': planned_pairs,
                 },
             ),
         )

@@ -1519,5 +1519,75 @@ class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
         self.assertEqual(handle.incomplete, {}, 'only the kernel-log read is judged here')
 
 
+class TestATimedOutKernelReadIsIncomplete(unittest.TestCase):
+    """A timeout keeps whatever arrived and appends its own marker, so the
+    output is neither empty nor marked unreachable -- it just stops part-way
+    through the log, and the scan that follows sees a truncated buffer."""
+
+    def _incomplete(self, out_dict):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = out_dict
+        handle = nic_bandwidth._HostSubsetHandle(orch, sorted(out_dict))
+        handle.exec('sudo dmesg --time-format iso -x | grep -v x')
+        return handle.incomplete
+
+    def test_a_timed_out_read_is_flagged(self):
+        incomplete = self._incomplete({'slow': f'kernel: partial\n{nic_bandwidth.TIMEOUT_ABORT}: slow'})
+        self.assertIn('slow', incomplete)
+        self.assertIn('timed out', incomplete['slow'])
+
+    def test_each_cause_keeps_its_own_wording(self):
+        incomplete = self._incomplete(
+            {
+                'ok': 'kernel: line',
+                'gone': nic_bandwidth.UNREACHABLE_ABORT,
+                'slow': f'x\n{nic_bandwidth.TIMEOUT_ABORT}: slow',
+                'empty': '',
+            }
+        )
+        self.assertNotIn('ok', incomplete)
+        self.assertIn('unreachable', incomplete['gone'])
+        self.assertIn('timed out', incomplete['slow'])
+        self.assertIn('empty', incomplete['empty'])
+
+
+class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):
+    """run_matrix returns the pairs it planned even when nothing ran, so a
+    count taken from the plan contradicts the empty matrix beside it."""
+
+    SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
+
+    def _doc(self, matrix, problems):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        captured = {}
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1] * 128, problems)),
+            patch.object(nic_bandwidth, '_write_topology_json', side_effect=lambda d: captured.update(d)),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, {})
+            except pytest.fail.Exception:
+                pass
+        return captured
+
+    def test_a_failed_run_reports_zero_measured(self):
+        doc = self._doc({}, ['staging incomplete, no measurement attempted'])
+        self.assertEqual(doc['matrix'], [])
+        self.assertEqual(doc['meta']['pairs_measured'], 0, 'nothing ran, so nothing was measured')
+        self.assertEqual(doc['meta']['pairs_planned'], 128, 'the plan is still worth reporting')
+
+    def test_a_good_run_counts_the_cells_it_has(self):
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 99.0}}
+        doc = self._doc(matrix, [])
+        self.assertEqual(doc['meta']['pairs_measured'], len(doc['matrix']))
+
+
 if __name__ == '__main__':
     unittest.main()
