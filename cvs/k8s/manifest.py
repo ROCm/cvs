@@ -11,17 +11,16 @@ import math
 import yaml
 
 from cvs.k8s import suites
-from cvs.k8s.facts import GPUS_PER_NODE
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, QUOTA_REMAINING
 from cvs.k8s.naming import RUN_LABEL
+from cvs.k8s.resources import cvs_resources
 from cvs.k8s.spec import format_duration
 
 CLI_VERSION_ANNOTATION = "cvs.amd.com/cli-version"
 CONFIG_KEY = "config.json"
 CONFIG_DIR = "/etc/cvs"
 SCRATCH_DIR = "/var/lib/cvs"
-GPU_RESOURCE = "amd.com/gpu"
 
-CVS_REQUESTS = {"cpu": "1", "memory": "2Gi"}
 STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
 READINESS_FAILURE_THRESHOLD = 10
@@ -45,8 +44,8 @@ def _downward(name, field):
     return {"name": name, "valueFrom": {"fieldRef": {"fieldPath": field}}}
 
 
-def _env(spec, names):
-    return [
+def _env(spec, names, cpu_count):
+    env = [
         {"name": "CVS_SCHEDULER", "value": "kubernetes"},
         {"name": "CVS_WORLD_SIZE", "value": str(spec.nodes)},
         {"name": "CVS_AGENT_PORT", "value": str(spec.agent_port)},
@@ -59,6 +58,9 @@ def _env(spec, names):
         _downward("CVS_K8S_POD_NAME", "metadata.name"),
         _downward("CVS_K8S_POD_IP", "status.podIP"),
     ]
+    if cpu_count is not None:
+        env.append({"name": "CVS_CPU_COUNT", "value": str(cpu_count)})
+    return env
 
 
 def _probes(spec):
@@ -80,14 +82,17 @@ def _probes(spec):
 
 
 def _cvs_container(spec, suite, names, facts):
-    resources = {"requests": dict(CVS_REQUESTS)}
-    if suite.gpus:
-        resources["limits"] = {GPU_RESOURCE: facts.value(GPUS_PER_NODE)}
+    resources, cpu_count = cvs_resources(
+        facts.value(GPUS_PER_NODE) if suite.gpus else 0,
+        spec.nodes,
+        limit_range=facts.value(LIMIT_RANGE),
+        quota_remaining=facts.value(QUOTA_REMAINING),
+    )
     container = {
         "name": "cvs",
         "image": spec.image,
         "args": ["run", spec.suite, "--config_file", f"{CONFIG_DIR}/{CONFIG_KEY}"],
-        "env": _env(spec, names),
+        "env": _env(spec, names, cpu_count),
         "resources": resources,
         "volumeMounts": [
             {"name": "config", "mountPath": CONFIG_DIR, "readOnly": True},

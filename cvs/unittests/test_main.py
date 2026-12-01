@@ -157,6 +157,12 @@ class TestPreviewPlugins(unittest.TestCase):
     def test_cvs_preview_shows_preview_only_plugins(self):
         self.assertEqual(self._discover("1"), ["hidden", "shown"])
 
+    def test_k8s_job_is_preview_only(self):
+        with patch.dict(os.environ, {"CVS_PREVIEW": "1"}):
+            self.assertIn("k8s-job", [plugin.get_name() for plugin in main.discover_plugins()])
+        with patch.dict(os.environ, {"CVS_PREVIEW": ""}):
+            self.assertNotIn("k8s-job", [plugin.get_name() for plugin in main.discover_plugins()])
+
     def test_running_a_preview_only_plugin_warns_on_stderr(self):
         for preview_only, warned in ((True, True), (False, False)):
             plugin = MagicMock(preview_only=preview_only)

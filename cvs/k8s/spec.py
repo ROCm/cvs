@@ -17,6 +17,7 @@ INFINITY = "infinity"
 _DURATION_UNITS = (("d", 86400), ("h", 3600), ("m", 60), ("s", 1))
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 _WORKSPACE_KINDS = ("pvc", "nfs", "hostpath")
+_TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
 
 Workspace = namedtuple("Workspace", ["kind", "value", "export", "target"])
 
@@ -74,6 +75,39 @@ def parse_workspace(text):
     if kind in ("hostpath", "nfs") and not (export or value).startswith("/"):
         raise SpecError(f"--workspace {text!r}: the path must be absolute")
     return Workspace(kind, value, export, DEFAULT_WORKSPACE_TARGET)
+
+
+def parse_node_selector(items):
+    """Parse repeated --node-selector key=value flags into a dict."""
+    selector = {}
+    for item in items or ():
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise SpecError(f"--node-selector {item!r}: expected key=value")
+        selector[key] = value
+    return selector
+
+
+def parse_toleration(text):
+    """Parse --toleration key=value:effect, or key:effect to tolerate any value."""
+    pair, sep, effect = str(text).rpartition(":")
+    if not sep or effect not in _TOLERATION_EFFECTS:
+        raise SpecError(
+            f"--toleration {text!r}: expected key=value:effect, effect one of {', '.join(_TOLERATION_EFFECTS)}"
+        )
+    key, has_value, value = pair.partition("=")
+    if not key:
+        raise SpecError(f"--toleration {text!r}: the key is empty")
+    if has_value:
+        return {"key": key, "operator": "Equal", "value": value, "effect": effect}
+    return {"key": key, "operator": "Exists", "effect": effect}
+
+
+def image_tag(image):
+    """The tag of an image reference, or None. A digest or a registry port is not a tag."""
+    name = image.split("@", 1)[0]
+    last = name.rsplit("/", 1)[-1]
+    return last.rsplit(":", 1)[1] if ":" in last else None
 
 
 def parse_port(value, flag):
