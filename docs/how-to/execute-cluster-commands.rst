@@ -15,11 +15,11 @@ Where the command runs
 
 ``cvs exec`` SSHes to the hosts in ``node_dict`` (and to switch trays when you ask for them). It ignores ``orchestrator`` and does not enter a container. Use it to see the host's view of ``docker ps`` during a container run.
 
-``{user-id}`` in ``username`` and ``priv_key_file`` stays as those characters. ``cvs run`` and ``cvs monitor check_cluster_health`` expand the placeholder. Put a literal username and key path in the file you pass here. ``cvs scp`` has the same literal behavior.
+``{user-id}`` in ``username`` and ``priv_key_file`` becomes the user running ``cvs``, as it does for ``cvs run``. A ``<changeme>`` left in the cluster file, or a ``priv_key_file`` that does not exist, exits before any SSH connection. ``cvs scp`` behaves the same way.
 
 ``env_vars`` in the cluster file is prefixed onto the remote command as ``export`` statements in the host shell. That is separate from ``container.env``, which becomes ``docker -e`` inside a container for suites that start one.
 
-A per-host line such as ``ABORT: Host Unreachable Error`` or ``ABORT: Timeout Error in Host: ...`` is text in that host's output. ``cvs exec`` still exits 0 after printing it. The process exits non-zero when no cluster file is specified, the cluster file cannot be loaded, required keys are missing (``username``, or ``priv_key_file`` and a non-empty ``node_dict`` for compute targets), the SSH client cannot be built, or the exec call itself raises. A remote command that exits non-zero is printed the same way and does not change the process exit code: this command does not read per-host exit codes.
+A per-host line such as ``ABORT: Host Unreachable Error`` or ``ABORT: Timeout Error in Host: ...`` is text in that host's output. ``cvs exec`` still exits 0 after printing it. The process exits non-zero when no cluster file is specified, the cluster file cannot be loaded, required keys are missing (``username``, or ``priv_key_file`` and a non-empty ``node_dict`` for compute targets), a ``<changeme>`` remains, ``priv_key_file`` does not exist, the SSH client cannot be built, or the exec call itself raises. A remote command that exits non-zero is printed the same way and does not change the process exit code: this command does not read per-host exit codes.
 
 Execute commands
 ================

@@ -430,7 +430,7 @@ def resolve_cluster_config_placeholders(cluster_dict):
         'user-id': username,
     }
 
-    resolved_cluster = _resolve_placeholders_in_dict(cluster_dict, replacements)
+    resolved_cluster = _resolve_placeholders_in_dict(cluster_dict, replacements, context_name="cluster file")
 
     return resolved_cluster
 

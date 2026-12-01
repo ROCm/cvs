@@ -27,9 +27,9 @@ does not change.
 cp cvs/input/cluster_file/cluster_container.json /tmp/my_cluster.json
 
 # Edit the placeholders:
-#   - {user-id}                  -> your SSH user
+#   - {user-id}                  -> resolves to the user running cvs; replace to pin another SSH user
 #   - /home/{user-id}/.ssh/...   -> path to your private key
-#   - {xx.xx.xx.xx|hostname-N}   -> real public IPs or hostnames
+#   - <changeme>-xx.xx.xx.xx|hostname-N -> real public IPs or hostnames, one node_dict entry per node
 #   - container.image            -> a pullable image with rvs preinstalled
 
 cvs run rvs_cvs \
