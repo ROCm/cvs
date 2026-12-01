@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preflight `connectivity_check.ifoe.aifm_mode` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
 - `install_mori` builds MoRI from `git_url` at `git_ref` into `mori_dir`, using the MORI config, before `mori_benchmark_test` runs. In container mode it needs `container.lifetime` `persistent` or `no_launch`. The MORI run card shows the built commit.
 - Training (jaxmaxtext, megatron, torchtitan) and inference (vLLM, SGLang, ATOM, xDiT) suites run a `test_support_matrix_gate` stage after the container launches that stops the run when the framework/model is unsupported on the detected GPU architecture or ROCm version (for example MXFP4 on MI300X/MI325X). Support is declared in `cvs/lib/support_matrix/{training,inference}_support_matrix.json`. Set `CVS_SUPPORT_MATRIX_GATE=OFF` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked. See `cvs/lib/support_matrix/README.md`.
 - SGLang single, distributed, and disaggregated suites detect the image in the container and use its cuda-graph flags, proxy router, and benchmark module, so both the ROCm 10 `sgl-dev` v0.5.23 images and older images run with the same config. An optional `sglang_cli` block in the config sets those forms explicitly and skips detection. New `mi3xx_sglang_{deepseek_r1_0528,llama_70b,qwen35_397b}_mori_disaggregated.json` configs run disaggregated SGLang with MoRI on MI300X/MI325X.
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preflight `node_health` admits a node whose driver publishes no UALink station mask, or names the attribute `station_lane_en_bitmap`, checking the IFoE ports AFM reports instead of failing it. A mask that cannot be read, an inactive fabric, and a station policy stricter than the default still fail.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
 - The RCCL Run Deck (`rccl_perf`, `rccl_regression`, `rccl_pairwise`) shows FAIL whenever the pytest run fails, including dmesg errors and other failures that are not bandwidth checks. It shows PASS only when bus bandwidth or dip checks ran and the run passed, and RECORD when no check ran and nothing failed. It previously always showed RECORD.
 - `csp_qual_agfhc`: a node whose `results.json` cannot be read (missing file, SSH error or empty read) now fails with `results.json could not be read on node <node>` and what the read returned, instead of reporting nonzero failed tests. The Run Deck cell shows the same reason.
