@@ -563,7 +563,6 @@ def test_atom_quant_parity(orch, variant_config, lifecycle, request):
     probe_text = next(iter(probe_out.values()), "") or ""
     completion = quant_extract_completion_text(probe_text)
     actuals = run_quant_parity_probe(probe_text=completion)
-    actuals["quant_parity.reference_config_stem"] = qp.reference_config_stem or ""
 
     lifecycle.record(request.node.nodeid, "quant_parity", time.monotonic() - t)
     for metric_key, value in actuals.items():

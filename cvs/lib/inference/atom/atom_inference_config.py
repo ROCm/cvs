@@ -31,6 +31,7 @@ from cvs.lib.utils.config_loader import ConfigError  # noqa: F401 - re-exported 
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
     OLD_KEY_DROPPED,
+    OLD_KEY_UNMAPPED,
     UNIFIED_GATED_METRICS,
     InferenceVariantConfig,
     ModelSpec,
@@ -135,11 +136,7 @@ def _fill_runs_from_sweeps(cls, data):
 
 
 def _check_atom(self):
-    refused_metrics = _QUEUE_PREFILL_METRICS if self.atom.driver in _DRIVERS_WITHOUT_QUEUE_PREFILL else frozenset()
-    check_not_implemented(
-        "ATOM",
-        not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS, metrics=refused_metrics),
-    )
+    check_not_implemented("ATOM", not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS))
     server = self.server_params
     atom = self.atom
     nnodes = server.nnodes or 1
@@ -247,6 +244,22 @@ _OLD_KEYS = {
     "benchmark_params.client_poll_wait_time": "atom.client_poll_wait_s",
     "accuracy.tasks": "accuracy.lm_eval.tasks",
     "thresholds.quant_parity": "thresholds.accuracy.quant_parity",
+    # Main never read these, so every value ran the same and each drops at any value.
+    "server_params.log_level": OLD_KEY_DROPPED,
+    "server_params.max_concurrency": OLD_KEY_DROPPED,
+    "server_params.memory_fraction": OLD_KEY_DROPPED,
+    "server_params.inference_poll_iterations": OLD_KEY_DROPPED,
+    "server_params.benchmark_serv_node": OLD_KEY_DROPPED,
+    "server_params.server_node_list": OLD_KEY_DROPPED,
+    "benchmark_params.model_num_params": OLD_KEY_DROPPED,
+    "benchmark_params.peak_gpu_tflops": OLD_KEY_DROPPED,
+    "benchmark_params.backend": OLD_KEY_DROPPED,
+    "quant_parity.reference_config_stem": OLD_KEY_DROPPED,
+}
+# Dropped keys with an old default: each drops at it, and any other value fails.
+_DEAD_KEY_DEFAULTS = {
+    ("server_params", "tokenizer_mode"): "auto",
+    ("benchmark_params", "metric_percentiles"): "95,99",
 }
 
 
@@ -313,6 +326,37 @@ def _client_rule(config):
     if benchmark["data_set_name"] == "random":
         return {"benchmark_params.data_set_name": OLD_KEY_DROPPED}
     return {"benchmark_params.data_set_name": OldKey("benchmark_params.client_args.dataset_name")}
+
+
+def _fixed_value_row(value, expected):
+    return OLD_KEY_DROPPED if value == expected else OLD_KEY_UNMAPPED
+
+
+def _dead_default_rule(config):
+    rows = {}
+    for (section, name), default in _DEAD_KEY_DEFAULTS.items():
+        if name in _section(config, section):
+            value = str(_section(config, section)[name]).replace(" ", "")
+            rows[f"{section}.{name}"] = _fixed_value_row(value, default)
+    return rows
+
+
+def _gpu_arch_rule(file_gpu_arch):
+    """``gpu_arch`` drops when it matches the file name and fails when it does not."""
+
+    def rule(config):
+        if file_gpu_arch is None or "gpu_arch" not in config:
+            return {}
+        return {"gpu_arch": _fixed_value_row(str(config["gpu_arch"]).strip(), file_gpu_arch)}
+
+    return rule
+
+
+def _file_gpu_arch(config_path):
+    try:
+        return gpu_arch_from_config_path(config_path)
+    except ValueError:
+        return None
 
 
 # ---------- legacy ATOM layout (params, roles, sweep, profiles) ----------
@@ -481,7 +525,7 @@ def _legacy_to_serving(raw, profile):
     return config
 
 
-def resolve_old_atom_keys(raw, profile=None):
+def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
     """Map an old ATOM config, with its attached ``thresholds``, to the current names.
 
     A legacy-layout config (``params``, ``roles``, ``sweep``, ``profiles``) is
@@ -502,6 +546,8 @@ def resolve_old_atom_keys(raw, profile=None):
             _ports_rule,
             _flags_rule,
             _client_rule,
+            _dead_default_rule,
+            _gpu_arch_rule(file_gpu_arch),
             old_cell_kind_rule(_OLD_THRESHOLD_KINDS),
             old_accuracy_rule(_OLD_THRESHOLD_KINDS),
         ),
@@ -519,12 +565,14 @@ def load_inference_config(config_path, cluster_dict, warn=True, profile=None):
     metric without gating), one warning naming each old key unless ``warn`` is
     false, then validation. ``profile`` picks a legacy multi-profile config's
     profile, else its ``default_profile``. ``gpu_arch`` comes from the
-    ``{gpu}_atom_*.json`` file name when the config omits it. A config that does
+    ``{gpu}_atom_*.json`` file name; a config's own ``gpu_arch`` must match it,
+    and is kept only when the file name has no such prefix. A config that does
     not validate raises `ConfigError` naming each field, never a value.
     """
+    file_gpu_arch = _file_gpu_arch(config_path)
 
     def resolve_old(raw):
-        converted, message = resolve_old_atom_keys(raw, profile)
+        converted, message = resolve_old_atom_keys(raw, profile, file_gpu_arch)
         if not str(converted.get("gpu_arch") or "").strip():
             converted = {**converted, "gpu_arch": gpu_arch_from_config_path(config_path)}
         return converted, message
