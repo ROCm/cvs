@@ -26,7 +26,8 @@
         "VLLM_ROCM_USE_AITER": "1",
         "VLLM_ROCM_USE_AITER_MHA": "0",
         "GPU_ARCHS": "gfx942",
-        "VLLM_ROCM_USE_AITER_FP4BMM": "0"
+        "VLLM_ROCM_USE_AITER_FP4BMM": "0",
+        "VLLM_ENGINE_READY_TIMEOUT_S": "1800"
       },
       "runtime": {
         "name": "docker",
