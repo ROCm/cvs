@@ -244,7 +244,16 @@ def _write_topology_json(document):
 
 
 def _publish(
-    cvs_results_dict, cluster_dict, settings, matrix, flags, pair_count, excluded_by_node, node_failures, out_of_scope
+    cvs_results_dict,
+    cluster_dict,
+    settings,
+    matrix,
+    flags,
+    pair_count,
+    excluded_by_node,
+    node_failures,
+    out_of_scope,
+    recorded=None,
 ):
     """Record the Run Deck group and topology.json, measured or not.
 
@@ -265,6 +274,11 @@ def _publish(
         node_failures=node_failures,
         out_of_scope=out_of_scope,
     )
+    # Flagged the instant the records exist, not when this function returns:
+    # anything that raises below leaves them correct, and a caller that then
+    # republished would replace a measured cluster with "nothing measured".
+    if recorded is not None:
+        recorded.append(True)
     # The deck now holds the run's verdict. The artefact is a second,
     # independent output: a read-only run directory must cost the file, not
     # the records, which the caller would otherwise replace with a blanket
@@ -291,8 +305,21 @@ def _publish(
     return True
 
 
-def _exclusion_reasons(excluded_by_node, host):
-    return sorted({nic.get('reason') for nic in (excluded_by_node.get(host) or []) if nic.get('reason')})
+def _exclusion_reasons(excluded_by_node, host, skip=()):
+    """Distinct reasons this host's NICs were left out, most recent first.
+
+    ``skip`` drops reasons the caller has already accounted for: quoting the
+    filter back at a node the filter did not empty contradicts the exemption
+    that let such nodes through, and points at a setting doing its job.
+    """
+    skipped = set(skip)
+    return sorted(
+        {
+            nic.get('reason')
+            for nic in (excluded_by_node.get(host) or [])
+            if nic.get('reason') and nic.get('reason') not in skipped
+        }
+    )
 
 
 def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
@@ -331,7 +358,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         if host in out_of_scope:
             log.info('%s: no NIC matches nic_filter, so it is not part of this run', host)
             continue
-        reasons = _exclusion_reasons(excluded_by_node, host)
+        reasons = _exclusion_reasons(excluded_by_node, host, skip=(nic_inventory.EXCLUDED_BY_FILTER,))
         record_failure(host, f'has no addressable backend NIC: {"; ".join(reasons) or "every NIC was excluded"}')
 
     # A filter that matches nothing anywhere is a mistake in the config rather
@@ -349,7 +376,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         pytest.skip(f'cross-node NIC bandwidth needs backend NICs on at least 2 nodes, found {len(inventory)}')
 
     matrix, pairs, problems = {}, [], []
-    published = False
+    recorded = []
     try:
         # A GPU reset or a NIC/PCIe error during the run leaves bandwidth looking
         # fine, so the kernel log is scanned over the window the workload ran in.
@@ -443,7 +470,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                 settings['traffic_class'],
             )
 
-        published = _publish(
+        _publish(
             cvs_results_dict,
             cluster_dict,
             settings,
@@ -453,6 +480,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
             excluded_by_node,
             node_failures,
             out_of_scope,
+            recorded=recorded,
         )
 
         if not matrix:
@@ -476,11 +504,12 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         # untested. An unexpected error out of the measurement -- a transport
         # fault, say -- would otherwise leave the user a traceback and nothing
         # else, which is the one outcome this publication exists to prevent.
-        if not published:
-            # Reached only when something unexpected ended the run, so no node
-            # here was validated. Naming them is the whole value of the record
-            # on this path; an empty group would say the opposite.
-            for host in sorted(set(inventory) - set(node_failures)):
+        if not recorded:
+            # Reached only when something ended the run before the records
+            # were written. A node with results keeps them; the rest are
+            # named, which is the whole value of the record on this path.
+            measured_hosts = {source[0] for source in matrix} | {dest[0] for row in matrix.values() for dest in row}
+            for host in sorted(set(inventory) - set(node_failures) - measured_hosts):
                 node_failures[host] = ['the measurement did not complete']
             try:
                 _publish(
@@ -488,7 +517,7 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                     cluster_dict,
                     settings,
                     matrix,
-                    {},
+                    nic_matrix.flag_outliers(matrix, settings['flag_below_pct_of_median']) if matrix else {},
                     len(pairs),
                     excluded_by_node,
                     node_failures,

@@ -281,6 +281,21 @@ def build_run_env(settings, ib_port=None):
     return env
 
 
+def _report_cleanup(orch, paths):
+    """Remove the staged files and name any that could not be confirmed gone.
+
+    ``remove_files`` returns the hosts it could not confirm, and the rest of
+    the staging layer treats that as worth saying: the file is 0600 under a
+    random name, so nothing else will find it and every run leaves another.
+    """
+    leaked = staging.remove_files(orch, paths)
+    for host in leaked:
+        log.error('%s: staged file %s was left behind and must be removed by hand', host, paths[host])
+    if not leaked:
+        return []
+    return [f'staged files could not be removed from {", ".join(sorted(leaked))}']
+
+
 def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
     """Measure every cross-node NIC pair and return the matrix.
 
@@ -330,7 +345,7 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
     # surface as an exception from inside the dispatch callback.
     unstaged = [node for node in node_by_rank if node not in paths]
     if unstaged:
-        staging.remove_files(orch, paths)
+        problems.extend(_report_cleanup(orch, paths))
         problems.append(f'staging incomplete, no measurement attempted (missing on {", ".join(sorted(unstaged))})')
         return {}, pairs, problems
 
@@ -363,7 +378,7 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
         # escaping exception would leave the user a traceback and no report.
         return {}, pairs, problems + [str(exc)]
     finally:
-        staging.remove_files(orch, paths)
+        problems = problems + _report_cleanup(orch, paths)
 
     # Rank 0 gathers and prints the results for every rank.
     output = ''

@@ -471,13 +471,13 @@ class DeckCardRenderer:
         summary = cell.get("items_summary") or ""
         items = cell.get("items") or []
 
-        if status == "na" and not summary and not items:
-            # Nothing to say about this node: the suite genuinely did not run
-            # here. A caller that did say why falls through and keeps its
-            # reason, which is otherwise discarded along with its items.
+        if status == "na" and not items:
+            # No per-item detail, so an expandable body would open on "No
+            # per-item detail captured". Stays the one-line chip it has
+            # always been, carrying the caller's reason when there is one.
             return (
                 "<td class='sm-cell sm-na'><span class='chip chip-na'>n/a</span>"
-                "<div class='sm-count'>group not on node</div></td>"
+                f"<div class='sm-count'>{html.escape(str(summary)) if summary else 'group not on node'}</div></td>"
             )
 
         # ``items`` holds only the real failures (build_node_record), so the cell

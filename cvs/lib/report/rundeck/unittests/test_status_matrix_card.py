@@ -415,6 +415,15 @@ class TestAnNaCellKeepsWhatTheCallerSaid(unittest.TestCase):
         rendered = DeckCardRenderer._status_cell_html({"status": "na"})
         self.assertIn("group not on node", rendered)
 
+    def test_an_na_cell_with_a_summary_but_no_items_stays_one_line(self):
+        # host-configs and AGFHC build exactly this shape. An expandable
+        # whose body reads "No per-item detail captured" is worse than the
+        # chip it replaced.
+        rendered = DeckCardRenderer._status_cell_html({"status": "na", "items_summary": "not applicable"})
+        self.assertIn("not applicable", rendered)
+        self.assertNotIn("<details", rendered)
+        self.assertNotIn("No per-item detail captured", rendered)
+
     def test_an_excluded_nic_reason_shows_on_a_failed_node_too(self):
         cell = {
             "status": "fail",

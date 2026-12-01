@@ -1259,5 +1259,102 @@ class TestADegradedDiagnosticNeverCostsTheRun(unittest.TestCase):
         self.assertEqual(sorted(nodes), ['A', 'B'], 'the nodes must still be named')
 
 
+class TestAGoodRecordIsNeverOverwritten(unittest.TestCase):
+    """The fallback publish exists for a run that died before recording. It
+    must not fire for one that recorded fine and then tripped on the
+    artefact: record_group merges, so it would replace a measured cluster
+    with all-failed records and blank heatmaps."""
+
+    SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
+    MATRIX = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
+
+    def _run(self, write_error):
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        store = {}
+        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        window = MagicMock()
+        window.close_and_scan.return_value = {}
+        with (
+            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
+            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
+            patch.object(nic_bandwidth, '_write_topology_json', side_effect=write_error),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, self.SETTINGS, {}, store)
+                outcome = 'pass'
+            except pytest.fail.Exception as exc:
+                outcome = f'fail: {exc}'
+            except RuntimeError as exc:
+                outcome = f'raised: {exc}'
+        return outcome, store['groups'][nic_reporting.GROUP]['nodes']
+
+    def test_an_unexpected_artefact_error_does_not_rewrite_the_records(self):
+        # OSError is handled inside _publish; anything else used to leave the
+        # flag unset and let the fallback republish with flags={}.
+        _outcome, nodes = self._run(RuntimeError('run layout is gone'))
+        self.assertEqual({record['status'] for record in nodes.values()}, {'pass'})
+        self.assertNotIn('the measurement did not complete', str(nodes))
+
+    def test_the_measured_bandwidth_survives_in_the_heatmap(self):
+        # The republish passed flags={}, so every cell was recomputed as a
+        # percentage of a median that no longer existed and came out blank.
+        # The statuses looked fine, which is what made it hard to see.
+        _outcome, nodes = self._run(RuntimeError('run layout is gone'))
+        values = [value for record in nodes.values() for row in record['heatmaps'][0]['values'] for value in row]
+        self.assertTrue(values, 'the heatmaps must still hold cells')
+        self.assertNotIn(None, values, f'a measured cell was blanked: {values}')
+
+    def test_a_handled_artefact_error_still_fails_the_run_but_keeps_records(self):
+        outcome, nodes = self._run(OSError('read-only file system'))
+        self.assertIn('could not be written', outcome)
+        self.assertEqual({record['status'] for record in nodes.values()}, {'pass'})
+
+
+class TestTheFilterIsNotQuotedBackAsAFault(unittest.TestCase):
+    def test_a_node_dropped_by_the_table_is_not_blamed_on_nic_filter(self):
+        # The filter kept this node's NICs; the table then dropped them. The
+        # exemption two lines above treats the filter as intent, so repeating
+        # it here as a reason contradicts it.
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        excluded = {
+            'C': [
+                {'nic': 'mlx1', 'reason': nic_inventory.EXCLUDED_BY_FILTER},
+                {'nic': 'mlx0', 'reason': nic_inventory.EXCLUDED_NOT_IN_TB_TABLE},
+            ]
+        }
+        inv = {host: [{'nic': 'mlx0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B', 'C']
+        with (
+            patch.object(
+                nic_bandwidth,
+                '_collect_inventory',
+                return_value=(inv, excluded, {}, 1, {'A', 'B', 'C'}, set(), False),
+            ),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(
+                nic_bandwidth.nic_runner,
+                'run_matrix',
+                return_value=({('A', 'mlx0'): {('B', 'mlx0'): 100.0}, ('B', 'mlx0'): {('A', 'mlx0'): 100.0}}, [1], []),
+            ),
+            patch.object(nic_bandwidth, '_write_topology_json'),
+        ):
+            try:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+                failure = ''
+            except pytest.fail.Exception as exc:
+                failure = str(exc)
+        self.assertIn(nic_inventory.EXCLUDED_NOT_IN_TB_TABLE, failure, 'the real reason must be named')
+        self.assertNotIn(nic_inventory.EXCLUDED_BY_FILTER, failure, 'the filter did its job here')
+
+
 if __name__ == '__main__':
     unittest.main()
