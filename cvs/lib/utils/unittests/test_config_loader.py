@@ -196,20 +196,6 @@ class TestBaseVariantConfigLifecycle(unittest.TestCase):
         with self.assertRaises(ValidationError):
             BaseVariantConfig(**d)
 
-    def test_hf_id_is_optional_and_never_taken_from_model_id(self):
-        d = _base_config_dict()
-        self.assertIn("/", d["model"]["id"])
-        self.assertIsNone(BaseVariantConfig(**d).hf_id)
-        d["hf_id"] = "amd/Llama-3.1-70B-Instruct"
-        self.assertEqual(BaseVariantConfig(**d).hf_id, "amd/Llama-3.1-70B-Instruct")
-
-    def test_hf_id_format_is_checked(self):
-        d = _base_config_dict()
-        d["hf_id"] = "/data/models/Llama-3.1-70B"
-        with self.assertRaises(ValidationError) as caught:
-            BaseVariantConfig(**d)
-        self.assertEqual([error["loc"] for error in caught.exception.errors()], [("hf_id",)])
-
     def test_missing_schema_version_raises(self):
         d = _base_config_dict()
         del d["schema_version"]

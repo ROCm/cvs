@@ -54,7 +54,6 @@ from cvs.parsers.schemas import (  # noqa: F401 - re-exported for suite loaders
     RuntimeSpec,
     _Allow,
     _Forbid,
-    _ForbidWithHfId,
     fill_info_specs,
     keep_sweep_cells,
     validation_problem_lines,
@@ -67,7 +66,7 @@ log = globals.log
 # ---------- pydantic models (generic) ----------
 
 
-class BaseVariantConfig(_ForbidWithHfId):
+class BaseVariantConfig(_Forbid):
     """The framework-agnostic skeleton of a variant config.
 
     Carries the fields every suite shares (schema/paths/model/image/container/

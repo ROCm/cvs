@@ -23,7 +23,7 @@ The schema blocks (`_Forbid`, `_Allow`, `Paths`, `ModelSpec`, `RuntimeSpec`, `Co
 | `ModelSpec` | Model identity and fetch mode | `_Forbid` |
 | `RuntimeSpec` | Orchestrator runtime (name + open-ended args) | `_Allow` |
 | `ContainerSpec` | Container lifecycle and image | `_Forbid` |
-| `BaseVariantConfig` | Framework-agnostic skeleton all suites share | `_ForbidWithHfId` (`_Forbid` plus an optional `hf_id`) |
+| `BaseVariantConfig` | Framework-agnostic skeleton all suites share | `_Forbid` |
 
 **`Paths`** — `shared_fs: str`, `models_dir: str`, `log_dir: str`, `hf_token_file: str`
 
@@ -41,11 +41,10 @@ The schema blocks (`_Forbid`, `_Allow`, `Paths`, `ModelSpec`, `RuntimeSpec`, `Co
 | `image` | `str` | required | Declared once here; no separate top-level image block |
 | `runtime` | `RuntimeSpec` | required | Nested `RuntimeSpec`; its serialised form inside `container.model_dump()` is `{name, args}` — the full container dump is `{lifetime, name, image, runtime: {name, args}}` |
 
-**`BaseVariantConfig`** (`_ForbidWithHfId`) shared fields:
+**`BaseVariantConfig`** (`_Forbid`) shared fields:
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `hf_id` | `HfId` (`org/name`) or unset | unset | From `_ForbidWithHfId` in `cvs/parsers/schemas.py`, which `InferenceVariantConfig` also builds on. Nothing reads it yet. Never derived from `model.id` |
 | `schema_version` | `Literal[1]` | required | — |
 | `enforce_thresholds` | `bool` | `True` | `False` → coverage failures become warnings; test runs record-only |
 | `threshold_json` | `str` | required | Literal absolute path; see contract below |

@@ -1385,7 +1385,7 @@ def _check_hf_id(value):
 # weight paths.
 HfId = Annotated[str, AfterValidator(_check_hf_id)]
 
-# The base every variant config builds on, training and inference alike.
+# The base the shared inference variant configs build on.
 _ForbidWithHfId = create_model(
     "_ForbidWithHfId",
     __base__=_Forbid,

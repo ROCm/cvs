@@ -490,7 +490,7 @@ def hf_id_problems(model, raw):
 
 class TestHfId(unittest.TestCase):
     def test_hf_id_accepts_org_name_as_written(self):
-        # Guards against normalizing (lower-casing, stripping) the ID the matrix matches on.
+        # Guards against normalizing (lower-casing, stripping) the ID as written.
         for value in VALID_HF_IDS:
             with self.subTest(value=value):
                 self.assertEqual(_ForbidWithHfId(hf_id=value).hf_id, value)
@@ -530,14 +530,6 @@ class TestHfId(unittest.TestCase):
         config = InferenceVariantConfig.model_validate(inference_config())
         self.assertEqual(config.server_params.model, "meta-llama/Llama-3.3-70B")
         self.assertIsNone(config.hf_id)
-
-    def test_suite_on_base_variant_config_reaches_hf_id(self):
-        raw = variant_dict()
-        self.assertIsNone(AortaVariantConfig.model_validate(raw).hf_id)
-        raw["hf_id"] = "org/name"
-        self.assertEqual(AortaVariantConfig.model_validate(raw).hf_id, "org/name")
-        raw["hf_id"] = "/models/name"
-        self.assertEqual(len(hf_id_problems(AortaVariantConfig, raw)), 1)
 
 
 INFO = {"kind": "info", "value": 0}
