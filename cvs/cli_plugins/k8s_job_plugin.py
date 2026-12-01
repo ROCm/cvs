@@ -8,6 +8,7 @@ from cvs.k8s import spec as k8s_spec
 from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, TOLERATIONS, ClusterFacts
 from cvs.k8s.apply import ApplyError, apply_run
+from cvs.k8s.collect import collect_results, write_collector
 from cvs.k8s.kubectl import Kubectl, KubectlError
 from cvs.k8s.manifest import (
     CONFIG_MAP_WARN_BYTES,
@@ -137,6 +138,14 @@ class K8sJobPlugin(SubcommandPlugin):
         apply.add_argument("manifest", help="Manifest written by cvs k8s-job generate")
         apply.add_argument("--kubeconfig", help="kubeconfig to use (default: $KUBECONFIG, ~/.kube/config)")
         apply.add_argument("--keep", action="store_true", help="Leave the run's objects in place when it ends")
+        collect = commands.add_parser(
+            "collect-results", help="Copy a run's results from the shared workspace to this machine"
+        )
+        collect.add_argument("--manifest", required=True, help="Manifest written by cvs k8s-job generate")
+        collect.add_argument("--kubeconfig", help="kubeconfig to use (default: $KUBECONFIG, ~/.kube/config)")
+        target = collect.add_mutually_exclusive_group()
+        target.add_argument("-d", "--directory", help="New directory for the results (default ./<run-id>)")
+        target.add_argument("-o", "--output", help="Write the collector pod's manifest here instead of copying")
         parser.set_defaults(_plugin=self)
         return parser
 
@@ -145,7 +154,8 @@ class K8sJobPlugin(SubcommandPlugin):
 Kubernetes Commands:
   cvs k8s-job generate rvs_cvs --config_file rvs.json --nodes 2 --namespace cvs \\
       --workspace pvc=cvs-shared --image <registry>/cvs:<version> -o cvs-rvs.yaml
-  cvs k8s-job apply cvs-rvs.yaml"""
+  cvs k8s-job apply cvs-rvs.yaml
+  cvs k8s-job collect-results --manifest cvs-rvs.yaml -d rvs-results"""
 
     def run(self, args):
         if args.extra_pytest_args:
@@ -153,6 +163,11 @@ Kubernetes Commands:
         try:
             if args.k8s_command == "apply":
                 sys.exit(apply_run(Kubectl(args.kubeconfig), args.manifest, keep=args.keep))
+            if args.k8s_command == "collect-results":
+                if args.output:
+                    write_collector(args.manifest, args.output)
+                    return
+                sys.exit(collect_results(Kubectl(args.kubeconfig), args.manifest, args.directory))
             self.generate(args)
         except _ERRORS as exc:
             _fail(str(exc))

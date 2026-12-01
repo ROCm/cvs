@@ -102,6 +102,7 @@ run_test "cvs exec --help" "$CVS exec --help"
 run_test "cvs k8s-job --help" "CVS_PREVIEW=1 $CVS k8s-job --help"
 run_test "cvs k8s-job generate --help" "CVS_PREVIEW=1 $CVS k8s-job generate --help"
 run_test "cvs k8s-job apply --help" "CVS_PREVIEW=1 $CVS k8s-job apply --help"
+run_test "cvs k8s-job collect-results --help" "CVS_PREVIEW=1 $CVS k8s-job collect-results --help"
 
 # Wait for all tests to complete and collect results
 echo "Waiting for all tests to complete..."
