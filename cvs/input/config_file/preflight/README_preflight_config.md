@@ -302,7 +302,7 @@ They now follow this fixed policy:
 | `use_sudo` | Use the cluster's detected privilege policy |
 | `bdf_discovery` / `bdfs` | Discover admitted AFM devices and BDFs from live topology |
 | `dst_accelerators` | Build strict destination coverage from reconciled vPOD membership |
-| `ports` | Test admitted, station-mask-enabled ports that are operationally up |
+| `ports` | Test admitted, station-mask-enabled ports that are operationally up. Where no station mask is published there is no admitted subset, so every port is tested |
 | `traffic_types` | Enforce IFoE request, IFoE response, and non-IFoE traffic |
 | `loss_threshold_pct` | Default 0.0 (any reported loss fails the node); overridable via `l2ping.loss_threshold_pct` |
 | `per_ping_timeout` / `ping_timeout` | Default 600s PSSH read timeout per afmctl invocation; overridable via `l2ping.ping_timeout` |
@@ -312,7 +312,7 @@ They now follow this fixed policy:
   - Set to `true` only on MI4XX systems; it remains disabled for MI3XX systems
   - Requires `node_check.enabled: true`
 - **`min_up_ports_per_gpu`** (default: `2`)
-  - Minimum enabled IFoE ports each GPU must report in its station mask; one enabled station carries two ports
+  - Minimum enabled IFoE ports each GPU must report in its station mask; one enabled station carries two ports. Where the driver publishes no station mask, the same floor is applied to the UP ports reported by `afmctl show port`
   - The default fails a node whose scale-up fabric is un-provisioned (no enabled stations)
   - Set to `0` only for a diagnostic run that should admit an un-provisioned fabric
   - Applies only when `fabric_checks: true`
@@ -736,7 +736,7 @@ cvs run preflight_checks \
    - Confirm `expected_rocm_version` matches `amd-smi version`
 
 6. **IFoE Fabric or L2 Failures**
-   - Confirm AIFM/AFM services and the in-band node agent are healthy
+   - Confirm AIFM/AFM services are healthy, and the in-band node agent too unless `aifm_mode` is `sideband`, where no host agent exists
    - Inspect the HTML report for vPOD, station-mask, down-port, and coverage errors
    - Verify `afmctl` is installed and available through the cluster environment
 

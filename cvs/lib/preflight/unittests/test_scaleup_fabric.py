@@ -190,12 +190,12 @@ class TestMi4xxParsers(unittest.TestCase):
         self.assertTrue(all(device['num_network_ports'] == 36 for device in devices))
 
     def test_station_masks_allow_intentional_disablement_and_reject_partial(self):
-        masks, unpublished, errors = parse_station_masks("0000:01:00.0 f0f0f0f0f0f0f0f0f0\n")
+        masks, unpublished, unreadable, errors = parse_station_masks("0000:01:00.0 f0f0f0f0f0f0f0f0f0\n")
         self.assertEqual(errors, [])
         self.assertEqual(unpublished, [])
         self.assertEqual(masks["0000:01:00.0"], "f0f0f0f0f0f0f0f0f0")
 
-        masks, unpublished, errors = parse_station_masks("0000:01:00.0 f0c0f0f0f0f0f0f0f0\n")
+        masks, unpublished, unreadable, errors = parse_station_masks("0000:01:00.0 f0c0f0f0f0f0f0f0f0\n")
         self.assertEqual(errors, [])
         self.assertEqual(unpublished, [])
         self.assertIn("c", masks["0000:01:00.0"])
@@ -204,25 +204,27 @@ class TestMi4xxParsers(unittest.TestCase):
         # A driver that exposes lane_en_bitmap but never writes it leaves the
         # probe printing the BDF alone.  That is an absent value, not a corrupt
         # record, and must not be reported as a parse failure.
-        masks, unpublished, errors = parse_station_masks("0001:01:00.0 \n0002:01:00.0 \n0003:01:00.0 \n0004:01:00.0 \n")
+        masks, unpublished, unreadable, errors = parse_station_masks(
+            "0001:01:00.0 \n0002:01:00.0 \n0003:01:00.0 \n0004:01:00.0 \n"
+        )
         self.assertEqual(masks, {})
         self.assertEqual(unpublished, ["0001:01:00.0", "0002:01:00.0", "0003:01:00.0", "0004:01:00.0"])
         self.assertEqual(errors, [])
 
     def test_station_masks_still_reject_a_genuinely_corrupt_record(self):
-        masks, unpublished, errors = parse_station_masks("0000:01:00.0 ffff extra\n")
+        masks, unpublished, unreadable, errors = parse_station_masks("0000:01:00.0 ffff extra\n")
         self.assertEqual(masks, {})
         self.assertEqual(unpublished, [])
         self.assertTrue(any("Malformed station-mask record" in error for error in errors))
 
     def test_station_masks_reject_a_non_bdf_device_name(self):
-        masks, unpublished, errors = parse_station_masks("amdgpu_xcp_0 f0f0f0f0f0f0f0f0f0\n")
+        masks, unpublished, unreadable, errors = parse_station_masks("amdgpu_xcp_0 f0f0f0f0f0f0f0f0f0\n")
         self.assertEqual(masks, {})
         self.assertEqual(unpublished, [])
         self.assertTrue(any("Malformed GPU BDF" in error for error in errors))
 
     def test_station_masks_report_no_records_when_no_gpu_exposes_ualink(self):
-        masks, unpublished, errors = parse_station_masks("")
+        masks, unpublished, unreadable, errors = parse_station_masks("")
         self.assertEqual(masks, {})
         self.assertEqual(unpublished, [])
         self.assertEqual(errors, ["station-mask command returned no records"])
@@ -528,6 +530,107 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertNotIn("degraded fabric", rendered)
         self.assertIn("not published", rendered)
 
+    def test_unpublished_mask_with_ports_down_raises_the_degraded_fabric_warning(self):
+        # Clearing min_up_ports_per_gpu is not a full fabric. Without this the
+        # no-mask path is the only one that cannot report measured degradation:
+        # a tray with 2 of 36 ports UP passed silently.
+        check = self._check(
+            FakePssh(
+                hosts=("nodeA",),
+                station_mask=None,
+                agent_running=False,
+                down_ports_by_host={"nodeA": range(2, 36)},
+            ),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+        node = results["node_results"]["nodeA"]
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(node["errors"], [])
+        self.assertEqual(results["warned_nodes"], ["nodeA"])
+        self.assertTrue(any("2/36 IFoE ports UP" in warning for warning in node["warnings"]))
+        self.assertTrue(any("throughput is reduced" in warning for warning in node["warnings"]))
+
+    def test_full_fabric_without_a_mask_raises_no_degraded_warning(self):
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(results["node_results"]["nodeA"]["warnings"], [])
+        self.assertEqual(results["warned_nodes"], [])
+
+    def test_unreadable_mask_advice_matches_whether_the_reader_uses_sudo(self):
+        # parse_station_masks cannot know how the reader was invoked, so the
+        # advice is attached by the caller. Naming sudo when the reader is a
+        # plain cat sends the operator after a setting that is not in play.
+        for use_sudo, expected, absent in (
+            (True, "passwordless sudo", "read permission"),
+            (False, "read permission", "passwordless sudo"),
+        ):
+            with self.subTest(use_sudo=use_sudo):
+                check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1)
+                check.use_sudo = use_sudo
+                check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": [], "notices": []}}
+                check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 <unreadable>\n"}
+
+                check._evaluate_station_masks()
+
+                errors = " ".join(check.results["nodeA"]["errors"])
+                self.assertIn(expected, errors)
+                self.assertNotIn(absent, errors)
+
+    def test_unreadable_mask_does_not_also_claim_the_gpu_is_missing(self):
+        # An unreadable GPU still exposes UALink. Counting it as absent produced
+        # "found 0" alongside the per-GPU read errors -- the coverage line
+        # denying what the errors above it assert.
+        check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=2)
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": [], "notices": []}}
+        check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 <unreadable>\n0000:02:00.0 <unreadable>\n"}
+
+        check._evaluate_station_masks()
+
+        errors = check.results["nodeA"]["errors"]
+        self.assertTrue(any("could not be read" in error for error in errors))
+        self.assertFalse(any("exposing a UALink station mask" in error for error in errors))
+
+    def test_report_does_not_call_an_unreadable_mask_unpublished(self):
+        results = {
+            "status": "FAIL",
+            "fabric_checks": True,
+            "failed_nodes": ["nodeA"],
+            "warned_nodes": [],
+            "vpod_membership": {"status": "PASS", "vpod_accelerators": [0], "errors": []},
+            "coverage": {"missing_nodes": []},
+            "node_results": {
+                "nodeA": {
+                    "status": "FAIL",
+                    "errors": ["could not be read"],
+                    "warnings": [],
+                    "notices": [],
+                    "gpu_inventory": [],
+                    "afm_devices": [],
+                    "station_masks": {},
+                    "unpublished_station_masks": [],
+                    "unreadable_station_masks": ["0000:01:00.0"],
+                    "afm_port_inventory": {"0000:01:00.1": {"up_ports": 36, "station_mask": None}},
+                }
+            },
+        }
+
+        html_report = PreflightReportGenerator(MagicMock(), {"node_health": results}, {})._generate_node_health_html(
+            results
+        )
+
+        self.assertIn("0000:01:00.0: unreadable", html_report)
+        self.assertIn("station mask unavailable", html_report)
+        self.assertNotIn("no published station mask", html_report)
+
     def test_unreadable_station_mask_fails_instead_of_passing_as_unpublished(self):
         # A read that fails (no passwordless sudo, sysfs I/O error) yields an
         # empty value just like an unpublished mask.  Treating it as unpublished
@@ -542,6 +645,8 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         result = check.results["nodeA"]
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(result["unpublished_station_masks"], [])
+        self.assertEqual(result["unreadable_station_masks"], ["0000:01:00.0"])
+        self.assertEqual(result["notices"], [])
         self.assertTrue(any("could not be read" in error for error in result["errors"]))
 
     def test_unpublished_mask_fails_when_the_operator_pinned_a_mask_policy(self):
@@ -806,14 +911,13 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
             replica = command.replace("/sys/class/drm/card", os.path.join(root, "drm", "card"))
             completed = subprocess.run(["sh", "-c", replica], capture_output=True, text=True, check=True)
 
-        masks, unpublished, errors = parse_station_masks(completed.stdout)
+        masks, unpublished, unreadable, errors = parse_station_masks(completed.stdout)
+        self.assertEqual(errors, [])
         # The display adapter and all seven partition nodes are filtered out.
         self.assertEqual(unpublished, ["0001:01:00.0"])
         self.assertEqual(masks, {"0002:01:00.0": "000fff333000fff333"})
-        # An unreadable attribute is an error, not a third unpublished mask.
-        self.assertEqual(len(errors), 1)
-        self.assertIn("0003:01:00.0", errors[0])
-        self.assertIn("could not be read", errors[0])
+        # An unreadable attribute is its own category, not a third unpublished mask.
+        self.assertEqual(unreadable, ["0003:01:00.0"])
 
     def test_masked_station_links_do_not_fail_the_gate(self):
         # ``afmctl`` may report a physical LINK_UP on a deliberately masked

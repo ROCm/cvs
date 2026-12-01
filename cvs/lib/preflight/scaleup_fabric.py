@@ -191,19 +191,25 @@ def parse_amd_smi_gpu_json(output: str) -> Tuple[List[Dict[str, Any]], List[str]
     return gpus, errors
 
 
-def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[str]]:
+def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[str], List[str]]:
     """Parse ``GPU-BDF [station-mask]`` lines from :meth:`build_station_mask_command`.
 
-    Returns ``(masks, unpublished, errors)``.  ``unpublished`` names the GPUs
-    whose UALink bitmap attribute exists but holds no value.  Sideband AIFM
-    programs the fabric without the host driver, so a live fabric and an
-    un-provisioned one look identical here; the AFM device phase, which
-    already requires every device to report ``config_phase ACTIVE``, is what
-    separates them.  Reporting an absent value as a parse error instead hid a
-    healthy fabric behind a malformed-input message.
+    Returns ``(masks, unpublished, unreadable, errors)``.
+
+    ``unpublished`` names the GPUs whose UALink bitmap attribute exists but
+    holds no value.  Sideband AIFM programs the fabric without the host driver,
+    so a live fabric and an un-provisioned one look identical here; the AFM
+    device phase, which already requires every device to report ``config_phase
+    ACTIVE``, is what separates them.  Reporting an absent value as a parse
+    error instead hid a healthy fabric behind a malformed-input message.
+
+    ``unreadable`` names the GPUs whose attribute exists but could not be read.
+    It is returned rather than reported here so the caller, which knows whether
+    the reader runs under sudo, can give advice that actually applies.
     """
     masks: Dict[str, str] = {}
     unpublished: List[str] = []
+    unreadable: List[str] = []
     errors: List[str] = []
     for raw in (output or "").splitlines():
         line = raw.strip()
@@ -223,10 +229,8 @@ def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[st
             continue
         mask = fields[1].lower()
         if mask == _MASK_UNREADABLE:
-            errors.append(
-                f"{gpu_bdf}: the UALink station mask exists but could not be read; "
-                "check passwordless sudo for the mask reader on this node"
-            )
+            if gpu_bdf not in unreadable:
+                unreadable.append(gpu_bdf)
             continue
         if not re.fullmatch(r"[0-9a-f]{18}", mask):
             errors.append(f"{gpu_bdf}: expected an 18-nibble station bitmap, got {mask!r}")
@@ -235,9 +239,9 @@ def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[st
             errors.append(f"{gpu_bdf}: conflicting station masks")
             continue
         masks[gpu_bdf] = mask
-    if not masks and not unpublished and not errors:
+    if not masks and not unpublished and not unreadable and not errors:
         errors.append("station-mask command returned no records")
-    return masks, unpublished, errors
+    return masks, unpublished, unreadable, errors
 
 
 class NodeHealthCheck(PreflightCheck):
@@ -363,15 +367,14 @@ class NodeHealthCheck(PreflightCheck):
         A partitioned GPU also publishes one DRM node per XCP whose ``device``
         link resolves to ``amdgpu_xcp_N`` rather than a PCI function; those are
         skipped so the same package is not counted once per partition.
+
+        The attribute is looked for before the BDF is resolved, so the common
+        case -- a DRM entry with no UALink at all, which on a partitioned node
+        is most of them -- costs no subshell.
         """
         mask_reader = "sudo -n cat" if self.use_sudo else "cat"
         return (
             "for _cvs_card in /sys/class/drm/card[0-9]*; do "
-            '_cvs_bdf=$(basename "$(readlink -f "$_cvs_card/device")"); '
-            'case "$_cvs_bdf" in '
-            "[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F]*.[0-9a-fA-F]) ;; "
-            "*) continue ;; "
-            "esac; "
             '_cvs_attr=""; '
             "for _cvs_candidate in "
             '"$_cvs_card/device/ualink/stations/lane_en_bitmap" '
@@ -379,6 +382,11 @@ class NodeHealthCheck(PreflightCheck):
             '[ -e "$_cvs_candidate" ] && { _cvs_attr="$_cvs_candidate"; break; }; '
             "done; "
             '[ -n "$_cvs_attr" ] || continue; '
+            '_cvs_bdf=$(basename "$(readlink -f "$_cvs_card/device")"); '
+            'case "$_cvs_bdf" in '
+            "[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F]*.[0-9a-fA-F]) ;; "
+            "*) continue ;; "
+            "esac; "
             # A read that fails (no passwordless sudo, sysfs I/O error) also
             # yields an empty value, which would be indistinguishable from a
             # mask the driver never published and would admit the node on port
@@ -580,12 +588,27 @@ class NodeHealthCheck(PreflightCheck):
         outputs = self._exec_all(self.build_station_mask_command())
         for node, result in self.results.items():
             raw_output = str(outputs.get(node, ""))
-            masks, unpublished, errors = parse_station_masks(raw_output)
+            masks, unpublished, unreadable, errors = parse_station_masks(raw_output)
             result["station_masks"] = masks
             result["unpublished_station_masks"] = unpublished
+            result["unreadable_station_masks"] = unreadable
             result["raw_station_masks"] = raw_output
             for error in errors:
                 self._add_error(result, error)
+            if unreadable:
+                # The reader is sudo only when configured so; advice naming the
+                # wrong cause sends the operator after a setting that is not in
+                # play.
+                hint = (
+                    "check passwordless sudo for the mask reader on this node"
+                    if self.use_sudo
+                    else "check read permission on the attribute and the node's kernel log"
+                )
+                self._add_error(
+                    result,
+                    f"The UALink station mask exists but could not be read for {len(unreadable)} GPU(s) "
+                    f"({', '.join(unreadable)}); {hint}",
+                )
             if unpublished and not masks:
                 # Not a warning: the warning channel means "admitted but at
                 # reduced scale-up throughput", and an invisible mask says
@@ -622,11 +645,12 @@ class NodeHealthCheck(PreflightCheck):
                     result,
                     "UALink station mask is published for some GPUs but missing for " + ", ".join(unpublished),
                 )
-            # A GPU that published no mask is still a GPU that exposes UALink, so
-            # it counts toward coverage; only a GPU missing altogether does not.
-            # The count is therefore GPUs exposing the attribute, not masks read,
-            # and the message says so.
-            observed = len(masks) + len(unpublished)
+            # A GPU that published no mask, or whose mask could not be read, is
+            # still a GPU that exposes UALink; only a GPU missing altogether is
+            # not. The count is therefore GPUs exposing the attribute, not masks
+            # read, and the message says so. Counting an unreadable GPU as absent
+            # would contradict the read error raised for it a line earlier.
+            observed = len(masks) + len(unpublished) + len(unreadable)
             if observed != self.expected_gpus_per_node:
                 self._add_error(
                     result,
@@ -747,6 +771,17 @@ class NodeHealthCheck(PreflightCheck):
                             f"{ifoe_bdf}: {up_ports} UP IFoE port(s) with no published station mask is below "
                             f"min_up_ports_per_gpu={self.min_up_ports_per_gpu}",
                         )
+                    elif up_ports < self.expected_network_ports_per_device:
+                        # Mirrors the partial-mask warning: clearing the floor is
+                        # not the same as a full fabric, and without this the
+                        # no-mask path is the only one that cannot report
+                        # measured degradation at all.
+                        self._add_warning(
+                            result,
+                            f"{ifoe_bdf}: only {up_ports}/{self.expected_network_ports_per_device} IFoE ports "
+                            "UP and no station mask is published to explain it; node is fit for processing "
+                            "but scale-up throughput is reduced",
+                        )
                     continue
 
                 expected_stations = {index for index, nibble in enumerate(mask) if nibble == "f"}
@@ -834,6 +869,7 @@ class NodeHealthCheck(PreflightCheck):
                 "afm_devices": [],
                 "station_masks": {},
                 "unpublished_station_masks": [],
+                "unreadable_station_masks": [],
                 "afm_port_inventory": {},
                 "kernel_failures": [],
             }
