@@ -565,6 +565,55 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertEqual(results["node_results"]["nodeA"]["warnings"], [])
         self.assertEqual(results["warned_nodes"], [])
 
+    def test_unreadable_mask_is_never_described_as_unpublished(self):
+        # The port phase sees only "mask is None", which is also true when the
+        # read failed. Saying the mask was never published then contradicts the
+        # read error raised for the same GPU a phase earlier.
+        check = self._check(FakePssh(hosts=("nodeA",), down_ports_by_host={"nodeA": range(2, 36)}))
+        check.results = {
+            "nodeA": {
+                "status": "PASS",
+                "errors": [],
+                "warnings": [],
+                "notices": [],
+                "station_masks": {},
+                "unreadable_station_masks": ["0000:01:00.0"],
+                "afm_devices": [{"bdf": "0000:01:00.1"}],
+            }
+        }
+        check._exec_commands_by_host = lambda commands: {
+            "nodeA": json.dumps(_port_inventory(["0000:01:00.1"], down_ports=set(range(2, 36))))
+        }
+
+        check._cross_check_port_inventory()
+
+        messages = check.results["nodeA"]["errors"] + check.results["nodeA"]["warnings"]
+        self.assertTrue(any("the station mask could not be read" in message for message in messages))
+        self.assertFalse(any("published" in message for message in messages))
+
+    def test_notice_does_not_claim_admission_on_a_rejected_node(self):
+        # Notices are shown on FAIL rows too, which is where an operator most
+        # wants them, so the text must describe how ports are judged rather
+        # than assert the node was taken.
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False, phase_by_host={"nodeA": "PROVIDER"}),
+            aifm_mode="sideband",
+        )
+
+        results = check.run()
+        node = results["node_results"]["nodeA"]
+
+        self.assertEqual(node["status"], "FAIL")
+        notice = node["notices"][0]
+        self.assertIn("judged on measured AFM port state", notice)
+        self.assertNotIn("admitted", notice)
+
+        html_report = PreflightReportGenerator(MagicMock(), {"node_health": results}, {})._generate_node_health_html(
+            results
+        )
+        self.assertIn("judged on measured AFM port state", html_report)
+        self.assertNotIn("are admitted on", html_report)
+
     def test_unreadable_mask_advice_matches_whether_the_reader_uses_sudo(self):
         # parse_station_masks cannot know how the reader was invoked, so the
         # advice is attached by the caller. Naming sudo when the reader is a
@@ -823,7 +872,7 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertEqual(results["status"], "FAIL")
         self.assertTrue(
             any(
-                "0 UP IFoE port(s) with no published station mask" in error
+                "0 UP IFoE port(s) is below min_up_ports_per_gpu=2 (no station mask is published)" in error
                 for error in results["node_results"]["nodeA"]["errors"]
             )
         )
