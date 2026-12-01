@@ -70,7 +70,7 @@
       "context_length": "163840",
       "chunked_prefill_size": "8192",
       "max_prefill_tokens": "8192",
-      "_comment": "If --disaggregation-transfer-backend mori is removed, it defaults to moooncake",
+      "_comment": "If --disaggregation-transfer-backend mori is removed, it defaults to mooncake",
       "add_flags": ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
       
     },
