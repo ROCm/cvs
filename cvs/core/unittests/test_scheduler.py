@@ -17,7 +17,6 @@ from unittest.mock import patch
 from cvs.core.scheduler import (
     SCHEDULER_ENV_VAR,
     Scheduler,
-    _running_in_job_step,
     detect_scheduler,
     get_backend,
     is_managed_compute,
@@ -30,7 +29,6 @@ from cvs.core.schedulers.slurm import SlurmBackend
 from cvs.core.schedulers.spur import SpurBackend
 
 JOB_STEP_ENV = {"SLURM_JOB_ID": "123", "SLURM_STEP_ID": "0", "SLURM_PROCID": "0"}
-K8S_POD_ENV = {"CVS_K8S_JOB_ID": "cvs-health-7f3a", "JOB_COMPLETION_INDEX": "0"}
 
 
 def _which_only(*present):
@@ -179,23 +177,6 @@ class TestDetectScheduler(unittest.TestCase):
     def test_env_override_takes_precedence_over_job_id(self, _mock_which, mock_run):
         self.assertEqual(detect_scheduler(), Scheduler.SLURM)
         mock_run.assert_not_called()
-
-
-class TestRunningInJobStep(unittest.TestCase):
-    def setUp(self):
-        patcher = patch.dict(os.environ, {}, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    @patch.dict(os.environ, JOB_STEP_ENV)
-    def test_true_only_inside_a_slurm_step(self):
-        self.assertTrue(_running_in_job_step())
-        del os.environ["SLURM_STEP_ID"]
-        self.assertFalse(_running_in_job_step())
-
-    @patch.dict(os.environ, K8S_POD_ENV)
-    def test_true_in_an_indexed_cvs_pod(self):
-        self.assertTrue(_running_in_job_step())
 
 
 class TestIsManagedCompute(unittest.TestCase):

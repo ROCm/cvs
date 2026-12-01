@@ -98,15 +98,6 @@ def get_backend():
     return _BACKENDS[detect_scheduler()]()
 
 
-def _running_in_job_step():
-    """True if srun launched this process as part of a job step, or the Kubernetes Job
-    controller started it as one indexed pod, whichever scheduler is detected.
-
-    is_managed_compute() is the check callers use: it asks only the detected backend.
-    """
-    return SlurmBackend().in_managed_step() or KubernetesBackend().in_managed_step()
-
-
 def is_managed_compute():
     """True if this process is running inside a scheduler-launched job step, False otherwise."""
     return get_backend().in_managed_step()
