@@ -12,6 +12,18 @@ class TestInventory(unittest.TestCase):
     def setUp(self):
         self.nics = parse_topology_table(MI455_DPX_TOPOLOGY)['nics']
 
+    def test_ip_brief_and_nic_ipv4_map(self):
+        text = 'lo UNKNOWN 127.0.0.1/8\nbenic0 UP 10.1.2.3/24 10.1.2.4/24\nvlan0@eth0 UP 192.0.2.1/24\nbenic1 DOWN\n'
+        parsed = inventory.parse_ip_brief(text)
+        self.assertEqual(parsed['benic0'], ['10.1.2.3/24', '10.1.2.4/24'])
+        self.assertEqual(parsed['vlan0'], ['192.0.2.1/24'])
+        self.assertNotIn('benic1', parsed)
+        data = {'nodes': {'nodeA': {'nic_net': {'ionic_0': {'netdev': 'benic0'}, 'ionic_1': {'netdev': 'benic1'}}}}}
+        result = inventory.build_nic_ipv4_map(data, {'nodeA': parsed})['nodeA']
+        self.assertEqual(result['ionic_0'], {'netdev': 'benic0', 'ipv4': '10.1.2.3', 'cidr': '10.1.2.3/24'})
+        self.assertEqual(result['ionic_1'], {'netdev': 'benic1', 'ipv4': '', 'cidr': ''})
+        self.assertEqual(inventory.output_text({'output': 'hello'}), 'hello')
+
     def test_nic_net_probe_and_parse(self):
         cmd = inventory.build_nic_net_cmd(['ionic_0'])
         self.assertIn('/sys/class/infiniband/ionic_0', cmd)

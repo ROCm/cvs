@@ -8,6 +8,8 @@ Topology validation configuration reference
 
 The shipped file is ``topology/topology_config.json``. All fields are under ``topology_validation``. It runs as shipped; later topology checks use some fields that do not affect GPU-NIC pairing yet.
 
+Rail validation has no configuration fields; CVS infers rails from LLDP neighbours.
+
 .. list-table::
    :header-rows: 1
 

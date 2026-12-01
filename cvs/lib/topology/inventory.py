@@ -232,7 +232,8 @@ def common_value(values_by_node):
     return next(iter(values)) if len(values) == 1 else None
 
 
-def _text(value):
+def output_text(value):
+    """Extract stdout from an orchestrator result."""
     if isinstance(value, dict):
         return value.get('output', '')
     return str(value or '')
@@ -280,7 +281,7 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None):
             'excluded_gpus': {},
         }
         nodes[node] = data
-        text = _text(output)
+        text = output_text(output)
         if 'ABORT: Host Unreachable Error' in text:
             data['topology_error'] = f'Node {node}: unreachable during TransferBench discovery; restore connectivity'
             continue
@@ -309,7 +310,7 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None):
             )
             output_by_node = orch.exec(cmd, hosts=hosts, timeout=120) or {}
             for node in hosts:
-                text = _text(output_by_node.get(node))
+                text = output_text(output_by_node.get(node))
                 if 'ABORT: Host Unreachable Error' in text:
                     nodes[node]['topology_error'] = (
                         f'Node {node}: unreachable during TransferBench topology; restore connectivity'
@@ -387,14 +388,14 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None):
         if devices:
             cmd = rdma_gid_lib.build_gid_table_cmd(devices) + '\n' + build_nic_net_cmd(devices)
             probed = orch.exec(cmd, timeout=60, print_console=False) or {}
-            gid_tables = {node: rdma_gid_lib.parse_gid_table_output(_text(out)) for node, out in probed.items()}
+            gid_tables = {node: rdma_gid_lib.parse_gid_table_output(output_text(out)) for node, out in probed.items()}
             gid_indices, gid_errors = infer_gid_indices(
                 gid_tables, {node: data['backend_nics'] for node, data in nodes.items()}, env_overrides.get('GID_INDEX')
             )
             for node, data in nodes.items():
                 data['gid_index'] = gid_indices.get(node, {})
                 data['errors'].extend(gid_errors.get(node, []))
-                data['nic_net'] = parse_nic_net_output(_text(probed.get(node)))
+                data['nic_net'] = parse_nic_net_output(output_text(probed.get(node)))
                 for nic in data['backend_nics']:
                     net = data['nic_net'].get(nic)
                     if not net or not net['ipv4']:
@@ -402,3 +403,31 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None):
                             f'Node {node}: NIC {nic} has no netdev/IPv4; set CVS_TOPO_NICS to NICs with an IPv4 address'
                         )
     return {'rocm_path': rocm_path, 'num_cpu_devices': str(num_cpu) if num_cpu else None, 'nodes': nodes}
+
+
+def parse_ip_brief(text):
+    """Map netdevs to ordered IPv4 CIDR addresses from ip brief output."""
+    result = {}
+    for line in (text or '').splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        cidrs = [part for part in parts[2:] if '/' in part]
+        if cidrs:
+            result[parts[0].split('@')[0]] = cidrs
+    return result
+
+
+def build_nic_ipv4_map(inventory, ip_brief_by_node):
+    """Map each RDMA NIC to its netdev and first IPv4 address."""
+    result = {}
+    for node, data in (inventory or {}).get('nodes', {}).items():
+        result[node] = {}
+        for nic, net in data.get('nic_net', {}).items():
+            netdev = net.get('netdev')
+            if not netdev:
+                continue
+            cidrs = ip_brief_by_node.get(node, {}).get(netdev, [])
+            cidr = cidrs[0] if cidrs else ''
+            result[node][nic] = {'netdev': netdev, 'ipv4': cidr.split('/')[0], 'cidr': cidr}
+    return result

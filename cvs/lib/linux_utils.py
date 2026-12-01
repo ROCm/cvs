@@ -7,6 +7,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import re
 from cvs.lib import rocm_plib
+from cvs.lib.topology import lldp as topology_lldp
 from cvs.lib.utils_lib import *
 
 # Some distros install rdma as /usr/sbin/rdma, which is off a non-root PATH.
@@ -629,58 +630,8 @@ def get_nic_ethtool_stats_dict(phdl, vendor=None):
 
 
 def get_lldp_dict(phdl):
-    """
-    Retrieve LLDP neighbor information from one or more nodes and return it as a dict.
-
-    This function runs:
-        sudo lldpcli show neighbors -f json
-    on each node via the provided phdl handle, which is expected to return a mapping of
-    node identifiers to the command's raw JSON output string. Each node's JSON output is
-    then converted to a Python dict via json_to_dict.
-
-    Args:
-        phdl: An execution handle/context that exposes `exec(cmd: str) -> Dict[str, str]`,
-              returning { "<node>": "<lldp-json-output>", ... }.
-
-    Returns:
-        dict: A mapping of node -> parsed LLDP neighbors data (as Python dict), e.g.:
-              {
-                "<node>": { ... parsed JSON from lldpcli ... },
-                ...
-              }
-
-    Notes:
-        - Requires lldpcli to be installed and accessible with sudo privileges.
-        - Assumes a helper function `json_to_dict` is available to parse/normalize the
-          LLDP JSON output; behavior depends on that function?s implementation.
-        - Output structure mirrors lldpcli JSON; fields may vary by lldpcli version.
-    """
-
-    lldp_dict = {}
-    lldp_installed = True
-    out_dict = phdl.exec('which lldpcli')
-    for node in out_dict.keys():
-        if not re.search('lldpcli', out_dict[node]):
-            lldp_installed = False
-    if lldp_installed is not True:
-        log.warning('Cannot get LLDP Dict as lldpcli is missing')
-        return {}
-        # try:
-        #    phdl.exec('sudo apt update -y')
-        #    phdl.exec('sudo DEBIAN_FRONTEND=noninteractive apt install -yq lldpd')
-        # except Exception as e:
-        #    print('Error installing LLDP with apt install - {}'.format(e))
-        #    return lldp_dict
-
-    log.info('Get LLDP dict')
-
-    # Execute lldpcli across nodes; expected shape: { node_name: "<json string>", ... }
-    out_dict = phdl.exec('sudo lldpcli show neighbors -f json')
-
-    # Convert each node's JSON string into a Python dictionary
-    for node in out_dict.keys():
-        lldp_dict[node] = json_to_dict(out_dict[node])
-    return lldp_dict
+    """Return raw LLDP data through the legacy execution handle."""
+    return topology_lldp.get_lldp_dict(phdl)
 
 
 def get_dns_dict(phdl):

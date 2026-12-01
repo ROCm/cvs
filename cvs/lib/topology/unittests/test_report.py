@@ -5,11 +5,35 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cvs.lib.topology import pairing, report, settings
+from cvs.lib.topology import pairing, rails, report, settings
+from cvs.lib.topology.unittests.test_rails import rail_inventory, rail_links
 from cvs.lib.topology.unittests.test_pairing import inventory
 
 
 class TestTopologyReport(unittest.TestCase):
+    def test_rail_json_and_deck(self):
+        inv = rail_inventory(['nodeA', 'nodeB'])
+        links = rail_links(['nodeA', 'nodeB'])
+        result = rails.evaluate_rails(inv, links)
+        nic_ipv4 = {'nodeA': {'ionic_0': {'netdev': 'benic0', 'ipv4': '10.1.0.1', 'cidr': '10.1.0.1/24'}}}
+        doc = report.build_topology_json(None, inv, None, None, rails=result, nic_ipv4=nic_ipv4, links=links)
+        wire = doc['rail_validation']['nodes']['nodeA']['wiring']['ionic_0']
+        self.assertIn('Celestica', wire['switch'])
+        self.assertEqual(wire['port_id'], 'nodeA-Eth0')
+        self.assertIn('Celestica', wire['rail'])
+        self.assertEqual(doc['nic_ipv4'], nic_ipv4)
+        self.assertIn('benic0', doc['nodes']['nodeA']['ipv4_addresses'])
+        json.dumps(doc)
+        deck = report.build_topology_deck({'inventory': inv, 'rails': result}, {})
+        self.assertIn('rail_validation', deck['groups'])
+        self.assertTrue({'rail_findings', 'rails', 'rail_map'} <= set(deck['tables']))
+        heatmap = deck['heatmaps'][0]
+        self.assertEqual(heatmap['rows'], ['nodeA', 'nodeB'])
+        self.assertEqual(heatmap['cols'], [f'GPU {gpu}' for gpu in range(8)])
+        items = deck['groups']['rail_validation']['nodes']['nodeA']['items']
+        self.assertTrue(any(item['status'] == 'pass' and 'Advisory' in item['message'] for item in items))
+        self.assertNotIn('heatmaps', report.build_topology_deck({'rails': None}, {}))
+
     def test_json_full_and_partial(self):
         inv = inventory(['a'])
         pairs = pairing.evaluate_pairing(inv)
