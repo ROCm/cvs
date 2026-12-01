@@ -211,10 +211,13 @@ KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
 KERNEL_LOG_HOST_GONE = 'the host stopped answering while its kernel log was being read'
 KERNEL_LOG_TIMED_OUT = 'reading the kernel log timed out, so only part of it was scanned'
 
-# The shape node-scraper parses these logs by: `dmesg --time-format iso`
-# stamps every line, so one of these is proof the read produced a kernel log
-# rather than a diagnostic about why it could not.
-DMESG_LINE_RE = re.compile(r'^\s*\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+', re.M)
+# The timestamp node-scraper parses these logs by, matched wherever it falls
+# on the line: `-x` prints the decoded facility and level first, so the real
+# shape is `kern  :info  : 2026-10-15T06:24:34,073039+00:00 ...` and an
+# anchored pattern matches no genuine output at all. One of these is proof
+# the read produced a kernel log rather than a diagnostic about why it could
+# not.
+DMESG_LINE_RE = re.compile(r'\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+')
 
 
 def _first_line(text, limit=120):

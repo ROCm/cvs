@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
 from cvs.lib.parallel import phandle
+from cvs.lib.unittests.mce_dmesg_fixtures import CE_LINES
 from cvs.lib.topology import nic_inventory, nic_reporting
 from cvs.tests.topology import nic_bandwidth
 
@@ -1534,9 +1535,11 @@ class TestASingleSurvivingNodeStillReports(unittest.TestCase):
         artefact.assert_not_called()
 
 
-# What `dmesg --time-format iso -x` actually emits. A fixture without the
-# timestamp is not a kernel log, which is the whole distinction being tested.
-DMESG_LINE = '2026-12-01T07:45:30,123456+00:00 kern  :info  : amdgpu: ring test passed'
+# Taken from the repo's own real capture rather than written from memory: an
+# invented line had the facility/level and the timestamp the wrong way round,
+# which let the whole suite pass green while the production check matched no
+# genuine dmesg output at all.
+DMESG_LINE = CE_LINES[0]
 
 
 class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
@@ -1577,6 +1580,17 @@ class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
 
     def test_a_real_kernel_log_line_counts_as_read(self):
         self.assertEqual(self._handle({'A': DMESG_LINE}), {})
+
+    def test_the_whole_real_capture_counts_as_read(self):
+        # The collector runs `dmesg --time-format iso -x`, which prints the
+        # decoded facility and level before the timestamp. A check anchored
+        # to the start of the line matches none of this, and would fail every
+        # host on every healthy run.
+        self.assertEqual(self._handle({'A': '\n'.join(CE_LINES)}), {})
+
+    def test_output_without_the_x_prefix_also_counts(self):
+        plain = '2026-10-15T06:24:34,073039+00:00 mce: [Hardware Error]: logged'
+        self.assertEqual(self._handle({'A': plain}), {})
 
     def test_a_non_dmesg_command_is_not_judged(self):
         orch = MagicMock()
