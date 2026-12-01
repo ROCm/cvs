@@ -8,7 +8,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 # Unit tests for cvs/core/run_layout.py: the shared-filesystem run layout every
 # rank derives before agent bootstrap. What makes a run "managed" is
 # cvs.core.scheduler's contract and is tested there; these tests set the real
-# SLURM_* variables and only pin what the layout itself does with the answer.
+# scheduler variables and only pin what the layout itself does with the answer.
 # sys.prefix and the workspace are both redirected into a tmpdir so no test can
 # write to the real venv parent.
 
@@ -162,6 +162,13 @@ class TestRunIdResolution(_RunLayoutTestCase):
         self._enter_job_step(job_id="424242", proc_id="7")
         rank7 = RunLayout.get(self.workspace).run_dir
         self.assertEqual(rank0, rank7)
+
+    def test_kubernetes_pod_uses_the_cvs_job_id(self):
+        # Detected from CVS_K8S_JOB_ID alone, with no CVS_SCHEDULER and no SLURM_*.
+        os.environ["CVS_K8S_JOB_ID"] = "cvs-health-7f3a"
+        os.environ["JOB_COMPLETION_INDEX"] = "1"
+        layout = RunLayout.get(self.workspace)
+        self.assertEqual(layout.run_id, "cvs-health-7f3a")
 
     def test_unmanaged_uses_local_timestamp(self):
         layout = RunLayout.get(self.workspace)
