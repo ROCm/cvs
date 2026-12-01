@@ -1534,6 +1534,11 @@ class TestASingleSurvivingNodeStillReports(unittest.TestCase):
         artefact.assert_not_called()
 
 
+# What `dmesg --time-format iso -x` actually emits. A fixture without the
+# timestamp is not a kernel log, which is the whole distinction being tested.
+DMESG_LINE = '2026-12-01T07:45:30,123456+00:00 kern  :info  : amdgpu: ring test passed'
+
+
 class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
     """The scanner returns matched lines only. A read cut short looks exactly
     like a clean log, so the handle that carried it is the only place the
@@ -1547,14 +1552,31 @@ class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
         return handle.incomplete
 
     def test_an_empty_read_is_recorded_as_incomplete(self):
-        incomplete = self._handle({'A': 'kernel: line\n', 'B': ''})
+        incomplete = self._handle({'A': DMESG_LINE, 'B': ''})
         self.assertNotIn('A', incomplete)
         self.assertIn('B', incomplete)
-        self.assertIn('not actually scanned', incomplete['B'])
+        self.assertIn('was not read', incomplete['B'])
 
     def test_an_unreachable_read_is_recorded_with_that_reason(self):
         incomplete = self._handle({'A': nic_bandwidth.UNREACHABLE_ABORT})
         self.assertEqual(incomplete['A'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
+
+    def test_a_sudo_or_dmesg_diagnostic_is_not_mistaken_for_a_log(self):
+        # The parallel layer folds stderr into the same string, so these
+        # arrive as ordinary non-empty text with no abort marker. Checking
+        # only for emptiness let the host pass as validated.
+        for text in (
+            'sudo: a password is required',
+            'sudo: no tty present and no askpass program specified',
+            'dmesg: read kernel buffer failed: Operation not permitted',
+        ):
+            with self.subTest(text=text):
+                incomplete = self._handle({'A': text})
+                self.assertIn('A', incomplete, f'{text!r} is not a kernel log')
+                self.assertIn(text, incomplete['A'], 'the diagnostic must be quoted back')
+
+    def test_a_real_kernel_log_line_counts_as_read(self):
+        self.assertEqual(self._handle({'A': DMESG_LINE}), {})
 
     def test_a_non_dmesg_command_is_not_judged(self):
         orch = MagicMock()
@@ -1577,23 +1599,23 @@ class TestATimedOutKernelReadIsIncomplete(unittest.TestCase):
         return handle.incomplete
 
     def test_a_timed_out_read_is_flagged(self):
-        incomplete = self._incomplete({'slow': f'kernel: partial\n{nic_bandwidth.TIMEOUT_ABORT}: slow'})
+        incomplete = self._incomplete({'slow': f'{DMESG_LINE}\n{nic_bandwidth.TIMEOUT_ABORT}: slow'})
         self.assertIn('slow', incomplete)
         self.assertIn('timed out', incomplete['slow'])
 
     def test_each_cause_keeps_its_own_wording(self):
         incomplete = self._incomplete(
             {
-                'ok': 'kernel: line',
+                'ok': DMESG_LINE,
                 'gone': nic_bandwidth.UNREACHABLE_ABORT,
-                'slow': f'x\n{nic_bandwidth.TIMEOUT_ABORT}: slow',
+                'slow': f'{DMESG_LINE}\n{nic_bandwidth.TIMEOUT_ABORT}: slow',
                 'empty': '',
             }
         )
         self.assertNotIn('ok', incomplete)
         self.assertEqual(incomplete['gone'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
         self.assertIn('timed out', incomplete['slow'])
-        self.assertIn('empty', incomplete['empty'])
+        self.assertIn('was not read', incomplete['empty'])
 
 
 class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):

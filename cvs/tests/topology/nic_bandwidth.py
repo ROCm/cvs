@@ -6,6 +6,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import json
+import re
 from collections import namedtuple
 
 import pytest
@@ -183,11 +184,14 @@ class _HostSubsetHandle:
             if UNREACHABLE_ABORT in text:
                 self.incomplete[host] = KERNEL_LOG_HOST_GONE
             elif TIMEOUT_ABORT in text:
-                self.incomplete[host] = 'reading the kernel log timed out, so only part of it was scanned'
-            elif not text.strip():
-                # It passed the sudo probe moments earlier, so an empty read
-                # is a truncated transfer, not an empty kernel log.
-                self.incomplete[host] = 'the kernel log came back empty, so it was not actually scanned'
+                self.incomplete[host] = KERNEL_LOG_TIMED_OUT
+            elif not DMESG_LINE_RE.search(text):
+                # Asked positively, because "not empty" is not evidence the
+                # log was read: the parallel layer folds stderr into the same
+                # string, so a sudo refusal or a dmesg error arrives as
+                # ordinary-looking text carrying no abort marker. Only a
+                # timestamped kernel line proves the read happened.
+                self.incomplete[host] = f'the kernel log was not read ({_first_line(text) or "no output"})'
 
 
 DMESG_PROBE_MARKER = 'CVSDMESGPROBE'
@@ -205,6 +209,20 @@ TIMEOUT_ABORT = 'ABORT: Timeout Error in Host'
 
 KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
 KERNEL_LOG_HOST_GONE = 'the host stopped answering while its kernel log was being read'
+KERNEL_LOG_TIMED_OUT = 'reading the kernel log timed out, so only part of it was scanned'
+
+# The shape node-scraper parses these logs by: `dmesg --time-format iso`
+# stamps every line, so one of these is proof the read produced a kernel log
+# rather than a diagnostic about why it could not.
+DMESG_LINE_RE = re.compile(r'^\s*\d{4}-\d+-\d+T\d+:\d+:\d+,\d+[+-]\d+:\d+', re.M)
+
+
+def _first_line(text, limit=120):
+    """The first non-blank line, for quoting a failure back to the user."""
+    for line in str(text or '').splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ''
 
 
 def _dmesg_probe(orch, hosts):
