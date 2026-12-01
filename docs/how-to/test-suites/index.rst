@@ -190,7 +190,7 @@ To combine several trees, separate the directories with commas. To leave a suite
 
 The command searches each directory recursively, in run folders and in the zip bundles ``cvs run`` writes. A run found both unzipped and in its bundle counts once. When a suite ran more than once, its latest run sets its verdict and the earlier runs are listed with it. The command only reads files and never contacts the nodes, so run it wherever the directories are readable.
 
-It writes ``consolidated_report_<YYYY-mm-ddTHHMMSS>.zip`` to the searched directory, or to the current directory when several are given, unless ``--output`` names another directory. Extract the zip and open ``index.html``. It needs no server or network access, and every link points inside the zip. Charts on the suite pages and in the interactive viewers load Chart.js from the internet; without network access, those pages show their tables without charts.
+It writes ``consolidated_report_<YYYY-mm-ddTHHMMSS>.zip`` to the searched directory, or to the current directory when several are given, unless ``--output`` names another directory. Extract the zip and open ``index.html``. It needs no server or network access, and every link points inside the zip.
 
 .. list-table::
    :header-rows: 1

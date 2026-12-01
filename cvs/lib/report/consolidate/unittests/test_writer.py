@@ -14,6 +14,7 @@ from cvs.lib.report.consolidate.discovery import discover
 from cvs.lib.report.consolidate.unittests.deck_fixtures import deck, write_run
 from cvs.lib.report.consolidate.warning_log import WarningLog
 from cvs.lib.report.rundeck.runtime.theme import OVERVIEW_LINK_MARKER, THEME_BOOT_SCRIPT, tokens_css
+from cvs.lib.report.viewer.chart_libs import chart_scripts
 
 
 class WriterCase(unittest.TestCase):
@@ -163,6 +164,10 @@ class TestRenderIndex(unittest.TestCase):
         self.assertIn(tokens_css(), page)
         self.assertLess(page.index("var cvsPage"), page.index("cvsPage.siteHeader("))
 
+    def test_overview_carries_no_chart_library(self):
+        page = writer.render_index({"summary": {}, "details": {}, "areas": []})
+        self.assertNotIn("Chart.js v4.4.1", page)
+
 
 class TestRenderSuitePage(unittest.TestCase):
     def page_data(self, name="RVS"):
@@ -174,9 +179,20 @@ class TestRenderSuitePage(unittest.TestCase):
         self.assertIn(tokens_css(), page)
         self.assertLess(page.index("var cvsPage"), page.index("cvsPage.siteHeader("))
         self.assertIn("<title>RVS \u00b7 CVS consolidated report</title>", page)
-        self.assertIn('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>', page)
-        for placeholder in ("__TITLE__", "__THEME_BOOT__", "__CSS__", "__JS__", "__DATA__"):
+        for placeholder in ("__TITLE__", "__THEME_BOOT__", "__CHART_LIBS__", "__CSS__", "__JS__", "__DATA__"):
             self.assertNotIn(placeholder, page)
+
+    def test_page_carries_chart_js_so_charts_draw_offline(self):
+        page = writer.render_suite_page(self.page_data())
+        self.assertIn(chart_scripts(), page)
+        self.assertNotIn("cdn.jsdelivr.net", page)
+        self.assertLess(page.index("Chart.js v4.4.1"), page.index("var cvsPage"))
+
+    def test_deck_strings_are_never_replaced_by_the_chart_library(self):
+        page = writer.render_suite_page(self.page_data("__CHART_LIBS__"))
+        self.assertEqual(page.count("Chart.js v4.4.1"), 1)
+        data = page.split('<script type="application/json" id="suite-data">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(json.loads(data)["suite"]["name"], "__CHART_LIBS__")
 
     def test_deck_strings_cannot_close_the_data_block_or_the_title(self):
         hostile = "</script><script>alert(1)</script>"
