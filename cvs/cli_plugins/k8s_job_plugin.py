@@ -61,7 +61,9 @@ class K8sJobPlugin(SubcommandPlugin):
         gen = commands.add_parser("generate", help="Write the Kubernetes manifest for one CVS run")
         gen.add_argument("suite", help="Suite to run, as shown by `cvs list`")
         gen.add_argument("--config_file", required=True, help="Suite config file")
-        gen.add_argument("--nodes", required=True, help="Number of GPU nodes; the scheduler picks them")
+        nodes = gen.add_mutually_exclusive_group(required=True)
+        nodes.add_argument("--nodes", help="Number of nodes; the scheduler picks them")
+        nodes.add_argument("--nodelist", help="Run on exactly these nodes: n1,n2,...")
         gen.add_argument(
             "--workspace",
             required=True,
@@ -107,6 +109,7 @@ Kubernetes Commands:
             suite=args.suite,
             config=_load_config(args.config_file),
             nodes=args.nodes,
+            nodelist=args.nodelist,
             image=args.image,
             namespace=args.namespace,
             workspace=args.workspace,

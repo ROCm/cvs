@@ -11,7 +11,7 @@ import math
 import yaml
 
 from cvs.k8s import suites
-from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, QUOTA_REMAINING
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, QUOTA_REMAINING
 from cvs.k8s.naming import RUN_LABEL
 from cvs.k8s.resources import cvs_resources
 from cvs.k8s.spec import CONFIG_DIR, ENV_DIR, SCRATCH_DIR, format_duration
@@ -22,6 +22,7 @@ ENV_KEY_PREFIX = "env-"
 # The API server refuses a ConfigMap above 1 MiB; warn well before that.
 CONFIG_MAP_WARN_BYTES = 512 * 1024
 CONFIG_MAP_MAX_BYTES = 1024 * 1024
+HOSTNAME_LABEL = "kubernetes.io/hostname"
 
 STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
@@ -139,6 +140,39 @@ def _config_volume(spec, names):
     return {"name": "config", "configMap": config_map}
 
 
+def _affinity(spec, names):
+    """One pod per node; a --nodelist run also pins the pods to the listed nodes, on top of --node-selector."""
+    affinity = {
+        "podAntiAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": [
+                {"topologyKey": HOSTNAME_LABEL, "labelSelector": {"matchLabels": names.labels()}}
+            ]
+        }
+    }
+    if spec.nodelist:
+        term = {"matchExpressions": [{"key": HOSTNAME_LABEL, "operator": "In", "values": list(spec.nodelist)}]}
+        affinity["nodeAffinity"] = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [term]}}
+    return affinity
+
+
+def _check_placement(spec, suite, facts):
+    if not suite.gpus and not spec.nodelist and not spec.node_selector:
+        raise ManifestError(
+            f"suite {spec.suite!r} requests no GPUs, so with --nodes its pods could land on any node; "
+            "add --node-selector for the GPU nodes, or use --nodelist"
+        )
+    node_labels = facts.value(NODE_LABELS)
+    if not spec.nodelist or node_labels is None:
+        return
+    for node in spec.nodelist:
+        if node not in node_labels:
+            raise ManifestError(f"--nodelist {node}: no such node in the cluster")
+        missing = {k: v for k, v in spec.node_selector.items() if node_labels[node].get(k) != v}
+        if missing:
+            labels = ",".join(f"{k}={v}" for k, v in missing.items())
+            raise ManifestError(f"--nodelist {node}: the node does not have the --node-selector label {labels}")
+
+
 def _pod_spec(spec, suite, names, facts):
     pod = {
         "subdomain": names.service,
@@ -146,13 +180,7 @@ def _pod_spec(spec, suite, names, facts):
         "automountServiceAccountToken": False,
         "enableServiceLinks": False,
         "terminationGracePeriodSeconds": TERMINATION_GRACE_SECONDS,
-        "affinity": {
-            "podAntiAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": [
-                    {"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": names.labels()}}
-                ]
-            }
-        },
+        "affinity": _affinity(spec, names),
         "containers": [_cvs_container(spec, suite, names, facts)],
         "volumes": [_config_volume(spec, names)]
         + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
@@ -201,6 +229,7 @@ def build_manifest(spec, facts, names, cli_version):
         raise ManifestError(
             f"suite {spec.suite!r} runs in its own workload container, which cvs k8s-job generate does not support yet"
         )
+    _check_placement(spec, suite, facts)
     data = {CONFIG_KEY: json.dumps(spec.config, indent=2)}
     data.update((ENV_KEY_PREFIX + s.name, s.content) for s in spec.env_scripts)
     config_map = {
