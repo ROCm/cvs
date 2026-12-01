@@ -11,6 +11,7 @@ from unittest import mock
 import yaml
 
 from cvs.cli_plugins.k8s_job_plugin import K8sJobPlugin
+from cvs.k8s.discovery import DiscoveryError
 
 
 class TestK8sJobGenerate(unittest.TestCase):
@@ -27,6 +28,9 @@ class TestK8sJobGenerate(unittest.TestCase):
         version = mock.patch("cvs.cli_plugins.k8s_job_plugin._cli_version", return_value="0.4.0")
         version.start()
         self.addCleanup(version.stop)
+        discover = mock.patch("cvs.cli_plugins.k8s_job_plugin.discover", return_value=[])
+        self.discover = discover.start()
+        self.addCleanup(discover.stop)
 
     def _write_config(self, config):
         with open(self.config, "w") as handle:
@@ -78,6 +82,18 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertIn("(source: --no-privileged)", self.err.getvalue())
         out, _ = self._run("--privileged", "--host-paths", "/sys")
         self.assertIn("privileged: True (--privileged)", out)
+
+    def test_discovery_reads_the_given_kubeconfig_and_warns(self):
+        self.discover.return_value = ["no NetworkPolicy right"]
+        _, err = self._run("--kubeconfig", "/tmp/kc")
+        kubectl, spec, facts = self.discover.call_args[0]
+        self.assertEqual((kubectl.kubeconfig, spec.suite), ("/tmp/kc", "rvs_cvs"))
+        self.assertIn("Warning: no NetworkPolicy right", err)
+        self.discover.side_effect = DiscoveryError("cannot reach the Kubernetes API server: x")
+        with self.assertRaises(SystemExit) as cm:
+            self._run()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("Error: cannot reach", self.err.getvalue())
 
     def test_network_flags(self):
         out, _ = self._run("--no-network-policy", "--queue", "team-a")
