@@ -6,6 +6,7 @@ suites:
   ib_perf_bw_test:
     platforms: {mi45xx: unsupported}
     schedulers: {}
+    needs: {nics: true}
   install_ibperf_tools:
     platforms: {mi45xx: unsupported}
     schedulers: {}
