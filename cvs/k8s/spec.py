@@ -45,6 +45,15 @@ def parse_duration(text, flag, allow_infinity=False):
     return int(number) * dict(_DURATION_UNITS)[unit]
 
 
+def format_duration(seconds):
+    """Write seconds in the largest unit that divides them, such as 1800 -> '30m'."""
+    if seconds == 0:
+        return "0"
+    for unit, size in _DURATION_UNITS:
+        if seconds % size == 0:
+            return f"{seconds // size}{unit}"
+
+
 def parse_workspace(text):
     """Parse --workspace: pvc=<claim>, nfs=<server>,export=<path>, or hostpath=<path>."""
     head, _, rest = str(text).partition(",")

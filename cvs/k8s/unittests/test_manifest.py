@@ -1,0 +1,157 @@
+import json
+import os
+import unittest
+
+import yaml
+
+from cvs.k8s.facts import GPUS_PER_NODE, ClusterFacts
+from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
+from cvs.k8s.naming import RunNames
+from cvs.k8s.spec import RunSpec
+
+GOLDEN = os.path.join(os.path.dirname(__file__), "data", "health_2node.yaml")
+RUN_ID = "7f3a0b1c"
+
+
+def _spec(**overrides):
+    args = dict(
+        suite="rvs_cvs",
+        config={"rvs": {"path": "/opt/rocm/bin"}},
+        nodes=2,
+        image="registry.example.com/cvs:0.4.0",
+        namespace="cvs",
+        workspace="nfs=nfs.example.com,export=/export/shared",
+        node_selector={"example.com/role": "gpu"},
+        tolerations=[{"key": "amd.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}],
+        image_pull_secret="regcred",
+    )
+    args.update(overrides)
+    return RunSpec(**args)
+
+
+def _build(spec=None, facts=None):
+    spec = spec or _spec()
+    return build_manifest(spec, facts or ClusterFacts(), RunNames(spec.suite, spec.nodes, run_id=RUN_ID), "0.4.0")
+
+
+def _pod(objects):
+    return objects[2]["spec"]["template"]["spec"]
+
+
+def _env(objects):
+    return {e["name"]: e.get("value", e.get("valueFrom")) for e in _pod(objects)["containers"][0]["env"]}
+
+
+class TestObjects(unittest.TestCase):
+    def test_apply_order_and_shared_labels(self):
+        objects = _build()
+        self.assertEqual([o["kind"] for o in objects], ["ConfigMap", "Service", "Job"])
+        for obj in objects:
+            self.assertEqual(obj["metadata"]["labels"], {"cvs.amd.com/run": RUN_ID})
+            self.assertEqual(obj["metadata"]["annotations"], {"cvs.amd.com/cli-version": "0.4.0"})
+            self.assertEqual(obj["metadata"]["namespace"], "cvs")
+
+    def test_one_indexed_job(self):
+        job = _build()[2]["spec"]
+        self.assertEqual(job["completionMode"], "Indexed")
+        self.assertEqual((job["completions"], job["parallelism"]), (2, 2))
+        self.assertEqual((job["backoffLimitPerIndex"], job["maxFailedIndexes"]), (0, 1))
+        self.assertEqual(job["ttlSecondsAfterFinished"], 60)
+
+    def test_ttl_infinity_writes_no_ttl(self):
+        self.assertNotIn("ttlSecondsAfterFinished", _build(_spec(ttl="infinity"))[2]["spec"])
+
+    def test_headless_service_selects_run(self):
+        service = _build()[1]["spec"]
+        self.assertEqual(service, {"clusterIP": "None", "selector": {"cvs.amd.com/run": RUN_ID}})
+
+    def test_config_map_holds_config(self):
+        self.assertEqual(json.loads(_build()[0]["data"]["config.json"]), {"rvs": {"path": "/opt/rocm/bin"}})
+
+
+class TestPod(unittest.TestCase):
+    def test_pod_security_fields(self):
+        pod = _pod(_build())
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertFalse(pod["enableServiceLinks"])
+        self.assertEqual(pod["restartPolicy"], "Never")
+        self.assertEqual(pod["subdomain"], f"cvs-rvs-cvs-{RUN_ID}")
+
+    def test_one_pod_per_node(self):
+        rule = _pod(_build())["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        self.assertEqual(
+            rule,
+            [{"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": {"cvs.amd.com/run": RUN_ID}}}],
+        )
+
+    def test_environment_matches_design(self):
+        env = _env(_build())
+        expected = "CVS_SCHEDULER CVS_WORLD_SIZE CVS_AGENT_PORT CVS_WORKSPACE CVS_NODE_WAIT CVS_K8S_HOSTS"
+        expected += " CVS_K8S_JOB_ID CVS_K8S_NODE_NAME CVS_K8S_NODE_IP CVS_K8S_POD_NAME CVS_K8S_POD_IP"
+        self.assertEqual(list(env), expected.split())
+        self.assertEqual(env["CVS_SCHEDULER"], "kubernetes")
+        self.assertEqual(env["CVS_K8S_HOSTS"].split(","), RunNames("rvs_cvs", 2, run_id=RUN_ID).host_names())
+        self.assertEqual(env["CVS_K8S_JOB_ID"], {"fieldRef": {"fieldPath": "metadata.labels['cvs.amd.com/run']"}})
+
+    def test_probes_follow_node_wait(self):
+        cvs = _pod(_build(_spec(node_wait="5m", agent_port=9000)))["containers"][0]
+        self.assertEqual(cvs["startupProbe"]["failureThreshold"], 100)
+        self.assertEqual(cvs["startupProbe"]["httpGet"], {"path": "/healthz", "port": 9000})
+        self.assertEqual(cvs["readinessProbe"]["httpGet"], {"path": "/readyz", "port": 9000})
+        self.assertNotIn("livenessProbe", cvs)
+
+    def test_no_startup_probe_without_node_wait_limit(self):
+        cvs = _pod(_build(_spec(node_wait="0")))["containers"][0]
+        self.assertNotIn("startupProbe", cvs)
+        self.assertEqual(_env(_build(_spec(node_wait="0")))["CVS_NODE_WAIT"], "0")
+
+    def test_requests_only_and_gpus_from_facts(self):
+        facts = ClusterFacts()
+        facts.set(GPUS_PER_NODE, 4, "node allocatable")
+        resources = _pod(_build(facts=facts))["containers"][0]["resources"]
+        self.assertEqual(resources, {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"amd.com/gpu": 4}})
+
+    def test_host_only_suite_requests_no_gpus(self):
+        resources = _pod(_build(_spec(suite="host_configs_cvs")))["containers"][0]["resources"]
+        self.assertNotIn("limits", resources)
+
+    def test_workspace_volume_per_kind(self):
+        cases = {
+            "pvc=shared": {"persistentVolumeClaim": {"claimName": "shared"}},
+            "hostpath=/shared/cvs": {"hostPath": {"path": "/shared/cvs", "type": "Directory"}},
+            "nfs=srv,export=/x": {"nfs": {"server": "srv", "path": "/x"}},
+        }
+        for text, source in cases.items():
+            with self.subTest(workspace=text):
+                volumes = {v["name"]: v for v in _pod(_build(_spec(workspace=text)))["volumes"]}
+                self.assertEqual(volumes["workspace"], dict(name="workspace", **source))
+
+    def test_optional_fields_left_out(self):
+        pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
+        for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
+            self.assertNotIn(key, pod)
+
+
+class TestRefusals(unittest.TestCase):
+    def test_workload_suites_not_supported_yet(self):
+        with self.assertRaisesRegex(ManifestError, "workload container"):
+            _build(_spec(suite="rccl_perf"))
+
+    def test_names_must_match_node_count(self):
+        spec = _spec()
+        with self.assertRaisesRegex(ManifestError, "3 nodes"):
+            build_manifest(spec, ClusterFacts(), RunNames("rvs_cvs", 3, run_id=RUN_ID), "0.4.0")
+
+
+class TestDump(unittest.TestCase):
+    def test_round_trip(self):
+        objects = _build()
+        self.assertEqual(list(yaml.safe_load_all(dump_manifest(objects))), objects)
+
+    def test_matches_golden_file(self):
+        with open(GOLDEN) as golden:
+            self.assertEqual(dump_manifest(_build()), golden.read())
+
+
+if __name__ == "__main__":
+    unittest.main()
