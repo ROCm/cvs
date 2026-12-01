@@ -1,4 +1,4 @@
-'''Unit tests for rccl-tests install GPU architecture detection and early exit.'''
+"""Unit tests for rccl-tests install GPU architecture detection and early exit."""
 
 import unittest
 from unittest.mock import MagicMock, patch

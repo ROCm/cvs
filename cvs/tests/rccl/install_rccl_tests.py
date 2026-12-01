@@ -542,7 +542,7 @@ def _install_rccl_lib(hdl, config_dict):
     failed = [node for node, res in result.items() if res.get('exit_code') != 0]
     if failed:
         fail_test(f"RCCL library build (cmake/make) failed on nodes {failed}: {result[failed[0]].get('output', '')}")
-        return None, ""
+        return None, ""  # defensive: fail_test raises, but guard the caller
     nccl_home = rccl_build_dir
     search_roots = [rccl_build_dir, rccl_project_dir]
 
