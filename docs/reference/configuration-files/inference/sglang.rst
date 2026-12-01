@@ -62,7 +62,7 @@ Model and topology templates
 ----------------------------
 
 Templates are named ``<gpu>_sglang_<model>_<topology>.json``. ``<model>`` is
-``llama_70b``, ``deepseek_r1_0528``, ``deepseek_v4_flash`` (distributed only), or
+``llama_70b``, ``deepseek_r1_0528``, ``deepseek_v4_flash``, or
 ``qwen35_397b``. ``<topology>`` is ``single``, ``distributed``, or ``disaggregated``.
 
 .. list-table::
@@ -110,6 +110,8 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
      - MI30x DeepSeek-R1-0528 configs (single, distributed, disaggregated)
    * - ``mi325_sglang_deepseek_v4_flash_threshold.json``
      - MI30x DeepSeek-V4-Flash-Base wide-EP distributed config
+   * - ``mi325_sglang_deepseek_v4_flash_tp8_threshold.json``
+     - MI30x DeepSeek-V4-Flash-Base single and disaggregated configs
    * - ``mi325_sglang_qwen35_397b_threshold.json``
      - MI30x Qwen3.5-397B configs (single, distributed, disaggregated)
    * - ``mi355_sglang_llama_70b_threshold.json``
@@ -118,6 +120,8 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
      - MI35x DeepSeek-R1-0528 configs (single, distributed, disaggregated)
    * - ``mi355_sglang_deepseek_v4_flash_threshold.json``
      - MI35x DeepSeek-V4-Flash-Base wide-EP distributed config
+   * - ``mi355_sglang_deepseek_v4_flash_tp8_threshold.json``
+     - MI35x DeepSeek-V4-Flash-Base single and disaggregated configs
    * - ``mi355_sglang_qwen35_397b_threshold.json``
      - MI35x Qwen3.5-397B configs (single, distributed, disaggregated)
 
@@ -310,6 +314,8 @@ The suite takes the first ``nnodes`` hosts from ``cluster.json``. Rank 0 is the 
      - NCCL InfiniBand/RoCE device list and GID index (``container.runtime.args.env``).
    * - ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, ``GLOO_TCP_IFNAME``
      - Ethernet interfaces for socket/Gloo fallback.
+   * - ``SGLANG_HACK_FLASHMLA_BACKEND``
+     - Set to ``triton`` in the DeepSeek-V4-Flash templates (``container.runtime.args.env``). CVS passes it to the container unchanged.
    * - Other scalar ``env`` entries
      - Copied into the in-container ``export`` block. The NCCL, Gloo, and ``HSA_FORCE_FINE_GRAIN_PCIE`` keys above are applied on their own and are not duplicated in that block.
 
