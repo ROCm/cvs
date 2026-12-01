@@ -1763,6 +1763,12 @@ class PreflightReportGenerator(PreflightCheck):
             issue_items += [
                 f'<li style="color:#664d03;">&#9888; {html.escape(str(warning))}</li>' for warning in warnings
             ]
+            # Notices are statements of fact, not degradation, so they carry a
+            # neutral marker and never contribute to the degraded-fabric banner.
+            issue_items += [
+                f'<li style="color:#0c5460;">&#8505; {html.escape(str(notice))}</li>'
+                for notice in (result.get('notices') or [])
+            ]
             error_html = '—' if not issue_items else '<ul style="margin:0;">' + ''.join(issue_items) + '</ul>'
             if node_status == 'PASS' and warnings:
                 status_cell = '<span class="status-pass">PASS</span> <span title="degraded fabric">&#9888; WARN</span>'

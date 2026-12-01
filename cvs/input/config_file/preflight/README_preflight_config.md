@@ -341,19 +341,27 @@ degraded-fabric warning rather than passing silently.
 define it; IFoE values take precedence when both are present.
 
 **Unpublished station masks.** Some drivers expose the UALink bitmap but never write
-it, so CVS reads no mask on a tray whose fabric is up. CVS reports this as a warning,
-not a failure, and admits the node on the IFoE port state reported by
-`afmctl show port` against the BDFs from `afmctl show device`: every GPU must still
-meet `min_up_ports_per_gpu` UP ports. Per-station policy cannot be enforced without
-a mask, so the permissive defaults (`reject_partial_stations`,
-`allow_disabled_stations`) are skipped for those GPUs. Setting
-`expected_station_masks` or `require_uniform_station_mask` asks for a guarantee the
-node cannot give, so those **fail** the node rather than being dropped silently;
-remove them to admit a tray whose driver publishes no mask. An un-provisioned
-fabric is still rejected, by the AFM device check that requires every device to
-report `config_phase ACTIVE`. A node where only *some* GPUs publish a mask fails:
-that is inconsistent driver state. A node where no GPU exposes the attribute at all
-also fails — it has no scale-up fabric.
+it, so CVS reads no mask on a tray whose fabric is up. CVS records this as a notice,
+not a failure and not a degraded-fabric warning, and admits the node on the IFoE port
+state reported by `afmctl show port` against the BDFs from `afmctl show device`: every
+GPU must still meet `min_up_ports_per_gpu` UP ports.
+
+No mask-content rule can be checked without a mask. Where the node is left at the
+default station policy nothing was promised, so the run continues. Where the config
+asks for something **stricter** than the default — `expected_station_masks`,
+`require_uniform_station_mask: true`, or `allow_disabled_stations: false` — the node
+**fails**, naming the settings involved, rather than passing with the requirement
+quietly dropped. Relax those settings to admit a tray whose driver publishes no mask.
+
+A bitmap that exists but **cannot be read** is a failure, not an unpublished mask: an
+empty value from a denied `sudo` or a sysfs error would otherwise admit the node on
+port state alone. If every GPU reports this, check passwordless `sudo` on the node, or
+set `use_sudo` to false where the attribute is world-readable.
+
+An un-provisioned fabric is still rejected, by the AFM device check that requires every
+device to report `config_phase ACTIVE`. A node where only *some* GPUs publish a mask
+fails: that is inconsistent driver state. A node where no GPU exposes the attribute at
+all also fails — it has no scale-up fabric.
 
 ##### L2 ping (`connectivity_check.ifoe.l2ping`)
 
