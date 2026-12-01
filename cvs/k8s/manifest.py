@@ -7,11 +7,12 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import json
 import math
+import re
 
 import yaml
 
 from cvs.k8s import suites
-from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, QUOTA_REMAINING
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, PRIVILEGED, QUOTA_REMAINING
 from cvs.k8s.naming import RUN_LABEL
 from cvs.k8s.resources import cvs_resources
 from cvs.k8s.spec import CONFIG_DIR, ENV_DIR, SCRATCH_DIR, format_duration
@@ -23,6 +24,7 @@ ENV_KEY_PREFIX = "env-"
 CONFIG_MAP_WARN_BYTES = 512 * 1024
 CONFIG_MAP_MAX_BYTES = 1024 * 1024
 HOSTNAME_LABEL = "kubernetes.io/hostname"
+POD_SECURITY_PRIVILEGED = "pod-security.kubernetes.io/enforce=privileged"
 
 STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
@@ -99,8 +101,22 @@ def _cvs_container(spec, suite, names, facts):
         "resources": resources,
         "volumeMounts": _volume_mounts(spec),
     }
+    if suite.profile == suites.HOST:
+        container["securityContext"] = {"privileged": True}
+        container["volumeMounts"] += [
+            {"name": _host_volume_name(p), "mountPath": p, "readOnly": True} for p in spec.host_paths
+        ]
     container.update(_probes(spec))
     return container
+
+
+def _host_volume_name(path):
+    return "host" + re.sub(r"[^a-z0-9]+", "-", path)
+
+
+def _host_volumes(spec):
+    """No hostPath type: a path missing on the node must not stop the pod; its checks report not available."""
+    return [{"name": _host_volume_name(p), "hostPath": {"path": p}} for p in spec.host_paths]
 
 
 def _shared_volumes(spec):
@@ -155,6 +171,14 @@ def _affinity(spec, names):
     return affinity
 
 
+def _check_privilege(spec, suite, facts):
+    if suite.profile == suites.HOST and not facts.value(PRIVILEGED):
+        raise ManifestError(
+            f"suite {spec.suite!r} checks the host and needs a privileged pod; "
+            f"run it in a namespace labelled {POD_SECURITY_PRIVILEGED} (source: {facts.source(PRIVILEGED)})"
+        )
+
+
 def _check_placement(spec, suite, facts):
     if not suite.gpus and not spec.nodelist and not spec.node_selector:
         raise ManifestError(
@@ -186,6 +210,11 @@ def _pod_spec(spec, suite, names, facts):
         + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
         + [{"name": "scratch", "emptyDir": {}}],
     }
+    if suite.profile == suites.HOST:
+        pod["hostNetwork"] = True
+        # Host network still has to resolve the run's <job>-<index>.<service> names.
+        pod["dnsPolicy"] = "ClusterFirstWithHostNet"
+        pod["volumes"] += _host_volumes(spec)
     if spec.node_selector:
         pod["nodeSelector"] = dict(spec.node_selector)
     if spec.tolerations:
@@ -229,6 +258,7 @@ def build_manifest(spec, facts, names, cli_version):
         raise ManifestError(
             f"suite {spec.suite!r} runs in its own workload container, which cvs k8s-job generate does not support yet"
         )
+    _check_privilege(spec, suite, facts)
     _check_placement(spec, suite, facts)
     data = {CONFIG_KEY: json.dumps(spec.config, indent=2)}
     data.update((ENV_KEY_PREFIX + s.name, s.content) for s in spec.env_scripts)

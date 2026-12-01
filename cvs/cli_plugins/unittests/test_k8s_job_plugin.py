@@ -83,6 +83,14 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertFalse(os.path.exists(self.output))
 
+    def test_no_privileged_refuses_host_suite_and_names_flag(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run("--no-privileged")
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("(source: --no-privileged)", self.err.getvalue())
+        out, _ = self._run("--privileged", "--host-paths", "/sys")
+        self.assertIn("privileged: True (--privileged)", out)
+
     def test_data_fills_in_shared_fs(self):
         self._write_config({"paths": {"shared_fs": "<changeme>"}})
         self._run("--data", "pvc=models,readonly")
