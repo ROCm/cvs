@@ -303,7 +303,7 @@ They now follow this fixed policy:
 | `use_sudo` | Use the cluster's detected privilege policy |
 | `bdf_discovery` / `bdfs` | Discover admitted AFM devices and BDFs from live topology |
 | `dst_accelerators` | Build strict destination coverage from reconciled vPOD membership |
-| `ports` | Test admitted, station-mask-enabled ports that are operationally up. Where no station mask is published there is no admitted subset, so every port is tested |
+| `ports` | Test admitted, station-mask-enabled ports that are operationally up. Where no station mask is published there is no mask-based restriction, so every operationally up port is tested |
 | `traffic_types` | Enforce IFoE request, IFoE response, and non-IFoE traffic |
 | `loss_threshold_pct` | Default 0.0 (any reported loss fails the node); overridable via `l2ping.loss_threshold_pct` |
 | `per_ping_timeout` / `ping_timeout` | Default 600s PSSH read timeout per afmctl invocation; overridable via `l2ping.ping_timeout` |
