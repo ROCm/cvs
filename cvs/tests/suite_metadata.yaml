@@ -1,0 +1,195 @@
+# Suite metadata: what each CVS suite needs from the nodes it runs on.
+#
+# Every suite that `cvs list` shows must have an entry here; a unit test fails
+# otherwise. Keys describe the suite, not a scheduler: each scheduler maps them
+# to its own settings. Omitted keys take the defaults. Unknown keys or values
+# are refused when the file is read (cvs/lib/suite_metadata).
+
+schema_version: 1
+
+defaults:
+  # Reads the node itself: /sys, kernel modules, dmesg, the host network.
+  host_access: false
+  # Uses the node's GPUs.
+  gpus: true
+  # none, per_node (tests the NICs on every node) or multi_node (uses them between nodes).
+  nics: none
+  # Starts processes on other nodes over SSH, such as mpirun.
+  ssh: false
+  # Installs or changes software or keys on the nodes.
+  installs: false
+  # Needs software installed on the host itself, not in an image.
+  host_software: false
+  # Needs SSH to trays and BMC access.
+  bmc: false
+  # Dotted key in the suite config that sets the run's node count.
+  node_count: null
+
+suites:
+  # Health
+  rvs_cvs:
+    host_access: true
+  agfhc_cvs:
+    host_access: true
+  csp_qual_agfhc:
+    host_access: true
+  transferbench_cvs:
+    host_access: true
+  install_rvs:
+    installs: true
+  install_agfhc:
+    installs: true
+  install_transferbench:
+    installs: true
+
+  # Platform
+  host_configs_cvs:
+    host_access: true
+    gpus: false
+
+  # Preflight
+  preflight_checks:
+    host_access: true
+    nics: per_node
+
+  # IB perf
+  ib_perf_bw_test:
+    host_access: true
+    nics: per_node
+  install_ibperf_tools:
+    installs: true
+
+  # RCCL
+  rccl_perf:
+    nics: multi_node
+    ssh: true
+    node_count: rccl.mpi_params.no_of_nodes
+  rccl_regression:
+    nics: multi_node
+    ssh: true
+    node_count: rccl.mpi_params.no_of_nodes
+  # Pairwise rewrites no_of_nodes for every pair it runs, so the config value is not the run's size.
+  rccl_pairwise:
+    nics: multi_node
+    ssh: true
+  install_rccl_tests:
+    installs: true
+
+  # Open MPI
+  install_ompi:
+    installs: true
+
+  # MoRI
+  mori_benchmark_test:
+    nics: multi_node
+    node_count: no_of_nodes
+  install_mori:
+    installs: true
+
+  # Benchmark: Aorta
+  aorta_single: {}
+  aorta_distributed:
+    nics: multi_node
+
+  # Inference: vLLM
+  vllm_single: {}
+  vllm_distributed:
+    nics: multi_node
+    ssh: true
+
+  # Inference: SGLang
+  sglang_single:
+    node_count: server_params.nnodes
+  sglang_distributed:
+    nics: multi_node
+    node_count: server_params.nnodes
+  sglang_disagg_distributed:
+    nics: multi_node
+    node_count: server_params.nnodes
+
+  # Inference: ATOM
+  atom:
+    node_count: server_params.nnodes
+
+  # Inference: xDiT
+  xdit_flux_dev_single:
+    node_count: server_params.nnodes
+  xdit_flux_dev_distributed:
+    nics: multi_node
+    node_count: server_params.nnodes
+  xdit_wan21_t2v_14b_diffusers_single:
+    node_count: server_params.nnodes
+  xdit_wan21_t2v_14b_diffusers_distributed:
+    nics: multi_node
+    node_count: server_params.nnodes
+  xdit_wan22_14b_single:
+    node_count: server_params.nnodes
+  xdit_wan22_i2v_14b_diffusers_single:
+    node_count: server_params.nnodes
+  xdit_wan22_i2v_14b_diffusers_distributed:
+    nics: multi_node
+    node_count: server_params.nnodes
+
+  # Training. Megatron and JAX MaxText have no node-count key: scaling_baseline is a baseline.
+  megatron_single: {}
+  megatron_distributed:
+    nics: multi_node
+  jaxmaxtext_single: {}
+  jaxmaxtext_distributed:
+    nics: multi_node
+  torchtitan_single:
+    node_count: container.env.NNODES
+  torchtitan_distributed:
+    nics: multi_node
+    node_count: container.env.NNODES
+
+  # Cluster key distribution
+  ssh_keys_distribution:
+    installs: true
+
+  # ANC
+  anc_installation:
+    installs: true
+  anc_test_babel:
+    host_software: true
+  anc_test_basic:
+    host_software: true
+  anc_test_computerocker:
+    host_software: true
+  anc_test_cpu:
+    host_software: true
+  anc_test_gemm:
+    host_software: true
+  anc_test_gpu:
+    host_software: true
+  anc_test_memrocker:
+    host_software: true
+  anc_test_oblex:
+    host_software: true
+  anc_test_pcie:
+    host_software: true
+  anc_test_ualink:
+    host_software: true
+  anc_test_xgmi:
+    host_software: true
+
+  # ARC
+  arc_installation:
+    installs: true
+    bmc: true
+  arc_test_anc:
+    bmc: true
+  arc_test_diag:
+    bmc: true
+  arc_test_disruptive:
+    bmc: true
+  arc_test_disruptive_flows:
+    bmc: true
+  arc_test_examples:
+    bmc: true
+  arc_test_flows:
+    bmc: true
+  arc_test_telemetry:
+    bmc: true
+  arc_test_workload:
+    bmc: true
