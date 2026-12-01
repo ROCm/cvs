@@ -17,6 +17,7 @@
     "lifecycle": "lifecycle"
   },
   "hooks": {
+    "run_card_display": "cvs.lib.report.profiles.hooks.vllm_run_card:vllm_run_card_display",
     "tier_metric_specs": "cvs.lib.inference.utils.vllm_metrics:tier_metric_specs",
     "metric_units": "cvs.lib.inference.utils.vllm_metrics:METRIC_UNITS",
     "metric_categories": "cvs.lib.inference.utils.vllm_metrics:METRIC_CATEGORIES",
