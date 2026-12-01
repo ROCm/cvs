@@ -11,6 +11,8 @@ import shlex
 import subprocess
 from collections import namedtuple
 
+from cvs.k8s import suites
+
 CONFIG_DIR = "/etc/cvs"
 ENV_DIR = f"{CONFIG_DIR}/env"
 SCRATCH_DIR = "/var/lib/cvs"
@@ -224,6 +226,59 @@ def parse_port(value, flag):
     return port
 
 
+def _parse_count(nodes):
+    try:
+        count = int(nodes)
+    except (TypeError, ValueError):
+        raise SpecError(f"--nodes {nodes!r}: expected a whole number") from None
+    if count < 1:
+        raise SpecError(f"--nodes {count}: expected 1 or more")
+    return count
+
+
+def parse_nodelist(text):
+    """Parse --nodelist n1,n2,... into a list of distinct node names, in the given order."""
+    nodes = [n.strip() for n in str(text).split(",")]
+    if not all(nodes):
+        raise SpecError(f"--nodelist {text!r}: expected node names separated by commas")
+    if len(set(nodes)) != len(nodes):
+        raise SpecError(f"--nodelist {text!r}: a node is listed twice; the run places one pod per node")
+    return nodes
+
+
+def with_node_count(suite, config, count):
+    """The config with the suite's node-count key set to count when it is missing or <changeme>.
+
+    Raise SpecError when the config sets a different number. A config without the
+    key's parent sections, or with a value that is not a number, is left as it is.
+    """
+    if not suite.node_count:
+        return config
+    *parents, leaf = suite.node_count
+    sections = [config]
+    for key in parents:
+        section = sections[-1].get(key)
+        if not isinstance(section, dict):
+            return config
+        sections.append(section)
+    value = sections[-1].get(leaf)
+    if value is not None and "<changeme>" not in str(value):
+        try:
+            configured = int(value)
+        except (TypeError, ValueError):
+            return config
+        if configured != count:
+            raise SpecError(
+                f"the run has {count} nodes, but the config sets {'.'.join(suite.node_count)} to {configured}; "
+                "make them match"
+            )
+        return config
+    rebuilt = str(count)
+    for section, key in zip(reversed(sections), reversed(suite.node_count)):
+        rebuilt = dict(section, **{key: rebuilt})
+    return rebuilt
+
+
 class RunSpec:
     """Validated generate options. Holds no cluster state; ClusterFacts does."""
 
@@ -235,6 +290,7 @@ class RunSpec:
         image,
         namespace,
         workspace,
+        nodelist=None,
         data=None,
         node_selector=None,
         tolerations=None,
@@ -249,12 +305,11 @@ class RunSpec:
             raise SpecError("--image is required")
         if not isinstance(config, dict):
             raise SpecError("--config_file must hold a JSON object")
-        try:
-            count = int(nodes)
-        except (TypeError, ValueError):
-            raise SpecError(f"--nodes {nodes!r}: expected a whole number") from None
-        if count < 1:
-            raise SpecError(f"--nodes {count}: expected 1 or more")
+        if (nodes is None) == (nodelist is None):
+            raise SpecError("give exactly one of --nodes and --nodelist")
+        self.nodelist = parse_nodelist(nodelist) if nodelist is not None else None
+        count = len(self.nodelist) if self.nodelist else _parse_count(nodes)
+        config = with_node_count(suites.lookup(suite), config, count)
         self.workspace = parse_workspace(workspace)
         self.data = parse_data(data) if data else None
         if self.data and (
