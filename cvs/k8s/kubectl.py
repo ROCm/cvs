@@ -40,8 +40,8 @@ class Kubectl:
     def __init__(self, kubeconfig=None):
         self.kubeconfig = kubeconfig
 
-    def _call(self, args, stdin=None):
-        command = ["kubectl", f"--request-timeout={REQUEST_TIMEOUT}"]
+    def _call(self, args, stdin=None, request_timeout=REQUEST_TIMEOUT):
+        command = ["kubectl"] + ([f"--request-timeout={request_timeout}"] if request_timeout else [])
         if self.kubeconfig:
             command += ["--kubeconfig", self.kubeconfig]
         try:
@@ -49,9 +49,12 @@ class Kubectl:
         except OSError as exc:
             raise KubectlError(args, f"cannot run kubectl ({exc.strerror}); install it and put it on PATH") from None
 
-    def run(self, args, stdin=None):
-        """Run kubectl and return its stdout; raise KubectlError when it fails."""
-        result = self._call(args, stdin)
+    def run(self, args, stdin=None, request_timeout=REQUEST_TIMEOUT):
+        """Run kubectl and return its stdout; raise KubectlError when it fails.
+
+        request_timeout=None for a stream such as kubectl cp, which the timeout would cut short.
+        """
+        result = self._call(args, stdin, request_timeout)
         if result.returncode != 0:
             raise KubectlError(args, result.stderr.strip() or f"exit code {result.returncode}")
         return result.stdout

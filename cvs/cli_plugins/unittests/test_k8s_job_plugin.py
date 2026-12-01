@@ -129,6 +129,20 @@ class TestK8sJobGenerate(unittest.TestCase):
             (kubectl.kubeconfig, manifest, apply_run.call_args[1]), ("/tmp/kc", "run.yaml", {"keep": True})
         )
 
+    @mock.patch("cvs.cli_plugins.k8s_job_plugin.write_collector")
+    @mock.patch("cvs.cli_plugins.k8s_job_plugin.collect_results", return_value=0)
+    def test_collect_results_copies_or_writes_the_pod(self, collect_results, write_collector):
+        args = self.parser.parse_args(["k8s-job", "collect-results", "--manifest", "run.yaml", "-d", "out"])
+        args.extra_pytest_args = []
+        with self.assertRaises(SystemExit) as cm:
+            args._plugin.run(args)
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(collect_results.call_args[0][1:], ("run.yaml", "out"))
+        args = self.parser.parse_args(["k8s-job", "collect-results", "--manifest", "run.yaml", "-o", "c.yaml"])
+        args.extra_pytest_args = []
+        args._plugin.run(args)
+        write_collector.assert_called_once_with("run.yaml", "c.yaml")
+
     def test_network_flags(self):
         out, _ = self._run("--no-network-policy", "--queue", "team-a")
         job = self._manifest()[-1]
