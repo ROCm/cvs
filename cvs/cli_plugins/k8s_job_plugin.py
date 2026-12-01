@@ -5,7 +5,9 @@ from importlib import metadata
 
 from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
-from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, ClusterFacts
+from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, TOLERATIONS, ClusterFacts
+from cvs.k8s.kubectl import Kubectl
 from cvs.k8s.manifest import (
     CONFIG_MAP_WARN_BYTES,
     ManifestError,
@@ -17,7 +19,7 @@ from cvs.k8s.naming import NamingError, RunNames
 from cvs.k8s.suites import UnsupportedSuite
 from cvs.lib.utils_lib import _resolve_placeholders_in_dict
 
-_ERRORS = (k8s_spec.SpecError, NamingError, ManifestError, UnsupportedSuite)
+_ERRORS = (k8s_spec.SpecError, NamingError, ManifestError, UnsupportedSuite, DiscoveryError)
 
 
 def _cli_version():
@@ -52,6 +54,8 @@ def _flag_facts(args):
         facts.set(NETWORK_POLICY, False, "--no-network-policy")
     if args.queue:
         facts.set(QUEUE, k8s_spec.parse_label_value(args.queue, "--queue"), "--queue")
+    if args.toleration:
+        facts.set(TOLERATIONS, ", ".join(args.toleration), "--toleration")
     return facts
 
 
@@ -127,6 +131,7 @@ class K8sJobPlugin(SubcommandPlugin):
         gen.add_argument(
             "--node-wait", default=k8s_spec.DEFAULT_NODE_WAIT, help="Wait for all pods, such as 30m; 0 = no limit"
         )
+        gen.add_argument("--kubeconfig", help="kubeconfig for the cluster reads (default: $KUBECONFIG, ~/.kube/config)")
         gen.add_argument("-o", "--output", required=True, help="Manifest file to write")
         parser.set_defaults(_plugin=self)
         return parser
@@ -171,6 +176,8 @@ Kubernetes Commands:
         cli_version = _cli_version()
         names = RunNames(run_spec.suite, run_spec.nodes)
         facts = _flag_facts(args)
+        for warning in discover(Kubectl(args.kubeconfig), run_spec, facts):
+            print(f"Warning: {warning}", file=sys.stderr)
         objects = build_manifest(run_spec, facts, names, cli_version)
         size = config_map_bytes(objects[0])
         if size > CONFIG_MAP_WARN_BYTES:
