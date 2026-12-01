@@ -2,7 +2,7 @@
     "_comment": "SGLang single-node deepseek-ai/DeepSeek-V4-Flash-Base workload. Performance cells are defined by threshold_json.",
     "enforce_thresholds": false,
     "gpu_name" : "<changeme> mi325",
-    "threshold_json": "mi325_sglang_deepseek_v4_flash_threshold.json",
+    "threshold_json": "mi325_sglang_deepseek_v4_flash_tp8_threshold.json",
     "paths": {
       "shared_fs": "/home/{user-id}",
       "models_dir": "/root/models",
