@@ -14,12 +14,14 @@ from cvs.k8s import suites
 from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, QUOTA_REMAINING
 from cvs.k8s.naming import RUN_LABEL
 from cvs.k8s.resources import cvs_resources
-from cvs.k8s.spec import format_duration
+from cvs.k8s.spec import CONFIG_DIR, ENV_DIR, SCRATCH_DIR, format_duration
 
 CLI_VERSION_ANNOTATION = "cvs.amd.com/cli-version"
 CONFIG_KEY = "config.json"
-CONFIG_DIR = "/etc/cvs"
-SCRATCH_DIR = "/var/lib/cvs"
+ENV_KEY_PREFIX = "env-"
+# The API server refuses a ConfigMap above 1 MiB; warn well before that.
+CONFIG_MAP_WARN_BYTES = 512 * 1024
+CONFIG_MAP_MAX_BYTES = 1024 * 1024
 
 STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
@@ -94,24 +96,47 @@ def _cvs_container(spec, suite, names, facts):
         "args": ["run", spec.suite, "--config_file", f"{CONFIG_DIR}/{CONFIG_KEY}"],
         "env": _env(spec, names, cpu_count),
         "resources": resources,
-        "volumeMounts": [
-            {"name": "config", "mountPath": CONFIG_DIR, "readOnly": True},
-            {"name": "workspace", "mountPath": spec.workspace.target},
-            {"name": "scratch", "mountPath": SCRATCH_DIR},
-        ],
+        "volumeMounts": _volume_mounts(spec),
     }
     container.update(_probes(spec))
     return container
 
 
-def _workspace_volume(workspace):
-    if workspace.kind == "pvc":
-        source = {"persistentVolumeClaim": {"claimName": workspace.value}}
-    elif workspace.kind == "nfs":
-        source = {"nfs": {"server": workspace.value, "path": workspace.export}}
+def _shared_volumes(spec):
+    return [("workspace", spec.workspace)] + ([("data", spec.data)] if spec.data else [])
+
+
+def _volume_mounts(spec):
+    mounts = [{"name": "config", "mountPath": CONFIG_DIR, "readOnly": True}]
+    for name, volume in _shared_volumes(spec):
+        mount = {"name": name, "mountPath": volume.target}
+        if volume.subpath:
+            mount["subPath"] = volume.subpath
+        if volume.readonly:
+            mount["readOnly"] = True
+        mounts.append(mount)
+    mounts.append({"name": "scratch", "mountPath": SCRATCH_DIR})
+    return mounts
+
+
+def _shared_volume(name, volume):
+    if volume.kind == "pvc":
+        source = {"persistentVolumeClaim": {"claimName": volume.value}}
+    elif volume.kind == "nfs":
+        source = {"nfs": {"server": volume.value, "path": volume.export}}
     else:
-        source = {"hostPath": {"path": workspace.value, "type": "Directory"}}
-    return dict(name="workspace", **source)
+        source = {"hostPath": {"path": volume.value, "type": "Directory"}}
+    return dict(name=name, **source)
+
+
+def _config_volume(spec, names):
+    config_map = {"name": names.config_map}
+    if spec.env_scripts:
+        env_dir = ENV_DIR[len(CONFIG_DIR) + 1 :]
+        config_map["items"] = [{"key": CONFIG_KEY, "path": CONFIG_KEY}] + [
+            {"key": ENV_KEY_PREFIX + s.name, "path": f"{env_dir}/{s.name}"} for s in spec.env_scripts
+        ]
+    return {"name": "config", "configMap": config_map}
 
 
 def _pod_spec(spec, suite, names, facts):
@@ -129,11 +154,9 @@ def _pod_spec(spec, suite, names, facts):
             }
         },
         "containers": [_cvs_container(spec, suite, names, facts)],
-        "volumes": [
-            {"name": "config", "configMap": {"name": names.config_map}},
-            _workspace_volume(spec.workspace),
-            {"name": "scratch", "emptyDir": {}},
-        ],
+        "volumes": [_config_volume(spec, names)]
+        + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
+        + [{"name": "scratch", "emptyDir": {}}],
     }
     if spec.node_selector:
         pod["nodeSelector"] = dict(spec.node_selector)
@@ -178,12 +201,19 @@ def build_manifest(spec, facts, names, cli_version):
         raise ManifestError(
             f"suite {spec.suite!r} runs in its own workload container, which cvs k8s-job generate does not support yet"
         )
+    data = {CONFIG_KEY: json.dumps(spec.config, indent=2)}
+    data.update((ENV_KEY_PREFIX + s.name, s.content) for s in spec.env_scripts)
     config_map = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
         "metadata": _metadata(names.config_map, spec, names, cli_version),
-        "data": {CONFIG_KEY: json.dumps(spec.config, indent=2)},
+        "data": data,
     }
+    size = config_map_bytes(config_map)
+    if size > CONFIG_MAP_MAX_BYTES:
+        raise ManifestError(
+            f"the config and env scripts come to {size} bytes; a ConfigMap holds at most {CONFIG_MAP_MAX_BYTES}"
+        )
     service = {
         "apiVersion": "v1",
         "kind": "Service",
@@ -191,6 +221,10 @@ def build_manifest(spec, facts, names, cli_version):
         "spec": {"clusterIP": "None", "selector": names.labels()},
     }
     return [config_map, service, _job(spec, suite, names, facts, cli_version)]
+
+
+def config_map_bytes(config_map):
+    return sum(len(key.encode()) + len(value.encode()) for key, value in config_map["data"].items())
 
 
 class _Dumper(yaml.SafeDumper):

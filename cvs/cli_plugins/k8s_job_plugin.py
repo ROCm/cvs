@@ -6,7 +6,13 @@ from importlib import metadata
 from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
 from cvs.k8s.facts import ClusterFacts
-from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
+from cvs.k8s.manifest import (
+    CONFIG_MAP_WARN_BYTES,
+    ManifestError,
+    build_manifest,
+    config_map_bytes,
+    dump_manifest,
+)
 from cvs.k8s.naming import NamingError, RunNames
 from cvs.k8s.suites import UnsupportedSuite
 from cvs.lib.utils_lib import _resolve_placeholders_in_dict
@@ -32,7 +38,6 @@ def _load_config(path):
             config = json.load(handle)
     except (OSError, ValueError) as exc:
         _fail(f"--config_file {path}: {exc}")
-    _resolve_placeholders_in_dict(config, {}, context_name=f"config file {path}")
     return config
 
 
@@ -59,7 +64,11 @@ class K8sJobPlugin(SubcommandPlugin):
         gen.add_argument(
             "--workspace",
             required=True,
-            help="Shared workspace: pvc=<claim>, nfs=<server>,export=<path> or hostpath=<path>",
+            help="Shared workspace: <type>=<value>[,export=<path>][,subpath=<dir>][,target=<path>], "
+            "type pvc, nfs or hostpath",
+        )
+        gen.add_argument(
+            "--data", help="Volume for the config's paths.shared_fs: same form as --workspace, plus readonly"
         )
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
@@ -100,6 +109,7 @@ Kubernetes Commands:
             image=args.image,
             namespace=args.namespace,
             workspace=args.workspace,
+            data=args.data,
             node_selector=k8s_spec.parse_node_selector(args.node_selector),
             tolerations=[k8s_spec.parse_toleration(t) for t in args.toleration],
             image_pull_secret=args.image_pull_secret,
@@ -107,10 +117,16 @@ Kubernetes Commands:
             agent_port=args.agent_port,
             node_wait=args.node_wait,
         )
+        # After the shared_fs rewrite: a config may leave shared_fs as <changeme> for generate to fill in.
+        _resolve_placeholders_in_dict(run_spec.config, {}, context_name=f"config file {args.config_file}")
+        run_spec.ship_env_scripts()
         cli_version = _cli_version()
         names = RunNames(run_spec.suite, run_spec.nodes)
         facts = ClusterFacts()
         objects = build_manifest(run_spec, facts, names, cli_version)
+        size = config_map_bytes(objects[0])
+        if size > CONFIG_MAP_WARN_BYTES:
+            print(f"Warning: the ConfigMap is {size} bytes, close to the 1 MiB limit", file=sys.stderr)
         tag = k8s_spec.image_tag(run_spec.image)
         if tag and tag != cli_version:
             print(f"Warning: image tag {tag} differs from this CVS CLI ({cli_version})", file=sys.stderr)
