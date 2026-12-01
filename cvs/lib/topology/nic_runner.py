@@ -374,6 +374,11 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
             sudo_argv0='cvs-topology-nic',
         )
 
+    # The refusal is captured rather than returned from inside the try: a
+    # return value is built before the finally runs, so anything the cleanup
+    # appends to problems on that path would never reach the caller.
+    refusal = None
+    per_node = {}
     try:
         per_node = multirank.dispatch_multi_rank(
             orch,
@@ -386,9 +391,12 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
         # Reported like every other way the run yields no matrix, so the
         # caller still publishes the deck and names the untested nodes. An
         # escaping exception would leave the user a traceback and no report.
-        return {}, pairs, problems + [str(exc)]
+        refusal = str(exc)
     finally:
         problems = problems + _report_cleanup(orch, paths)
+
+    if refusal:
+        return {}, pairs, problems + [refusal]
 
     # Rank 0 gathers and prints the results for every rank.
     output = ''
@@ -404,13 +412,21 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
     # prints the table: a worker that segfaults after its transfers still
     # leaves rank 0 with a complete-looking result, and accepting it would
     # report bandwidth measured against a process that died.
+    # Iterated over the ranks we numbered, not over whatever the dispatch
+    # returned: the parallel layer appends pruned hosts to its result dict,
+    # and treating one of those as a rank would throw away a matrix every
+    # real rank completed.
     failures = []
-    for node, record in sorted(per_node.items()):
+    for rank, node in enumerate(node_by_rank):
+        record = per_node.get(node)
+        if record is None:
+            failures.append(f'{node} (rank {rank}) returned no result')
+            continue
         rank_exit = multirank.extract_exit_code(record.get('output') or '')
         if rank_exit is None:
-            failures.append(f'{node} (rank {record.get("rank")}) did not report an exit status')
+            failures.append(f'{node} (rank {rank}) did not report an exit status')
         elif rank_exit != 0:
-            failures.append(f'{node} (rank {record.get("rank")}) exited {rank_exit}')
+            failures.append(f'{node} (rank {rank}) exited {rank_exit}')
     if failures:
         return {}, pairs, problems + [f'TransferBench did not complete on every rank: {"; ".join(failures)}']
 

@@ -667,5 +667,77 @@ class TestCleanupNeverCostsTheResult(unittest.TestCase):
         self.assertIn('gone', '; '.join(problems), 'the dispatch refusal must still be reported')
 
 
+class TestAPrunedHostDoesNotDiscardTheMatrix(unittest.TestCase):
+    """The parallel layer appends every host it pruned to the result dict,
+    carrying an unreachable marker and no rank. Judging completion over
+    whatever the dispatch returned reads that as a rank that failed, and
+    throws away a matrix every real rank completed."""
+
+    @staticmethod
+    def _dispatch_with_stray(per_node_result):
+        def fake(orch, command_for_rank, **kwargs):
+            return per_node_result
+
+        return fake
+
+    def test_an_unreachable_stray_entry_is_not_read_as_a_failed_rank(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={})
+        stray = {
+            'nodeA': {'rank': 0, 'output': _results(2)},
+            'nodeB': {'rank': 1, 'output': _worker_output()},
+            'nodeC': {'rank': None, 'output': '\nABORT: Host Unreachable Error'},
+        }
+        with patch.object(nic_runner.multirank, 'dispatch_multi_rank', side_effect=self._dispatch_with_stray(stray)):
+            matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertTrue(matrix, f'every real rank finished; got problems {problems}')
+        self.assertNotIn('nodeC', '; '.join(problems))
+
+    def test_a_rank_that_returned_no_record_at_all_is_still_caught(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={})
+        missing = {'nodeA': {'rank': 0, 'output': _results(2)}}
+        with patch.object(nic_runner.multirank, 'dispatch_multi_rank', side_effect=self._dispatch_with_stray(missing)):
+            matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        self.assertEqual(matrix, {})
+        self.assertIn('nodeB', '; '.join(problems))
+
+
+class TestCleanupProblemsSurviveEveryReturn(unittest.TestCase):
+    """A return value is built before the finally runs, so appending to
+    problems there is discarded on any path that returns from inside the
+    try -- taking the "remove by hand" paths with it."""
+
+    def test_a_refused_dispatch_still_reports_leaked_files(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={})
+        with (
+            patch.object(
+                nic_runner.multirank,
+                'dispatch_multi_rank',
+                side_effect=nic_runner.multirank.RankSetChanged('nodeB went away'),
+            ),
+            patch.object(nic_runner.staging, 'remove_files', return_value=['nodeA']),
+        ):
+            _matrix, _pairs, problems = nic_runner.run_matrix(
+                _orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1
+            )
+        joined = '; '.join(problems)
+        self.assertIn('nodeB went away', joined, 'the refusal must still be reported')
+        self.assertIn('could not be removed', joined, 'and so must the files left behind')
+
+    def test_cleanup_runs_exactly_once_on_the_refusal_path(self):
+        phdl = _Phdl(['nodeA', 'nodeB'], run_output={})
+        with (
+            patch.object(
+                nic_runner.multirank, 'dispatch_multi_rank', side_effect=nic_runner.multirank.RankSetChanged('x')
+            ),
+            patch.object(nic_runner.staging, 'remove_files', return_value=[]) as remove,
+        ):
+            nic_runner.run_matrix(_orch(phdl), INVENTORY, nic_runner.build_settings({}), ib_port=1)
+        self.assertEqual(remove.call_count, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

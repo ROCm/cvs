@@ -345,11 +345,15 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     runner = executor if executor is not None else orch.all
     out_dict = runner.exec_cmd_list(cmd_by_reachable, timeout=timeout, print_console=False)
     for host, output in out_dict.items():
-        # A host that ran the no-op has no result to report; one that is absent
-        # from reachable_hosts is an unreachable node the layer appended.
+        # A host that ran the no-op has no result to report.
         if host in no_rank:
             continue
         if host not in per_node:
-            per_node[host] = {'command': '', 'output': output}
+            # Not one of the ranks: the parallel layer appends every pruned
+            # host to the result dict, carrying its unreachable marker. The
+            # output is kept rather than dropped, but the record says it has
+            # no rank, so a caller judging each rank's completion can tell it
+            # apart from a rank that failed instead of reading it as one.
+            per_node[host] = {'command': '', 'output': output, 'rank': None}
         per_node[host]['output'] = output
     return per_node
