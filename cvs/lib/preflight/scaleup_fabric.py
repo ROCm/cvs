@@ -77,7 +77,7 @@ def _normalise_virtualization_mode(value: Any) -> str:
     return "BARE-METAL" if state in {"BAREMETAL", "BARE-METAL", "BARE METAL"} else state
 
 
-def _normalise_aifm_mode(value: Any) -> str:
+def _normalise_aifm_mode(value):
     """Validate the AIFM agent topology, rejecting anything but the known modes.
 
     A typo must not silently disable the node-agent probe, so an unknown value
@@ -255,8 +255,8 @@ def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[st
     the reader runs under sudo, can give advice that actually applies.
     """
     masks: Dict[str, str] = {}
-    unpublished: List[str] = []
-    unreadable: List[str] = []
+    unpublished = []
+    unreadable = []
     errors: List[str] = []
     for raw in (output or "").splitlines():
         line = raw.strip()
@@ -505,7 +505,7 @@ class NodeHealthCheck(PreflightCheck):
         result.setdefault("warnings", []).append(message)
 
     @staticmethod
-    def _add_notice(result: Dict[str, Any], message: str) -> None:
+    def _add_notice(result, message):
         """Record something the operator should know that is not degradation.
 
         Kept apart from ``warnings`` because every consumer of that list -- the
@@ -657,10 +657,12 @@ class NodeHealthCheck(PreflightCheck):
                 # Not a warning: the warning channel means "admitted but at
                 # reduced scale-up throughput", and an invisible mask says
                 # nothing about throughput.
+                # States how the ports are judged, not that the node was taken:
+                # the same text is shown on a node this check goes on to reject.
                 self._add_notice(
                     result,
                     f"UALink station mask is not published for {len(unpublished)} GPU(s) "
-                    f"({', '.join(unpublished)}); scale-up ports are admitted on measured AFM "
+                    f"({', '.join(unpublished)}); scale-up ports are judged on measured AFM "
                     "port state instead of the mask",
                 )
                 # Falling back to port state drops every mask-content rule. At
@@ -748,7 +750,7 @@ class NodeHealthCheck(PreflightCheck):
                 if len(unique_masks) != 1:
                     self._add_error(result, "Station masks are not uniform across GPUs on this node")
 
-    def _ifoe_port_bdfs(self, result: Mapping[str, Any]) -> List[str]:
+    def _ifoe_port_bdfs(self, result):
         """Return the AFM port BDFs to inventory on one node.
 
         Station masks are the preferred source because they also carry the
@@ -805,6 +807,15 @@ class NodeHealthCheck(PreflightCheck):
                     # the node is admitted on the port floor alone.  The fabric
                     # being configured at all is already guaranteed by the AFM
                     # device phase, which requires config_phase ACTIVE.
+                    #
+                    # A mask that could not be read also lands here, and saying it
+                    # was never published would contradict the read error raised
+                    # for the same GPU in the station phase.
+                    mask_phrase = (
+                        "the station mask could not be read"
+                        if ifoe_bdf[:-1] + "0" in (result.get("unreadable_station_masks") or [])
+                        else "no station mask is published"
+                    )
                     up_ports = len([port for port in scoped.values() if port.get("is_up")])
                     # The mask-derived fields are deliberately absent rather than
                     # zeroed: an empty ``mask_enabled_port_ids`` would tell the L2
@@ -819,8 +830,8 @@ class NodeHealthCheck(PreflightCheck):
                     if up_ports < self.min_up_ports_per_gpu:
                         self._add_error(
                             result,
-                            f"{ifoe_bdf}: {up_ports} UP IFoE port(s) with no published station mask is below "
-                            f"min_up_ports_per_gpu={self.min_up_ports_per_gpu}",
+                            f"{ifoe_bdf}: {up_ports} UP IFoE port(s) is below "
+                            f"min_up_ports_per_gpu={self.min_up_ports_per_gpu} ({mask_phrase})",
                         )
                     elif up_ports < self.expected_network_ports_per_device:
                         # Mirrors the partial-mask warning: clearing the floor is
@@ -830,7 +841,7 @@ class NodeHealthCheck(PreflightCheck):
                         self._add_warning(
                             result,
                             f"{ifoe_bdf}: only {up_ports}/{self.expected_network_ports_per_device} IFoE ports "
-                            "UP and no station mask is published to explain it; node is fit for processing "
+                            f"UP and {mask_phrase} to explain it; node is fit for processing "
                             "but scale-up throughput is reduced",
                         )
                     continue

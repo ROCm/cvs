@@ -363,17 +363,27 @@ not a failure and not a degraded-fabric warning, and admits the node on the IFoE
 state reported by `afmctl show port` against the BDFs from `afmctl show device`: every
 GPU must still meet `min_up_ports_per_gpu` UP ports.
 
-No mask-content rule can be checked without a mask. Where the node is left at the
-default station policy nothing was promised, so the run continues. Where the config
-asks for something **stricter** than the default — `expected_station_masks`,
+No mask-content rule can be checked without a mask. Where the config asks for
+something **stricter** than the default — `expected_station_masks`,
 `require_uniform_station_mask: true`, or `allow_disabled_stations: false` — the node
 **fails**, naming the settings involved, rather than passing with the requirement
 quietly dropped. Relax those settings to admit a tray whose driver publishes no mask.
+
+One default rule is exempt, deliberately. `reject_partial_stations` defaults to
+`true`, so it is a promise even when the config says nothing, but failing every
+unpublished-mask node on it would reject the sideband platforms this path exists to
+admit. A half-enabled station is therefore not detected as such on these nodes; it
+instead shows up as fewer UP ports, which raises the degraded-fabric warning below.
+Set `expected_station_masks` if a tray must prove its station layout.
 
 A bitmap that exists but **cannot be read** is a failure, not an unpublished mask: an
 empty value from a denied `sudo` or a sysfs error would otherwise admit the node on
 port state alone. If every GPU reports this, check passwordless `sudo` on the node, or
 set `use_sudo` to false where the attribute is world-readable.
+
+With no mask to say which stations are enabled, every IFoE port counts: a GPU below
+`min_up_ports_per_gpu` UP ports fails the node, and one that clears the floor without
+every port UP raises the same degraded-fabric warning a partial mask does.
 
 An un-provisioned fabric is still rejected, by the AFM device check that requires every
 device to report `config_phase ACTIVE`. A node where only *some* GPUs publish a mask
