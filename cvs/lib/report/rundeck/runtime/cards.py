@@ -440,10 +440,8 @@ class DeckCardRenderer:
         items = cell.get("items") or []
 
         if status == "na":
-            return (
-                "<td class='sm-cell sm-na'><span class='chip chip-na'>n/a</span>"
-                "<div class='sm-count'>group not on node</div></td>"
-            )
+            reason = html.escape(str(summary)) if summary else "group not on node"
+            return f"<td class='sm-cell sm-na'><span class='chip chip-na'>n/a</span><div class='sm-count'>{reason}</div></td>"
 
         # ``items`` holds only the real failures (build_node_record), so the cell
         # count comes from ANC's own roll-up line (items_summary); len(items)

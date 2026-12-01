@@ -107,5 +107,75 @@ class TestHostConfigsDeck(unittest.TestCase):
         self.assertNotIn("hover for tier status", self.html)
 
 
+_READINESS_CHECKS = (
+    "gpu_idle_state",
+    "host_kernel_params",
+    "host_os_tuning",
+    "host_persistent_env",
+    "host_inventory",
+    "host_platform_extras",
+)
+
+
+def _readiness_results():
+    def cell(status, summary="", items=()):
+        return {
+            "status": status,
+            "items_summary": summary,
+            "items": list(items),
+            "errors_json_href": "",
+            "log_tarball_href": "",
+        }
+
+    failure = "Kernel parameter iommu=pt is not set (found: absent)"
+    nodes = {
+        "gpu-a-02": {check: cell("pass") for check in _READINESS_CHECKS},
+        "gpu-a-03": {check: cell("pass") for check in _READINESS_CHECKS},
+    }
+    nodes["gpu-a-03"]["host_kernel_params"] = cell(
+        "fail", failure, [{"name": "host_kernel_params", "status": "fail", "message": failure}]
+    )
+    nodes["gpu-a-03"]["host_inventory"] = cell("pass", "warning: No SKU profiles configured; inventory recorded only")
+    nodes["gpu-a-03"]["host_os_tuning"] = cell("na", "host_readiness.os_tuning is disabled")
+    return {
+        "_meta": {
+            "cluster": "helios",
+            "version": "7.0.2",
+            "version_label": "ROCm version",
+            "suite": "host_configs_cvs",
+            "generated_at": "t0",
+        },
+        "groups": {
+            check: {"nodes": {node: cells[check] for node, cells in nodes.items()}} for check in _READINESS_CHECKS
+        },
+    }
+
+
+class TestHostReadinessColumns(unittest.TestCase):
+    def setUp(self):
+        profile = load_json_profile("host_configs_cvs")
+        results = _readiness_results()
+        store = {"cvs_results_dict": results, "inf_res_dict": results}
+        payload = SummaryMetaApplier(resolve_report_config(profile)).apply(
+            build_rundeck_payload(profile=profile, store=store, provenance={}, cvs_version="dev")
+        )
+        self.payload = payload
+        self.html = render_rundeck_html(payload)
+
+    def test_each_check_is_a_column_in_the_documented_order(self):
+        self.assertEqual(self.payload["datasets"]["status_matrix"]["groups"], list(_READINESS_CHECKS))
+
+    def test_failed_cell_shows_the_finding(self):
+        self.assertIn("Kernel parameter iommu=pt is not set (found: absent)", self.html)
+        self.assertEqual(self.payload["overall_status"], "fail")
+
+    def test_warning_keeps_the_pass_chip_and_shows_the_warning(self):
+        self.assertIn("warning: No SKU profiles configured; inventory recorded only", self.html)
+
+    def test_disabled_check_is_a_not_applicable_chip_with_the_skip_reason(self):
+        self.assertIn("host_readiness.os_tuning is disabled", self.html)
+        self.assertEqual(self.payload["datasets"]["status_matrix"]["counts"], {"pass": 10, "fail": 1, "na": 1})
+
+
 if __name__ == "__main__":
     unittest.main()
