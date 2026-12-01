@@ -361,8 +361,8 @@ Set `expected_station_masks` if a tray must prove its station layout.
 
 A bitmap that exists but **cannot be read** is a failure, not an unpublished mask: an
 empty value from a denied `sudo` or a sysfs error would otherwise admit the node on
-port state alone. If every GPU reports this, check passwordless `sudo` on the node, or
-set `use_sudo` to false where the attribute is world-readable.
+port state alone. If every GPU reports this, check passwordless `sudo` and
+read access to the bitmap attributes on the node.
 
 With no mask to say which stations are enabled, every IFoE port counts: a GPU below
 `min_up_ports_per_gpu` UP ports fails the node, and one that clears the floor without
