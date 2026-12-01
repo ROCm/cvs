@@ -927,11 +927,15 @@ class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
         self.assertIn(nic_inventory.EXCLUDED_NOT_IN_TB_TABLE, failure, 'the real reason must be named instead')
 
 
-class TestAHostThatLosesAccessIsNotToldItNeverHadIt(unittest.TestCase):
-    """The post-run probe only covers hosts whose first probe succeeded, so
-    "needs passwordless sudo" is the one cause already ruled out for them."""
+class TestACleanlyReadLogIsNotCalledUnread(unittest.TestCase):
+    """What the collection saw decides, not a probe run afterwards. A second
+    probe could only speak for hosts the collection already covers, and it
+    read a timeout or a transient reset as "the host is gone" -- failing
+    nodes whose logs had in fact been collected and scanned clean."""
 
-    def test_a_host_that_passes_then_fails_is_reported_as_having_lost_access(self):
+    def _run(self, incomplete, scan_result=None):
+        from types import SimpleNamespace
+
         from cvs.lib import globals as cvs_globals
 
         cvs_globals.error_list = []
@@ -939,24 +943,35 @@ class TestAHostThatLosesAccessIsNotToldItNeverHadIt(unittest.TestCase):
         orch = MagicMock()
         orch.hosts = ['A', 'B']
         window = MagicMock()
-        window.close_and_scan.return_value = {}
+        window.close_and_scan.return_value = scan_result or {}
+        window.handle = SimpleNamespace(incomplete=dict(incomplete))
+        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['B'], ['A'], [])),
-            patch.object(
-                nic_bandwidth.nic_runner,
-                'run_matrix',
-                return_value=({('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}, [1], []),
-            ),
+            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
             try:
                 nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+                return ''
             except pytest.fail.Exception as exc:
-                failure = str(exc)
-        self.assertIn(nic_bandwidth.KERNEL_LOG_ACCESS_LOST, failure)
-        self.assertNotIn(nic_bandwidth.KERNEL_LOG_NEEDS_SUDO, failure, 'its first probe already ruled that out')
+                return str(exc)
+
+    def test_a_host_whose_log_was_read_is_not_failed(self):
+        self.assertEqual(self._run({}), '', 'both logs were read and were clean')
+
+    def test_a_host_whose_read_was_cut_short_is_failed_with_that_reason(self):
+        failure = self._run({'A': 'reading the kernel log timed out, so only part of it was scanned'})
+        self.assertIn('A was not checked for kernel errors', failure)
+        self.assertIn('timed out', failure)
+        self.assertNotIn('B was not checked', failure)
+
+    def test_no_second_probe_is_run_after_the_measurement(self):
+        # It could only speak for hosts the collection already covers.
+        with patch.object(nic_bandwidth, '_dmesg_probe') as probe:
+            self._run({})
+        self.assertEqual(probe.call_count, 0, 'the window is opened via _dmesg_window, which is patched here')
 
 
 class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
@@ -1153,15 +1168,19 @@ class TestOneFaultIsReportedOnce(unittest.TestCase):
         inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B', 'C')}
         orch = MagicMock()
         orch.hosts = ['A', 'B', 'C']
+        from types import SimpleNamespace
+
         window = MagicMock()
         window.close_and_scan.return_value = {}
+        # C died during the measurement: its kernel-log read came back
+        # unreachable, which is how the collection reports it.
+        window.handle = SimpleNamespace(incomplete={'C': nic_bandwidth.KERNEL_LOG_HOST_GONE})
         matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
         with (
             patch.object(
                 nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B', 'C'}, set(), False)
             ),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B', 'C'], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], ['C'])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -1474,6 +1493,30 @@ class TestASingleSurvivingNodeStillReports(unittest.TestCase):
         self.assertEqual(nodes['B']['status'], 'na')
         artefact.assert_called_once()
 
+    def test_an_unwritable_artefact_fails_rather_than_skipping(self):
+        # fail_test only records; without folding that into the guard the
+        # run reports SKIPPED over a recorded failure and leaves the entry
+        # in the shared error list for the next test to trip over.
+        from cvs.lib import globals as cvs_globals
+
+        cvs_globals.error_list = []
+        inv = {'A': [{'nic': 'rdma0', 'index': 0, 'gpu': 0}]}
+        excluded = {'B': [{'nic': 'mlx0', 'reason': nic_inventory.EXCLUDED_BY_FILTER}]}
+        orch = MagicMock()
+        orch.hosts = ['A', 'B']
+        with (
+            patch.object(
+                nic_bandwidth, '_collect_inventory', return_value=(inv, excluded, {}, 1, {'A', 'B'}, {'B'}, False)
+            ),
+            patch.object(nic_bandwidth, '_write_topology_json', side_effect=OSError('read-only file system')),
+        ):
+            with self.assertRaises(pytest.fail.Exception) as caught:
+                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
+        # The contract is that the recorded failure becomes the verdict --
+        # update_test_result raises on it rather than leaving it for the
+        # next test, which is what a SKIP here would have done.
+        self.assertIn('could not be written', str(caught.exception))
+
     def test_a_cluster_with_nothing_discovered_still_just_skips(self):
         from cvs.lib import globals as cvs_globals
 
@@ -1511,7 +1554,7 @@ class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
 
     def test_an_unreachable_read_is_recorded_with_that_reason(self):
         incomplete = self._handle({'A': nic_bandwidth.UNREACHABLE_ABORT})
-        self.assertIn('became unreachable', incomplete['A'])
+        self.assertEqual(incomplete['A'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
 
     def test_a_non_dmesg_command_is_not_judged(self):
         orch = MagicMock()
@@ -1548,7 +1591,7 @@ class TestATimedOutKernelReadIsIncomplete(unittest.TestCase):
             }
         )
         self.assertNotIn('ok', incomplete)
-        self.assertIn('unreachable', incomplete['gone'])
+        self.assertEqual(incomplete['gone'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
         self.assertIn('timed out', incomplete['slow'])
         self.assertIn('empty', incomplete['empty'])
 

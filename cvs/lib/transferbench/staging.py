@@ -94,22 +94,22 @@ def _split_for_argv(content, budget=MAX_QUOTED_CONTENT_BYTES):
         return ['']
     chunks = []
     start = 0
-    # Seeded from the span that fitted last time. Restarting from the whole
-    # remainder would re-quote everything still unsent on every pass, which
-    # is quadratic in the file size: a 26 MB transfer file would copy and
-    # scan gigabytes before the first command goes out.
+    # Seeded from the previous chunk's measured expansion rather than from
+    # the whole remainder: re-quoting everything still unsent on every pass
+    # is quadratic in the file size. The seed is a ratio, not the last span,
+    # so it recovers -- a region that quotes expensively would otherwise cap
+    # every chunk after it and cost rounds for the rest of the file.
     span = len(content)
     while start < len(content):
         end = min(len(content), start + span)
-        while end > start + 1:
-            size = _quoted_size(content[start:end])
-            if size <= budget:
-                break
+        size = _quoted_size(content[start:end])
+        while size > budget and end > start + 1:
             # Shrink in proportion to the overshoot rather than one character
             # at a time; a 10 MB file would otherwise take millions of passes.
             end = start + max(1, int((end - start) * budget / size))
+            size = _quoted_size(content[start:end])
         chunks.append(content[start:end])
-        span = max(1, end - start)
+        span = max(1, int((end - start) * budget / max(size, 1)))
         start = end
     return chunks
 

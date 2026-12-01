@@ -181,7 +181,7 @@ class _HostSubsetHandle:
         for host in self.hosts:
             text = str((out_dict or {}).get(host) or '')
             if UNREACHABLE_ABORT in text:
-                self.incomplete[host] = 'the host became unreachable while its kernel log was being read'
+                self.incomplete[host] = KERNEL_LOG_HOST_GONE
             elif TIMEOUT_ABORT in text:
                 self.incomplete[host] = 'reading the kernel log timed out, so only part of it was scanned'
             elif not text.strip():
@@ -204,8 +204,7 @@ UNREACHABLE_ABORT = 'ABORT: Host Unreachable Error'
 TIMEOUT_ABORT = 'ABORT: Timeout Error in Host'
 
 KERNEL_LOG_NEEDS_SUDO = 'reading the kernel log needs passwordless sudo'
-KERNEL_LOG_HOST_GONE = 'the host stopped answering before its kernel log could be read'
-KERNEL_LOG_ACCESS_LOST = 'the kernel log was readable before the measurement but not after'
+KERNEL_LOG_HOST_GONE = 'the host stopped answering while its kernel log was being read'
 
 
 def _dmesg_probe(orch, hosts):
@@ -301,6 +300,11 @@ def _write_artefact(settings, matrix, flags, planned_pairs, node_failures, out_o
     Kept apart from :func:`_record_deck` so that the order is explicit and a
     failure here costs the file alone. A read-only run directory must not
     discard records the deck already holds correctly.
+
+    Returns False when the file could not be written. ``fail_test`` only
+    records the failure, so a caller that goes on to skip would report
+    SKIPPED over a recorded failure and leave it in the shared error list
+    for the next test to trip over.
     """
     try:
         _write_topology_json(
@@ -327,6 +331,8 @@ def _write_artefact(settings, matrix, flags, planned_pairs, node_failures, out_o
         )
     except OSError as exc:
         fail_test(f'{TOPOLOGY_JSON} could not be written: {exc}')
+        return False
+    return True
 
 
 def _exclusion_reasons(excluded_by_node, host, skip=()):
@@ -395,10 +401,11 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
         # excludes every peer leaves no failure and no measurement, but it
         # did discover exclusions and out-of-scope nodes, and skipping
         # without recording them loses the only account of what was found.
+        written = True
         if excluded_by_node or node_failures or out_of_scope:
             _record_deck(cvs_results_dict, cluster_dict, {}, {}, excluded_by_node, node_failures, out_of_scope)
-            _write_artefact(settings, {}, {}, 0, node_failures, out_of_scope)
-        if node_failures or filter_kept_nothing:
+            written = _write_artefact(settings, {}, {}, 0, node_failures, out_of_scope)
+        if node_failures or filter_kept_nothing or not written:
             update_test_result()
             return
         # No fault, just too few nodes left to pair: nothing here to measure.
@@ -443,30 +450,15 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                         node_failures.setdefault(host, []).append(
                             f'kernel errors during the measurement ({len(lines)} matching line(s))'
                         )
-                # The collector keeps no per-host status and an unreadable log
-                # yields no lines rather than an error, so a host that lost access
-                # mid-run would otherwise scan clean. A host that died during the
-                # measurement lands here, which is why the re-probe tells that
-                # apart from a sudo refusal instead of blaming them both on sudo.
-                # What the collection itself showed. The scanner returns only
-                # the lines it matched, so a read that was cut short cannot be
-                # told from a clean log by its return value alone.
+                # The scanner returns only the lines it matched, so a read
+                # that was cut short cannot be told from a clean log by its
+                # return value. The handle that carried the collection saw
+                # the raw output and is the only place that fact exists --
+                # which is also why no second probe is run here: it could
+                # only speak for hosts this already covers, and reading
+                # silence as "the host is gone" failed nodes whose logs had
+                # in fact been collected and scanned clean.
                 unscanned.update(getattr(dmesg_window.handle, 'incomplete', {}))
-                try:
-                    _readable, denied, gone = _dmesg_probe(orch, scanned)
-                except Exception as exc:
-                    # Another remote round, and it runs in a finally: letting
-                    # it raise would replace the run's own outcome and discard
-                    # a complete, healthy matrix. It only refines a reason, so
-                    # failing to reach the hosts costs the refinement.
-                    denied, gone = [], []
-                    log.warning('the kernel-log re-probe did not complete: %s', exc)
-                # These hosts answered the first probe, so "needs passwordless
-                # sudo" is the one cause already ruled out for them.
-                for host in denied:
-                    unscanned.setdefault(host, KERNEL_LOG_ACCESS_LOST)
-                for host in gone:
-                    unscanned[host] = KERNEL_LOG_HOST_GONE
 
         # A host whose kernel log could not be read is not kernel-error validated;
         # leaving that as a log line would let the suite pass with no scan at all.

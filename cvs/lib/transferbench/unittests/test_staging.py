@@ -437,6 +437,19 @@ class TestTheBudgetFitsTheTransportNotJustTheKernel(unittest.TestCase):
     request near 30 KB, and SSH is the shipped default, so a command sized
     for the kernel is accepted over HTTP and silently too large over SSH."""
 
+    def test_an_expensive_region_does_not_cap_every_later_chunk(self):
+        # The seed is a ratio, not the last span: a head that quotes badly
+        # would otherwise hold every following chunk down to its size, and
+        # each extra chunk is a full cluster-wide round.
+        awkward = staging._split_for_argv("'" * 30000 + 'x' * 200000)
+        plain = staging._split_for_argv('x' * 230000)
+        self.assertLess(
+            len(awkward),
+            2 * len(plain),
+            f'{len(awkward)} chunks for content that needs about {len(plain)}',
+        )
+        self.assertEqual(''.join(awkward), "'" * 30000 + 'x' * 200000)
+
     def test_the_budget_is_under_the_ssh_exec_request_cap(self):
         self.assertLess(staging.MAX_QUOTED_CONTENT_BYTES, staging.SSH_EXEC_REQUEST_LIMIT)
 
