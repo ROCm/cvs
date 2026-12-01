@@ -1375,14 +1375,14 @@ _HF_ID_RE = re.compile(rf"{_HF_ID_PART}/{_HF_ID_PART}")
 
 
 def _check_hf_id(value):
-    if not _HF_ID_RE.fullmatch(value) or "--" in value or ".." in value:
+    if not _HF_ID_RE.fullmatch(value) or "--" in value or ".." in value or value.endswith(".git"):
         raise ValueError("must be a Hugging Face repo ID of the form org/name, not a path")
     return value
 
 
-# The hardware support matrix reads hf_id to identify the model. Set it whenever
-# the config names a model, and never derive it from model.id or
-# server_params.model: those may be local weight paths.
+# The Hugging Face repo ID of the model. Set it whenever the config names a model,
+# and never derive it from model.id or server_params.model: those may be local
+# weight paths.
 HfId = Annotated[str, AfterValidator(_check_hf_id)]
 
 # The base every variant config builds on, training and inference alike.

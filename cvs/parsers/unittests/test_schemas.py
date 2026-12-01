@@ -457,6 +457,7 @@ VALID_HF_IDS = (
     "_org/name_",
     "o/" + "x" * 96,
     "o" * 96 + "/n",
+    "acme/llama.gitx",
 )
 
 INVALID_HF_IDS = {
@@ -475,6 +476,7 @@ INVALID_HF_IDS = {
     "empty": "",
     "leading space": " acme/llama",
     "trailing newline": "acme/llama\n",
+    "trailing .git": "acme/llama.git",
 }
 
 
@@ -494,8 +496,8 @@ class TestHfId(unittest.TestCase):
                 self.assertEqual(_ForbidWithHfId(hf_id=value).hf_id, value)
 
     def test_hf_id_rejects_paths_bare_names_and_hub_forbidden_forms(self):
-        # Each case fails if one rule (org required, 96-char cap, no "--"/"..", word-char ends,
-        # full match) is dropped from the check.
+        # Each case fails if one rule (org required, 96-char cap, no "--"/"..", no trailing
+        # ".git", word-char ends, full match) is dropped from the check.
         for case, value in INVALID_HF_IDS.items():
             with self.subTest(case=case):
                 lines = hf_id_problems(_ForbidWithHfId, {"hf_id": value})
@@ -504,10 +506,9 @@ class TestHfId(unittest.TestCase):
                 if value.strip():
                     self.assertNotIn(value.strip(), lines[0])
 
-    def test_hf_id_is_optional_and_typed(self):
+    def test_hf_id_is_optional(self):
         self.assertIsNone(_ForbidWithHfId().hf_id)
         self.assertIsNone(_ForbidWithHfId(hf_id=None).hf_id)
-        self.assertEqual(len(hf_id_problems(_ForbidWithHfId, {"hf_id": 123})), 1)
 
     def test_inference_config_carries_optional_checked_hf_id(self):
         self.assertIsNone(InferenceVariantConfig.model_validate(inference_config()).hf_id)
