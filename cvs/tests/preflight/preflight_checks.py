@@ -168,6 +168,7 @@ _STATION_POLICY_IFOE_KEYS = frozenset(
         'expected_station_masks',
         'require_uniform_station_mask',
         'agent_process_name',
+        'aifm_mode',
     }
 )
 
@@ -290,6 +291,10 @@ def _node_health_admitted_port_ids():
     AFM can report a physical link UP even when the corresponding station is
     intentionally masked.  IFoE ``ports: up`` consumes this map so it tests
     only ports that node health has admitted from the station policy.
+
+    A BDF whose driver published no station mask is absent from the map rather
+    than present with an empty list: there is no mask to narrow the port set by,
+    so the ping must stay unrestricted instead of silently testing nothing.
     """
     admission = preflight_results.get('node_health') or {}
     if admission.get('status') != 'PASS' or not admission.get('fabric_checks'):

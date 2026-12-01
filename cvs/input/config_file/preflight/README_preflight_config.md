@@ -350,9 +350,27 @@ nibble enables is not UP; the state of a port the mask disables is ignored.
 - **`expected_station_masks`** (default: `{}`) — Map of GPU BDF to expected 18-nibble station masks
 - **`require_uniform_station_mask`** (default: `false`) — Require identical masks across GPUs on a node
 - **`agent_process_name`** (default: `"inb-node-agent"`) — AIFM in-band node agent process name to verify
+- **`aifm_mode`** (default: `"inband"`) — How AIFM programs the scale-up fabric. `"inband"` requires
+  `agent_process_name` to be running on every node. `"sideband"` skips that probe, for platforms
+  where AIFM runs out of band and no host agent exists. Any other value is rejected.
 
 `min_up_ports_per_gpu` may also be set under `node_check` when `connectivity_check.ifoe` does not
 define it; IFoE values take precedence when both are present.
+
+**Unpublished station masks.** Some drivers expose the UALink bitmap but never write
+it, so CVS reads no mask on a tray whose fabric is up. CVS reports this as a warning,
+not a failure, and admits the node on the IFoE port state reported by
+`afmctl show port` against the BDFs from `afmctl show device`: every GPU must still
+meet `min_up_ports_per_gpu` UP ports. Per-station policy cannot be enforced without
+a mask, so the permissive defaults (`reject_partial_stations`,
+`allow_disabled_stations`) are skipped for those GPUs. Setting
+`expected_station_masks` or `require_uniform_station_mask` asks for a guarantee the
+node cannot give, so those **fail** the node rather than being dropped silently;
+remove them to admit a tray whose driver publishes no mask. An un-provisioned
+fabric is still rejected, by the AFM device check that requires every device to
+report `config_phase ACTIVE`. A node where only *some* GPUs publish a mask fails:
+that is inconsistent driver state. A node where no GPU exposes the attribute at all
+also fails — it has no scale-up fabric.
 
 ##### L2 ping (`connectivity_check.ifoe.l2ping`)
 
