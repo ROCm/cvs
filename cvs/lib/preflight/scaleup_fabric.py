@@ -44,6 +44,10 @@ _BDF_RE = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F
 # out of band, so no host process exists to probe.
 _AIFM_MODES = frozenset({"inband", "sideband"})
 
+# Emitted by the station-mask probe when the bitmap exists but cannot be read.
+# Chosen so it can never be mistaken for a mask, which is 18 hex nibbles.
+_MASK_UNREADABLE = "<unreadable>"
+
 _KERNEL_FAILURE_PATTERN = (
     r"MES\([^)]*\).*SET_HW_RSRC|hw_init.*failed|Fatal error during GPU init|"
     r"fw_status\s*0xffffffff|memory training failed|hbm .*test failed|"
@@ -265,6 +269,12 @@ def parse_station_masks(output: str) -> Tuple[Dict[str, str], List[str], List[st
                 unpublished.append(gpu_bdf)
             continue
         mask = fields[1].lower()
+        if mask == _MASK_UNREADABLE:
+            errors.append(
+                f"{gpu_bdf}: the UALink station mask exists but could not be read; "
+                "check passwordless sudo for the mask reader on this node"
+            )
+            continue
         if not re.fullmatch(r"[0-9a-f]{18}", mask):
             errors.append(f"{gpu_bdf}: expected an 18-nibble station bitmap, got {mask!r}")
             continue
@@ -413,8 +423,15 @@ class NodeHealthCheck(PreflightCheck):
             '[ -e "$_cvs_candidate" ] && { _cvs_attr="$_cvs_candidate"; break; }; '
             "done; "
             '[ -n "$_cvs_attr" ] || continue; '
-            f'_cvs_mask=$({mask_reader} "$_cvs_attr" 2>/dev/null); '
+            # A read that fails (no passwordless sudo, sysfs I/O error) also
+            # yields an empty value, which would be indistinguishable from a
+            # mask the driver never published and would admit the node on port
+            # state alone.  Report the two differently.
+            f'if _cvs_mask=$({mask_reader} "$_cvs_attr" 2>/dev/null); then '
             "printf '%s %s\\n' \"$_cvs_bdf\" \"$_cvs_mask\"; "
+            "else "
+            f"printf '%s %s\\n' \"$_cvs_bdf\" '{_MASK_UNREADABLE}'; "
+            "fi; "
             "done"
         )
 
@@ -478,6 +495,17 @@ class NodeHealthCheck(PreflightCheck):
     def _add_warning(result: Dict[str, Any], message: str) -> None:
         # Warnings flag degraded-but-usable fabric; they never flip a PASS to FAIL.
         result.setdefault("warnings", []).append(message)
+
+    @staticmethod
+    def _add_notice(result: Dict[str, Any], message: str) -> None:
+        """Record something the operator should know that is not degradation.
+
+        Kept apart from ``warnings`` because every consumer of that list -- the
+        log banner, the HTML banner and the Run Deck summary -- labels its
+        contents as a degraded fabric running at reduced throughput.  A fact
+        such as "the driver publishes no mask" carries no such claim.
+        """
+        result.setdefault("notices", []).append(message)
 
     def _evaluate_host_prerequisites(self, host_outputs: Dict[str, Dict[str, str]]) -> None:
         for node, result in self.results.items():
@@ -603,26 +631,32 @@ class NodeHealthCheck(PreflightCheck):
             for error in errors:
                 self._add_error(result, error)
             if unpublished and not masks:
-                self._add_warning(
+                # Not a warning: the warning channel means "admitted but at
+                # reduced scale-up throughput", and an invisible mask says
+                # nothing about throughput.
+                self._add_notice(
                     result,
                     f"UALink station mask is not published for {len(unpublished)} GPU(s) "
                     f"({', '.join(unpublished)}); scale-up ports are admitted on measured AFM "
                     "port state instead of the mask",
                 )
-                # Falling back to port state drops any mask-based policy. Where
-                # that policy is a default it is merely unenforceable, but an
-                # operator who pinned one asked for a guarantee this node cannot
-                # give, and admitting it anyway would discard that silently.
+                # Falling back to port state drops every mask-content rule. At
+                # the default settings nothing was promised, but an operator who
+                # asked for something stricter than the default asked for a
+                # guarantee this node cannot give, and admitting it anyway would
+                # discard that silently.
                 unverifiable = []
                 if self.expected_station_masks:
                     unverifiable.append("expected_station_masks")
                 if self.require_uniform_station_mask:
                     unverifiable.append("require_uniform_station_mask")
+                if not self.allow_disabled_stations:
+                    unverifiable.append("allow_disabled_stations")
                 if unverifiable:
                     self._add_error(
                         result,
                         "No station mask is published, so configured "
-                        + " and ".join(unverifiable)
+                        + ", ".join(unverifiable)
                         + " cannot be verified",
                     )
             elif unpublished:
@@ -862,6 +896,7 @@ class NodeHealthCheck(PreflightCheck):
                 "status": "PASS",
                 "errors": [],
                 "warnings": [],
+                "notices": [],
                 "gpu_inventory": [],
                 "afm_devices": [],
                 "station_masks": {},

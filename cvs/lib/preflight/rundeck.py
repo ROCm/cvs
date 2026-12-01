@@ -359,7 +359,11 @@ def _health_records(results, nodes):
         if _normalize_status(entry.get('status')) != 'pass':
             return ''
         warnings = entry.get('warnings') or []
-        return f"degraded fabric: {warnings[0]}" if warnings else 'pass'
+        if warnings:
+            return f"degraded fabric: {warnings[0]}"
+        # A notice is not degradation, so it must not inherit that label.
+        notices = entry.get('notices') or []
+        return notices[0] if notices else 'pass'
 
     def _items(entry):
         return _fail_items(entry.get('errors'), 'node_health')

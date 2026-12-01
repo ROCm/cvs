@@ -683,13 +683,13 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertTrue(results["node_results"]["nodeA"]["warnings"])
         self.assertEqual(results["warned_nodes"], [])
 
-    def test_unpublished_station_mask_warns_instead_of_failing_the_parse(self):
+    def test_unpublished_station_mask_is_a_notice_not_a_degraded_warning(self):
         # Sideband AIFM programs the fabric without the host driver, so the
-        # bitmap stays empty on a perfectly healthy tray.  An absent mask is a
-        # warning; whether the fabric is actually up is decided by the AFM
-        # device phase and the measured port state, not by this probe.
+        # bitmap stays empty on a perfectly healthy tray.  It is recorded as a
+        # notice: the warning channel means "reduced scale-up throughput", and
+        # an invisible mask is no evidence of that.
         check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1)
-        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": []}}
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": [], "notices": []}}
         check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 \n"}
 
         check._evaluate_station_masks()
@@ -697,8 +697,53 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         result = check.results["nodeA"]
         self.assertEqual(result["status"], "PASS")
         self.assertEqual(result["errors"], [])
+        self.assertEqual(result["warnings"], [])
         self.assertEqual(result["unpublished_station_masks"], ["0000:01:00.0"])
-        self.assertTrue(any("not published" in warning for warning in result["warnings"]))
+        self.assertTrue(any("not published" in notice for notice in result["notices"]))
+
+    def test_healthy_sideband_tray_is_not_reported_as_a_degraded_fabric(self):
+        # The warning channel drives three consumers that all say "degraded
+        # fabric, reduced throughput": the log banner, the HTML banner and the
+        # Run Deck summary.  A tray with every port UP must reach none of them.
+        from cvs.lib.preflight import rundeck
+
+        check = self._check(
+            FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False),
+            aifm_mode="sideband",
+        )
+        results = check.run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(results["warned_nodes"], [])
+
+        generator = PreflightReportGenerator(MagicMock(), {"node_health": results}, {})
+        summary = generator._summarize_node_health_results(results)
+        html_report = generator._generate_node_health_html(results)
+
+        self.assertNotIn("degraded", summary["summary"].lower())
+        self.assertNotIn("DEGRADED IFoE FABRIC", html_report)
+        self.assertIn("not published", html_report)
+
+        deck_summary = rundeck._health_records({rundeck.NODE_HEALTH: results}, ["nodeA"])
+        rendered = str(deck_summary)
+        self.assertNotIn("degraded fabric", rendered)
+        self.assertIn("not published", rendered)
+
+    def test_unreadable_station_mask_fails_instead_of_passing_as_unpublished(self):
+        # A read that fails (no passwordless sudo, sysfs I/O error) yields an
+        # empty value just like an unpublished mask.  Treating it as unpublished
+        # would admit the node on port state alone and silently drop the whole
+        # station policy, so the probe reports the two differently.
+        check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1)
+        check.results = {"nodeA": {"status": "PASS", "errors": [], "warnings": [], "notices": []}}
+        check._exec_all = lambda _command: {"nodeA": "0000:01:00.0 <unreadable>\n"}
+
+        check._evaluate_station_masks()
+
+        result = check.results["nodeA"]
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["unpublished_station_masks"], [])
+        self.assertTrue(any("could not be read" in error for error in result["errors"]))
 
     def test_unpublished_mask_fails_when_the_operator_pinned_a_mask_policy(self):
         # Admitting on port state drops every mask-based rule. A pinned
@@ -707,6 +752,7 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         for kwargs, expected in (
             ({"expected_station_masks": {"0000:01:00.0": "f" * 18}}, "expected_station_masks"),
             ({"require_uniform_station_mask": True}, "require_uniform_station_mask"),
+            ({"allow_disabled_stations": False}, "allow_disabled_stations"),
         ):
             with self.subTest(policy=expected):
                 check = self._check(FakePssh(hosts=("nodeA",)), expected_gpus_per_node=1, **kwargs)
@@ -952,14 +998,23 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
                 handle.write("000fff333000fff333\n")
             link_card("card9", "0002:01:00.0")
 
+            # A third GPU whose attribute exists but cannot be read. A directory
+            # makes the reader exit non-zero for any uid, where a mode-000 file
+            # would still be readable by root.
+            os.makedirs(os.path.join(root, "devices", "0003:01:00.0", "ualink", "station_lane_en_bitmap"))
+            link_card("card10", "0003:01:00.0")
+
             replica = command.replace("/sys/class/drm/card", os.path.join(root, "drm", "card"))
             completed = subprocess.run(["sh", "-c", replica], capture_output=True, text=True, check=True)
 
         masks, unpublished, errors = parse_station_masks(completed.stdout)
-        self.assertEqual(errors, [])
         # The display adapter and all seven partition nodes are filtered out.
         self.assertEqual(unpublished, ["0001:01:00.0"])
         self.assertEqual(masks, {"0002:01:00.0": "000fff333000fff333"})
+        # An unreadable attribute is an error, not a third unpublished mask.
+        self.assertEqual(len(errors), 1)
+        self.assertIn("0003:01:00.0", errors[0])
+        self.assertIn("could not be read", errors[0])
 
     def test_masked_station_links_do_not_fail_the_gate(self):
         # ``afmctl`` may report a physical LINK_UP on a deliberately masked

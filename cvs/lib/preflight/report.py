@@ -122,6 +122,16 @@ def _warning_list_items(warnings):
     return [f'<li style="color:#664d03;">&#9888; {html.escape(str(warning))}</li>' for warning in warnings]
 
 
+def _notice_list_items(notices):
+    """Render neutral notice list items shared by preflight checks.
+
+    A notice is a statement of fact about what could be read, not a report of
+    degradation, so it carries its own marker and colour and never feeds the
+    degraded-fabric banner the way a warning does.
+    """
+    return [f'<li style="color:#0c5460;">&#8505; {html.escape(str(notice))}</li>' for notice in notices]
+
+
 def _check_warnings_html(warnings):
     """Render check-level warnings once above a section's table."""
     if not warnings:
@@ -1780,6 +1790,7 @@ class PreflightReportGenerator(PreflightCheck):
             warnings = result.get('warnings') or [] if node_status == 'PASS' else []
             issue_items = [f'<li style="color:#721c24;">{html.escape(str(error))}</li>' for error in errors]
             issue_items += _warning_list_items(warnings)
+            issue_items += _notice_list_items(result.get('notices') or [])
             error_html = '—' if not issue_items else '<ul style="margin:0;">' + ''.join(issue_items) + '</ul>'
             if node_status == 'PASS' and warnings:
                 status_cell = '<span class="status-pass">PASS</span> <span title="degraded fabric">&#9888; WARN</span>'

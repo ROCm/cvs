@@ -680,6 +680,7 @@ def test_node_health(orch, config_dict, cluster_dict, lifecycle=None):
     else:
         log.info("Mandatory generic GPU node-health admission PASS")
     _log_degraded_fabric_banner(results)
+    _log_node_health_notices(results)
     preflight_update_test_result(results)
 
 
@@ -703,6 +704,17 @@ def _log_degraded_fabric_banner(results):
         for warning in warnings:
             log.warning("Node %s: %s", node, warning)
     log.warning("!" * 78)
+
+
+def _log_node_health_notices(results):
+    """Log node-health notices without the degraded-fabric banner.
+
+    A notice records something the operator should know that is not reduced
+    throughput, so it must not borrow the banner's wording or its severity.
+    """
+    for node, result in (results.get('node_results') or {}).items():
+        for notice in result.get('notices') or []:
+            log.info("Node %s: %s", node, notice)
 
 
 @_timed_stage(ROCM_VERSIONS)
