@@ -404,8 +404,53 @@ class TestDeadKeys(unittest.TestCase):
             with self.subTest(stem=stem):
                 old = {"quant_parity": {"enabled": True, "reference_config_stem": stem}}
                 converted, message = resolve_old_atom_keys(old)
-                self.assertEqual(converted["quant_parity"], {"enabled": True})
+                self.assertEqual(converted, {"accuracy": {"quant_parity": {"enabled": True}}})
                 self.assertIn("quant_parity.reference_config_stem (dropped)", message)
+
+
+class TestAccuracyMoves(unittest.TestCase):
+    def test_lm_eval_tasks_move_under_accuracy_lm_eval(self):
+        config = _new_config(enforce_thresholds=False, accuracy={"tasks": [{"id": "gsm8k_flex", "task": "gsm8k"}]})
+        loaded, caught = _load(
+            config, {CELL: {}, "accuracy": {"gsm8k_flex": {"exact_match": {"kind": "min", "value": 0.5}}}}
+        )
+        self.assertEqual([task.id for task in loaded.accuracy.lm_eval.tasks], ["gsm8k_flex"])
+        self.assertIn("exact_match", loaded.thresholds.accuracy.lm_eval["gsm8k_flex"])
+        self.assertIn("accuracy.tasks -> accuracy.lm_eval.tasks", caught[0])
+
+    def test_long_context_cells_become_niah_custom_evals(self):
+        config = _new_config(
+            enforce_thresholds=False,
+            long_context_accuracy={"cells": [{"id": "niah_8k", "isl": 8192, "num_prompts": 4}]},
+        )
+        thresholds = {CELL: {}, "long_context_accuracy": {"niah_8k": {"recall": {"kind": "min", "value": 0.9}}}}
+        loaded, caught = _load(config, thresholds)
+        niah = loaded.accuracy.custom_eval[0]
+        self.assertEqual((niah.type, niah.id, niah.isl, niah.osl, niah.num_prompts), ("niah", "niah_8k", 8192, 32, 4))
+        self.assertIn("recall", loaded.thresholds.accuracy.custom_eval["niah_8k"])
+        self.assertIn("long_context_accuracy.cells -> accuracy.custom_eval", caught[0])
+        self.assertIn("thresholds.long_context_accuracy -> thresholds.accuracy.custom_eval", caught[0])
+
+    def test_quant_parity_moves_under_accuracy_without_its_dropped_key(self):
+        config = _new_config(
+            enforce_thresholds=False, quant_parity={"enabled": True, "probe_prompt": "p", "reference_config_stem": ""}
+        )
+        thresholds = {CELL: {}, "quant_parity": {"quant_parity.probe_match": {"kind": "info", "value": 0}}}
+        loaded, caught = _load(config, thresholds)
+        self.assertEqual((loaded.accuracy.quant_parity.enabled, loaded.accuracy.quant_parity.probe_prompt), (True, "p"))
+        self.assertIn("quant_parity.probe_match", loaded.thresholds.accuracy.quant_parity)
+        self.assertIn("quant_parity -> accuracy.quant_parity", caught[0])
+
+    def test_mtp_quality_moves_under_accuracy(self):
+        config = _new_config(enforce_thresholds=False, mtp_quality={"enabled": True, "chat_template_prompt": "hi"})
+        thresholds = {CELL: {}, "mtp_quality": {"mtp.acceptance_rate": {"kind": "min", "value": 0}}}
+        loaded, caught = _load(config, thresholds)
+        self.assertEqual(
+            (loaded.accuracy.mtp_quality.enabled, loaded.accuracy.mtp_quality.chat_template_prompt), (True, "hi")
+        )
+        self.assertIn("mtp.acceptance_rate", loaded.thresholds.accuracy.mtp_quality)
+        self.assertIn("mtp_quality -> accuracy.mtp_quality", caught[0])
+        self.assertIn("thresholds.mtp_quality -> thresholds.accuracy.mtp_quality", caught[0])
 
 
 class TestLegacyLayout(unittest.TestCase):
