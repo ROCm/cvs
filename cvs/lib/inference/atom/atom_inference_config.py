@@ -41,6 +41,8 @@ from cvs.parsers.schemas import (
     not_implemented_names,
     old_accuracy_rule,
     old_cell_kind_rule,
+    old_timeout_rule,
+    poll_schedule,
     resolve_old_keys,
 )
 
@@ -86,6 +88,38 @@ UNFILLED_METRICS = _QUEUE_PREFILL_METRICS | GPU_METRICS | UNRECORDED_P90_METRICS
 # carries p90 specs that cannot pass; no shipped config enforces.
 REQUIRED_METRICS = frozenset(GATED_METRICS)
 
+# The job's first waits and poll intervals, as on main; the timeouts set how many polls it runs.
+SERVER_PRECHECK_WAIT_S = 30
+SERVER_WARMUP_WAIT_S = 330
+SERVER_POLL_WAIT_S = 60
+CLIENT_INITIAL_WAIT_S = 120
+CLIENT_POLL_WAIT_S = 60
+# With no timeouts set, the job waits as main did for a serving config.
+DEFAULT_SERVER_READY_S = SERVER_PRECHECK_WAIT_S + SERVER_WARMUP_WAIT_S + 60 * SERVER_POLL_WAIT_S
+DEFAULT_CLIENT_S = CLIENT_INITIAL_WAIT_S + 80 * CLIENT_POLL_WAIT_S
+
+
+def wait_schedule(timeouts):
+    """ATOM's waits and poll counts for ``timeouts``, keyed by the job's names.
+
+    The first waits and poll intervals stay as on main and the totals set the
+    poll counts, with the shared `poll_schedule`; a null total keeps main's default.
+    """
+    server_total = timeouts.server_ready_s or DEFAULT_SERVER_READY_S
+    client_total = timeouts.client_s or DEFAULT_CLIENT_S
+    precheck = min(SERVER_PRECHECK_WAIT_S, server_total)
+    warmup, server_polls = poll_schedule(server_total - precheck, SERVER_WARMUP_WAIT_S, SERVER_POLL_WAIT_S)
+    client_wait, client_polls = poll_schedule(client_total, CLIENT_INITIAL_WAIT_S, CLIENT_POLL_WAIT_S)
+    return {
+        "server_precheck_wait_s": precheck,
+        "server_warmup_wait_s": warmup,
+        "server_poll_count": server_polls,
+        "server_poll_wait_s": SERVER_POLL_WAIT_S,
+        "client_initial_wait_s": client_wait,
+        "client_poll_count": client_polls,
+        "client_poll_wait_s": CLIENT_POLL_WAIT_S,
+    }
+
 
 def _normalize_ib_netdev(cls, value):
     raw = (value or "").strip()
@@ -115,13 +149,6 @@ AtomBlock = create_model(
     master_addr=(str, ""),
     env=(Dict[str, str], Field(default_factory=dict)),
     reuse_server_across_sweep=(bool, True),
-    server_precheck_wait_s=(int, 30),
-    server_warmup_wait_s=(int, 330),
-    server_poll_count=(int, 60),
-    server_poll_wait_s=(int, 60),
-    client_initial_wait_s=(int, 120),
-    client_poll_count=(int, 80),
-    client_poll_wait_s=(int, 60),
 )
 
 # ATOM serves on 8000 unless the config says otherwise.
@@ -230,16 +257,6 @@ _OLD_KEYS = {
     "server_params.ib_netdev": "atom.ib_netdev",
     "server_params.env": "atom.env",
     "benchmark_params.reuse_server_across_sweep": "atom.reuse_server_across_sweep",
-    "server_params.server_precheck_wait_s": "atom.server_precheck_wait_s",
-    "server_params.server_warmup_wait_s": "atom.server_warmup_wait_s",
-    "server_params.server_poll_count": "atom.server_poll_count",
-    "server_params.server_poll_wait_time": "atom.server_poll_wait_s",
-    "benchmark_params.server_precheck_wait_s": "atom.server_precheck_wait_s",
-    "benchmark_params.server_warmup_wait_s": "atom.server_warmup_wait_s",
-    "benchmark_params.server_poll_count": "atom.server_poll_count",
-    "benchmark_params.server_poll_wait_time": "atom.server_poll_wait_s",
-    "benchmark_params.client_poll_count": "atom.client_poll_count",
-    "benchmark_params.client_poll_wait_time": "atom.client_poll_wait_s",
     "accuracy.tasks": "accuracy.lm_eval.tasks",
     "mtp_quality": "accuracy.mtp_quality",
     "thresholds.quant_parity": "thresholds.accuracy.quant_parity",
@@ -329,6 +346,43 @@ def _client_rule(config):
     return {"benchmark_params.data_set_name": OldKey("benchmark_params.client_args.dataset_name")}
 
 
+_OLD_SERVER_WAITS = (
+    ("server_params", "server_precheck_wait_s", SERVER_PRECHECK_WAIT_S),
+    ("server_params", "server_warmup_wait_s", SERVER_WARMUP_WAIT_S),
+    ("server_params", "server_poll_count", 60),
+    ("server_params", "server_poll_wait_time", SERVER_POLL_WAIT_S),
+)
+# A serving config's default count; a legacy-layout config carries its own 50.
+_OLD_CLIENT_WAITS = (
+    ("benchmark_params", "client_initial_wait_s", CLIENT_INITIAL_WAIT_S),
+    ("benchmark_params", "client_poll_count", 80),
+    ("benchmark_params", "client_poll_wait_time", CLIENT_POLL_WAIT_S),
+)
+
+
+def _first_waits_plus_polls(*values):
+    *first_waits, polls, per_poll = values
+    return sum(first_waits) + polls * per_poll
+
+
+_server_timeout = old_timeout_rule("timeouts.server_ready_s", _OLD_SERVER_WAITS, _first_waits_plus_polls)
+_client_timeout_rule = old_timeout_rule("timeouts.client_s", _OLD_CLIENT_WAITS, _first_waits_plus_polls)
+
+
+def _server_timeout_rule(config):
+    """The server waits from server_params, else benchmark_params, as main read them."""
+    server, bench = _section(config, "server_params"), _section(config, "benchmark_params")
+    names = [name for _section_name, name, _default in _OLD_SERVER_WAITS]
+    fallback = {name: bench[name] for name in names if name in bench and name not in server}
+    rows = _server_timeout({**config, "server_params": {**server, **fallback}})
+    for name in fallback:
+        rows[f"benchmark_params.{name}"] = rows.pop(f"server_params.{name}")
+    for name in names:
+        if name in bench and name in server:
+            rows[f"benchmark_params.{name}"] = OLD_KEY_DROPPED
+    return rows
+
+
 def _accuracy_rule(config):
     """quant_parity moves under accuracy without its dropped key; long-context cells become niah evals."""
     rows = {}
@@ -412,7 +466,7 @@ _LEGACY_PARAM_PATHS = {
     "burstiness": "benchmark_params.burstiness",
     "random_prefix_len": "benchmark_params.random_prefix_len",
     "tokenizer_mode": "benchmark_params.tokenizer_mode",
-    "client_initial_wait_s": "atom.client_initial_wait_s",
+    "client_initial_wait_s": "benchmark_params.client_initial_wait_s",
 }
 # Legacy defaults that differ from the current ones. A legacy file that omits
 # one of these ran with the legacy value, so it is written in.
@@ -561,6 +615,8 @@ def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
             _ports_rule,
             _flags_rule,
             _client_rule,
+            _server_timeout_rule,
+            _client_timeout_rule,
             _accuracy_rule,
             _dead_default_rule,
             _gpu_arch_rule(file_gpu_arch),
