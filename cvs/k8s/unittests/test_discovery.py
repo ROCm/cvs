@@ -1,6 +1,6 @@
 import unittest
 
-from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import (
     GPUS_PER_NODE,
     LIMIT_RANGE,
@@ -13,6 +13,8 @@ from cvs.k8s.facts import (
     ClusterFacts,
 )
 from cvs.k8s.kubectl import KubectlError
+from cvs.k8s.manifest import build_manifest
+from cvs.k8s.naming import RunNames
 from cvs.k8s.spec import RunSpec
 
 GPU_TAINT = {"key": "amd.com/gpu", "value": "present", "effect": "NoSchedule"}
@@ -30,15 +32,16 @@ def _node(name, gpus=8, labels=None, taints=(), extra=None):
 
 
 class FakeKubectl:
-    def __init__(self, objects=None, errors=None, version=(1, 33), can=True):
+    def __init__(self, objects=None, errors=None, version=(1, 33), can=True, refused=None):
         self.objects = {
             "nodes": [_node("gpu-a", taints=[GPU_TAINT]), _node("gpu-b", taints=[GPU_TAINT]), _node("cpu-a", gpus=0)],
             ("namespace", "cvs"): {"metadata": {"labels": {"pod-security.kubernetes.io/enforce": "privileged"}}},
+            ("persistentvolumeclaim", "shared"): {"status": {"phase": "Bound", "accessModes": ["ReadWriteMany"]}},
         }
         self.objects.update(objects or {})
         self.errors = errors or {}
-        self.version, self.can = version, can
-        self.reads = []
+        self.version, self.can, self.refused = version, can, refused
+        self.reads, self.dry_runs = [], []
 
     def _raise(self, key):
         if key in self.errors:
@@ -48,14 +51,19 @@ class FakeKubectl:
         self._raise("version")
         return self.version
 
-    def get(self, kind, name=None, namespace=None):
+    def get(self, kind, name=None, namespace=None, all_namespaces=False, field_selector=None):
         key = (kind, name) if name else kind
         self.reads.append(key)
         self._raise(key)
         return self.objects.get(key, [])
 
     def can_i(self, verb, resource, namespace):
-        return self.can
+        return self.can if isinstance(self.can, bool) else resource not in self.can
+
+    def dry_run_create(self, obj):
+        self.dry_runs.append(obj)
+        if self.refused:
+            raise KubectlError(["create"], self.refused)
 
 
 def _spec(**overrides):
@@ -157,6 +165,53 @@ class TestStops(unittest.TestCase):
             "status": {"hard": {"limits.memory": "1Gi"}, "used": {"limits.memory": "1Gi"}},
         }
         self._stop("ResourceQuota q: no limits.memory left", FakeKubectl({"resourcequotas": [quota]}))
+
+
+def _checked(kubectl, spec=None, facts=None):
+    spec, facts = spec or _spec(tolerations=[TOLERATION], node_selector={"role": "gpu"}), facts or ClusterFacts()
+    facts.set(NIC_RESOURCE, "rdma/rdma_ionic", "--nic-resource")
+    objects = build_manifest(spec, facts, RunNames(spec.suite, spec.nodes, run_id="7f3a0b1c"), "0.4.0")
+    return check_run(kubectl, spec, facts, objects)
+
+
+class TestCheckRun(unittest.TestCase):
+    def test_pod_dry_run_of_the_job_template(self):
+        kubectl = FakeKubectl()
+        self.assertEqual(_checked(kubectl), [])
+        pod = kubectl.dry_runs[0]
+        self.assertEqual((pod["kind"], pod["metadata"]["name"]), ("Pod", "cvs-preflight-checks-7f3a0b1c-0"))
+        self.assertEqual(pod["metadata"]["labels"], {"cvs.amd.com/run": "7f3a0b1c"})
+        self.assertTrue(pod["spec"]["containers"][0]["securityContext"]["privileged"])
+
+    def test_refused_pod_stops_with_reason_and_fixes(self):
+        refused = 'Warning: would violate PodSecurity "baseline"\nError from server (Forbidden): must be pinned'
+        with self.assertRaises(DiscoveryError) as cm:
+            _checked(FakeKubectl(refused=refused))
+        self.assertIn("refuses the run's pod: Error from server (Forbidden): must be pinned", str(cm.exception))
+        self.assertNotIn("PodSecurity", str(cm.exception))
+        self.assertIn("--node-selector, --host-paths, --no-privileged", str(cm.exception))
+
+    def test_missing_rights_listed(self):
+        with self.assertRaisesRegex(DiscoveryError, "may not create configmaps, jobs in namespace cvs"):
+            _checked(FakeKubectl(can={"jobs", "configmaps"}))
+
+    def test_workspace_claim_must_exist_and_be_rwx(self):
+        rwo = {"status": {"phase": "Bound", "accessModes": ["ReadWriteOnce"]}}
+        kubectl = FakeKubectl({("persistentvolumeclaim", "shared"): rwo})
+        with self.assertRaisesRegex(DiscoveryError, "pvc=shared is ReadWriteOnce; .*ReadWriteMany"):
+            _checked(kubectl)
+        one = _spec(tolerations=[TOLERATION], node_selector={"role": "gpu"}, nodes=1)
+        self.assertEqual(_checked(kubectl, one), [])
+        missing = FakeKubectl(errors={("persistentvolumeclaim", "shared"): "(NotFound) not found"})
+        with self.assertRaisesRegex(DiscoveryError, "no such claim"):
+            _checked(missing)
+
+    def test_capacity_warning(self):
+        busy = {"spec": {"nodeName": "gpu-b", "containers": [{"resources": {"limits": {"amd.com/gpu": "1"}}}]}}
+        self.assertIn("only 1 matching nodes", _checked(FakeKubectl({"pods": [busy]}))[0])
+        untolerated = _spec(node_selector={"role": "gpu"})
+        self.assertIn("only 0 matching nodes", _checked(FakeKubectl(), untolerated)[0])
+        self.assertIn("not checked", _checked(FakeKubectl(errors={"pods": "Forbidden"}))[0])
 
 
 if __name__ == "__main__":
