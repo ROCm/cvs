@@ -509,5 +509,41 @@ class TestThePortReturnedMatchesTheNicsKept(unittest.TestCase):
                 self.assertEqual(nic['port'], port, f'{node}/{nic["nic"]} disagrees with the run port')
 
 
+class TestANicWithNoInverseAffinityIsStillAddressable(unittest.TestCase):
+    """``Closest GPU(s)`` is the inverse of TransferBench's GPU-to-nearest-NIC
+    choice, so a usable NIC has a blank column whenever no GPU picked it.
+    Dropping it leaves that link untested while the run still passes."""
+
+    NICS = {'nodeA': [{'nic': 'rdma0', 'bdf': '0000:06:00.0', 'gpu': 0}]}
+    # This suite's GPU list is in amd-smi card order; TransferBench's is not.
+    GPU_BDFS = {'nodeA': ['0000:05:00.0']}
+    GPU_TABLE = {'nodeA': {'0000:05:00.0': 1}}
+
+    def _annotate(self, closest, **kwargs):
+        table = {'nodeA': [{'nic': 'rdma0', 'index': 3, 'closest_gpus': closest}]}
+        return nic_inventory.annotate_transferbench_indices(self.NICS, table, **kwargs)
+
+    def test_a_blank_column_falls_back_to_the_pci_choice(self):
+        kept, dropped = self._annotate([], gpu_table_by_node=self.GPU_TABLE, gpu_bdfs_by_node=self.GPU_BDFS)
+        self.assertEqual(dropped, {})
+        self.assertEqual(kept['nodeA'][0]['gpu'], 1, "TransferBench's index for that address, not ours")
+        self.assertEqual(kept['nodeA'][0]['index'], 3)
+
+    def test_transferbenchs_own_answer_is_never_overridden(self):
+        kept, _dropped = self._annotate([7], gpu_table_by_node=self.GPU_TABLE, gpu_bdfs_by_node=self.GPU_BDFS)
+        self.assertEqual(kept['nodeA'][0]['gpu'], 7)
+
+    def test_a_gpu_absent_from_the_table_is_still_dropped(self):
+        # Better no measurement than one aimed at a guessed GPU index.
+        kept, dropped = self._annotate([], gpu_table_by_node={'nodeA': {}}, gpu_bdfs_by_node=self.GPU_BDFS)
+        self.assertEqual(kept, {})
+        self.assertEqual(dropped['nodeA'][0]['reason'], nic_inventory.EXCLUDED_NO_TB_GPU)
+
+    def test_without_a_gpu_table_the_old_behaviour_stands(self):
+        kept, dropped = self._annotate([])
+        self.assertEqual(kept, {})
+        self.assertEqual(dropped['nodeA'][0]['reason'], nic_inventory.EXCLUDED_NO_TB_GPU)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -99,14 +99,16 @@ def _collect_inventory(orch, settings):
 
     table_env = dict(settings.get('transferbench_env') or {})
     table_env['IB_PORT_NUMBER'] = str(ib_port)
-    table_by_node, table_failures = nic_table.query_nic_table(
+    table_by_node, gpu_table_by_node, table_failures = nic_table.query_nic_table(
         orch,
         settings['tb_binary'],
         nic_filter=settings.get('nic_filter'),
         extra_env=table_env,
         use_sudo=settings['use_sudo'],
     )
-    inventory, unaddressable = nic_inventory.annotate_transferbench_indices(selected_by_node, table_by_node)
+    inventory, unaddressable = nic_inventory.annotate_transferbench_indices(
+        selected_by_node, table_by_node, gpu_table_by_node, gpu_bdfs
+    )
     for node, items in unaddressable.items():
         excluded_by_node.setdefault(node, []).extend(items)
 

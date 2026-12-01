@@ -90,7 +90,7 @@ class TestTheFilterNarrowsCandidatesBeforeThePortIsChosen(unittest.TestCase):
         table = {'nodeA': [{'nic': 'rdma5', 'index': 0, 'closest_gpus': [2]}]}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {}, {})),
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
         return result.nics, result.ib_port
@@ -123,7 +123,7 @@ class TestTheSelectedPortReachesDiscovery(unittest.TestCase):
         table = {'nodeA': [{'nic': 'nic0', 'index': 0, 'closest_gpus': [0]}]}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})) as query,
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {}, {})) as query,
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE_PORT_2}), SETTINGS)
         ib_port = result.ib_port
@@ -138,7 +138,7 @@ class TestTheSelectedPortReachesDiscovery(unittest.TestCase):
         settings = {**SETTINGS, 'transferbench_env': {'IB_PORT_NUMBER': '1'}}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})) as query,
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {}, {})) as query,
         ):
             nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE_PORT_2}), settings)
         self.assertEqual(query.call_args.kwargs['extra_env']['IB_PORT_NUMBER'], '2')
@@ -148,7 +148,9 @@ class TestCollectInventory(unittest.TestCase):
     def _collect(self, mapping, table=None, failures=None):
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table or TB_TABLE, failures or {})),
+            patch.object(
+                nic_bandwidth.nic_table, 'query_nic_table', return_value=(table or TB_TABLE, {}, failures or {})
+            ),
         ):
             return nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)[:2]
 
@@ -194,7 +196,7 @@ class TestCollectInventory(unittest.TestCase):
             patch.object(
                 nic_bandwidth.nic_table,
                 'query_nic_table',
-                return_value=({}, {'nodeA': 'TransferBench exited 127'}),
+                return_value=({}, {}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS)
@@ -310,7 +312,7 @@ class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
             patch.object(
                 nic_bandwidth.nic_table,
                 'query_nic_table',
-                return_value=({}, {'nodeA': 'TransferBench exited 127'}),
+                return_value=({}, {}, {'nodeA': 'TransferBench exited 127'}),
             ),
         ):
             failures = nic_bandwidth._collect_inventory(_orch({'nodeA': PROBE}), SETTINGS).failures
@@ -756,7 +758,7 @@ class TestScopeIsDecidedWhereTheFilterIsApplied(unittest.TestCase):
         settings = {**SETTINGS, 'nic_filter': '^(nothing-matches)$'}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {})),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {}, {})),
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
         self.assertEqual(result.out_of_scope, {'nodeA'})
@@ -769,7 +771,7 @@ class TestScopeIsDecidedWhereTheFilterIsApplied(unittest.TestCase):
         table = {'nodeA': [{'nic': 'rdma0', 'index': 0, 'closest_gpus': [0]}]}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {}, {})),
         ):
             result = nic_bandwidth._collect_inventory(_orch({'nodeA': self.PROBE}), settings)
         self.assertEqual(result.out_of_scope, set())
@@ -878,7 +880,7 @@ class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
         settings = {**SETTINGS, 'nic_filter': nic_filter}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=self.MAPPING),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {})),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=(table, {}, {})),
         ):
             return nic_bandwidth._collect_inventory(_orch({'A': self.PROBE, 'B': self.PROBE}), settings)
 
@@ -912,7 +914,7 @@ class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
         settings = {**SETTINGS, **TestAFilterIsIntentNotAFault.SETTINGS, 'nic_filter': '^rdma'}
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
-            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {})),
+            patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {}, {})),
             patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -990,7 +992,7 @@ class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
         # TransferBench under TB_NIC_FILTER='^mlx5_' lists rows on A and B and
         # nothing on C, which it reports as a missing table.
         rows = {host: [{'nic': 'mlx5_0', 'index': 0, 'closest_gpus': [0]}] for host in ('A', 'B')}
-        return rows, {'C': 'TransferBench reported no NIC table'}
+        return rows, {}, {'C': 'TransferBench reported no NIC table'}
 
     def _collect(self):
         probes = {'A': self.MLX, 'B': self.MLX, 'C': self.IONIC}
@@ -1038,7 +1040,7 @@ class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
             patch.object(
-                nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {'B': 'TransferBench exited 127'})
+                nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {}, {'B': 'TransferBench exited 127'})
             ),
         ):
             result = nic_bandwidth._collect_inventory(orch, self.SETTINGS)

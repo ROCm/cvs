@@ -190,7 +190,20 @@ def select_common_port(nics_by_node):
     return port_number, kept, dropped
 
 
-def annotate_transferbench_indices(nics_by_node, table_by_node):
+def _affinity_gpu_index(nic, local_gpu_bdfs, gpu_index_by_bdf):
+    """TransferBench's index for the GPU this suite paired the NIC with.
+
+    ``nic['gpu']`` indexes this suite's own GPU list, which is in ``amd-smi``
+    card order -- a different order from TransferBench's. The PCI address is
+    the only key the two share.
+    """
+    own_index = nic.get('gpu')
+    if not isinstance(own_index, int) or not 0 <= own_index < len(local_gpu_bdfs):
+        return None
+    return gpu_index_by_bdf.get(str(local_gpu_bdfs[own_index]).lower())
+
+
+def annotate_transferbench_indices(nics_by_node, table_by_node, gpu_table_by_node=None, gpu_bdfs_by_node=None):
     """Attach TransferBench's own NIC and GPU indices to each selected NIC.
 
     Returns ``(annotated, dropped)``. A transfer file addresses a NIC as
@@ -202,11 +215,22 @@ def annotate_transferbench_indices(nics_by_node, table_by_node):
 
     A device TransferBench does not list cannot be addressed at all, so it is
     dropped with a reason rather than silently given a neighbour's index.
+
+    ``Closest GPU(s)`` is the inverse of TransferBench's own GPU-to-nearest-NIC
+    choice, so a perfectly usable NIC has a blank column whenever no GPU
+    picked it. Rather than drop it, the GPU this suite already chose by PCI
+    affinity is translated through TransferBench's GPU table, which is keyed
+    by PCI address -- the one identifier both tools agree on. The fallback
+    only ever runs where the column is blank; TransferBench's own answer is
+    never overridden, and a NIC whose GPU is not in that table is still
+    dropped rather than guessed at.
     """
     annotated = {}
     dropped = {}
     for node, nics in nics_by_node.items():
         by_name = {row['nic']: row for row in table_by_node.get(node, [])}
+        gpu_index_by_bdf = (gpu_table_by_node or {}).get(node) or {}
+        local_gpu_bdfs = (gpu_bdfs_by_node or {}).get(node) or []
         kept = []
         for nic in nics:
             row = by_name.get(nic['nic'])
@@ -214,10 +238,11 @@ def annotate_transferbench_indices(nics_by_node, table_by_node):
                 dropped.setdefault(node, []).append(dict(nic, reason=EXCLUDED_NOT_IN_TB_TABLE))
                 continue
             closest = row.get('closest_gpus') or []
-            if not closest:
+            gpu = closest[0] if closest else _affinity_gpu_index(nic, local_gpu_bdfs, gpu_index_by_bdf)
+            if gpu is None:
                 dropped.setdefault(node, []).append(dict(nic, reason=EXCLUDED_NO_TB_GPU))
                 continue
-            kept.append(dict(nic, index=row['index'], gpu=closest[0]))
+            kept.append(dict(nic, index=row['index'], gpu=gpu))
         if kept:
             annotated[node] = kept
     return annotated, dropped

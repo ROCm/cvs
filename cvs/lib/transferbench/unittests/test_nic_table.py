@@ -110,7 +110,7 @@ def _make_orch(exec_result):
 class TestQueryNicTable(unittest.TestCase):
     def test_successful_query_parses_the_table(self):
         orch = _make_orch({'nodeA': _with_sentinel(IONIC_TABLE, 0)})
-        nics_by_node, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        nics_by_node, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
 
         self.assertEqual(len(nics_by_node['nodeA']), 4)
         self.assertEqual(failures, {})
@@ -135,14 +135,14 @@ class TestQueryNicTable(unittest.TestCase):
 
     def test_unreachable_node_is_distinguished_from_an_empty_table(self):
         orch = _make_orch({'nodeA': '\nABORT: Host Unreachable Error'})
-        _, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        _nics, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
         self.assertEqual(failures['nodeA'], 'host unreachable')
 
     def test_nonzero_exit_is_distinguished_from_an_empty_table(self):
         # Reaching the sentinel with a nonzero exit means the binary ran and
         # failed (bad filter, binary not found); that is not "found nothing".
         orch = _make_orch({'nodeA': _with_sentinel('command not found', 127)})
-        _, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        _nics, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
         self.assertEqual(failures['nodeA'], 'TransferBench exited 127')
 
     def test_missing_sentinel_is_distinguished_from_an_empty_table(self):
@@ -150,12 +150,12 @@ class TestQueryNicTable(unittest.TestCase):
         # which is a different problem than a tool that ran cleanly and found
         # nothing.
         orch = _make_orch({'nodeA': 'partial output, connection dropped'})
-        _, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        _nics, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
         self.assertEqual(failures['nodeA'], 'TransferBench did not complete (no exit status recovered)')
 
     def test_zero_exit_with_no_rows_is_reported_as_an_empty_table(self):
         orch = _make_orch({'nodeA': _with_sentinel('no NICs on this node', 0)})
-        _, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        _nics, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
         self.assertEqual(failures['nodeA'], 'TransferBench reported no NIC table')
 
     def test_partial_table_without_a_sentinel_is_not_accepted_as_the_full_table(self):
@@ -164,7 +164,7 @@ class TestQueryNicTable(unittest.TestCase):
         # silently understate how many NICs the node actually has.
         partial = IONIC_TABLE.splitlines()[:3]  # header + separator + one row, no sentinel
         orch = _make_orch({'nodeA': '\n'.join(partial)})
-        nics_by_node, failures = nic_table.query_nic_table(orch, 'TransferBench')
+        nics_by_node, _gpus, failures = nic_table.query_nic_table(orch, 'TransferBench')
 
         self.assertNotIn('nodeA', nics_by_node, 'a truncated table must not be reported as complete')
         self.assertIn('nodeA', failures)
@@ -216,6 +216,40 @@ class TestRealToolOutputAcrossVersions(unittest.TestCase):
         # v1.71.01 prints an ESMI warning before its own banner.
         noisy = '\tESMI Not initialized, drivers not found \nTransferBench v1.71.01\n' + self.V171
         self.assertEqual(len(nic_table.parse_nic_table(noisy)), 2)
+
+
+# Captured verbatim from TransferBench v1.71.01 on an MI325X node.
+REAL_GPU_TABLE = """        | gfx942 | gfx942 | gfx942 |
+        | GPU 00 | GPU 01 | GPU 02 | PCIe Bus ID  | #CUs | NUMA | #DMA | #XCC | NIC
+--------+--------+--------+--------+--------------+------+------+------+------+------
+ GPU 00 |    N/A | XGMI-1 | XGMI-1 | 0000:75:00.0 | 304  | 0    | 16   | 8    | 0
+ GPU 01 | XGMI-1 |    N/A | XGMI-1 | 0000:05:00.0 | 304  | 0    | 16   | 8    | 1
+ GPU 02 | XGMI-1 | XGMI-1 |    N/A | 0000:65:00.0 | 304  | 0    | 16   | 8    | 2
+"""
+
+
+class TestGpuTableParsing(unittest.TestCase):
+    """TransferBench numbers GPUs positionally in its own table, which is not
+    amd-smi's order: on the node this fixture came from, amd-smi card0
+    (0000:05:00.0) is TransferBench GPU 1. The PCI address is the only key
+    the two tools share."""
+
+    def test_the_real_table_maps_address_to_transferbench_index(self):
+        self.assertEqual(
+            nic_table.parse_gpu_table(REAL_GPU_TABLE),
+            {'0000:75:00.0': 0, '0000:05:00.0': 1, '0000:65:00.0': 2},
+        )
+
+    def test_amd_smi_order_is_not_transferbench_order(self):
+        gpus = nic_table.parse_gpu_table(REAL_GPU_TABLE)
+        self.assertEqual(gpus['0000:05:00.0'], 1, 'amd-smi card0 is not TransferBench GPU 0')
+
+    def test_headers_and_noise_are_ignored(self):
+        self.assertEqual(nic_table.parse_gpu_table('banner\nGPU 00 | no address here |\n'), {})
+
+    def test_no_table_is_not_an_error(self):
+        self.assertEqual(nic_table.parse_gpu_table(''), {})
+        self.assertEqual(nic_table.parse_gpu_table(None), {})
 
 
 if __name__ == '__main__':
