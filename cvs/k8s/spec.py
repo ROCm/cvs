@@ -32,6 +32,8 @@ _TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
 HOST_PATHS = ("/sys", "/dev/kfd", "/dev/dri", "/etc/os-release", "/opt/rocm")
 _ENV_SCRIPT_KEY = "env_source_script"
 _FILE_NAME_RE = re.compile(r"^[-._a-zA-Z0-9]+$")
+_RESOURCE_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$")
+_LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$")
 
 Workspace = namedtuple(
     "Workspace",
@@ -238,6 +240,19 @@ def parse_host_paths(text):
     return tuple(p for p in HOST_PATHS if p in paths)
 
 
+def parse_resource_name(text, flag):
+    """An extended resource name such as rdma/rdma_ionic or amd.com/nic."""
+    if not _RESOURCE_RE.match(str(text)):
+        raise SpecError(f"{flag} {text!r}: expected a resource name <domain>/<name>, such as amd.com/nic")
+    return str(text)
+
+
+def parse_label_value(text, flag):
+    if not _LABEL_VALUE_RE.match(str(text)):
+        raise SpecError(f"{flag} {text!r}: expected up to 63 letters, digits, '-', '_' or '.'")
+    return str(text)
+
+
 def _parse_count(nodes):
     try:
         count = int(nodes)
@@ -305,6 +320,7 @@ class RunSpec:
         nodelist=None,
         data=None,
         host_paths=None,
+        nic_count=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -327,6 +343,16 @@ class RunSpec:
         if host_paths is not None and suite_info.profile != suites.HOST:
             raise SpecError(f"--host-paths applies only to host-check suites, not {suite!r}")
         self.host_paths = HOST_PATHS if host_paths is None else parse_host_paths(host_paths)
+        if nic_count is not None and not suites.uses_nics(suite_info, count):
+            raise SpecError(
+                f"--nic-count applies only to runs that use the backend NICs, not {suite!r} on {count} nodes"
+            )
+        try:
+            self.nic_count = int(nic_count) if nic_count is not None else 1
+        except (TypeError, ValueError):
+            raise SpecError(f"--nic-count {nic_count!r}: expected a whole number") from None
+        if self.nic_count < 1:
+            raise SpecError(f"--nic-count {self.nic_count}: expected 1 or more")
         self.workspace = parse_workspace(workspace)
         self.data = parse_data(data) if data else None
         if self.data and (
