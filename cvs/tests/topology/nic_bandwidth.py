@@ -364,7 +364,10 @@ def test_nic_bandwidth(orch, settings, cluster_dict, cvs_results_dict):
                     # down. fail_test only appends, so the scan failure still
                     # becomes the verdict when nothing else did.
                     scan_result = {}
-                    fail_test(f'the kernel log could not be scanned: {exc}')
+                    message = f'the kernel log could not be scanned: {exc}'
+                    fail_test(message)
+                    for host in dmesg_window.handle.hosts:
+                        node_failures.setdefault(host, []).append(message)
                 for host, lines in sorted(scan_result.items()):
                     if lines:
                         node_failures.setdefault(host, []).append(
