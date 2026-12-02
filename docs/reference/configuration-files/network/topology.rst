@@ -59,7 +59,7 @@ TransferBench
      - Executable name or absolute path. A bare name is resolved on each node.
    * - ``use_sudo``
      - ``false``
-     - Run TransferBench itself under ``sudo``. This setting covers only the measurement binary. The suite always needs passwordless ``sudo`` on the host to read the kernel log around the run, whatever this is set to; see the suite page's prerequisites.
+     - Run TransferBench itself under ``sudo``. This setting covers only the measurement binary; it does not affect the kernel-log scan, which needs passwordless ``sudo`` on the host and is skipped with a warning on nodes without it.
    * - ``transferbench_env``
      - ``{}``
      - Extra environment for the TransferBench process, such as ``LD_LIBRARY_PATH``. Keys must be valid shell environment variable names.
@@ -93,6 +93,6 @@ Under ``topology.advanced``:
      - Seconds allowed for the TransferBench run. Omitted by default and derived from the number of pairs the run generates, so it tracks both coverage modes and the cluster size. Set it only to cap a run; a value too small for the work is logged as a warning, and a run killed at the timeout reports no results at all.
    * - ``master_port``
      - ``31337``
-     - TCP port for the multi-rank bootstrap. The ``CVS_TOPO_TB_PORT`` environment variable overrides it.
+     - TCP port for the multi-rank bootstrap.
 
 See :doc:`/reference/configuration-files/network/index` for the other network suites.

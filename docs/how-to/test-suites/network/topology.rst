@@ -21,7 +21,7 @@ Prerequisites
 - TransferBench on every node, on ``PATH`` or at the path you set in ``tb_binary``. The health suite's ``install_transferbench`` test can install it.
 - Backend NICs with the link up. A NIC whose link is down, or that has no GPU in its own PCI domain (typically the management NIC), is left out and listed in the report with the reason.
 - One IB port carrying the backend link on every node. TransferBench measures a whole run on a single port, so the suite picks the port that reaches the most nodes, breaking a tie on the number of NICs, and leaves out any NIC that does not have that port up, again with the reason in the report. When ``nic_filter`` is set, the port is chosen over the NICs the filter keeps, so a filter naming a NIC on a less common port is measured on that port.
-- Passwordless ``sudo`` for ``dmesg`` on every node, for the host OS. The suite reads the kernel log around the measurement, because a GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy. It checks by running ``sudo -n dmesg`` itself before the measurement, rather than assuming a general ``sudo`` rule covers it: a sudoers entry can permit other commands and still deny ``dmesg``. The check is non-interactive, so a rule that would prompt for a password counts as unavailable. Afterwards the suite judges each host on what its own kernel-log read returned, and accepts it only if real timestamped kernel lines came back. A read that was refused, cut short, empty, or answered with an error is reported with that error rather than passing as a clean log. A host whose kernel log cannot be read is reported as not checked and fails the test. This is separate from the ``use_sudo`` setting, which only decides whether TransferBench itself is launched under ``sudo``; leaving ``use_sudo`` at ``false`` does not remove this requirement.
+- Passwordless ``sudo`` on every node, if you want the kernel log scanned. A GPU reset or a NIC/PCIe error during the run leaves the bandwidth numbers looking healthy, so the suite scans the kernel log over the measurement window. Nodes without passwordless ``sudo`` are skipped with a warning, as in the RCCL and IB Perf suites. This is separate from ``use_sudo``, which only decides whether TransferBench itself is launched under ``sudo``.
 
 Set up config
 =============
@@ -58,8 +58,7 @@ It also fails, naming the node, when:
 - a node could not be fully discovered: it was unreachable, its NIC probe found no RDMA devices or did not finish, no GPU PCI addresses were found, or TransferBench could not report its NIC table
 - a node reported NICs but none CVS can address, for example every backend link is down. A dead fabric is a fault, not a reason the suite does not apply, so this fails rather than skips. A node left out only by your own ``nic_filter`` is out of scope rather than failed, but a filter that matches no NIC on any node fails the run
 - a node produced no measurement, for example because it became unreachable after discovery
-- the kernel log could not be read on a host, so that host was not checked for errors. The failure says whether ``sudo`` refused, the host stopped answering, the read timed out, or it came back empty, because those need different follow-up
-- the kernel log shows GPU, NIC or PCIe errors during the measurement. The node they were found on is marked failed in the report, even where its bandwidth was fine
+- the kernel log shows GPU, NIC or PCIe errors during the measurement, on the nodes it could be scanned on. The node they were found on is marked failed in the report, even where its bandwidth was fine
 
 A node CVS could not measure is never silently dropped: good bandwidth on the remaining nodes does not certify a node that was never tested.
 
@@ -73,7 +72,7 @@ The Run Deck adds a ``nic_bandwidth`` group:
 
 Cells show bandwidth as a percentage of the cluster median, so one threshold reads the same on any cluster. Colour runs from red through orange and yellow-green to green as a pair approaches the median; red is below the threshold.
 
-A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node your ``nic_filter`` left out is marked as not in scope instead, since it does have backend NICs. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log could not be read. A node whose bandwidth was fine but whose kernel log was not read is marked failed and keeps its heatmap, so the report never disagrees with the test result.
+A node whose NICs were all excluded still appears, marked as not measured, with the reason for each NIC. A node your ``nic_filter`` left out is marked as not in scope instead, since it does have backend NICs. A node that failed validation appears marked failed, with the reason: one CVS could not discover, one left without an addressable NIC, one lost before the measurement, or one whose kernel log showed errors. A node whose bandwidth was fine but whose kernel log showed errors is marked failed and keeps its heatmap, so the report never disagrees with the test result.
 
 The Run Deck group and ``topology.json`` are written even when nothing could be measured, so a failed run still says which nodes went untested and why: the deck marks each node, and ``topology.json`` lists them under ``unvalidated`` and ``out_of_scope``.
 

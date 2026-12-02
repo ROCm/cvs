@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
-from cvs.lib.parallel import phandle
 from cvs.lib.unittests.mce_dmesg_fixtures import CE_LINES
 from cvs.lib.topology import nic_inventory, nic_reporting
 from cvs.tests.topology import nic_bandwidth
@@ -216,76 +215,6 @@ class TestGpuDiscoveryDoesNotRequireSudo(unittest.TestCase):
         self.assertIs(probe.call_args.kwargs.get('use_sudo'), False)
 
 
-def _dmesg_probe_orch(hosts, readable):
-    """An orch whose hosts answer the dmesg probe only if they can read it."""
-    orch = MagicMock()
-    orch.hosts = list(hosts)
-    orch.all.reachable_hosts = list(hosts)
-
-    def exec_on_host(cmd, hosts=None, **_kwargs):
-        if nic_bandwidth.DMESG_PROBE_MARKER not in cmd:
-            return {host: '' for host in (hosts or [])}
-        return {host: f'{nic_bandwidth.DMESG_PROBE_MARKER}={0 if host in readable else 1}' for host in (hosts or [])}
-
-    orch.exec_on_host.side_effect = exec_on_host
-    return orch
-
-
-class TestDmesgWindow(unittest.TestCase):
-    def test_the_kernel_log_is_scanned_on_the_host_handle(self):
-        # A GPU reset is a host kernel event; the container's view is not it.
-        orch = _dmesg_probe_orch(['n1'], {'n1'})
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertIsNotNone(window)
-        self.assertEqual((scanned, unscanned), (['n1'], {}))
-        window.handle.exec('dmesg')
-        # exec_on_host reaches the host OS under either backend, which is
-        # where a GPU reset or PCIe error is logged.
-        self.assertEqual(orch.exec_on_host.call_args.kwargs['hosts'], ['n1'])
-
-    def test_one_unreadable_host_does_not_disable_the_scan_everywhere(self):
-        # Otherwise a single sudo-less node lets the whole cluster pass with
-        # no kernel-error check at all.
-        orch = _dmesg_probe_orch(['n1', 'n2'], {'n1'})
-        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertIsNotNone(window, 'the readable host must still be scanned')
-        self.assertEqual(window.handle.hosts, ['n1'])
-        self.assertEqual(
-            unscanned, {'n2': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO}, 'the unreadable host must be reported, not ignored'
-        )
-
-    def test_no_window_when_nothing_is_readable_and_every_host_is_reported(self):
-        # A probe that answered for nobody leaves every reachable host
-        # unverified; reporting none of them would be a silent gap.
-        orch = _dmesg_probe_orch(['n1', 'n2'], set())
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertIsNone(window)
-        self.assertEqual(scanned, [])
-        self.assertEqual(sorted(unscanned), ['n1', 'n2'])
-
-    def test_sudo_allowed_for_true_but_not_dmesg_counts_as_unreadable(self):
-        # A sudoers rule can permit `sudo -n true` and still deny dmesg, and
-        # the collector pipes dmesg into grep, so a denial arrives as empty
-        # output that scans clean. Only the real command settles it.
-        orch = MagicMock()
-        orch.hosts = ['n1']
-        orch.all.reachable_hosts = ['n1']
-        orch.exec_on_host.return_value = {'n1': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1'}
-        window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertIsNone(window)
-        self.assertEqual(scanned, [])
-        self.assertEqual(unscanned, {'n1': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO})
-        self.assertIn('dmesg', orch.exec_on_host.call_args.args[0], 'the probe must run dmesg itself')
-
-    def test_a_banner_before_the_probe_result_is_still_read(self):
-        orch = MagicMock()
-        orch.hosts = ['n1']
-        orch.all.reachable_hosts = ['n1']
-        orch.exec_on_host.return_value = {'n1': f'Welcome to Ubuntu\n{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
-        _window, scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertEqual((scanned, unscanned), (['n1'], {}))
-
-
 class TestErrorListIsolation(unittest.TestCase):
     def test_a_previous_tests_failures_do_not_fail_this_one(self):
         # globals.error_list is a session-wide singleton; update_test_result's
@@ -321,15 +250,6 @@ class TestDiscoveryFailuresAreNotCollapsed(unittest.TestCase):
         self.assertIn('NIC table', failures['nodeA'])
 
 
-class TestUnreachableHostsAreNotBlamedOnSudo(unittest.TestCase):
-    def test_an_unreachable_host_is_not_reported_as_missing_sudo(self):
-        orch = _dmesg_probe_orch(['n1', 'n2'], {'n1', 'n2'})
-        orch.hosts = ['n1', 'n2', 'gone']
-        window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, orch.all.reachable_hosts)
-        self.assertIsNotNone(window)
-        self.assertEqual(unscanned, {}, 'an unreachable host has a different problem')
-
-
 class _NodeAccountingCase(unittest.TestCase):
     """Shared harness; holds no tests of its own so a subclass does not
     re-run the whole parent suite under its own name."""
@@ -353,7 +273,7 @@ class _NodeAccountingCase(unittest.TestCase):
                 '_collect_inventory',
                 return_value=(inventory, excluded or {}, {}, 1, set(inventory) | set(excluded or {}), set(), False),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
             patch.object(nic_bandwidth.nic_reporting, 'record_results'),
@@ -422,7 +342,7 @@ class TestAnEmptyRunStillNamesTheNodes(_NodeAccountingCase):
         }
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, set(inv), set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, pairs, problems)),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -471,7 +391,7 @@ class TestADeadFabricFailsRatherThanSkips(unittest.TestCase):
                 '_collect_inventory',
                 return_value=(inventory, excluded, {}, 1, set(probed), set(), False),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
             try:
@@ -538,7 +458,7 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
         'queue_pairs': 4,
     }
 
-    def _run(self, hosts, inventory, matrix, excluded=None, failures=None, problems=None, unscanned=None):
+    def _run(self, hosts, inventory, matrix, excluded=None, failures=None, problems=None):
         from cvs.lib import globals as cvs_globals
 
         cvs_globals.error_list = []
@@ -546,7 +466,7 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
         orch.hosts = list(hosts)
         store = {}
         probed = set(inventory) | set(excluded or {})
-        window = MagicMock() if unscanned else None
+        window = None
         with (
             patch.object(
                 nic_bandwidth,
@@ -556,9 +476,8 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
             patch.object(
                 nic_bandwidth,
                 '_dmesg_window',
-                return_value=(window, [], {host: nic_bandwidth.KERNEL_LOG_NEEDS_SUDO for host in (unscanned or [])}),
+                return_value=window,
             ),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=([], [], [])),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], problems or [])),
             patch.object(nic_bandwidth, '_write_topology_json') as topology,
         ):
@@ -593,17 +512,6 @@ class TestTheReportIsPublishedBeforeTheVerdict(unittest.TestCase):
         store, topology = self._run(['A', 'B'], inv, {}, problems=['staging incomplete'])
         self.assertEqual(sorted(self._records(store)), ['A', 'B'])
         topology.assert_called_once()
-
-    def test_a_kernel_check_failure_does_not_leave_a_measured_node_passing(self):
-        # Bandwidth was fine, so the node would otherwise be recorded 'pass'
-        # while the suite's own verdict is FAIL -- the deck must not disagree.
-        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
-        store, _ = self._run(['A', 'B'], inv, self._matrix(['A', 'B']), unscanned=['A'])
-        records = self._records(store)
-        self.assertEqual(records['A']['status'], 'fail', 'an unscanned kernel log is not a pass')
-        self.assertEqual(records['B']['status'], 'pass')
-        self.assertIn('kernel errors', str(records['A']['items']))
-        self.assertTrue(records['A']['heatmaps'], 'the measured bandwidth must still be shown')
 
     def test_a_node_lost_after_discovery_is_failed_not_marked_na(self):
         inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B', 'C')}
@@ -647,8 +555,7 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
                 '_collect_inventory',
                 return_value=(inventory, excluded, {}, 1, probed, set(out_of_scope), filter_kept_nothing),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=([], [], [])),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -691,55 +598,6 @@ class TestAFilterIsIntentNotAFault(unittest.TestCase):
         excluded = {n: [self.MGMT, self.FILTERED] for n in ('A', 'B')}
         failure, _ = self._run({}, excluded, {}, out_of_scope=['A', 'B'], filter_kept_nothing=True)
         self.assertIn('matched no NIC on any node', failure)
-
-
-class TestADeadHostIsNotBlamedOnSudo(unittest.TestCase):
-    """The probe after the measurement is where a node that died during the
-    run shows up. Reporting it as needing passwordless sudo sends the user to
-    configure a host that is not answering."""
-
-    def test_an_unreachable_host_is_classified_apart_from_a_refusal(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {
-            'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0',
-            'denied': f'sudo: a password is required\n{nic_bandwidth.DMESG_PROBE_MARKER}=1',
-            'gone': phandle.UNREACHABLE_MARKER,
-        }
-        readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'denied', 'gone'])
-        self.assertEqual((readable, denied, unreachable), (['alive'], ['denied'], ['gone']))
-
-    def test_a_host_that_answers_nothing_at_all_is_treated_as_gone(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {'alive': f'{nic_bandwidth.DMESG_PROBE_MARKER}=0'}
-        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['alive', 'vanished'])
-        self.assertEqual((denied, unreachable), ([], ['vanished']))
-
-    def test_a_host_that_printed_no_status_line_is_not_called_a_sudo_problem(self):
-        # The probe always echoes its status, so silence means it never
-        # finished -- a reset connection or a timeout on a large ring buffer.
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {'quiet': '', 'noise': 'Welcome to Ubuntu\nlast login: today'}
-        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['quiet', 'noise'])
-        self.assertEqual(denied, [], 'no status line is not a refusal')
-        self.assertEqual(unreachable, ['noise', 'quiet'])
-
-    def test_a_nonzero_status_line_is_a_refusal(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {'denied': f'{nic_bandwidth.DMESG_PROBE_MARKER}=1'}
-        _readable, denied, unreachable = nic_bandwidth._dmesg_probe(orch, ['denied'])
-        self.assertEqual((denied, unreachable), (['denied'], []))
-
-    def test_the_window_reports_each_host_with_its_own_reason(self):
-        orch = MagicMock()
-        orch.hosts = ['denied', 'gone']
-        orch.exec_on_host.return_value = {
-            'denied': f'{nic_bandwidth.DMESG_PROBE_MARKER}=1',
-            'gone': phandle.UNREACHABLE_MARKER,
-        }
-        _window, _scanned, unscanned = nic_bandwidth._dmesg_window(orch, {'denied', 'gone'})
-        self.assertEqual(unscanned['denied'], nic_bandwidth.KERNEL_LOG_NEEDS_SUDO)
-        self.assertEqual(unscanned['gone'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
-        self.assertNotIn('sudo', unscanned['gone'], 'a dead host must not be reported as a sudo problem')
 
 
 class TestScopeIsDecidedWhereTheFilterIsApplied(unittest.TestCase):
@@ -797,7 +655,7 @@ class TestTheKernelScanCoversTheNodesUnderTest(unittest.TestCase):
                 '_collect_inventory',
                 return_value=(inv, {}, {'gone': 'host unreachable'}, 1, {'A', 'B', 'gone'}, set(), False),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})) as window,
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None) as window,
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -827,8 +685,7 @@ class TestKernelErrorsReachTheRecord(unittest.TestCase):
         window.close_and_scan.return_value = scan_result
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=window),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -916,7 +773,7 @@ class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
             patch.object(nic_bandwidth.nic_table, 'query_nic_table', return_value=({}, {}, {})),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
             try:
@@ -926,53 +783,6 @@ class TestTheFilterVerdictNamesTheRightFault(unittest.TestCase):
                 failure = str(exc)
         self.assertNotIn('matched no NIC on any node', failure, 'the filter did match on A and B')
         self.assertIn(nic_inventory.EXCLUDED_NOT_IN_TB_TABLE, failure, 'the real reason must be named instead')
-
-
-class TestACleanlyReadLogIsNotCalledUnread(unittest.TestCase):
-    """What the collection saw decides, not a probe run afterwards. A second
-    probe could only speak for hosts the collection already covers, and it
-    read a timeout or a transient reset as "the host is gone" -- failing
-    nodes whose logs had in fact been collected and scanned clean."""
-
-    def _run(self, incomplete, scan_result=None):
-        from types import SimpleNamespace
-
-        from cvs.lib import globals as cvs_globals
-
-        cvs_globals.error_list = []
-        inv = {n: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for n in ('A', 'B')}
-        orch = MagicMock()
-        orch.hosts = ['A', 'B']
-        window = MagicMock()
-        window.close_and_scan.return_value = scan_result or {}
-        window.handle = SimpleNamespace(incomplete=dict(incomplete))
-        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
-        with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
-            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1], [])),
-            patch.object(nic_bandwidth, '_write_topology_json'),
-        ):
-            try:
-                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
-                return ''
-            except pytest.fail.Exception as exc:
-                return str(exc)
-
-    def test_a_host_whose_log_was_read_is_not_failed(self):
-        self.assertEqual(self._run({}), '', 'both logs were read and were clean')
-
-    def test_a_host_whose_read_was_cut_short_is_failed_with_that_reason(self):
-        failure = self._run({'A': 'reading the kernel log timed out, so only part of it was scanned'})
-        self.assertIn('A was not checked for kernel errors', failure)
-        self.assertIn('timed out', failure)
-        self.assertNotIn('B was not checked', failure)
-
-    def test_no_second_probe_is_run_after_the_measurement(self):
-        # It could only speak for hosts the collection already covers.
-        with patch.object(nic_bandwidth, '_dmesg_probe') as probe:
-            self._run({})
-        self.assertEqual(probe.call_count, 0, 'the window is opened via _dmesg_window, which is patched here')
 
 
 class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
@@ -1038,7 +848,7 @@ class TestAHeterogeneousClusterScopedByFilter(unittest.TestCase):
         with (
             patch.object(nic_bandwidth.rocm_plib, 'get_gpu_pcie_bus_dict', return_value=mapping),
             patch.object(nic_bandwidth.nic_table, 'query_nic_table', side_effect=self._table),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -1080,7 +890,7 @@ class TestAnUnmeasuredNodeNamesTheRun(unittest.TestCase):
             patch.object(
                 nic_bandwidth, '_collect_inventory', return_value=(inv, excluded, {}, 1, {'A', 'B'}, set(), False)
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=({}, [1, 2], problems)),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -1129,8 +939,7 @@ class TestPublicationSurvivesAnUnexpectedError(unittest.TestCase):
         )
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=window),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', **run_matrix),
             patch.object(nic_bandwidth, '_write_topology_json'),
         ):
@@ -1161,39 +970,6 @@ class TestPublicationSurvivesAnUnexpectedError(unittest.TestCase):
         self.assertTrue(store['groups'][nic_reporting.GROUP]['nodes'])
 
 
-class TestOneFaultIsReportedOnce(unittest.TestCase):
-    def test_a_host_that_died_mid_run_is_not_also_failed_for_not_measuring(self):
-        from cvs.lib import globals as cvs_globals
-
-        cvs_globals.error_list = []
-        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B', 'C')}
-        orch = MagicMock()
-        orch.hosts = ['A', 'B', 'C']
-        from types import SimpleNamespace
-
-        window = MagicMock()
-        window.close_and_scan.return_value = {}
-        # C died during the measurement: its kernel-log read came back
-        # unreachable, which is how the collection reports it.
-        window.handle = SimpleNamespace(incomplete={'C': nic_bandwidth.KERNEL_LOG_HOST_GONE})
-        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
-        with (
-            patch.object(
-                nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B', 'C'}, set(), False)
-            ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B', 'C'], {})),
-            patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1, 2], [])),
-            patch.object(nic_bandwidth, '_write_topology_json'),
-        ):
-            try:
-                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, {})
-                failure = ''
-            except pytest.fail.Exception as exc:
-                failure = str(exc)
-        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, failure)
-        self.assertNotIn('C was not measured', failure, 'one fault must not be reported as two')
-
-
 class TestOutOfScopeNodesStandOnTheirOwnParameter(unittest.TestCase):
     def test_record_results_records_them_without_help_from_excluded_by_node(self):
         from cvs.lib.topology import nic_matrix
@@ -1219,7 +995,7 @@ class TestADegradedDiagnosticNeverCostsTheRun(unittest.TestCase):
     SETTINGS = TestAFilterIsIntentNotAFault.SETTINGS
     MATRIX = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
 
-    def _run(self, *, window=None, probe=None, write=None, dmesg_window=None):
+    def _run(self, *, window=None, write=None, dmesg_window=None):
         from cvs.lib import globals as cvs_globals
 
         cvs_globals.error_list = []
@@ -1232,15 +1008,10 @@ class TestADegradedDiagnosticNeverCostsTheRun(unittest.TestCase):
             win.close_and_scan.side_effect = window
         else:
             win.close_and_scan.return_value = {}
-        window_patch = {'side_effect': dmesg_window} if dmesg_window else {'return_value': (win, ['A', 'B'], {})}
+        window_patch = {'side_effect': dmesg_window} if dmesg_window else {'return_value': win}
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
             patch.object(nic_bandwidth, '_dmesg_window', **window_patch),
-            patch.object(
-                nic_bandwidth,
-                '_dmesg_probe',
-                **({'side_effect': probe} if probe else {'return_value': (['A', 'B'], [], [])}),
-            ),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
             patch.object(
                 nic_bandwidth,
@@ -1256,14 +1027,6 @@ class TestADegradedDiagnosticNeverCostsTheRun(unittest.TestCase):
             except RuntimeError as exc:
                 outcome = f'raised: {exc}'
         return outcome, store.get('groups', {}).get(nic_reporting.GROUP, {}).get('nodes', {}), doc
-
-    def test_a_failing_re_probe_does_not_fail_a_healthy_cluster(self):
-        # It runs in a finally and does another remote round. Escaping, it
-        # replaced the run's outcome and rewrote the deck as a total failure.
-        outcome, nodes, doc = self._run(probe=RuntimeError('ssh channel closed'))
-        self.assertEqual(outcome, 'pass')
-        self.assertEqual({record['status'] for record in nodes.values()}, {'pass'})
-        self.assertEqual(doc['median_gbps'], 100.0, 'the measured matrix must survive')
 
     def test_a_failing_artefact_write_keeps_the_deck_records(self):
         # Two independent outputs: a read-only run directory costs the file,
@@ -1302,8 +1065,7 @@ class TestAGoodRecordIsNeverOverwritten(unittest.TestCase):
         window.close_and_scan.return_value = {}
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(window, ['A', 'B'], {})),
-            patch.object(nic_bandwidth, '_dmesg_probe', return_value=(['A', 'B'], [], [])),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=window),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json', side_effect=write_error),
         ):
@@ -1361,7 +1123,7 @@ class TestTheFilterIsNotQuotedBackAsAFault(unittest.TestCase):
                 '_collect_inventory',
                 return_value=(inv, excluded, {}, 1, {'A', 'B', 'C'}, set(), False),
             ),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(
                 nic_bandwidth.nic_runner,
                 'run_matrix',
@@ -1401,7 +1163,7 @@ class TestNothingInTheGuardCanMaskTheRealError(unittest.TestCase):
         orch.hosts = ['A', 'B']
         patchers = [
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
             patch.object(nic_bandwidth, '_write_topology_json'),
             # The original error: a successful measurement whose deck write
@@ -1448,7 +1210,7 @@ class TestNothingInTheGuardCanMaskTheRealError(unittest.TestCase):
                 patch.object(
                     nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)
                 ),
-                patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+                patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
                 patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(self.MATRIX, [1, 2], [])),
                 patch.object(nic_bandwidth, '_write_topology_json'),
                 patch.object(nic_bandwidth, '_record_deck', side_effect=RuntimeError('deck write died')),
@@ -1542,96 +1304,6 @@ class TestASingleSurvivingNodeStillReports(unittest.TestCase):
 DMESG_LINE = CE_LINES[0]
 
 
-class TestAnIncompleteKernelReadIsNotAPass(unittest.TestCase):
-    """The scanner returns matched lines only. A read cut short looks exactly
-    like a clean log, so the handle that carried it is the only place the
-    truth exists."""
-
-    def _handle(self, out_dict):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = out_dict
-        handle = nic_bandwidth._HostSubsetHandle(orch, sorted(out_dict))
-        handle.exec('sudo dmesg --time-format iso -x | grep -v x')
-        return handle.incomplete
-
-    def test_an_empty_read_is_recorded_as_incomplete(self):
-        incomplete = self._handle({'A': DMESG_LINE, 'B': ''})
-        self.assertNotIn('A', incomplete)
-        self.assertIn('B', incomplete)
-        self.assertIn('was not read', incomplete['B'])
-
-    def test_an_unreachable_read_is_recorded_with_that_reason(self):
-        incomplete = self._handle({'A': nic_bandwidth.UNREACHABLE_ABORT})
-        self.assertEqual(incomplete['A'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
-
-    def test_a_sudo_or_dmesg_diagnostic_is_not_mistaken_for_a_log(self):
-        # The parallel layer folds stderr into the same string, so these
-        # arrive as ordinary non-empty text with no abort marker. Checking
-        # only for emptiness let the host pass as validated.
-        for text in (
-            'sudo: a password is required',
-            'sudo: no tty present and no askpass program specified',
-            'dmesg: read kernel buffer failed: Operation not permitted',
-        ):
-            with self.subTest(text=text):
-                incomplete = self._handle({'A': text})
-                self.assertIn('A', incomplete, f'{text!r} is not a kernel log')
-                self.assertIn(text, incomplete['A'], 'the diagnostic must be quoted back')
-
-    def test_a_real_kernel_log_line_counts_as_read(self):
-        self.assertEqual(self._handle({'A': DMESG_LINE}), {})
-
-    def test_the_whole_real_capture_counts_as_read(self):
-        # The collector runs `dmesg --time-format iso -x`, which prints the
-        # decoded facility and level before the timestamp. A check anchored
-        # to the start of the line matches none of this, and would fail every
-        # host on every healthy run.
-        self.assertEqual(self._handle({'A': '\n'.join(CE_LINES)}), {})
-
-    def test_output_without_the_x_prefix_also_counts(self):
-        plain = '2026-10-15T06:24:34,073039+00:00 mce: [Hardware Error]: logged'
-        self.assertEqual(self._handle({'A': plain}), {})
-
-    def test_a_non_dmesg_command_is_not_judged(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {'A': ''}
-        handle = nic_bandwidth._HostSubsetHandle(orch, ['A'])
-        handle.exec('date +"%a %b %e %H:%M:%S"')
-        self.assertEqual(handle.incomplete, {}, 'only the kernel-log read is judged here')
-
-
-class TestATimedOutKernelReadIsIncomplete(unittest.TestCase):
-    """A timeout keeps whatever arrived and appends its own marker, so the
-    output is neither empty nor marked unreachable -- it just stops part-way
-    through the log, and the scan that follows sees a truncated buffer."""
-
-    def _incomplete(self, out_dict):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = out_dict
-        handle = nic_bandwidth._HostSubsetHandle(orch, sorted(out_dict))
-        handle.exec('sudo dmesg --time-format iso -x | grep -v x')
-        return handle.incomplete
-
-    def test_a_timed_out_read_is_flagged(self):
-        incomplete = self._incomplete({'slow': f'{DMESG_LINE}\n{nic_bandwidth.TIMEOUT_ABORT}: slow'})
-        self.assertIn('slow', incomplete)
-        self.assertIn('timed out', incomplete['slow'])
-
-    def test_each_cause_keeps_its_own_wording(self):
-        incomplete = self._incomplete(
-            {
-                'ok': DMESG_LINE,
-                'gone': nic_bandwidth.UNREACHABLE_ABORT,
-                'slow': f'{DMESG_LINE}\n{nic_bandwidth.TIMEOUT_ABORT}: slow',
-                'empty': '',
-            }
-        )
-        self.assertNotIn('ok', incomplete)
-        self.assertEqual(incomplete['gone'], nic_bandwidth.KERNEL_LOG_HOST_GONE)
-        self.assertIn('timed out', incomplete['slow'])
-        self.assertIn('was not read', incomplete['empty'])
-
-
 class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):
     """run_matrix returns the pairs it planned even when nothing ran, so a
     count taken from the plan contradicts the empty matrix beside it."""
@@ -1648,7 +1320,7 @@ class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):
         orch.hosts = ['A', 'B']
         with (
             patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(nic_bandwidth, '_dmesg_window', return_value=(None, [], {})),
+            patch.object(nic_bandwidth, '_dmesg_window', return_value=None),
             patch.object(nic_bandwidth.nic_runner, 'run_matrix', return_value=(matrix, [1] * 128, problems)),
             patch.object(nic_bandwidth, '_write_topology_json', side_effect=lambda d: captured.update(d)),
         ):
@@ -1668,84 +1340,3 @@ class TestTheArtefactCountsWhatWasMeasured(unittest.TestCase):
         matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 99.0}}
         doc = self._doc(matrix, [])
         self.assertEqual(doc['meta']['pairs_measured'], len(doc['matrix']))
-
-
-class TestTheKernelReasonSurvivesAFailedMeasurement(unittest.TestCase):
-    """The window works out exactly why each host could not be scanned. If
-    that only reaches the record on the happy path, an exception out of the
-    measurement replaces it with the salvage path's generic wording -- losing
-    the diagnosis the whole path exists to produce."""
-
-    def _run(self, run_matrix_effect):
-        from types import SimpleNamespace
-
-        from cvs.lib import globals as cvs_globals
-
-        cvs_globals.error_list = []
-        store = {}
-        inv = {host: [{'nic': 'n0', 'index': 0, 'gpu': 0}] for host in ('A', 'B')}
-        orch = MagicMock()
-        orch.hosts = ['A', 'B']
-        window = MagicMock()
-        window.close_and_scan.return_value = {}
-        window.handle = SimpleNamespace(incomplete={'A': nic_bandwidth.KERNEL_LOG_HOST_GONE})
-        with (
-            patch.object(nic_bandwidth, '_collect_inventory', return_value=(inv, {}, {}, 1, {'A', 'B'}, set(), False)),
-            patch.object(
-                nic_bandwidth,
-                '_dmesg_window',
-                return_value=(window, ['A', 'B'], {'B': nic_bandwidth.KERNEL_LOG_NEEDS_SUDO}),
-            ),
-            patch.object(nic_bandwidth.nic_runner, 'run_matrix', **run_matrix_effect),
-            patch.object(nic_bandwidth, '_write_topology_json'),
-        ):
-            try:
-                nic_bandwidth.test_nic_bandwidth(orch, TestAFilterIsIntentNotAFault.SETTINGS, {}, store)
-                raised = ''
-            except pytest.fail.Exception:
-                raised = 'fail'
-            except RuntimeError as exc:
-                raised = str(exc)
-        return raised, store['groups'][nic_reporting.GROUP]['nodes']
-
-    def test_an_unexpected_error_keeps_each_hosts_own_reason(self):
-        raised, nodes = self._run({'side_effect': RuntimeError('ssh transport died')})
-        self.assertEqual(raised, 'ssh transport died', 'the real error must still surface')
-        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, nodes['A']['items_summary'])
-        self.assertIn(nic_bandwidth.KERNEL_LOG_NEEDS_SUDO, nodes['B']['items_summary'])
-        self.assertNotIn('the measurement did not complete', str(nodes))
-
-    def test_the_normal_path_still_reports_them(self):
-        matrix = {('A', 'n0'): {('B', 'n0'): 100.0}, ('B', 'n0'): {('A', 'n0'): 100.0}}
-        raised, nodes = self._run({'return_value': (matrix, [1, 2], [])})
-        self.assertEqual(raised, 'fail')
-        self.assertIn(nic_bandwidth.KERNEL_LOG_HOST_GONE, nodes['A']['items_summary'])
-
-
-class TestTheProbeCoversWhatTheWindowRuns(unittest.TestCase):
-    def test_both_privileged_commands_are_probed(self):
-        # The window reads the log and writes a marker to /dev/kmsg. A rule
-        # scoped to dmesg alone passes a dmesg-only probe and then errors on
-        # every marker write.
-        self.assertIn('dmesg', nic_bandwidth.DMESG_PROBE_CMD)
-        self.assertIn('tee', nic_bandwidth.DMESG_PROBE_CMD)
-
-    def test_the_probe_is_non_interactive_throughout(self):
-        # Stricter than the collector's plain sudo, so a host that passes
-        # here cannot fail there for want of a password.
-        self.assertEqual(nic_bandwidth.DMESG_PROBE_CMD.count('sudo -n'), 2)
-        self.assertNotIn('sudo dmesg', nic_bandwidth.DMESG_PROBE_CMD)
-
-    def test_the_probe_does_not_write_to_the_kernel_log(self):
-        self.assertNotIn('/dev/kmsg', nic_bandwidth.DMESG_PROBE_CMD)
-
-    def test_a_refusal_of_either_command_fails_the_probe(self):
-        orch = MagicMock()
-        for label, status in (('dmesg denied', 1), ('tee denied', 1)):
-            orch.exec_on_host.return_value = {'n1': f'{nic_bandwidth.DMESG_PROBE_MARKER}={status}'}
-            readable, denied, _gone = nic_bandwidth._dmesg_probe(orch, ['n1'])
-            self.assertEqual((readable, denied), ([], ['n1']), label)
-
-
-if __name__ == '__main__':
-    unittest.main()

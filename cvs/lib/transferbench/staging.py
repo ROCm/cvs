@@ -94,11 +94,10 @@ def _split_for_argv(content, budget=MAX_QUOTED_CONTENT_BYTES):
         return ['']
     chunks = []
     start = 0
-    # Seeded from the previous chunk's measured expansion rather than from
-    # the whole remainder: re-quoting everything still unsent on every pass
-    # is quadratic in the file size. The seed is a ratio, not the last span,
-    # so it recovers -- a region that quotes expensively would otherwise cap
-    # every chunk after it and cost rounds for the rest of the file.
+    # Seeded from the previous chunk's measured expansion, not the whole
+    # remainder, which would re-quote everything unsent on every pass. The
+    # seed is a ratio rather than the last span so a region that quotes
+    # expensively does not cap every chunk after it.
     span = len(content)
     while start < len(content):
         end = min(len(content), start + span)

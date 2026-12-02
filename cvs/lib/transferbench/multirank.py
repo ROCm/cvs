@@ -6,16 +6,11 @@ quoting, sudo wrapping and exit-code recovery are identical for every caller,
 so they live here rather than in any one suite.
 """
 
-import os
 import re
 import shlex
 
 DEFAULT_SOCKET_MASTER_PORT = 31337
 
-# Callers that need a port distinct from the preflight default read it from the
-# environment; preflight keeps passing its configured value so its behaviour is
-# unchanged by this module.
-SOCKET_MASTER_PORT_ENV = 'CVS_TOPO_TB_PORT'
 
 # Appended to every per-node command so the exit code survives a parallel SSH
 # layer that discards it.
@@ -57,17 +52,10 @@ def validate_extra_env(extra_env):
     return normalized
 
 
-def resolve_socket_master_port(configured=None, environ=None):
-    """Resolve the socket-comm master port.
-
-    The environment wins so an operator can move the port off a busy one
-    without editing config.
-    """
-    env = os.environ if environ is None else environ
-    raw = env.get(SOCKET_MASTER_PORT_ENV)
+def resolve_socket_master_port(configured=None):
+    """Resolve the socket-comm master port from the configured value."""
+    raw = configured
     if raw is None or (isinstance(raw, str) and not raw.strip()):
-        raw = configured
-    if raw is None:
         return DEFAULT_SOCKET_MASTER_PORT
     try:
         port = int(str(raw).strip())
