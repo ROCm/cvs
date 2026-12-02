@@ -157,7 +157,7 @@ The following table describes every key accepted at the top level of the cluster
      - Stored and schema-checked. The orchestrator does not SSH here. See "Which host is the head" below.
    * - ``env_vars``
      - ``{}``
-     - Shell ``export`` prefix on host SSH commands, including ``cvs exec`` and the ``docker`` CLI calls CVS makes over SSH. This is the host shell. It is not passed as ``docker -e``. ``cvs scp`` does not read it. See ``container.env`` below. A name must be a valid environment variable name and a value must be a string; the name is interpolated into every remote command and cannot be quoted, so an invalid entry is skipped with a warning rather than exported.
+     - Shell ``export`` prefix on host SSH commands, including ``cvs exec`` and the ``docker`` CLI calls CVS makes over SSH. This is the host shell. It is not passed as ``docker -e``. ``cvs scp`` does not read it. See ``container.env`` below. A name must be a valid environment variable name and a value must be a string; the name is interpolated into every remote command and cannot be quoted, so an invalid entry is skipped with a warning rather than exported. Suites that run their tool under ``sudo`` forward these into it separately — see :doc:`/how-to/test-suites/burn-in-diag/anc` for how ANC does it.
    * - ``node_dict``
      - (required)
      - Cluster member nodes keyed by public IP or hostname. Each value is ``{"bmc_ip": "NA", "vpc_ip": "..."}``. ``vpc_ip`` is the address reachable from other nodes; set it equal to the public IP if there is no separate VPC. In scheduler-managed runs CVS adds ``agent_port`` to each node.
