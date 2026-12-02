@@ -49,6 +49,8 @@ from cvs.parsers.schemas import (
 log = globals.log
 
 ATOM_DRIVERS = ("atom", "vllm_atom", "sglang")
+# The context length the server runs with when server_params sets none.
+DEFAULT_MAX_MODEL_LENGTH = 8192
 _IB_HCA_NETDEV_RE = re.compile(r"^mlx5_\d+$", re.IGNORECASE)
 
 # Shared fields ATOM does not run yet, one entry each so a later ticket can drop
@@ -190,6 +192,11 @@ def _check_atom(self):
         raise ValueError(
             "atom.driver='atom' requires atom.atom_args (inline ATOM openai_server CLI tokens, vLLM-style)"
         )
+    if server.engine_args and atom.driver != "vllm_atom":
+        raise ValueError(
+            f"server_params.engine_args is only read by the vllm_atom driver (atom.driver={atom.driver!r}); "
+            "use atom.atom_args or atom.sglang_args"
+        )
 
     cells = self.thresholds.cells
     if self.enforce_thresholds:
@@ -215,8 +222,8 @@ def _check_atom(self):
 
 class _AtomVariant(InferenceVariantConfig):
     @property
-    def model_id(self):
-        return self.server_params.model
+    def max_model_length(self):
+        return self.server_params.max_model_length or DEFAULT_MAX_MODEL_LENGTH
 
     def expected_cells(self):
         return list(self.runs)

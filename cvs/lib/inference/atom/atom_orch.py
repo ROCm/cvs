@@ -4,20 +4,17 @@ All rights reserved.
 
 ATOM job driven by a ContainerOrchestrator (single- or multi-node).
 
-``params.driver=atom`` (target): ``atom.entrypoints.openai_server`` +
+``atom.driver=atom`` (target): ``atom.entrypoints.openai_server`` +
 ``atom.benchmarks.benchmark_serving`` with ATOM JSON artifacts. Standalone ATOM
 has no native pipeline parallel; multinode ``atom`` uses SPMD data parallel
 (``-dp`` + ``ATOM_DP_*``) when scale-out is needed.
 
-``params.driver=vllm_atom``: ``vllm serve`` + ``vllm bench serve`` with vLLM as
+``atom.driver=vllm_atom``: ``vllm serve`` + ``vllm bench serve`` with vLLM as
 the multinode coordinator (``--pipeline-parallel-size``, ``--node-rank``, …)
 while ATOM accelerates local kernels via ROCm vLLM env flags.
 
-``params.driver=sglang``: ``sglang.launch_server`` + ``sglang.bench_serving`` with
+``atom.driver=sglang``: ``sglang.launch_server`` + ``sglang.bench_serving`` with
 SGLang PP flags (``--pp-size``, ``--nnodes``, ``--dist-init-addr``).
-
-``params.driver=vllm`` (interim uplift): same coordinator path as ``vllm_atom``
-without the ATOM-specific ROCm env block.
 
 Does NOT subclass :class:`cvs.lib.inference.base.InferenceBaseJob`.
 '''
@@ -36,6 +33,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     SECRET_ENV_KEYS,
     merge_mxfp4_triton_env,
 )
+from cvs.lib.inference.atom.atom_inference_config import wait_schedule
 from cvs.lib.inference.atom.hf_token_redaction import install_hf_token_log_redaction, redact_hf_token_text
 from cvs.lib.inference.atom.atom_parsing import sglang_bench_jsonl_to_raw, to_client_metrics
 from cvs.lib.inference.utils.vllm_benchmark_scripts import clamped_bench_random_range_ratio_str
@@ -45,6 +43,14 @@ log = globals.log
 
 # ROCm atom images install vLLM as a Python package without a ``vllm`` console script on PATH.
 _VLLM_CLI_PREFIX = ("python3", "-m", "vllm.entrypoints.cli.main")
+
+# Client settings every run uses; the config has no field for them.
+_PERCENTILE_METRICS = "ttft,tpot,itl,e2el"
+_METRIC_PERCENTILES = "95,99"
+_BASE_URL = "http://0.0.0.0"
+_BACKEND = "vllm"
+_RESULT_STEM = "results"
+_DEFAULT_DATASET_NAME = "random"
 
 
 class AtomJob:
@@ -136,45 +142,46 @@ class AtomJob:
         self.num_prompts = str(num_prompts)
         self.log_subdir = log_subdir
 
-        p = variant.params
-        self.driver = str(p.driver or "atom").strip().lower()
-        self.tp = p.tensor_parallelism
-        self.pp = p.pipeline_parallel_size
-        self.nnodes = int(p.nnodes)
+        server = variant.server_params
+        bench = variant.benchmark_params
+        atom = variant.atom
+        self.driver = atom.driver
+        self.tp = str(server.tp)
+        self.pp = str(server.pp)
+        self.nnodes = server.nnodes or 1
         self.distributed = self.nnodes > 1
-        raw_master = (p.master_addr or "").strip()
+        raw_master = (atom.master_addr or "").strip()
         self.master_addr = raw_master or (orch.hosts[0] if getattr(orch, "hosts", None) else "localhost")
-        self.master_port = p.master_port
-        self.port_no = p.port_no
-        self.random_range_ratio = p.random_range_ratio
-        self.random_prefix_len = p.random_prefix_len
-        self.burstiness = p.burstiness
-        self.seed = p.seed
-        self.request_rate = p.request_rate
-        self.tokenizer_mode = p.tokenizer_mode
-        self.percentile_metrics = p.percentile_metrics
-        self.metric_percentiles = p.metric_percentiles
-        self.base_url = p.base_url
-        self.dataset_name = p.dataset_name
-        self.backend = p.backend
-        self.max_model_length = str(p.max_model_length)
-        self.bench_extra_args = (p.bench_extra_args or "").strip()
-        self.result_stem = (p.result_filename or "results").removesuffix(".json")
-        raw_baseline = (p.scaling_baseline_output_throughput or "").strip()
-        self._scaling_baseline = float(raw_baseline) if raw_baseline else None
+        self.master_port = str(server.master_port)
+        self.port_no = str(server.port)
+        self.random_range_ratio = str(bench.random_range_ratio)
+        self.random_prefix_len = str(bench.random_prefix_len)
+        self.burstiness = str(bench.burstiness)
+        self.seed = str(bench.seed)
+        self.request_rate = str(bench.request_rate)
+        self.tokenizer_mode = bench.tokenizer_mode
+        self.percentile_metrics = _PERCENTILE_METRICS
+        self.metric_percentiles = _METRIC_PERCENTILES
+        self.base_url = _BASE_URL
+        self.dataset_name = str(bench.client_args.get("dataset_name", _DEFAULT_DATASET_NAME))
+        self.backend = _BACKEND
+        self.max_model_length = str(variant.max_model_length)
+        self.client_extra_argv = self._client_extra_argv(bench.client_args)
+        self.result_stem = _RESULT_STEM
+        self._scaling_baseline = bench.scaling_baseline_output_throughput
 
         self.model_id = variant.model.id
         self.log_dir = variant.paths.log_dir
         self.models_dir = variant.paths.models_dir
         self.serve_args = self._merged_serve_args(variant)
-        self.atom_server_args = list(variant.roles.server.atom_args)
-        self.sglang_server_args = list(variant.roles.server.sglang_args)
+        self.atom_server_args = list(atom.atom_args)
+        self.sglang_server_args = list(atom.sglang_args)
         self.server_env = merge_mxfp4_triton_env(
             getattr(variant.model, "precision", ""),
-            variant.roles.server.env,
+            atom.env,
             gpu_arch=getattr(variant, "gpu_arch", "") or "",
         )
-        configured_netdev = (getattr(variant.roles.server, "ib_netdev", None) or "").strip()
+        configured_netdev = (atom.ib_netdev or "").strip()
         if ib_netdev:
             self.ib_netdev = str(ib_netdev).strip()
         elif configured_netdev and configured_netdev.lower() != "auto":
@@ -206,18 +213,7 @@ class AtomJob:
 
     @classmethod
     def from_variant(cls, orch, variant, hf_token, isl, osl, concurrency, **overrides):
-        """Construct a job with server/client timing from ``variant.params``."""
-        p = variant.params
-
-        def _int_attr(name, default):
-            raw = getattr(p, name, None)
-            if raw is None or str(raw).strip() == "":
-                return default
-            try:
-                return int(raw)
-            except (TypeError, ValueError):
-                return default
-
+        """Construct a job with server/client waits from ``variant.timeouts``."""
         kw = dict(
             orch=orch,
             variant=variant,
@@ -225,15 +221,8 @@ class AtomJob:
             isl=isl,
             osl=osl,
             concurrency=concurrency,
-            num_prompts=p.num_prompts,
-            server_precheck_wait_s=_int_attr("server_precheck_wait_s", 30),
-            server_warmup_wait_s=_int_attr("server_warmup_wait_s", 330),
-            server_poll_count=_int_attr("server_poll_count", 60),
-            server_poll_wait_s=_int_attr("server_poll_wait_time", 60),
-            client_initial_wait_s=_int_attr("client_initial_wait_s", 120),
-            client_poll_count=_int_attr("client_poll_count", 50),
-            client_poll_wait_s=_int_attr("client_poll_wait_time", 60),
-            bench_max_failed_requests=_int_attr("bench_max_failed_requests", 0),
+            num_prompts=variant.benchmark_params.num_prompts,
+            **wait_schedule(variant.timeouts),
         )
         kw.update(overrides)
         return cls(**kw)
@@ -242,7 +231,7 @@ class AtomJob:
         return f"{self.log_dir}/{self.log_subdir}/out-node{rank}/isl{self.isl}_osl{self.osl}_conc{self.concurrency}"
 
     def _uses_vllm_serve(self):
-        return self.driver in ("vllm", "vllm_atom")
+        return self.driver == "vllm_atom"
 
     def _uses_sglang_serve(self):
         return self.driver == "sglang"
@@ -290,8 +279,8 @@ class AtomJob:
     @classmethod
     def _merged_serve_args(cls, variant):
         merged = dict(cls._DEFAULT_SERVE_ARGS)
-        merged.update(variant.roles.server.serve_args)
-        env = variant.roles.server.env
+        merged.update({name.replace("_", "-"): value for name, value in variant.server_params.engine_args.items()})
+        env = variant.atom.env
         gpu_mem = env.get("CVS_GPU_MEMORY_UTIL") or env.get("VLLM_GPU_MEMORY_UTIL")
         if gpu_mem is not None and "gpu-memory-utilization" not in merged:
             merged["gpu-memory-utilization"] = str(gpu_mem)
@@ -313,6 +302,11 @@ class AtomJob:
                 argv.extend([opt, str(value)])
         return argv
 
+    @classmethod
+    def _client_extra_argv(cls, client_args):
+        flags = {name.replace("_", "-"): value for name, value in client_args.items() if name != "dataset_name"}
+        return cls._flatten_serve_args(flags)
+
     @staticmethod
     def _argv_has_flag(argv, *names):
         for tok in argv:
@@ -321,7 +315,7 @@ class AtomJob:
         return False
 
     def _without_vllm_distributed_flags(self, argv):
-        """Strip vLLM multinode tokens from ``roles.server.atom_args`` if present."""
+        """Strip vLLM multinode tokens from ``atom.atom_args`` if present."""
         out = []
         skip_next = False
         for tok in argv:
@@ -350,8 +344,7 @@ class AtomJob:
         tp = int(self.tp)
         if tp > 8:
             raise RuntimeError(
-                f"params.tensor_parallelism={tp} exceeds ATOM local TP limit (8); "
-                "multinode SPMD runs one TP group per node"
+                f"server_params.tp={tp} exceeds ATOM local TP limit (8); multinode SPMD runs one TP group per node"
             )
         return ["-dp", str(self.nnodes)]
 
@@ -398,11 +391,11 @@ class AtomJob:
             return
         from cvs.lib.utils.ib_discovery import resolve_multinode_fabric
 
-        roles = self.variant.roles.server
+        atom = self.variant.atom
         hcas, netdev = resolve_multinode_fabric(
             self.orch,
-            ib_hca_devices=getattr(roles, "ib_hca_devices", None),
-            ib_netdev=self.ib_netdev or getattr(roles, "ib_netdev", None),
+            ib_hca_devices=atom.ib_hca_devices,
+            ib_netdev=self.ib_netdev or atom.ib_netdev,
             master_addr=self.master_addr,
         )
         if not self.ib_hcas:
@@ -444,7 +437,7 @@ class AtomJob:
         if self.distributed and not self.ib_netdev:
             raise RuntimeError(
                 "multinode run has no socket netdev after topology resolution "
-                "(set roles.server.ib_netdev or fix cluster IP discovery)"
+                "(set atom.ib_netdev or fix cluster IP discovery)"
             )
         if self.distributed and self.ib_netdev:
             if "NCCL_SOCKET_IFNAME" not in self.server_env:
@@ -527,9 +520,7 @@ class AtomJob:
             return self._server_argv(rank)
         if self._uses_sglang_serve():
             return self._sglang_server_argv(rank)
-        raise RuntimeError(
-            f"unsupported params.driver={self.driver!r}; expected 'atom', 'vllm', 'vllm_atom', or 'sglang'"
-        )
+        raise RuntimeError(f"unsupported atom.driver={self.driver!r}; expected 'atom', 'vllm_atom', or 'sglang'")
 
     def _atom_server_argv(self, rank=0):
         argv = [
@@ -552,8 +543,8 @@ class AtomJob:
         hosts = list(getattr(self.orch, "hosts", []) or ["node0"])
         if self.distributed and len(hosts) != self.nnodes:
             raise RuntimeError(
-                f"params.nnodes={self.nnodes} but cluster has {len(hosts)} host(s); "
-                "align cluster node_dict with params.nnodes"
+                f"server_params.nnodes={self.nnodes} but cluster has {len(hosts)} host(s); "
+                "align cluster node_dict with server_params.nnodes"
             )
         label = self._framework_coordinator_label()
         launch_hosts = enumerate(hosts) if self.distributed else [(0, hosts[0])]
@@ -845,8 +836,7 @@ class AtomJob:
             "--result-filename",
             f"{self.result_stem}.json",
         ]
-        if self.bench_extra_args:
-            argv.extend(shlex.split(self.bench_extra_args))
+        argv.extend(self.client_extra_argv)
         return argv
 
     def _sglang_client_argv(self):
@@ -879,8 +869,7 @@ class AtomJob:
             "--output-file",
             self._result_artifact,
         ]
-        if self.bench_extra_args:
-            argv.extend(shlex.split(self.bench_extra_args))
+        argv.extend(self.client_extra_argv)
         return argv
 
     def _client_argv(self):
@@ -934,11 +923,9 @@ class AtomJob:
             "--result-filename",
             self.result_stem,
         ]
-        extra = shlex.split(self.bench_extra_args) if self.bench_extra_args else []
-        if "--disable-tqdm" not in extra:
+        if "--disable-tqdm" not in self.client_extra_argv:
             argv.append("--disable-tqdm")
-        if extra:
-            argv.extend(extra)
+        argv.extend(self.client_extra_argv)
         return argv
 
     def _clear_stale_result_artifact(self):

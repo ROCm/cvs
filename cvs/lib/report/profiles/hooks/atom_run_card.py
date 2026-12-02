@@ -19,9 +19,9 @@ def atom_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str
     rows: List[Tuple[str, str, bool]] = [
         ("Model", variant.model.id, False),
         ("GPU", variant.gpu_arch, False),
-        ("Driver", variant.params.driver, False),
+        ("Driver", variant.atom.driver, False),
         ("Image pin", image, False),
-        ("TP", str(variant.params.tensor_parallelism), False),
+        ("TP", str(variant.server_params.tp), False),
         thresholds_run_card_row(variant),
     ]
     if rc.upstream_run_url:
