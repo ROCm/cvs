@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The ANC suites no longer write `/etc/ld.so.conf.d/rocm.conf` or run `ldconfig` on the nodes; ANC resolves its own ROCm library path. Remove a `rocm.conf` left by an earlier CVS run, and set `ROCM_PATH` or `LD_LIBRARY_PATH` in the cluster file `env_vars` if a node needed that linker entry.
 
 ## [0.3.0] - 2026-11-02
 

@@ -11,9 +11,8 @@ function per ANC item.
 
 Edit the group/item lists in cvs/lib/anc_lib.py and re-run
 ``make gen-anc-suites`` to regenerate. Each function ensures ANC is installed
-and ROCm ldconfig is fixed (session-cached via anc_lib.ensure_anc_ready), then
-runs its one item; logs go to
-{runner_log_folder}/anc_logs/<node>/test_<item>/<timestamp>.
+(session-cached via anc_lib.ensure_anc_ready), then runs its one item; logs
+go to {runner_log_folder}/anc_logs/<node>/test_<item>/<timestamp>.
 
 Run every item:    cvs run anc_test_ualink ...
 Run a single item: cvs run anc_test_ualink test_<item> ...
