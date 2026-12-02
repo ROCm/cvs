@@ -4,7 +4,7 @@ import os
 import json
 from pathlib import Path
 
-from cvs.core.agent.lifecycle import AgentRunner, InterruptMarker, SigtermInterrupt
+from cvs.core.agent.lifecycle import AgentRunner, InterruptMarker, SigtermInterrupt, write_termination_message
 from cvs.core.run_layout import RunLayout
 from cvs.core.scheduler import is_managed_compute
 
@@ -148,24 +148,21 @@ Run Commands:
         try:
             runner = AgentRunner(layout, cluster_file=args.cluster_file)
         except RuntimeError as e:
-            print(f"Error: {e}")
-            return sys.exit(1)
+            return self._startup_failed(e)
 
         if not runner.is_rank0:
             # Workers host the HTTP agent; only rank 0 coordinates and runs pytest.
             try:
                 return sys.exit(runner.start())
             except (RuntimeError, OSError) as e:
-                print(f"Error: {e}")
-                return sys.exit(1)
+                return self._startup_failed(e)
 
         try:
             try:
                 runner.start()
                 cluster_file = runner.wait()
             except (ValueError, OSError, RuntimeError) as e:
-                print(f"Error: {e}")
-                return sys.exit(1)
+                return self._startup_failed(e)
             exit_code = self._run_pytest(layout, test_file, args, cluster_file, plugins=[InterruptMarker(runner)])
         except SigtermInterrupt as e:
             print(f"Error: {e}")
@@ -173,6 +170,12 @@ Run Commands:
         finally:
             runner.stop()
         return sys.exit(exit_code)
+
+    def _startup_failed(self, error):
+        """Report a managed startup error on stdout and, on Kubernetes, as the pod's termination message."""
+        print(f"Error: {error}")
+        write_termination_message(str(error))
+        return sys.exit(1)
 
     def _resolve_test_file(self, test_name):
         """Map a suite name to the file pytest should collect."""
