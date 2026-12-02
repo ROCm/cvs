@@ -215,9 +215,16 @@ row. The row names correspond to the test functions:
      - What it covers
    * - ``test_launch_container``
      - Start the container.
+   * - ``test_support_matrix_gate``
+     - Stop the run when the model is unsupported on the detected GPU
+       architecture or ROCm version.
    * - ``test_setup_sshd``
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
+   * - ``test_wide_ep_mori``
+     - ``vllm_distributed`` only. Check that ``amd_mori`` is installed in
+       the container, and install the pinned version when it is missing.
+       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight. A no-op when the effective topology is one host.
    * - ``test_model_fetch``
@@ -310,7 +317,7 @@ Going multinode
 
 ``vllm_distributed`` with one host calls ``resolve_vllm_topology`` and gets an effective ``single`` topology. That path does not raise. ``vllm serve`` is the single-node command: no ``--node-rank``, ``--master-addr``, ``--master-port``, ``--nnodes``, or ``--distributed-executor-backend``. ``--pipeline-parallel-size`` is added only when ``server_params.pp`` is greater than 1. Ray is not started.
 
-Two or more hosts on the default ``mp`` backend require ``server_params.pp`` greater than 1. The exact error is:
+Two or more hosts on the default ``mp`` backend require ``server_params.pp`` greater than 1, unless wide-EP is on (see :ref:`vllm-wide-ep-run`). The exact error is:
 
 .. code:: text
 
@@ -392,6 +399,50 @@ CVS then bootstraps a Ray cluster before serving: ``ray start --head --port=<mas
 
   Only the exact lowercase string ``"ray"`` selects it.
 
+.. _vllm-wide-ep-run:
+
+Using wide expert parallelism (wide-EP)
+---------------------------------------
+
+Wide-EP serves a mixture-of-experts model as several data-parallel ranks,
+with the experts spread across every GPU. ``vllm_distributed`` turns it on
+when ``server_params`` sets ``ep`` to ``true`` and ``dp`` above 1:
+
+.. code:: json
+
+    {
+      "server_params": {
+        "tp": 1,
+        "pp": 1,
+        "dp": 16,
+        "ep": true
+      },
+      "vllm": {
+        "distributed_executor_backend": "mp"
+      }
+    }
+
+``tp`` is the tensor-parallel size of each data-parallel rank, so the run uses
+``tp`` × ``dp`` GPUs across all hosts (16 above). The cell keys in ``sweeps``
+and ``runs`` use ``tp`` (``TP=1`` above). Wide-EP needs ``pp`` 1 and the
+``mp`` backend, and two or more hosts do not need pipeline parallelism on this
+path. Set ``dp`` to a multiple of the host count. The packaged
+``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` uses this layout on two
+eight-GPU hosts.
+
+Wide-EP needs MoRI in the container. After the container starts,
+``test_wide_ep_mori`` checks for the ``amd_mori`` package inside the container
+on every node. When a node has it, the stage passes without installing
+anything. When it is missing, the stage runs ``pip install`` for the pinned
+``amd_mori`` version and passes once ``import mori`` works. If the install
+fails, the stage fails, and the later stages are skipped instead of starting a
+server without MoRI.
+
+The install lasts only as long as the container. With the default
+``container.lifetime`` of ``per_run``, it repeats on every run. To skip it, use
+an image that already includes ``amd_mori``. The nodes must reach a pip index
+that serves the pinned version.
+
 Troubleshooting
 ===============
 
@@ -410,8 +461,8 @@ Troubleshooting
    * - ``vllm_distributed requires server_params.pp>1 unless
        vllm.distributed_executor_backend=ray``
      - Two or more hosts are configured on ``mp`` without pipeline
-       parallelism. Raise ``server_params.pp``, or set
-       ``vllm.distributed_executor_backend`` to ``"ray"``.
+       parallelism or wide-EP. Raise ``server_params.pp``, set
+       ``vllm.distributed_executor_backend`` to ``"ray"``, or turn on wide-EP.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on
        multi-host clusters``
      - Set the socket interface. If you set any of
@@ -441,6 +492,16 @@ Troubleshooting
        already does this (concurrency 16, then 32).
    * - ``runtime.name`` is not ``docker``
      - The vLLM schema accepts only ``"docker"`` as the runtime name.
+   * - ``server_params.dp > 1 requires ...``
+     - A wide-EP setting is inconsistent. Set ``server_params.ep`` to
+       ``true``, ``server_params.pp`` to 1, and
+       ``vllm.distributed_executor_backend`` to ``"mp"``. See
+       :ref:`vllm-wide-ep-run`.
+   * - ``wide-EP mori check failed``
+     - ``amd_mori`` is not in the container on the named node, and the
+       pinned ``pip install`` did not fix it. The message ends with the
+       pip output. Use an image that includes ``amd_mori``, or give the
+       nodes access to a pip index that serves the pinned version.
 
 Related resources
 =================

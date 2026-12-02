@@ -37,27 +37,33 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - ``test_launch_container``
      - Pull/load the image and start the container on every node.
    * - 1
+     - ``test_support_matrix_gate``
+     - Stop the run when the model is unsupported on the detected GPU architecture or ROCm version.
+   * - 2
      - ``test_setup_sshd``
      - Always skipped for vLLM (see note below).
-   * - 2
+   * - 3
+     - ``test_wide_ep_mori``
+     - ``vllm_distributed`` only. Check ``amd_mori`` in the container on every node and install the pinned version when it is missing. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
+   * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices; no-op for effective single-node execution.
-   * - 3
+   * - 5
      - ``test_model_fetch``
      - Stage model weights.
-   * - 4
+   * - 6
      - ``test_openai_compatible_smoke``
      - Short-lived server; verifies the OpenAI-compatible API answers.
-   * - 5
+   * - 7
      - ``test_vllm_inference``
      - Run one benchmark cell (parametrized per sweep run) and verify its metrics; configured threshold gates are listed as subtests.
-   * - 6
+   * - 8
      - ``test_accuracy_eval``
      - lm-eval accuracy tasks, if any are configured.
-   * - 7
+   * - 9
      - ``test_print_results_table``
      - Console + report summary table.
-   * - 8
+   * - 10
      - ``test_teardown``
      - Stop the server and tear down the container.
 
@@ -247,9 +253,11 @@ These rules are enforced when the configuration file loads, before anything star
    * - Condition
      - Rule
    * - two or more cluster hosts, backend is not ray
-     - ``server_params.pp`` **must** be greater than 1
+     - ``server_params.pp`` **must** be greater than 1, unless wide-EP is on
    * - two or more cluster hosts, backend is ray
      - ``server_params.pp`` of 1 is valid
+   * - two or more cluster hosts, wide-EP (``server_params.dp`` greater than 1)
+     - ``server_params.pp`` of 1 is valid, and required. See :ref:`vllm-wide-ep`.
    * - two or more cluster hosts, either backend
      - ``container.env.NCCL_SOCKET_IFNAME`` is **required**
 
@@ -261,6 +269,41 @@ One host never hits these rules. ``resolve_vllm_topology`` returns mode ``single
   vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters
 
 A top-level ``ib_netdev`` also satisfies the socket-interface check. If ``container.env`` sets any of ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, or ``TP_SOCKET_IFNAME``, it must set all three, and none of them can be empty.
+
+.. _vllm-wide-ep:
+
+Wide expert parallelism (wide-EP)
+---------------------------------
+
+Wide-EP serves a mixture-of-experts model as ``server_params.dp`` data-parallel ranks with expert parallelism across all of them. It is on when ``server_params.ep`` is ``true`` and ``server_params.dp`` is greater than 1. These rules are checked when the configuration loads:
+
+.. list-table::
+   :widths: 4 6
+   :header-rows: 1
+
+   * - Rule
+     - Error when broken
+   * - ``ep`` is ``true``
+     - ``server_params.dp > 1 requires server_params.ep=true``
+   * - ``pp`` is 1 and ``vllm.distributed_executor_backend`` is ``"mp"``
+     - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
+
+``tp`` is the tensor-parallel size of each data-parallel rank, so the run uses ``tp`` × ``dp`` GPUs across the hosts, and the cell keys use ``tp``. CVS passes ``tp`` as ``--tensor-parallel-size`` and adds ``--enable-expert-parallel`` and ``--data-parallel-size``. On two or more hosts it adds ``--data-parallel-size-local`` (``dp`` divided by the host count), ``--data-parallel-address`` (the cluster head), and ``--data-parallel-rpc-port`` (``master_port``). Every host above the first also gets ``--data-parallel-start-rank`` and ``--headless``. The mp ``--node-rank``, ``--master-addr``, and ``--nnodes`` flags are not emitted. Set ``dp`` to a multiple of the host count.
+
+``ep`` with ``dp`` 1 adds only ``--enable-expert-parallel``. That is not wide-EP, and ``test_wide_ep_mori`` skips.
+
+MoRI check
+~~~~~~~~~~
+
+With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the container starts and before topology discovery. Inside the container on every node, it:
+
+1. Looks up the ``amd_mori`` package. If it is installed, nothing is installed.
+2. Otherwise runs ``pip install`` for ``amd_mori`` at the version pinned in CVS.
+3. Imports ``mori`` and reports the installed ``amd_mori`` version.
+
+The stage fails when a node still cannot import ``mori``, and the later stages are skipped. The check runs whatever ``all2all_backend`` the config selects. The install lives in the container's writable layer, so under ``per_run`` it repeats on every run. Use an image that ships ``amd_mori`` to skip it.
+
+The packaged ``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` runs wide-EP on two eight-GPU hosts: ``tp`` 1, ``dp`` 16, ``ep`` true, and ``all2all_backend`` ``mori_high_throughput`` in ``engine_args``. Its threshold file is ``mi325x_vllm_deepseek-v4-flash_base_distributed_threshold.json``.
 
 Multinode prerequisites
 -----------------------
@@ -518,6 +561,15 @@ option goes in ``engine_args``, in snake case.
      - ``29501``
      - Head-node port for multi-host startup: ``--master-port`` on mp, the Ray
        head port on ray. Ignored on one host.
+   * - ``dp``
+     - ``1``
+     - Data-parallel ranks. Greater than 1 turns on wide-EP and needs ``ep``
+       true, ``pp`` 1 and the ``mp`` backend. The run then uses ``tp`` ×
+       ``dp`` GPUs. See :ref:`vllm-wide-ep`.
+   * - ``ep``
+     - ``false``
+     - Expert parallel across the full ``tp`` × ``dp`` group, with the size
+       derived. Adds ``--enable-expert-parallel``. See :ref:`vllm-wide-ep`.
    * - ``max_model_length``
      - derived
      - ``--max-model-len``. See below.
@@ -526,14 +578,13 @@ option goes in ``engine_args``, in snake case.
      - Every other ``vllm serve`` option in snake case, such as ``kv_cache_dtype``.
        It cannot name a shared field or a flag CVS sets itself: ``master_addr``,
        ``node_rank``, ``headless``, ``tensor_parallel_size``,
-       ``pipeline_parallel_size``, ``max_model_len`` and
+       ``pipeline_parallel_size``, ``data_parallel_size``,
+       ``enable_expert_parallel``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``dp``, ``ep``, ``prefill_nnodes``, ``long_context``
-     - ``1``, ``false``, null, empty
-     - Shared keys vLLM does not run yet. ``ep`` true means expert parallel
-       across the full ``tp`` × ``dp`` group, with the size derived. Any value
-       other than the default fails at load with a not-implemented error
-       naming vLLM and the field.
+   * - ``prefill_nnodes``, ``long_context``
+     - null, empty
+     - Shared keys vLLM does not run yet. Any value other than the default
+       fails at load with a not-implemented error naming vLLM and the field.
 
 ``server_params.nnodes`` is refused, as CVS derives the node count from the
 cluster.
@@ -881,7 +932,7 @@ Without ``threshold_json``, metrics record without gating, as if
 ``enforce_thresholds`` were ``false``, and CVS logs a warning. CVS does not
 look for a threshold file beside the configuration file.
 
-There are 33 packaged threshold files. Every numeric ``value`` in them is
+There are 34 packaged threshold files. Every numeric ``value`` in them is
 ``0``. Those zeros are uncalibrated placeholders, not measured limits. The
 Llama 3.3 70B FP8 single file has two cells
 (``ISL=1024,OSL=1024,TP=8,PP=1,CONC=16`` and ``CONC=32``), each with the same
@@ -1169,7 +1220,13 @@ Common error messages and their causes and fixes are listed below.
    * - Message
      - Cause and fix
    * - ``vllm_distributed requires server_params.pp>1 unless vllm.distributed_executor_backend=ray``
-     - Two or more hosts on ``mp``. Raise ``server_params.pp``, or set ``vllm.distributed_executor_backend`` to ``"ray"``. One host does not raise this.
+     - Two or more hosts on ``mp`` without wide-EP. Raise ``server_params.pp``, set ``vllm.distributed_executor_backend`` to ``"ray"``, or turn on wide-EP. One host does not raise this.
+   * - ``server_params.dp > 1 requires server_params.ep=true``
+     - Set ``server_params.ep`` to ``true``, or set ``server_params.dp`` to 1.
+   * - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
+     - Wide-EP runs on ``mp`` without pipeline parallelism.
+   * - ``wide-EP mori check failed``
+     - A node's container has no ``amd_mori``, and the pinned ``pip install`` did not fix it. The message ends with that node's pip output. Use an image that ships ``amd_mori``, or give the nodes a pip index that serves the pinned version.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters``
      - Set the socket interface. If you set any of the three socket variables, set all of them. A legacy ``ib_netdev`` also satisfies this check.
    * - ``ib_discovery preflight: requested HCA devices <missing> not found on <host>``
