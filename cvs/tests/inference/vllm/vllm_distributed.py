@@ -12,8 +12,8 @@ Tests performed (in order):
 9. test_print_results_table       - Console summary table
 10. test_teardown                 - Tear the containers down
 
-Wide-EP is on when the config sets `enable_expert_parallel` true and
-`data_parallel_size` above 1; otherwise test_wide_ep_mori is skipped.
+Wide-EP is on when the config sets `server_params.ep` true and
+`server_params.dp` above 1; otherwise test_wide_ep_mori is skipped.
 
 Cells are parametrized from the config's `runs`; the shared stage logic lives
 in _common.py.
