@@ -1368,6 +1368,30 @@ ModelSpec = create_model(
     precision=(str, ""),
 )
 
+# One part of a Hugging Face repo ID, per huggingface_hub's validate_repo_id:
+# word characters, "-" and ".", at most 96, starting and ending on a word character.
+_HF_ID_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,94}[A-Za-z0-9_])?"
+_HF_ID_RE = re.compile(rf"{_HF_ID_PART}/{_HF_ID_PART}")
+
+
+def _check_hf_id(value):
+    if not _HF_ID_RE.fullmatch(value) or "--" in value or ".." in value or value.endswith(".git"):
+        raise ValueError("must be a Hugging Face repo ID of the form org/name, not a path")
+    return value
+
+
+# The Hugging Face repo ID of the model. Set it whenever the config names a model,
+# and never derive it from model.id or server_params.model: those may be local
+# weight paths.
+HfId = Annotated[str, AfterValidator(_check_hf_id)]
+
+# The base the shared inference variant configs build on.
+_ForbidWithHfId = create_model(
+    "_ForbidWithHfId",
+    __base__=_Forbid,
+    hf_id=(Optional[HfId], None),
+)
+
 RuntimeSpec = create_model(
     "RuntimeSpec",
     __base__=_Allow,
@@ -1876,7 +1900,7 @@ def _check_threshold_coverage(self):
     return self
 
 
-class _InferenceVariantBase(_Forbid):
+class _InferenceVariantBase(_ForbidWithHfId):
     def lm_eval_tasks(self):
         """A new list of the lm-eval tasks to run, in config order."""
         return list(self.accuracy.lm_eval.tasks)
