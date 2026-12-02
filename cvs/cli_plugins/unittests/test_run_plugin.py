@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from cvs.cli_plugins.run_plugin import RunPlugin, resolve_test_function_name, resolve_test_function_names
+from cvs.core.agent.lifecycle import InterruptMarker, SigtermInterrupt
 from cvs.unittests.support import TMP
 
 
@@ -100,7 +101,7 @@ class TestRunPlugin(unittest.TestCase):
             f"--log-file={TMP}/test.log",
             "--capture=tee-sys",
         ]
-        mock_pytest_main.assert_called_once_with(expected_args)
+        mock_pytest_main.assert_called_once_with(expected_args, plugins=None)
         mock_exit.assert_called_once_with(0)
 
     @patch("cvs.cli_plugins.run_plugin.pytest.main")
@@ -128,7 +129,7 @@ class TestRunPlugin(unittest.TestCase):
             f"--log-file={TMP}/test.log",
             "--capture=tee-sys",
         ]
-        mock_pytest_main.assert_called_once_with(expected_args)
+        mock_pytest_main.assert_called_once_with(expected_args, plugins=None)
         mock_exit.assert_called_once_with(0)
 
     @patch("cvs.cli_plugins.run_plugin.pytest.main")
@@ -153,7 +154,7 @@ class TestRunPlugin(unittest.TestCase):
             "--cluster_file=/path/to/cluster.json",
             "--config_file=/path/to/config.json",
         ]
-        mock_pytest_main.assert_called_once_with(expected_args)
+        mock_pytest_main.assert_called_once_with(expected_args, plugins=None)
         mock_exit.assert_called_once_with(0)
 
 
@@ -568,13 +569,57 @@ class TestManagedRunPlugin(unittest.TestCase):
             runner.is_rank0 = True
             runner.wait.return_value = str(generated)
             validate, resolve = self._prepare_run()
-            with validate, resolve, patch.object(self.plugin, "run_test", return_value=7) as mock_run_test:
+            with validate, resolve, patch("cvs.cli_plugins.run_plugin.pytest.main", return_value=7) as mock_main:
                 self.plugin.run(self.args)
 
             runner.wait.assert_called_once()
-            self.assertEqual(mock_run_test.call_args.args[2], str(generated))
+            self.assertIn(f"--cluster_file={generated}", mock_main.call_args.args[0])
+            (marker,) = mock_main.call_args.kwargs["plugins"]
+            self.assertIsInstance(marker, InterruptMarker)
+            self.assertIs(marker._runner, runner)
             runner.stop.assert_called_once()
             mock_exit.assert_called_once_with(7)
+
+    @patch("cvs.cli_plugins.run_plugin.sys.exit")
+    @patch("cvs.cli_plugins.run_plugin.AgentRunner")
+    @patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=True)
+    @patch("cvs.cli_plugins.run_plugin.RunLayout")
+    def test_rank0_interrupted_before_pytest_stops_runner(self, mock_layout, _managed, mock_agent_class, mock_exit):
+        for step in ("start", "wait"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as root:
+                mock_layout.get.return_value = self._layout(root)
+                mock_agent_class.reset_mock()
+                mock_exit.reset_mock()
+                runner = mock_agent_class.return_value
+                runner.is_rank0 = True
+                runner.start.side_effect = SigtermInterrupt() if step == "start" else None
+                runner.wait.side_effect = SigtermInterrupt() if step == "wait" else None
+                validate, resolve = self._prepare_run()
+                with (
+                    validate,
+                    resolve,
+                    patch("cvs.cli_plugins.run_plugin.pytest.main") as mock_main,
+                    patch("builtins.print") as mock_print,
+                ):
+                    self.plugin.run(self.args)
+                mock_main.assert_not_called()
+                runner.stop.assert_called_once()
+                mock_exit.assert_called_once_with(2)
+                self.assertIn("Interrupted by SIGTERM", mock_print.call_args.args[0])
+
+    @patch("cvs.cli_plugins.run_plugin.sys.exit")
+    @patch("cvs.cli_plugins.run_plugin.AgentRunner")
+    @patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=True)
+    @patch("cvs.cli_plugins.run_plugin.RunLayout")
+    def test_worker_start_error_prints_and_exits_1(self, mock_layout, _managed, mock_agent_class, mock_exit):
+        runner = mock_agent_class.return_value
+        runner.is_rank0 = False
+        runner.start.side_effect = RuntimeError("cannot bind the agent to port 8470 on node02")
+        validate, resolve = self._prepare_run()
+        with validate, resolve, patch("builtins.print") as mock_print:
+            self.plugin.run(self.args)
+        mock_exit.assert_called_once_with(1)
+        self.assertEqual(mock_print.call_args.args[0], "Error: cannot bind the agent to port 8470 on node02")
 
     @patch("cvs.cli_plugins.run_plugin.sys.exit")
     @patch("cvs.cli_plugins.run_plugin.AgentRunner")

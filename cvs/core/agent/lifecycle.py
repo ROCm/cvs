@@ -7,32 +7,61 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import atexit
 import asyncio
+import concurrent.futures
 import json
+import logging
 import os
 import secrets
+import signal
 import socket
 import tempfile
 import threading
 import time
 
 import httpx
+import pytest
 import uvicorn
 
 from cvs.core.scheduler import get_backend, scheduler_hosts, scheduler_rank
 
 from . import messages
-from .http_agent import create_app
+from .http_agent import create_app, stop_processes
 
+AGENT_PORT_ENV = "CVS_AGENT_PORT"
 RANK0_HOST_FILENAME = "rank0.host"
 RANK0_PORT_FILENAME = "rank0.port"
 RANK0_ALIVE_FILENAME = "rank0.alive"
 RANK0_HEARTBEAT_INTERVAL_FILENAME = "rank0.heartbeat_interval"
 RANK0_DONE_FILENAME = "rank0.done"
+STOP_MARKER_FILENAME = "rank{rank}.stopped"
+INTERRUPTED_MESSAGE = "Interrupted by SIGTERM"
 STARTUP_TIMEOUT_SECONDS = 30
 BOOTSTRAP_TIMEOUT_SECONDS = 60
 REGISTRATION_TIMEOUT_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 10
 POLL_INTERVAL_SECONDS = 1
+logger = logging.getLogger(__name__)
+
+
+class SigtermInterrupt(KeyboardInterrupt):
+    """Raised in the main thread on SIGTERM; pytest ends a session it interrupts as INTERRUPTED (exit 2)."""
+
+    def __init__(self):
+        super().__init__(INTERRUPTED_MESSAGE)
+
+
+def _agent_port():
+    """Port from CVS_AGENT_PORT, or 0 (any free port) when it is unset or blank."""
+    value = os.environ.get(AGENT_PORT_ENV, "")
+    if not value.strip():
+        return 0
+    try:
+        port = int(value)
+    except ValueError:
+        port = 0
+    if not 0 < port <= 65535:
+        raise RuntimeError(f"{AGENT_PORT_ENV} must be a port from 1 to 65535, got {value!r}")
+    return port
 
 
 def _write_file(path, value, mode=0o644):
@@ -163,12 +192,16 @@ class Heartbeat:
 class HttpAgentServer:
     """Run the HTTP agent application in the background for one scheduler rank."""
 
-    def __init__(self, agent_dir, rank, world_size, host=None):
-        """Bind a port and build the FastAPI app for this rank."""
+    def __init__(self, agent_dir, rank, world_size, host=None, run_id=None, port=0):
+        """Bind port (0 for any free port) and build the FastAPI app for this rank."""
         self.host = host or get_backend().node_name() or socket.gethostname()
         self._socket = socket.socket()
         self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._socket.bind(("0.0.0.0", 0))
+        try:
+            self._socket.bind(("0.0.0.0", port))
+        except OSError as e:
+            self._socket.close()
+            raise RuntimeError(f"cannot bind the agent to port {port} on {self.host}: {e}") from e
         self._socket.listen(2048)
         self.port = self._socket.getsockname()[1]
         self._app = create_app(
@@ -177,7 +210,9 @@ class HttpAgentServer:
             world_size,
             own_hostname=self.host if rank == 0 else None,
             own_port=self.port if rank == 0 else None,
+            run_id=run_id,
         )
+        self.stop_requested = self._app.state.stop_requested
         self._server = uvicorn.Server(uvicorn.Config(self._app, log_level="warning"))
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._event_loop = None
@@ -216,20 +251,30 @@ class HttpAgentServer:
         return self._app.state.registry.snapshot()
 
     def stop(self):
-        """Ask uvicorn to exit and join the server thread."""
-        self._server.should_exit = True
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        else:
-            self._socket.close()
+        """Stop every process the agent still runs, then ask uvicorn to exit and join its thread."""
+        try:
+            if self._event_loop is not None and self._thread.is_alive():
+                future = asyncio.run_coroutine_threadsafe(
+                    stop_processes(self._app.state.process_registry), self._event_loop
+                )
+                future.result(timeout=messages.TERMINATE_GRACE_PERIOD_SECONDS + 5)
+        except (concurrent.futures.TimeoutError, RuntimeError, OSError) as e:
+            logger.warning("could not stop every agent process: %s", e or "timed out")
+        finally:
+            self._server.should_exit = True
+            if self._thread.is_alive():
+                self._thread.join(timeout=5)
+            else:
+                self._socket.close()
 
 
 class Rank0Runner:
     """Rank 0: HTTP agent, rendezvous files, heartbeat, and cluster_agents.json."""
 
-    def __init__(self, layout, host, hosts, cluster=None):
-        """Store this job's layout, this node's host, and the scheduler host list."""
+    def __init__(self, layout, host, hosts, cluster=None, port=0):
+        """Store this job's layout, this node's host and agent port, and the scheduler host list."""
         self._layout = layout
+        self._port = port
         self._host = host
         self._hosts = hosts
         self._world_size = len(hosts)
@@ -243,7 +288,9 @@ class Rank0Runner:
         agent_dir = self._layout.agent_dir
         self.clear()
         self.create_auth_token()
-        self._http_agent = HttpAgentServer(agent_dir, 0, self._world_size, host=self._host)
+        self._http_agent = HttpAgentServer(
+            agent_dir, 0, self._world_size, host=self._host, run_id=self._layout.run_id, port=self._port
+        )
         try:
             self._http_agent.start()
             port = self._http_agent.wait_until_ready(STARTUP_TIMEOUT_SECONDS)
@@ -265,6 +312,11 @@ class Rank0Runner:
         cluster_file = ClusterFile(self._hosts, self._layout, self._cluster_input)
         return cluster_file.create(registered)
 
+    @property
+    def stopping(self):
+        """True once stop() has begun."""
+        return self._stopped
+
     def stop(self):
         """Stop the heartbeat, write rank0.done, and stop the HTTP server."""
         if self._stopped:
@@ -277,7 +329,7 @@ class Rank0Runner:
             self._http_agent.stop()
 
     def clear(self):
-        """Remove leftover rank-0 marker files from a previous run."""
+        """Remove leftover rank-0 and stop marker files from a previous run or step."""
         agent_dir = self._layout.agent_dir
         for filename in (
             messages.AUTH_TOKEN_FILENAME,
@@ -288,6 +340,8 @@ class Rank0Runner:
             RANK0_DONE_FILENAME,
         ):
             (agent_dir / filename).unlink(missing_ok=True)
+        for marker in agent_dir.glob(STOP_MARKER_FILENAME.format(rank="*")):
+            marker.unlink(missing_ok=True)
 
     def create_auth_token(self):
         """Write a new bearer token for workers and the orchestrator."""
@@ -312,34 +366,60 @@ class Rank0Runner:
 class WorkerRunner:
     """Non-zero rank: find rank 0, serve HTTP, register, and watch rank 0's heartbeat."""
 
-    def __init__(self, layout, rank, world_size, host):
-        """Store this rank's layout, scheduler rank, world size, and hostname."""
+    def __init__(self, layout, rank, world_size, host, port=0):
+        """Store this rank's layout, scheduler rank, world size, hostname, and agent port."""
         self._layout = layout
+        self._port = port
         self._rank = rank
         self._world_size = world_size
         self._host = host
         self._http_agent = None
+        self._stopping = False
+
+    @property
+    def stopping(self):
+        """True once start() has begun stopping the HTTP agent."""
+        return self._stopping
 
     def start(self):
         """Rendezvous, start this rank's HTTP agent, register, then watch rank 0.
 
-        Returns 0 if rank 0 finished, 1 if the heartbeat went stale.
+        Returns 0 if rank 0 finished, /v1/shutdown asked this agent to exit, or SIGTERM
+        stopped it (after writing this rank's stop marker); 1 if the heartbeat went stale.
         """
-        agent_dir = self._layout.agent_dir
+        try:
+            return self._serve()
+        except SigtermInterrupt:
+            self._write_stop_marker()
+            return 0
+        finally:
+            self._stopping = True
+            if self._http_agent is not None:
+                self._http_agent.stop()
+
+    def _serve(self):
+        """Rendezvous, start and register this rank's HTTP agent, and return the watch result."""
         rank0_host, rank0_port, heartbeat_interval, token = self._rendezvous(BOOTSTRAP_TIMEOUT_SECONDS)
         self._http_agent = HttpAgentServer(
-            agent_dir,
+            self._layout.agent_dir,
             self._rank,
             self._world_size,
             host=self._host,
+            run_id=self._layout.run_id,
+            port=self._port,
         )
+        self._http_agent.start()
+        port = self._http_agent.wait_until_ready(STARTUP_TIMEOUT_SECONDS)
+        self._register(f"http://{rank0_host}:{rank0_port}", token, port)
+        return self._watch(heartbeat_interval)
+
+    def _write_stop_marker(self):
+        """Record that the scheduler stopped this rank; the workspace may already be gone."""
+        path = self._layout.agent_dir / STOP_MARKER_FILENAME.format(rank=self._rank)
         try:
-            self._http_agent.start()
-            port = self._http_agent.wait_until_ready(STARTUP_TIMEOUT_SECONDS)
-            self._register(f"http://{rank0_host}:{rank0_port}", token, port)
-            return self._watch(heartbeat_interval)
-        finally:
-            self._http_agent.stop()
+            _write_file(path, "\n")
+        except OSError as e:
+            logger.warning("could not write stop marker %s: %s", path, e)
 
     def wait(self):
         """Not used on workers; rank 0 writes the cluster file."""
@@ -395,12 +475,12 @@ class WorkerRunner:
         raise TimeoutError("could not register with rank-0 HTTP agent")
 
     def _watch(self, heartbeat_interval):
-        """Block until rank0.done appears or rank0.alive stops updating."""
+        """Block until rank0.done appears, /v1/shutdown is called, or rank0.alive stops updating."""
         agent_dir = self._layout.agent_dir
         last_progress = time.monotonic()
         last_mtime_ns = None
         while True:
-            if (agent_dir / RANK0_DONE_FILENAME).exists():
+            if (agent_dir / RANK0_DONE_FILENAME).exists() or self._http_agent.stop_requested.is_set():
                 return 0
             try:
                 mtime_ns = (agent_dir / RANK0_ALIVE_FILENAME).stat().st_mtime_ns
@@ -418,7 +498,8 @@ class AgentRunner:
     """Start HTTP agents for a scheduler-managed CVS run; rank 0 writes the cluster file."""
 
     def __init__(self, layout, cluster_file=None):
-        """Read scheduler rank/hosts and construct Rank0Runner or WorkerRunner."""
+        """Read scheduler rank/hosts and CVS_AGENT_PORT, and construct Rank0Runner or WorkerRunner."""
+        port = _agent_port()
         self._rank, world_size = scheduler_rank()
         hosts = scheduler_hosts()
         if len(hosts) != world_size:
@@ -428,9 +509,10 @@ class AgentRunner:
             )
         host = hosts[self._rank]
         if self._rank == 0:
-            self._role = Rank0Runner(layout, host, hosts, self._load_cluster_file(cluster_file))
+            self._role = Rank0Runner(layout, host, hosts, self._load_cluster_file(cluster_file), port=port)
         else:
-            self._role = WorkerRunner(layout, self._rank, world_size, host)
+            self._role = WorkerRunner(layout, self._rank, world_size, host, port=port)
+        self.sigterm_received = False
 
     def _load_cluster_file(self, cluster_file):
         """Load optional --cluster_file JSON; empty object when the path is omitted."""
@@ -448,8 +530,19 @@ class AgentRunner:
         return self._rank == 0
 
     def start(self):
-        """Start this rank's role (HTTP + rendezvous, or worker register/watch)."""
+        """Install the SIGTERM handler, then start this rank's role (HTTP + rendezvous, or worker register/watch).
+
+        Must run on the main thread: only it can install signal handlers.
+        """
+        signal.signal(signal.SIGTERM, self._on_sigterm)
         return self._role.start()
+
+    def _on_sigterm(self, _signum, _frame):
+        """Interrupt the main thread on the first SIGTERM, unless the role is already stopping."""
+        first = not self.sigterm_received
+        self.sigterm_received = True
+        if first and not self._role.stopping:
+            raise SigtermInterrupt()
 
     def wait(self):
         """Rank 0: wait for registrations and return the cluster file path."""
@@ -458,3 +551,22 @@ class AgentRunner:
     def stop(self):
         """Rank 0: stop heartbeat and HTTP; worker: no-op."""
         return self._role.stop()
+
+
+class InterruptMarker:
+    """pytest plugin for managed rank 0: marks the HTML report and the log when SIGTERM ended the run."""
+
+    def __init__(self, runner):
+        """Read runner.sigterm_received when pytest reports."""
+        self._runner = runner
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_html_results_summary(self, prefix):
+        """Add the interrupted line to the HTML report's summary."""
+        if self._runner.sigterm_received:
+            prefix.append(f"<p>{INTERRUPTED_MESSAGE}</p>")
+
+    def pytest_sessionfinish(self):
+        """Log the interrupted line while pytest's log file still captures."""
+        if self._runner.sigterm_received:
+            logger.error(INTERRUPTED_MESSAGE)
