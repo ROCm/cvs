@@ -51,6 +51,7 @@ RUN apt-get update \
         libssh2-1 \
         libssl3 \
         openssh-client \
+        tini \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/cvs-venv /opt/cvs-venv
@@ -94,5 +95,8 @@ WORKDIR /workspace
 
 USER ${CVS_UID}:${CVS_GID}
 
-ENTRYPOINT ["cvs"]
+# As PID 1 in a pod, cvs would leave its exited children unreaped; tini reaps
+# them and passes the kubelet's SIGTERM on to cvs. -s makes it a subreaper, so
+# it still reaps where it is not PID 1, as under docker run --init.
+ENTRYPOINT ["tini", "-s", "--", "cvs"]
 CMD ["--help"]

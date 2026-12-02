@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 from cvs.core.agent import lifecycle, messages
+from cvs.core.agent.http_agent import AgentFailure, AgentInfo
 from cvs.unittests.support import TMP
 
 
@@ -32,6 +33,9 @@ SIGTERM_ON_SLEEP = SimpleNamespace(monotonic=time.monotonic, sleep=_send_sigterm
 
 class TestLifecycle(unittest.TestCase):
     def setUp(self):
+        scheduler = patch.dict(os.environ, {"CVS_SCHEDULER": "slurm"})
+        scheduler.start()
+        self.addCleanup(scheduler.stop)
         self.temp_dir = tempfile.TemporaryDirectory()
         self.agent_dir = Path(self.temp_dir.name)
         # A runner that fails to install its handler must fail the test, not end the whole unittest process.
@@ -394,6 +398,399 @@ class TestLifecycle(unittest.TestCase):
         managed.create.assert_called_once_with(http_agent.wait_for_registrations.return_value)
         self.assertEqual(path, "/run/cluster_agents.json")
         http_agent.stop.assert_called_once()
+
+
+class FakeClock:
+    """Stands in for lifecycle's time module: sleep advances monotonic instead of waiting."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+KUBERNETES = {"CVS_SCHEDULER": "kubernetes"}
+SEARCH_DOMAIN = "cvs-ns.svc.cluster.local"
+HOSTS = ["job-0.svc", "job-1.svc", "job-2.svc"]
+
+
+def _fqdn(host):
+    return f"{host}.{SEARCH_DOMAIN}."
+
+
+def _bind_error(code):
+    cause = OSError(code, os.strerror(code))
+    error = RuntimeError(f"cannot bind the agent to port 8470 on job-1.svc: {cause}")
+    error.__cause__ = cause
+    return error
+
+
+class TestKubernetesStartup(unittest.TestCase):
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.run_dir = Path(temp_dir.name)
+        self.agent_dir = self.run_dir / "agent"
+        self.agent_dir.mkdir()
+        (self.agent_dir / messages.AUTH_TOKEN_FILENAME).write_text("token\n")
+        self.layout = SimpleNamespace(agent_dir=self.agent_dir, run_dir=self.run_dir, run_id="run-1")
+        resolv_conf = self.run_dir / "resolv.conf"
+        resolv_conf.write_text(f"nameserver 10.43.0.10\nsearch {SEARCH_DOMAIN} svc.cluster.local\noptions ndots:5\n")
+        self.clock = FakeClock()
+        for patcher in (
+            patch("cvs.core.agent.lifecycle.time", self.clock),
+            patch.object(lifecycle, "RESOLV_CONF_PATH", resolv_conf),
+            patch.dict(os.environ, KUBERNETES),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop(lifecycle.NODE_WAIT_ENV, None)
+
+    def _rank0(self, hosts, failures=None, registered=None):
+        runner = lifecycle.Rank0Runner(self.layout, hosts[0], hosts)
+        runner._http_agent = MagicMock()
+        runner._http_agent.failed_registrations.return_value = failures or {}
+        runner._http_agent.wait_for_registrations.return_value = registered or {
+            rank: AgentInfo(hostname=host, port=8470) for rank, host in enumerate(hosts)
+        }
+        return runner
+
+    def test_node_wait_default_and_units(self):
+        for value, name_wait, file_wait in (
+            (None, 1800, 1770),
+            ("", 1800, 1770),
+            ("90s", 90, 60),
+            ("40s", 40, 20),
+            ("30m", 1800, 1770),
+            (" 1h ", 3600, 3570),
+            ("2d", 172800, 172770),
+            ("0", None, None),
+            ("0m", None, None),
+        ):
+            with self.subTest(value=value), patch.dict(os.environ):
+                if value is not None:
+                    os.environ[lifecycle.NODE_WAIT_ENV] = value
+                waits = lifecycle._startup_waits()
+                self.assertEqual((waits.name_wait, waits.file_wait), (name_wait, file_wait))
+                self.assertEqual(waits.max_backoff, lifecycle.MAX_BACKOFF_SECONDS)
+                self.assertTrue(waits.kubernetes)
+
+    def test_invalid_node_wait_is_named(self):
+        for value in ("30", "1.5m", "-1m", "m", "30M", "30 m", "infinity"):
+            with self.subTest(value=value), patch.dict(os.environ, {lifecycle.NODE_WAIT_ENV: value}):
+                with self.assertRaises(RuntimeError) as ctx:
+                    lifecycle._startup_waits()
+                self.assertIn(lifecycle.NODE_WAIT_ENV, str(ctx.exception))
+                self.assertIn(repr(value), str(ctx.exception))
+
+    def test_startup_waits_unchanged_off_kubernetes(self):
+        for scheduler in ("slurm", "spur", "bare_metal"):
+            env = {"CVS_SCHEDULER": scheduler, lifecycle.NODE_WAIT_ENV: "not-a-duration"}
+            with self.subTest(scheduler=scheduler), patch.dict(os.environ, env):
+                waits = lifecycle._startup_waits()
+                self.assertEqual(
+                    (waits.file_wait, waits.name_wait, waits.max_backoff, waits.kubernetes),
+                    (lifecycle.BOOTSTRAP_TIMEOUT_SECONDS, None, lifecycle.POLL_INTERVAL_SECONDS, False),
+                )
+
+    def test_backoff_doubles_to_cap_with_jitter(self):
+        with patch("cvs.core.agent.lifecycle.random.uniform", side_effect=lambda low, high: high):
+            delays = lifecycle._backoff_delays(10)
+            self.assertEqual([next(delays) for _ in range(7)], [1, 2, 4, 8, 10, 10, 10])
+        with patch("cvs.core.agent.lifecycle.random.uniform", side_effect=lambda low, high: low):
+            delays = lifecycle._backoff_delays(10)
+            self.assertEqual([next(delays) for _ in range(5)], [1, 1, 1, 1, 1])
+        with patch("cvs.core.agent.lifecycle.random.uniform") as uniform:
+            delays = lifecycle._backoff_delays(lifecycle.POLL_INTERVAL_SECONDS)
+            self.assertEqual([next(delays) for _ in range(3)], [1, 1, 1])
+        uniform.assert_not_called()
+
+    @patch("cvs.core.agent.lifecycle.WorkerRunner._watch", return_value=0)
+    @patch("cvs.core.agent.lifecycle.WorkerRunner._register")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    def test_kubernetes_worker_waits_node_wait_without_resolving_names(self, mock_http_agent, _register, _watch):
+        mock_http_agent.return_value.wait_until_ready.return_value = 8470
+
+        for node_wait, appears_at in (("2m", 80), ("0", 7200)):
+            with self.subTest(node_wait=node_wait):
+                self.clock.now, self.clock.sleeps = 0.0, []
+
+                def appear(appears_at=appears_at):
+                    if self.clock.now < appears_at:
+                        raise FileNotFoundError
+                    return "job-0.svc", 8470, 10
+
+                os.environ[lifecycle.NODE_WAIT_ENV] = node_wait
+                runner = lifecycle.WorkerRunner(self.layout, 1, 3, "job-1.svc", port=8470)
+                with patch.object(runner, "_read_rendezvous", side_effect=appear):
+                    self.assertEqual(runner.start(), 0)
+                self.assertGreaterEqual(self.clock.now, appears_at)
+                self.assertLessEqual(max(self.clock.sleeps), lifecycle.MAX_BACKOFF_SECONDS)
+                self.assertGreater(max(self.clock.sleeps), lifecycle.POLL_INTERVAL_SECONDS)
+
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    def test_kubernetes_worker_times_out_before_startup_probe(self, mock_http_agent):
+        os.environ[lifecycle.NODE_WAIT_ENV] = "2m"
+        runner = lifecycle.WorkerRunner(self.layout, 1, 3, "job-1.svc", port=8470)
+        with patch.object(runner, "_read_rendezvous", side_effect=FileNotFoundError):
+            with self.assertRaises(TimeoutError) as ctx:
+                runner.start()
+        self.assertIn(f"{lifecycle.NODE_WAIT_ENV}=2m", str(ctx.exception))
+        self.assertGreaterEqual(self.clock.now, 120 - lifecycle.PROBE_MARGIN_SECONDS)
+        self.assertLess(self.clock.now, 120 - lifecycle.PROBE_MARGIN_SECONDS + lifecycle.MAX_BACKOFF_SECONDS + 1)
+        mock_http_agent.assert_not_called()
+        self.assertIn("rank-0 rendezvous did not appear", (self.agent_dir / "rank1.failed").read_text())
+
+    @patch("cvs.core.agent.lifecycle.atexit")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer", side_effect=_bind_error(98))
+    def test_rank0_bind_failure_ends_waiting_workers_on_kubernetes(self, _http_agent, _atexit):
+        with self.assertRaises(RuntimeError):
+            lifecycle.Rank0Runner(self.layout, HOSTS[0], HOSTS, port=8470).start()
+        self.assertTrue((self.agent_dir / lifecycle.RANK0_DONE_FILENAME).exists())
+        worker = lifecycle.WorkerRunner(self.layout, 1, 3, "job-1.svc", port=8470)
+        with self.assertRaisesRegex(RuntimeError, "rank 0 ended before node job-1.svc found it"):
+            worker.start()
+        self.assertEqual(self.clock.now, 0)
+        with patch.dict(os.environ, {"CVS_SCHEDULER": "slurm"}):
+            slurm_worker = lifecycle.WorkerRunner(self.layout, 1, 3, "node02")
+            with patch.object(slurm_worker, "_read_rendezvous", return_value=("node01", 9000, 10)):
+                self.assertEqual(slurm_worker._rendezvous(60)[:3], ("node01", 9000, 10))
+
+    @patch("cvs.core.agent.lifecycle.atexit")
+    @patch("cvs.core.agent.lifecycle.Heartbeat")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    def test_rank0_publishes_pod_ip_on_kubernetes(self, mock_http_agent, _heartbeat, _atexit):
+        mock_http_agent.return_value.host = "job-0.svc"
+        mock_http_agent.return_value.wait_until_ready.return_value = 8470
+        for scheduler, expected in (("kubernetes", "10.42.0.5"), ("slurm", "job-0.svc")):
+            env = {"CVS_SCHEDULER": scheduler, lifecycle.POD_IP_ENV: "10.42.0.5"}
+            with self.subTest(scheduler=scheduler), patch.dict(os.environ, env):
+                lifecycle.Rank0Runner(self.layout, HOSTS[0], HOSTS, port=8470).start()
+                self.assertEqual((self.agent_dir / lifecycle.RANK0_HOST_FILENAME).read_text(), f"{expected}\n")
+
+    def test_dns_search_domain_from_resolv_conf(self):
+        resolv_conf = self.run_dir / "other-resolv.conf"
+        for contents, expected in (
+            ("search ns.svc.local svc.local\n", "ns.svc.local"),
+            ("domain example\nsearch   a.svc.local\n", "a.svc.local"),
+            ("nameserver 10.0.0.1\n", None),
+            ("search\n", None),
+            (None, None),
+        ):
+            with self.subTest(contents=contents):
+                resolv_conf.unlink(missing_ok=True)
+                if contents is not None:
+                    resolv_conf.write_text(contents)
+                with patch.object(lifecycle, "RESOLV_CONF_PATH", resolv_conf):
+                    self.assertEqual(lifecycle._dns_search_domain(), expected)
+        self.assertEqual(lifecycle._fqdn("job-1.svc", "ns.svc.local"), "job-1.svc.ns.svc.local.")
+        self.assertEqual(lifecycle._fqdn("job-1.svc", None), "job-1.svc")
+
+    def test_rank0_resolves_worker_names_before_registration_timeout(self):
+        events = []
+        failures_left = [3]
+
+        def getaddrinfo(name, *_args):
+            events.append(("resolve", name))
+            if name == _fqdn("job-2.svc") and failures_left[0]:
+                failures_left[0] -= 1
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.42.0.7", 0))]
+
+        runner = self._rank0(HOSTS)
+        registered = runner._http_agent.wait_for_registrations.return_value
+        runner._http_agent.wait_for_registrations.side_effect = lambda timeout: (
+            events.append(("register", timeout)) or registered
+        )
+        with (
+            patch("cvs.core.agent.lifecycle.socket.getaddrinfo", side_effect=getaddrinfo),
+            patch.object(runner, "_check_peers"),
+        ):
+            runner.wait()
+
+        resolved = [name for kind, name in events if kind == "resolve"]
+        self.assertEqual(resolved.count(_fqdn("job-1.svc")), 1)
+        self.assertEqual(resolved.count(_fqdn("job-2.svc")), 4)
+        self.assertNotIn(_fqdn("job-0.svc"), resolved)
+        self.assertEqual(events[-1], ("register", lifecycle.REGISTRATION_TIMEOUT_SECONDS))
+        self.assertEqual(len(self.clock.sleeps), 3)
+        self.assertLessEqual(max(self.clock.sleeps), lifecycle.MAX_BACKOFF_SECONDS)
+
+    def test_unresolved_nodes_are_named(self):
+        def getaddrinfo(name, *_args):
+            if name == _fqdn("job-2.svc"):
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            return []
+
+        os.environ[lifecycle.NODE_WAIT_ENV] = "2m"
+        runner = self._rank0(HOSTS)
+        with patch("cvs.core.agent.lifecycle.socket.getaddrinfo", side_effect=getaddrinfo):
+            with self.assertRaises(TimeoutError) as ctx:
+                runner.wait()
+        message = str(ctx.exception)
+        self.assertIn("job-2.svc", message)
+        self.assertNotIn("job-1.svc", message)
+        self.assertIn(f"{lifecycle.NODE_WAIT_ENV}=2m", message)
+        self.assertGreaterEqual(self.clock.now, 120)
+        self.assertLess(self.clock.now, 120 + lifecycle.MAX_BACKOFF_SECONDS)
+        runner._http_agent.wait_for_registrations.assert_not_called()
+
+    def test_ended_worker_ends_name_wait(self):
+        unresolvable = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        for marker, contents, expected in (
+            (
+                "rank2.failed",
+                "rank-0 rendezvous did not appear within CVS_NODE_WAIT=30m\n",
+                "agent on node job-2.svc could not start: rank-0 rendezvous did not appear",
+            ),
+            ("rank2.stopped", "\n", "node job-2.svc was stopped before its agent started"),
+        ):
+            with self.subTest(marker=marker):
+                self.clock.now = 0.0
+                (self.agent_dir / marker).write_text(contents)
+                runner = self._rank0(HOSTS)
+                with patch("cvs.core.agent.lifecycle.socket.getaddrinfo", side_effect=unresolvable):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        runner.wait()
+                self.assertIn(expected, str(ctx.exception))
+                self.assertEqual(self.clock.now, 0)
+                runner.clear()
+                self.assertFalse((self.agent_dir / marker).exists())
+
+    def test_failed_registration_ends_run(self):
+        unresolvable = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        for reason, expected in (
+            (
+                "[Errno 13] Permission denied",
+                "agent on node job-1.svc could not start on port 8470: [Errno 13] Permission denied",
+            ),
+            (lifecycle.PORT_HELD_REASON, "port 8470 on node job-1.svc is held by another process"),
+        ):
+            failure = AgentFailure(hostname="job-1.svc", port=8470, reason=reason)
+            for scheduler in ("kubernetes", "slurm"):
+                with (
+                    self.subTest(reason=reason, scheduler=scheduler),
+                    patch.dict(os.environ, {"CVS_SCHEDULER": scheduler}),
+                ):
+                    self.clock.now = 0.0
+                    runner = self._rank0(HOSTS, failures={1: failure}, registered={0: AgentInfo("job-0.svc", 9000)})
+                    with patch("cvs.core.agent.lifecycle.socket.getaddrinfo", side_effect=unresolvable):
+                        with self.assertRaises(RuntimeError) as ctx:
+                            runner.wait()
+                    self.assertEqual(str(ctx.exception), expected)
+                    self.assertLess(self.clock.now, lifecycle.MAX_BACKOFF_SECONDS)
+
+    @patch("cvs.core.agent.lifecycle.httpx.Client")
+    def test_port_clash_by_401_or_run_id(self, mock_client_class):
+        request = httpx.Request("GET", "http://job-1.svc:8470/v1/health")
+        clash = "port 8470 on node job-1.svc is held by another process"
+        for response, error in (
+            (httpx.Response(401, request=request), clash),
+            (httpx.Response(200, json={"ok": True, "run_id": "run-0"}, request=request), clash),
+            (httpx.Response(200, text="<html>other service</html>", request=request), clash),
+            (httpx.Response(200, json=["not", "an", "agent"], request=request), clash),
+            (httpx.ConnectError("connection refused", request=request), "did not answer: connection refused"),
+            (httpx.Response(200, json={"ok": True, "run_id": "run-1"}, request=request), None),
+        ):
+            with self.subTest(response=response):
+                client = mock_client_class.return_value.__enter__.return_value
+                client.get.reset_mock()
+                if isinstance(response, Exception):
+                    client.get.side_effect, client.get.return_value = response, None
+                else:
+                    client.get.side_effect, client.get.return_value = None, response
+                runner = self._rank0(HOSTS[:2])
+                with patch("cvs.core.agent.lifecycle.socket.getaddrinfo", return_value=[]):
+                    if error:
+                        with self.assertRaises(RuntimeError) as ctx:
+                            runner.wait()
+                        self.assertIn(error, str(ctx.exception))
+                        self.assertIn("job-1.svc", str(ctx.exception))
+                    else:
+                        self.assertEqual(runner.wait(), str(self.run_dir / "cluster_agents.json"))
+                client.get.assert_called_once_with(f"http://job-1.svc:8470{messages.HEALTH_PATH}")
+                self.assertEqual(
+                    mock_client_class.call_args.kwargs["headers"],
+                    {messages.AUTH_HEADER: f"{messages.AUTH_SCHEME} token"},
+                )
+
+    @patch("cvs.core.agent.lifecycle.httpx.Client")
+    @patch("cvs.core.agent.lifecycle.WorkerRunner._rendezvous", return_value=("job-0.svc", 9000, 10, "token"))
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    def test_worker_reports_bind_failure(self, mock_http_agent, _rendezvous, mock_client_class):
+        request = httpx.Request("POST", "http://job-0.svc:9000/v1/register")
+        refused = httpx.HTTPStatusError("forbidden", request=request, response=httpx.Response(403, request=request))
+        client = mock_client_class.return_value.__enter__.return_value
+        for code, reason in ((98, lifecycle.PORT_HELD_REASON), (13, "[Errno 13] Permission denied")):
+            for port, report_error in (
+                (8470, None),
+                (8470, httpx.ConnectError("refused", request=request)),
+                (8470, refused),
+                (0, None),
+            ):
+                with self.subTest(code=code, port=port, report_error=report_error):
+                    self.clock.now = 0.0
+                    error = _bind_error(code)
+                    mock_http_agent.side_effect = error
+                    client.post.reset_mock()
+                    client.post.side_effect = report_error
+                    client.post.return_value = httpx.Response(200, request=request)
+                    runner = lifecycle.WorkerRunner(self.layout, 1, 3, "job-1.svc", port=port)
+                    with self.assertRaises(RuntimeError) as ctx:
+                        runner.start()
+                    self.assertIs(ctx.exception, error)
+                    if port:
+                        self.assertEqual(client.post.call_args.args[0], "http://job-0.svc:9000/v1/register")
+                        self.assertEqual(
+                            client.post.call_args.kwargs["json"],
+                            {"rank": 1, "hostname": "job-1.svc", "port": 8470, "status": "failed", "reason": reason},
+                        )
+                    else:
+                        client.post.assert_not_called()
+                    self.assertEqual((self.agent_dir / "rank1.failed").read_text(), f"{error}\n")
+
+    @patch("cvs.core.agent.lifecycle.WorkerRunner._register")
+    @patch("cvs.core.agent.lifecycle.WorkerRunner._rendezvous", return_value=("10.42.0.5", 8470, 10, "token"))
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    def test_refused_registration_names_rank0_and_status(self, mock_http_agent, _rendezvous, mock_register):
+        mock_http_agent.return_value.wait_until_ready.return_value = 8470
+        request = httpx.Request("POST", "http://10.42.0.5:8470/v1/register")
+        mock_register.side_effect = httpx.HTTPStatusError(
+            "unauthorized", request=request, response=httpx.Response(401, request=request)
+        )
+        runner = lifecycle.WorkerRunner(self.layout, 1, 3, "job-1.svc", port=8470)
+        with self.assertRaises(RuntimeError) as ctx:
+            runner.start()
+        self.assertEqual(
+            str(ctx.exception), "rank 0 at http://10.42.0.5:8470 refused the registration of node job-1.svc: HTTP 401"
+        )
+
+    def test_rank0_reports_failed_registrations_from_its_registry(self):
+        server = lifecycle.HttpAgentServer(self.agent_dir, 0, 3, host="job-0.svc", run_id="run-1", port=0)
+        self.addCleanup(server.stop)
+        registry = server._app.state.registry
+        asyncio.run(registry.register(2, "job-2.svc", 8470, status=messages.RegisterStatus.FAILED, reason="in use"))
+        self.assertEqual(server.failed_registrations(), {2: AgentFailure("job-2.svc", 8470, "in use")})
+
+    def test_termination_message_written_only_when_file_exists(self):
+        path = self.run_dir / "termination-log"
+        with patch.object(lifecycle, "TERMINATION_MESSAGE_PATH", path):
+            lifecycle.write_termination_message("port 8470 on node job-1.svc is held by another process")
+            self.assertFalse(path.exists())
+            path.write_text("")
+            lifecycle.write_termination_message("port 8470 on node job-1.svc is held by another process")
+        self.assertEqual(path.read_text(), "port 8470 on node job-1.svc is held by another process")
+        unwritable = self.run_dir / "termination-dir"
+        unwritable.mkdir()
+        with patch.object(lifecycle, "TERMINATION_MESSAGE_PATH", unwritable):
+            with self.assertLogs(lifecycle.logger, "WARNING"):
+                lifecycle.write_termination_message("lost")
 
 
 class TestInterruptMarker(unittest.TestCase):
