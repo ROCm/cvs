@@ -50,6 +50,9 @@ Requirements
 - Install CVS and place the configuration, threshold, and environment files at
   the same paths on every node.
 - Allow network connections in both directions between rank 0 and every worker.
+- To allow agent traffic through one firewall port, set ``CVS_AGENT_PORT`` to
+  the same free port (1 to 65535) on every node. Otherwise each agent takes
+  any free port.
 - Request the node and GPU count required by the suite.
 - If the login node cannot create a virtual environment, update the checkout
   there and run ``make install`` inside a GPU-node job step.
