@@ -89,7 +89,8 @@ class VllmJob:
     (for multinode) ``setup_sshd()`` called against it by the test lifecycle.
     """
 
-    READINESS_RE = re.compile(r"Application startup complete|Uvicorn running|Started server", re.I)
+    # Not "Started server": uvicorn prints it before the app finishes starting.
+    READINESS_RE = re.compile(r"Application startup complete|Uvicorn running", re.I)
     COMPLETION_RE = re.compile(r"Serving Benchmark Result", re.I)
     FAILED_REQUESTS_RE = re.compile(r"Failed requests:\s+([0-9]+)", re.I)
     SUCCESSFUL_REQUESTS_RE = re.compile(r"Successful requests:\s+([0-9]+)", re.I)
@@ -452,12 +453,14 @@ class VllmJob:
             if rank > 0 and int(self.nnodes) > 1:
                 continue
             rank_log = self._rank_log(rank)
+            # The SSH layer can report exit 0 before grep has finished, so only a
+            # matching line in the output counts; a timeout's output is exception text.
             out = self.orch.exec(
-                f"grep -qiE {shlex.quote(pattern)} {shlex.quote(rank_log)}",
+                f"grep -m1 -iE {shlex.quote(pattern)} {shlex.quote(rank_log)}",
                 detailed=True,
                 hosts=[host],
             )
-            if not out or not all(r["exit_code"] == 0 for r in out.values()):
+            if not out or not all(self.READINESS_RE.search(r.get("output") or "") for r in out.values()):
                 return False
         return True
 

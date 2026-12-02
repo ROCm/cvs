@@ -58,8 +58,8 @@ class ServerScript:
             kind, result = "probe", self._next(self.state[host] if isinstance(self.state, dict) else self.state)
         elif cmd.startswith("tail "):
             kind, result = "tail", self.tail
-        elif cmd.startswith("grep -qiE "):
-            kind, result = "ready_grep", _result("", 0 if self.ready else 1)
+        elif cmd.startswith("grep -m1 -iE ") and "Application startup complete" in cmd:
+            kind, result = "ready_grep", _result("INFO Application startup complete.\n" if self.ready else "", 0)
         else:
             kind, result = "other", _result() if detailed else ""
         self.events.append(kind)
@@ -227,6 +227,18 @@ class TestServerCommandsInBash(unittest.TestCase):
 
     def test_nothing_on_disk(self):
         self.assertEqual(self.job._server_state(0, HEAD), ("missing", "none"))
+
+    def test_is_ready_reads_the_log_line_in_bash(self):
+        logs = {
+            "INFO Started server process [42]\nINFO Application startup complete.\n": True,
+            "INFO Started server process [42]\nINFO Waiting for application startup.\n": False,
+        }
+        for text, ready in logs.items():
+            with self.subTest(ready=ready):
+                self._write(self.job.server_log, text)
+                self.assertIs(self.job.is_ready(), ready)
+        os.remove(self.job.server_log)
+        self.assertFalse(self.job.is_ready())
 
     def test_earlier_runs_files_do_not_stop_a_lost_launch_from_retrying(self):
         # Cell dirs are keyed only by isl/osl/conc, so an earlier run's files can be waiting.
