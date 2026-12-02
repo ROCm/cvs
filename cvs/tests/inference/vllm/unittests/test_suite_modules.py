@@ -4,6 +4,7 @@ import inspect
 import unittest
 
 from cvs.tests.inference.vllm import _common, _shared, vllm_distributed, vllm_single
+from cvs.tests.inference.vllm.conftest import STAGE_RANK
 
 EXPECTED_TESTS = [
     "test_launch_container",
@@ -42,6 +43,11 @@ class TestVllmSuiteModules(unittest.TestCase):
                     if name.startswith("test_") and inspect.isfunction(obj) and obj.__module__ != module.__name__
                 ]
                 self.assertEqual(imported, [])
+
+    def test_every_suite_test_has_a_stage_rank(self):
+        for module in (vllm_single, vllm_distributed):
+            with self.subTest(module=module.__name__):
+                self.assertEqual([name for name in _test_functions(module) if name not in STAGE_RANK], [])
 
     def test_shared_modules_expose_no_collectable_tests(self):
         for module in (_common, _shared):
