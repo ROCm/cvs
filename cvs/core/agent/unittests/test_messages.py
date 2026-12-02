@@ -23,6 +23,7 @@ from cvs.core.agent.messages import (
     MessageParseError,
     RegisterRequest,
     RegisterResponse,
+    RegisterStatus,
     ShutdownRequest,
     parse_message,
 )
@@ -43,6 +44,11 @@ class TestRegisterRequest(unittest.TestCase):
     def test_rejects_out_of_range_port(self):
         with self.assertRaises(ValidationError):
             RegisterRequest(rank=0, hostname="node1", port=70000)
+
+    def test_register_request_defaults_to_ok(self):
+        req = parse_message(RegisterRequest, '{"rank": 1, "hostname": "node1", "port": 8470}')
+        self.assertEqual(req.status, RegisterStatus.OK)
+        self.assertIsNone(req.reason)
 
 
 class TestExecRequest(unittest.TestCase):
