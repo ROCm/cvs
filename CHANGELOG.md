@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cluster file `env_vars` now reach the ANC suites, which run ANC under `sudo` and so never saw them. Set `ROCM_PATH` there when ROCm is not at `/opt/rocm`; sudoers must permit `env` and `printenv`, or CVS logs a warning and runs ANC unforwarded as before.
 - A cluster file `env_vars` entry whose name is not a valid environment variable name, or whose value is not a string, is skipped with a warning instead of being passed to the remote shell.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
 - The RCCL Run Deck (`rccl_perf`, `rccl_regression`, `rccl_pairwise`) shows FAIL whenever the pytest run fails, including dmesg errors and other failures that are not bandwidth checks. It shows PASS only when bus bandwidth or dip checks ran and the run passed, and RECORD when no check ran and nothing failed. It previously always showed RECORD.
