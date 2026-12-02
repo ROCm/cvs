@@ -5,7 +5,10 @@ Utilities for safely constructing shell-compatible environment variable
 exports, with controlled support for self-referential expansion (e.g. PATH).
 
 Key guarantees:
-- Prevents shell injection by quoting all user-provided values.
+- Prevents shell injection by quoting all user-provided values, AND by skipping
+  entries whose NAME is not a legal environment variable name. A name cannot be
+  quoted -- `export <name>=value` needs it bare -- so an illegal one would run
+  as shell syntax rather than being assigned.
 - Allows controlled expansion ONLY for `$KEY` where KEY is the variable being
   assigned (e.g., PATH=/x:$PATH, LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/y).
 - Expansion is performed on the *remote shell*, not locally.
@@ -16,6 +19,10 @@ strings before they are logged.
 
 import re
 import shlex
+
+from cvs.lib import globals
+
+log = globals.log
 
 REDACTED = "<redacted>"
 
@@ -109,6 +116,41 @@ def redact_secrets(text):
     return text
 
 
+# A POSIX environment variable name. Unlike a value, a name CANNOT be quoted --
+# ``export <name>=value`` requires it bare -- so anything outside this charset is
+# shell syntax rather than data: a key of ``X; rm -rf /`` would otherwise run the
+# rm on every node, because this prefix is prepended to every remote command.
+ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def env_var_problem(key, value):
+    '''
+    Return a problem string if this env_vars entry cannot be safely emitted as a
+    shell export, else None.
+
+    Two things are checked, because both reach a remote shell command:
+
+      * the NAME must be a legal environment variable name. Values are made safe
+        by shlex.quote, but a name has to appear bare after ``export``, so an
+        illegal one is shell syntax and cannot be escaped into safety.
+      * the VALUE must be a string. ``123`` is not: the prepend/append detection
+        below calls ``.endswith`` on it and raises AttributeError, which callers
+        do not expect from building a command prefix.
+
+    Exposed separately so a caller with a validation chokepoint of its own can
+    report the problem the way it reports every other config problem.
+    '''
+    if not isinstance(key, str) or not ENV_VAR_NAME_RE.match(key):
+        return (
+            f"env_vars key {key!r} is not a valid environment variable name "
+            f"(expected letters, digits and underscore, not starting with a digit); "
+            f"the name is interpolated into every remote command and cannot be quoted"
+        )
+    if not isinstance(value, str):
+        return f"env_vars[{key!r}] must be a string, got {type(value).__name__}"
+    return None
+
+
 def build_env_prefix(env_vars):
     """
     Build a shell-safe export prefix from environment variables.
@@ -122,20 +164,40 @@ def build_env_prefix(env_vars):
       - Shell substitution (e.g., $(...), `...`)
       - Parameter expansion (e.g., ${VAR:-default})
 
+    An entry that cannot be emitted safely (illegal name, non-string value) is
+    SKIPPED with a warning rather than raising: this prefix is built while the
+    orchestrator is being constructed, for every suite, so raising here would
+    surface as a traceback instead of a reportable problem. Skipping keeps the
+    unsafe text out of the remote command -- the variable simply is not set,
+    which is what an illegal name would have produced anyway.
+
     Args:
-        env_vars: Dictionary of environment variables to export.
+        env_vars: Mapping of environment variables to export. A non-mapping is
+            treated as "nothing to export" for the same reason.
 
     Returns:
         A string suitable for prefixing a shell command, e.g.:
             "export PATH=/x:$PATH ; export FOO='bar'"
-        or an empty string if env_vars is empty.
+        or an empty string if env_vars is empty or nothing survived.
     """
     if not env_vars:
+        return ""
+
+    if not isinstance(env_vars, dict):
+        log.warning(
+            "Ignoring cluster file env_vars: expected a mapping of name to value, got %s",
+            type(env_vars).__name__,
+        )
         return ""
 
     exports = []
 
     for key, value in env_vars.items():
+        problem = env_var_problem(key, value)
+        if problem:
+            log.warning("Cluster file %s; it is not exported on the nodes", problem)
+            continue
+
         marker = f"${key}"
 
         # Case 1: Prepend to existing variable (e.g., PATH=/x:$PATH)
