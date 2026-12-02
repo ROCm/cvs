@@ -39,6 +39,7 @@ suite files are GENERATED from these lists by build_tools/gen_anc_suites.py
 
 import os
 import re
+import shlex
 from collections import namedtuple
 
 from cvs.lib.utils_lib import (
@@ -46,7 +47,7 @@ from cvs.lib.utils_lib import (
     update_test_result,
     print_test_output,
 )
-from cvs.lib import globals, amdtools_lib
+from cvs.lib import globals, amdtools_lib, env_lib
 from cvs.lib.run_config_paths import resolve_runner_results_base
 
 log = globals.log
@@ -374,6 +375,286 @@ def _assert_shell_safe(anc_cfg, keys):
 def validate_cluster_username(cluster_dict):
     '''Bind the tool label ``ANC`` to amdtools_lib.validate_cluster_username.'''
     return amdtools_lib.validate_cluster_username(cluster_dict, "ANC")
+
+
+# Colon-separated SEARCH PATHS: replacing one of these across the sudo boundary
+# discards the value root would otherwise have used. PATH is the damaging case --
+# sudoers ``secure_path`` is what puts /sbin and /bin on root's PATH, and ANC
+# shells out to root-only helpers (dmidecode, lspci, ipmitool, ethtool) that live
+# there -- so a cluster file setting PATH (the very example in build_env_prefix's
+# docstring) would otherwise break groups that worked before. These keep root's
+# value first and append only what the cluster file adds; every other name is a
+# single value where replacement is the only sensible meaning.
+# Deliberately only the three that affect how ANC and the tools it spawns
+# resolve things. MANPATH is excluded because a leading/trailing colon there is
+# MEANINGFUL (splice in the system default manpath), so normalising it would
+# change its semantics; the rest (PKG_CONFIG_PATH, LIBRARY_PATH, CPATH) are
+# build-time paths ANC never consults, and each would cost a sudo round-trip.
+_SUDO_MERGE_PATH_VARS = frozenset({"PATH", "LD_LIBRARY_PATH", "PYTHONPATH"})
+
+# Only root's PATH is guaranteed non-empty (sudoers secure_path sets it), so an
+# empty capture there is a real signal. Root legitimately has no
+# LD_LIBRARY_PATH (sudo strips LD_* unconditionally) or PYTHONPATH, so checking
+# those would warn on every run of a healthy cluster.
+_SUDO_CAPTURE_CHECKED_VARS = frozenset({"PATH"})
+
+# Shell variables the root-side value of a merged search path is captured into,
+# and (for a checked one) the whole ``NAME=value`` argument built from it -- held
+# separately so it can expand to NOTHING when the capture failed.
+_SUDO_CAPTURE_PREFIX = "__cvs_sudo_"
+_SUDO_ARG_PREFIX = "__cvs_arg_"
+
+# Emitted on the node when a root-side capture came back empty. Root's PATH is
+# never legitimately empty, so this means sudo refused ``printenv`` (a sudoers
+# policy that permits anc.py but not env/printenv) and the merge has silently
+# degraded to the replace it exists to prevent. Surfaced as a warning by
+# _warn_on_sudo_capture_failure rather than left to be inferred from behaviour.
+SUDO_ENV_CAPTURE_FAILED = "CVS_SUDO_ENV_CAPTURE_FAILED"
+
+
+def _resolved_env_vars(orch, cluster_dict):
+    '''
+    Return the env_vars the orchestrator actually exports on the nodes.
+
+    OrchestratorConfig.from_configs merges the testsuite config and any
+    overrides OVER the cluster file, and dict.update REPLACES rather than
+    deep-merges, so a test config can substitute env_vars entirely. That merged
+    value is what reaches the parallel handle and becomes the export prefix, so
+    reading the raw cluster-file mapping here would diverge from it three ways:
+    a test-config-only name would never be forwarded, a name the test config
+    replaced would be forwarded although no export ran for it -- where "$NAME"
+    expands to nothing and ``env NAME=`` sets the EMPTY STRING, which is not the
+    same as unset -- and a search path would contribute the superseded entries.
+
+    Falls back to the cluster file when the handle exposes no config: direct
+    callers, and the orchestrator fakes in the unit tests.
+    '''
+    config = getattr(orch, "config", None)
+    if config is not None and callable(getattr(config, "get", None)):
+        return config.get("env_vars")
+    return (cluster_dict or {}).get("env_vars")
+
+
+def _env_vars_problem(env_vars):
+    '''
+    Return a problem string if ``env_vars`` cannot be forwarded into ANC, else None.
+
+    Takes the RESOLVED mapping (see _resolved_env_vars), not the cluster dict,
+    so it judges exactly what the orchestrator exports.
+
+    Composes env_lib's per-entry check, which is the same rule build_env_prefix
+    applies, so ANC never rejects a cluster file the rest of CVS would run. The
+    POLICY differs though, and deliberately: build_env_prefix skips a bad entry
+    with a warning because it runs while the orchestrator is being constructed,
+    whereas ANC interpolates these into a sudo'd command and has a test-failure
+    channel to report on, so it fails the test instead of proceeding without it.
+    '''
+    if env_vars is None:
+        return None
+    if not isinstance(env_vars, dict):
+        return f"cluster file env_vars must be a mapping of name to value, got {type(env_vars).__name__}"
+    for key, value in env_vars.items():
+        problem = env_lib.env_var_problem(key, value)
+        if problem:
+            return f"cluster file {problem}"
+    return None
+
+
+def _cluster_path_addition(name, value):
+    '''
+    Return just the search-path entries the cluster file ADDS, as a ``:``-joined
+    string, or "" when it adds none.
+
+    Recognises the same two self-referential forms build_env_prefix supports
+    (``<entries>:$NAME`` and ``$NAME:<entries>``) and keeps ONLY the entries,
+    never the expanded ``$NAME``.
+
+    It does NOT mirror build_env_prefix for anything else. A ``$NAME`` component
+    anywhere other than those two positions (``/a:$NAME:/b``) is an unsupported
+    form that build_env_prefix passes through as a LITERAL, so the host shell
+    would get a path entry spelled ``$NAME``; here it is dropped instead, along
+    with empty components, because a literal ``$NAME`` entry resolves to nothing
+    and an empty one means "the current directory" -- neither belongs on a root
+    process's search path.
+    '''
+    marker = f"${name}"
+    text = str(value)
+    if text.endswith(":" + marker):
+        text = text[: -(len(marker) + 1)]
+    elif text.startswith(marker + ":"):
+        text = text[len(marker) + 1 :]
+    return ":".join(part for part in text.split(":") if part and part != marker)
+
+
+def _sudo_env_forward(env_vars):
+    '''
+    Build the shell fragments that carry cluster env_vars through ``sudo`` into ANC.
+
+    The orchestrator already prepends cluster ``env_vars`` to every remote
+    command as ``export`` statements, but ANC runs under ``sudo``, whose
+    ``env_reset`` drops anything not in the sudoers ``env_keep`` list -- so those
+    exports never reach ANC (and ANC resolves ROCM_PATH, among others, from its
+    own environment). Forwarding by NAME rather than value is deliberate: the
+    export prefix has already run in this shell, so ``"$NAME"`` expands to the
+    final value and the ``<prefix>:$VAR`` / ``$VAR:<suffix>`` forms that
+    build_env_prefix supports resolve correctly without being re-parsed here.
+
+    Search paths in _SUDO_MERGE_PATH_VARS get different treatment, for two
+    reasons that both come down to not handing root the login user's search
+    path. Root's own value is captured (``sudo -n printenv NAME``) and kept
+    FIRST, so sudoers ``secure_path`` keeps precedence and the root-only helpers
+    ANC shells out to stay reachable -- a plain replace loses /sbin and /bin. And
+    only the entries the CLUSTER FILE adds are appended, taken from the
+    configured string in Python rather than from ``"$NAME"`` in the shell:
+    the supported ``<entries>:$NAME`` form expands to the user's ENTIRE PATH, so
+    forwarding it would put every user-writable directory on it (``~/.local/bin``
+    and friends) onto a root process's search path. Appending only the configured
+    entries also means no ``$NAME`` expansion, hence no empty element -- which
+    would otherwise mean "the current directory" on root's search path.
+
+    Note this makes the cluster value root-APPENDED even when it was written in
+    the prepend form (``<entries>:$PATH``): under sudo an entry that outranks
+    ``secure_path`` is precisely what must not happen, so the form's ordering is
+    deliberately not honoured here. The ANC docs say so.
+
+    A name whose configured value is blank, or which adds no entries of its own
+    (``"PATH": "$PATH"``), is skipped rather than forwarded: ``env NAME=`` sets
+    it to the empty string, which is not the same as unset, and unset is what
+    sudo's env_reset produced before this forwarding existed.
+
+    ``sudo env`` is used rather than ``sudo NAME=value``: the latter needs the
+    sudoers SETENV tag (implied by a bare ``ALL`` command spec, but absent under
+    a stricter policy), while ``env`` is just a program sudo runs as root. Note
+    this makes ``env`` itself part of the sudo'd command, so a sudoers policy
+    that permits only ``anc.py`` denies the run once env_vars is set.
+
+    Returns:
+      tuple[str, str]: ``(prelude, env_segment)``.
+        ``prelude`` captures root's own value for each merged search path and
+        ends in ``'; '`` (empty when no merged name is forwarded, so the command
+        shape is unchanged for the common case).
+        ``env_segment`` is ``'env A="$A" ... '`` with a trailing space, ready to
+        follow ``sudo``; empty when env_vars is absent, empty, not a mapping, or
+        nothing is left to forward.
+      A non-mapping is passed over rather than rejected here because the key
+      belongs to the orchestrator: build_env_prefix likewise yields no exports
+      for a falsy one, and for a truthy non-mapping it raises while building the
+      command prefix, long before this runs. Rejecting it here would fail runs
+      the rest of CVS accepts, and duplicate an error that already has an owner.
+
+    Raises:
+      ValueError: a key is not a legal environment-variable name, as judged by
+        env_lib (the same check build_env_prefix enforces, so ANC never rejects
+        a cluster file the rest of CVS would run). install_anc and
+        run_anc_selection both report it through fail_test.
+    '''
+    if not isinstance(env_vars, dict) or not env_vars:
+        return "", ""
+
+    problem = _env_vars_problem(env_vars)
+    if problem:
+        raise ValueError(problem)
+
+    prelude_parts = []
+    assignments = []
+    for name, value in env_vars.items():
+        if value is None or not str(value).strip():
+            continue
+
+        if name in _SUDO_MERGE_PATH_VARS:
+            addition = _cluster_path_addition(name, value)
+            if not addition:
+                continue
+            captured = f"{_SUDO_CAPTURE_PREFIX}{name}"
+            # "|| true" so a sudo/printenv refusal degrades to an empty capture
+            # rather than leaving a stray non-zero status mid-command.
+            prelude_parts.append(f"{captured}=$(sudo -n printenv {name} 2>/dev/null || true)")
+            quoted = shlex.quote(addition)
+
+            if name in _SUDO_CAPTURE_CHECKED_VARS:
+                # Root ALWAYS has this one (sudoers secure_path), so an empty
+                # capture means the read was refused, not that root had nothing.
+                # Assigning anyway would hand root a PATH of just these few
+                # entries -- strictly worse than the replace this exists to
+                # prevent, and severe enough that even /bin/sh stops resolving.
+                # Emit no assignment at all instead, so root keeps secure_path
+                # and only the configured addition is lost (with a warning).
+                token = f"{_SUDO_ARG_PREFIX}{name}"
+                prelude_parts.append(
+                    f'if [ -n "${captured}" ]; then {token}="{name}=${{{captured}}}:"{quoted}; '
+                    f'else {token}=""; echo "{SUDO_ENV_CAPTURE_FAILED}={name}"; fi'
+                )
+                assignments.append(f'${{{token}:+"${token}"}}')
+            else:
+                # Root legitimately has no LD_LIBRARY_PATH (sudo strips LD_*) or
+                # PYTHONPATH, so an empty capture here is normal and the
+                # configured entries simply become the whole value.
+                assignments.append(f'{name}="${{{captured}}}${{{captured}:+:}}"{quoted}')
+        else:
+            assignments.append(f'{name}="${name}"')
+
+    if not assignments:
+        return "", ""
+
+    prelude = "; ".join(prelude_parts) + "; " if prelude_parts else ""
+    return prelude, "env " + " ".join(assignments) + " "
+
+
+def _sudo_env_usable(orch, cluster_dict):
+    '''
+    True when ``sudo env`` and ``sudo printenv`` are permitted on every node.
+
+    Forwarding changes the command from ``sudo ./anc.py`` to
+    ``sudo env ... ./anc.py``, and reads root's search path with
+    ``sudo printenv``. A sudoers policy that whitelists only anc.py therefore
+    DENIES a run that worked before env_vars was set -- a regression introduced
+    by a feature the cluster file opted into, on a site that changed nothing.
+
+    Probe once instead, and let the caller fall back to the unforwarded command:
+    ANC then resolves ROCm the way it did before this existed, which is no worse
+    than the previous behaviour, and the warning says why. Judged across all
+    nodes so every node runs the same command.
+    '''
+    probe = "sudo -n env true >/dev/null 2>&1 && sudo -n printenv PATH >/dev/null 2>&1 && echo SUDO_ENV_OK || true"
+    try:
+        out_dict = orch.exec(probe, timeout=60)
+    except Exception as exc:
+        log.warning("Could not probe sudo env support (%s); forwarding cluster env_vars anyway", exc)
+        return True
+
+    denied = [host for host in _expected_nodes(cluster_dict) if "SUDO_ENV_OK" not in (out_dict.get(host) or "")]
+    if denied:
+        log.warning(
+            "Not forwarding cluster env_vars into ANC: sudo does not permit 'env'/'printenv' on %s. "
+            "ANC runs as before and resolves ROCm itself; permit those commands in sudoers to use env_vars.",
+            ", ".join(denied),
+        )
+        return False
+    return True
+
+
+def _warn_on_sudo_capture_failure(out_dict):
+    '''
+    Log a warning for every node whose root-side PATH capture came back empty.
+
+    Only names in _SUDO_CAPTURE_CHECKED_VARS emit the marker, and that is just
+    PATH: sudoers ``secure_path`` guarantees root has one, so an empty capture
+    there means sudo refused ``printenv`` (typically a policy permitting anc.py
+    but not env/printenv) and the merge has lost root's secure_path. Root
+    legitimately has no LD_LIBRARY_PATH (sudo strips LD_* unconditionally) or
+    PYTHONPATH, so checking those would warn on every run of a healthy cluster.
+    '''
+    for host, output in (out_dict or {}).items():
+        for line in (output or "").splitlines():
+            marker, _, name = line.strip().partition("=")
+            if marker == SUDO_ENV_CAPTURE_FAILED and name:
+                log.warning(
+                    "Node %s: could not read root's %s (sudo refused printenv?); "
+                    "the cluster env_vars value REPLACES it instead of being appended to it, "
+                    "so paths root relies on may be missing",
+                    host,
+                    name,
+                )
 
 
 _remote_user_tmp = amdtools_lib.remote_user_tmp
@@ -786,6 +1067,16 @@ def install_anc(orch, cluster_dict, config_dict, strict=False):
     username_problem = validate_cluster_username(cluster_dict)
     if username_problem:
         fail_test(username_problem)
+        update_test_result()
+        return
+
+    # Cluster env_vars reach the sudo'd ANC command at group run time, and the
+    # orchestrator's own export prefix before that. Check the shape here, at the
+    # same chokepoint, so a bad one is a reported CVS failure BEFORE an install
+    # runs -- rather than a traceback out of every group test after one already has.
+    env_problem = _env_vars_problem(_resolved_env_vars(orch, cluster_dict))
+    if env_problem:
+        fail_test(env_problem)
         update_test_result()
         return
 
@@ -1976,11 +2267,29 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
     log.info("ANC '%s': logs for this run -> %s", test_name, log_pattern)
     log.info("=" * 72)
 
+    # Cluster env_vars are exported into this shell by the orchestrator, but sudo
+    # resets the environment, so forward them explicitly into the ANC process.
+    # env_prelude captures root's own search paths first; it is empty unless the
+    # cluster file sets one of them. install_anc validates the keys at the
+    # readiness chokepoint, but a direct caller can reach here without it, so
+    # report rather than traceback.
+    try:
+        env_prelude, sudo_env = _sudo_env_forward(_resolved_env_vars(orch, cluster_dict))
+    except ValueError as exc:
+        fail_test(f"ANC {test_name}: {exc}")
+        update_test_result()
+        return
+
+    # Only pay the probe when there is something to forward, and drop the
+    # forwarding entirely rather than letting a restrictive sudoers deny the run.
+    if sudo_env and not _sudo_env_usable(orch, cluster_dict):
+        env_prelude, sudo_env = "", ""
+
     if print_all:
         # Run ANC normally so its full output streams back, and print it. ANC's
         # own progress lines keep the SSH channel active, which continually
         # resets the inactivity timer (only a genuine stall trips it).
-        cmd = f"cd '{anc_dir}' && sudo ./anc.py {selector} {selection_arg}"
+        cmd = f"{env_prelude}cd '{anc_dir}' && sudo {sudo_env}./anc.py {selector} {selection_arg}"
     else:
         # Suppress the (potentially huge) ANC output: redirect stdout/stderr to
         # a per-run file on the node and echo ONLY the "Log directory:" line.
@@ -2000,8 +2309,9 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
         user_tmp = _remote_user_tmp(cluster_dict.get("username", ""))
         remote_stdout = f"{user_tmp}/anc_run_$$.out"
         cmd = (
+            f"{env_prelude}"
             f"mkdir -p '{user_tmp}' && cd '{anc_dir}' && "
-            f"( sudo ./anc.py {selector} {selection_arg} > '{remote_stdout}' 2>&1 ) & "
+            f"( sudo {sudo_env}./anc.py {selector} {selection_arg} > '{remote_stdout}' 2>&1 ) & "
             f"anc_pid=$! && "
             f"last=-1; "
             f"while kill -0 $anc_pid 2>/dev/null; do "
@@ -2034,6 +2344,8 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
         fail_test(f"ANC {test_name}: execution failed (SSH/exec error): {exc}")
         update_test_result()
         return
+
+    _warn_on_sudo_capture_failure(out_dict)
 
     # Echo full ANC output only when print_all_to_console is enabled.
     if print_all:
