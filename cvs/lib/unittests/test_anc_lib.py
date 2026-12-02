@@ -704,15 +704,58 @@ class TestResolveAncInstallLocation(unittest.TestCase):
         ft.assert_called_once()
         self.assertIn("/home/u/anc/anc/anc.py", ft.call_args[0][0])
 
-    def test_partial_coverage_fails(self):
-        cluster = {"node_dict": {"node1": {}, "node2": {}}, "username": "u", "priv_key_file": "k"}
+    def _run(self, nodes, response):
+        '''Resolve against a cluster of ``nodes`` with a canned probe ``response``.
+
+        Returns (result, recorded_failure_messages).
+        '''
+        cluster = {"node_dict": {n: {} for n in nodes}, "username": "u", "priv_key_file": "k"}
         cfg = {"anc": {"anc_release_url": "http://x/anc-1.5.5-x86_64.tar.gz", "ANC_INSTALL_PATH": "/home/u/anc"}}
-        orch = _ProbeOrch({"node1": "ANC_PRESENT"})  # node2 unreachable / absent
-        with patch.object(anc_lib, "print_test_output"), patch.object(anc_lib, "fail_test") as ft:
-            result = anc_lib.resolve_anc_install_location(orch, cluster, cfg)
+        with patch.object(anc_lib, "print_test_output"):
+            result = anc_lib.resolve_anc_install_location(_ProbeOrch(response), cluster, cfg)
+        return result, list(anc_lib.globals.error_list)
+
+    def test_partial_coverage_fails(self):
+        result, errors = self._run(["node1", "node2"], {"node1": "ANC_PRESENT", "node2": ""})
         self.assertIsNone(result)
-        ft.assert_called_once()
-        self.assertIn("node2", ft.call_args[0][0])
+        self.assertIsNone(anc_lib._ANC_INSTALL_PATHS)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("node2", errors[0])
+        self.assertIn("ANC installation not found in the path", errors[0])
+
+    def test_unreachable_node_is_not_reported_as_a_missing_install(self):
+        # node2 produced no output at all, so orch.exec drops it from the result.
+        result, errors = self._run(["node1", "node2"], {"node1": "ANC_PRESENT"})
+        self.assertIsNone(result)
+        self.assertIsNone(anc_lib._ANC_INSTALL_PATHS)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("node2", errors[0])
+        self.assertIn("unreachable", errors[0])
+        self.assertIn("install location probe", errors[0])
+        self.assertNotIn("ANC installation not found in the path", errors[0])
+
+    def test_unreachable_and_missing_yield_exactly_one_message_each(self):
+        result, errors = self._run(["node1", "node2", "node3"], {"node1": "ANC_PRESENT", "node2": ""})
+        self.assertIsNone(result)
+        self.assertEqual(len(errors), 2)
+        joined = "\n".join(errors)
+        self.assertEqual(joined.count("node2"), 1)
+        self.assertEqual(joined.count("node3"), 1)
+        self.assertEqual(joined.count("ANC installation not found in the path"), 1)
+        self.assertEqual(joined.count("unreachable"), 1)
+
+    def test_every_node_unreachable_fails_and_caches_nothing(self):
+        result, errors = self._run(["node1", "node2"], {})
+        self.assertIsNone(result)
+        self.assertIsNone(anc_lib._ANC_INSTALL_PATHS)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all("unreachable" in e for e in errors))
+
+    def test_unreachable_node_clears_a_previously_cached_path(self):
+        anc_lib._ANC_INSTALL_PATHS = anc_lib.AncPaths("/stale", "/stale/anc", "/stale/anc/anc.py")
+        result, _ = self._run(["node1"], {})
+        self.assertIsNone(result)
+        self.assertIsNone(anc_lib._ANC_INSTALL_PATHS)
 
 
 class TestClusterPathAddition(unittest.TestCase):

@@ -22,9 +22,9 @@ stays thin:
     single invocation on all nodes, collect the per-run artifacts, and judge
     pass/fail from the final ANC return code. Both are thin wrappers over the
     shared ``run_anc_selection`` core.
-  - Setup guard (``ensure_anc_ready``): session-cached install + ldconfig that
-    each group/item test calls first, so a single run self-installs and a
-    full-suite run pays the setup cost once.
+  - Setup guard (``ensure_anc_ready``): session-cached install + install-location
+    resolution that each group/item test calls first, so a single run
+    self-installs and a full-suite run pays the setup cost once.
 
 The CPU/GPU group sets consumed by the ``anc_test_cpu`` / ``anc_test_gpu``
 suites live here (``CPU_GROUPS`` / ``GPU_GROUPS``; the DIMM/UMC groups are part
@@ -258,8 +258,8 @@ ERRORS_JSON = "errors.json"
 
 # --- Config-driven console + log-path behaviour --------------------------
 # When config anc.print_all_to_console is falsey, the (potentially huge) ANC
-# group-run output is suppressed from the console; install/ldconfig/version
-# diagnostics always print. Default: print everything.
+# group-run output is suppressed from the console; install/version diagnostics
+# always print. Default: print everything.
 PRINT_ALL_TO_CONSOLE_KEY = "print_all_to_console"
 
 # The collected ANC log tree lands under this run's run_dir (resolved by
@@ -340,18 +340,6 @@ def _install_timeout(anc_cfg):
 def _download_with_progress_snippet(url, dest, interval=ANC_DOWNLOAD_PROGRESS_INTERVAL):
     '''Bind the tool label ``ANC`` to amdtools_lib.download_with_progress_snippet.'''
     return amdtools_lib.download_with_progress_snippet(url, dest, "ANC", interval)
-
-
-# --- ROCm shared-library resolution --------------------------------------
-# ANC tools (e.g. computerocker) link against ROCm libs. On some nodes the .so
-# files are present under these dirs but not in the dynamic-linker cache, so
-# tools fail with "librocblas.so.5: cannot open shared object file". The
-# ldconfig pre-task registers whichever of these dirs exist and refreshes the
-# cache (the conf file is truncated once, then each existing dir is appended).
-ROCM_LIB_DIRS = ["/opt/rocm/lib", "/opt/rocm/lib64"]
-
-# Library used to decide whether the ROCm dirs still need to be registered.
-LDCONFIG_TARGET_LIB = "librocblas"
 
 
 # =========================================================================
@@ -850,8 +838,8 @@ def resolve_anc_paths_from_config(config_dict):
     '''
     Resolve AncPaths from config alone, detecting the package flavour from
     anc.anc_release_url. Used by run-time consumers (version probe, group run,
-    ldconfig-independent path lookups) that need the live install location
-    without re-passing pkg_type.
+    install-location lookups) that need the live install location without
+    re-passing pkg_type.
 
     When the URL yields a concrete flavour, that flavour decides the prefix
     (deb/rpm -> default; tar -> honour anc.ANC_INSTALL_PATH). When the URL is
@@ -1730,94 +1718,12 @@ def _install_anc_tar_direct(orch, cluster_dict, config_dict):
     _validate_exe_paths(orch, cluster_dict, content_dir)
 
 
-# =========================================================================
-# ROCm shared-library resolution (ldconfig)
-# =========================================================================
-def ensure_rocm_ldconfig(orch, cluster_dict):
-    '''
-    Make ROCm shared libraries resolvable on every node before ANC runs.
-
-    ANC tools link against ROCm libs (e.g. librocblas). On some nodes the .so
-    files exist under ROCM_LIB_DIRS but are not in the dynamic-linker cache, so
-    tools fail with "librocblas.so.5: cannot open shared object file". This
-    pre-task, per node:
-
-      1. If the target lib (librocblas) already resolves via ``ldconfig -p``,
-         nothing to do -> OK.
-      2. Otherwise locate the lib under ROCM_LIB_DIRS. If it is NOT present on
-         disk, this is a real missing-library error (not a cache issue) -> FAIL.
-      3. If present, register the existing ROCM_LIB_DIRS in
-         /etc/ld.so.conf.d/rocm.conf, run ``sudo ldconfig``, and re-check that
-         the lib now resolves -> OK, else FAIL.
-
-    Node coverage: any expected node (from ``cluster_dict["node_dict"]``) that
-    is unreachable (absent from the exec output) is failed rather than silently
-    passing.
-
-    Reports pass/fail via fail_test / update_test_result (call from a test).
-    '''
-    globals.error_list = []
-    log.info("ANC Pre-Task: ensure ROCm libs resolvable (%s)", LDCONFIG_TARGET_LIB)
-
-    # Build the conf file from whichever ROCM_LIB_DIRS exist. Truncate ONCE up
-    # front, then append every existing dir; this keeps the decision independent
-    # of which dirs happen to exist (a plain index-based first-write-truncates
-    # scheme skips the truncate when the first dir is absent, so lines would
-    # accumulate on repeated runs). At least one dir exists when this runs
-    # ("found" is set below), so an empty conf file is never left behind.
-    conf_file = "/etc/ld.so.conf.d/rocm.conf"
-    conf_lines = " && ".join(
-        [f"echo -n '' | sudo tee {conf_file} >/dev/null"]
-        + [f"if [ -d '{d}' ]; then echo '{d}' | sudo tee -a {conf_file} >/dev/null; fi" for d in ROCM_LIB_DIRS]
-    )
-
-    check = (
-        f"if ldconfig -p 2>/dev/null | grep -q '{LDCONFIG_TARGET_LIB}'; then "
-        f"echo 'LDCONFIG_OK_ALREADY'; "
-        f"else "
-        # Not cached: is it on disk anywhere under the ROCm lib dirs?
-        f"found=''; "
-        f"for d in {' '.join(ROCM_LIB_DIRS)}; do "
-        f"if ls \"$d\"/{LDCONFIG_TARGET_LIB}* >/dev/null 2>&1; then found=$d; fi; "
-        f"done; "
-        f"if [ -z \"$found\" ]; then echo 'LDCONFIG_LIB_MISSING'; else "
-        f"{conf_lines} && sudo ldconfig && "
-        f"if ldconfig -p 2>/dev/null | grep -q '{LDCONFIG_TARGET_LIB}'; then "
-        f"echo 'LDCONFIG_FIXED'; else echo 'LDCONFIG_STILL_MISSING'; fi; "
-        f"fi; "
-        f"fi"
-    )
-
-    out_dict = orch.exec(check, timeout=120)
-    print_test_output(log, out_dict)
-
-    for host, output in out_dict.items():
-        text = output or ""
-        if "LDCONFIG_OK_ALREADY" in text:
-            log.info("Node %s: %s already resolvable", host, LDCONFIG_TARGET_LIB)
-        elif "LDCONFIG_FIXED" in text:
-            log.info("Node %s: registered ROCm lib dirs and ran ldconfig; %s now resolvable", host, LDCONFIG_TARGET_LIB)
-        elif "LDCONFIG_LIB_MISSING" in text:
-            fail_test(
-                f"ROCm library {LDCONFIG_TARGET_LIB} not found under "
-                f"{ROCM_LIB_DIRS} on {host}: library is genuinely missing "
-                f"(not an ldconfig cache issue)"
-            )
-        elif "LDCONFIG_STILL_MISSING" in text:
-            fail_test(f"ROCm library {LDCONFIG_TARGET_LIB} still unresolved on {host} after ldconfig")
-        else:
-            fail_test(f"Unexpected ldconfig check output on {host}: {text.strip()}")
-
-    _fail_unreachable_nodes(cluster_dict, out_dict, "ldconfig")
-
-    update_test_result()
-
-
 # Session-scoped guard so a whole-suite run (many group functions) installs and
-# fixes ldconfig ONCE, while a single-group run still gets ANC installed. The
-# flag lives for the pytest process lifetime; it is only set after install +
-# ldconfig succeed (both raise via update_test_result on failure), so a failed
-# attempt is retried by the next group rather than silently skipped.
+# resolves the install location ONCE, while a single-group run still gets ANC
+# installed. The flag lives for the pytest process lifetime; it is only set
+# after install + location resolution succeed (both raise via
+# update_test_result on failure), so a failed attempt is retried by the next
+# group rather than silently skipped.
 _ANC_READY = False
 
 # Session-scoped cache of the AncPaths (prefix, anc_dir, anc_bin) that group runs
@@ -1841,13 +1747,19 @@ def resolve_anc_install_location(orch, cluster_dict, config_dict):
         or the default when blank) -> check ``<prefix>/anc/anc.py``.
     In every case the resolved anc.py is probed on all expected nodes. When it is
     present everywhere, log "Using ANC installation at <path>" and cache the
-    AncPaths; when it is missing on any node, log "ANC installation not found in
-    the path <path>" for that node and fail_test (the caller's
+    AncPaths; when it is missing on a reachable node, log "ANC installation not
+    found in the path <path>" for that node and fail_test (the caller's
     update_test_result turns the recorded failure into a pytest failure).
 
+    Node coverage: any expected node that is unreachable (absent from the exec
+    output) is failed as an unreachable "install location probe" rather than
+    silently passing -- and rather than being misreported as a missing install.
+    Each node yields exactly one failure message, never both.
+
     Returns:
-      AncPaths on success; None when the location could not be verified (a
-      failure has been recorded via fail_test).
+      AncPaths on success; None when the location could not be verified on every
+      expected node, whether because anc.py was missing or because the node was
+      unreachable (a failure has been recorded via fail_test).
     '''
     global _ANC_INSTALL_PATHS
 
@@ -1857,8 +1769,18 @@ def resolve_anc_install_location(orch, cluster_dict, config_dict):
     out_dict = orch.exec(f"test -f '{paths.anc_bin}' && echo ANC_PRESENT || true", timeout=60)
     print_test_output(log, out_dict)
 
+    # orch.exec only returns reachable hosts, so an unreachable node drops out of
+    # out_dict entirely. Flag those as unreachable BEFORE the presence loop and
+    # skip them there, so a node that never answered is not also reported as a
+    # missing install -- which it is not, and which would send the user to debug
+    # a healthy install path.
+    unreachable = set(_fail_unreachable_nodes(cluster_dict, out_dict, "install location probe"))
+
     all_present = True
     for host in expected:
+        if host in unreachable:
+            all_present = False
+            continue
         if "ANC_PRESENT" in (out_dict.get(host) or ""):
             log.info("Node %s: Using ANC installation at %s", host, paths.anc_bin)
         else:
@@ -1876,33 +1798,36 @@ def resolve_anc_install_location(orch, cluster_dict, config_dict):
 
 def ensure_anc_ready(orch, cluster_dict, config_dict):
     '''
-    Ensure ANC is installed and ROCm libs are resolvable before a group runs.
+    Ensure ANC is installed and its on-node location is known before a group runs.
 
     Idempotent and session-cached: the first call drives the non-strict install /
-    readiness flow (install_anc with strict=False) and runs
-    ``ensure_rocm_ldconfig``; later calls in the same pytest session return
-    immediately. Each ANC group test calls this first so a single-group run
-    self-installs while a full-suite run pays the setup cost once.
+    readiness flow (install_anc with strict=False); later calls in the same
+    pytest session return immediately. Each ANC group test calls this first so a
+    single-group run self-installs while a full-suite run pays the setup cost
+    once.
 
     install_anc owns the whole decision: it installs only when a node is missing
     ANC or is below a configured anc_version with a usable anc_release_url, and
     otherwise proceeds against the already-installed version. Its single
     ``update_test_result`` raises a pytest failure (aborting this group test)
     when ANC is absent and uninstallable or an attempted install fails, so a
-    failed install never reaches ldconfig.
+    failed install never reaches location resolution.
 
-    After install + ldconfig succeed, the on-node install location is resolved
-    and cached (resolve_anc_install_location) so every group in the session runs
+    ANC resolves its own ROCm shared-library search path -- the tools that link
+    ROCm libs carry a RUNPATH covering the ROCm lib dir, and ANC additionally
+    injects it into ``LD_LIBRARY_PATH`` for the tools it spawns -- so CVS does
+    not configure the dynamic linker on the node.
+
+    After install succeeds, the on-node install location is resolved and cached
+    (resolve_anc_install_location) so every group in the session runs
     ``anc.py -g`` from the SAME node-verified path.
     '''
     global _ANC_READY
     if _ANC_READY:
-        log.info("ANC already ensured this session; skipping install/ldconfig")
+        log.info("ANC already ensured this session; skipping install")
         return
 
     install_anc(orch, cluster_dict, config_dict, strict=False)
-
-    ensure_rocm_ldconfig(orch, cluster_dict)
 
     # Resolve + verify the on-node install location now that ANC is present, and
     # cache it for the session's group runs. A missing location records a failure
