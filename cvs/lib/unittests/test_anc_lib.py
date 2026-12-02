@@ -734,6 +734,28 @@ class TestResolveAncInstallLocation(unittest.TestCase):
         self.assertIn("install location probe", errors[0])
         self.assertNotIn("ANC installation not found in the path", errors[0])
 
+    def test_transport_unreachable_marker_is_not_a_missing_install(self):
+        # The SSH backends KEEP an unreachable host and give it the marker as its
+        # output, so it is present in out_dict. Judging only absence would send
+        # this node down the presence loop and blame a healthy install path.
+        from cvs.lib.parallel.phandle import UNREACHABLE_MARKER
+
+        result, errors = self._run(["node1", "node2"], {"node1": "ANC_PRESENT", "node2": UNREACHABLE_MARKER})
+        self.assertIsNone(result)
+        self.assertIsNone(anc_lib._ANC_INSTALL_PATHS)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("node2", errors[0])
+        self.assertIn("unreachable", errors[0])
+        self.assertNotIn("ANC installation not found in the path", errors[0])
+
+    def test_marker_appended_to_partial_output_still_reads_as_unreachable(self):
+        from cvs.lib.parallel.phandle import UNREACHABLE_MARKER
+
+        result, errors = self._run(["node1"], {"node1": "ANC_PRESENT" + UNREACHABLE_MARKER})
+        self.assertIsNone(result)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("unreachable", errors[0])
+
     def test_unreachable_and_missing_yield_exactly_one_message_each(self):
         result, errors = self._run(["node1", "node2", "node3"], {"node1": "ANC_PRESENT", "node2": ""})
         self.assertIsNone(result)
