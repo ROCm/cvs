@@ -3060,6 +3060,226 @@ class PreflightConfigFile(BaseModel):
         return self
 
 
+# =============================================================================
+# Host readiness (host_configs_cvs) configuration
+# =============================================================================
+
+_HOST_SETTING_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_HOST_PATH_RE = re.compile(r"^/[A-Za-z0-9_./@+-]*$")
+_HOST_MODULE_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+HOST_KERNEL_REQUIRED_DEFAULT = [
+    "pci=realloc=off",
+    "pci=bfsort",
+    "iommu=pt",
+    "numa_balancing=disable",
+    "modprobe.blacklist=amdgpu",
+]
+HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
+    "BOOT_IMAGE",
+    "root",
+    "rootflags",
+    "resume",
+    "resume_offset",
+    "initrd",
+    "rd.luks.uuid",
+    "rd.lvm.lv",
+    "rd.md.uuid",
+    "cryptdevice",
+    "ostree",
+]
+HOST_ENV_REQUIRED_DEFAULT = {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"}
+HOST_RDMA_MODULES_DEFAULT = ["ib_core", "ib_uverbs", "rdma_ucm", "rdma_cm"]
+
+
+class _HostReadinessSection(_Forbid):
+    """Fields every host readiness section shares."""
+
+    enabled: StrictBool = Field(default=True, description="Run this check; false reports its test as skipped")
+    on_mismatch: Literal["fail", "warn"] = Field(
+        default="fail",
+        description="fail makes a configuration gap a node failure; warn records it as a warning",
+    )
+
+
+class _HostDriftSection(_HostReadinessSection):
+    """A section whose nodes are also compared with their peers."""
+
+    drift: Literal["warn", "fail", "off"] = Field(
+        default="warn",
+        description="How a difference from the other nodes in the group is reported; off disables the comparison",
+    )
+
+
+def _check_tokens(tokens):
+    for token in tokens:
+        if not token or any(ch.isspace() for ch in token) or token.startswith("="):
+            raise ValueError(f"'{token}' is not a kernel parameter token")
+    return tokens
+
+
+class HostIdleTempLimits(_Forbid):
+    hotspot: Optional[float] = Field(default=85, ge=0, description="Hotspot ceiling in C; null ignores the sensor")
+    mem: Optional[float] = Field(default=85, ge=0, description="Memory ceiling in C; null ignores the sensor")
+    edge: Optional[float] = Field(default=85, ge=0, description="Edge ceiling in C; null ignores the sensor")
+
+
+class HostIdleStateConfig(_HostReadinessSection):
+    samples: int = Field(default=3, ge=1, description="Number of amd-smi samples")
+    interval_sec: float = Field(default=2, ge=0, description="Seconds between samples")
+    gfx_util_max_pct: float = Field(default=5, ge=0, le=100, description="GFX utilization ceiling, lowest sample")
+    mem_util_max_pct: float = Field(default=5, ge=0, le=100, description="Memory utilization ceiling, lowest sample")
+    vram_used_max_pct: float = Field(default=5, ge=0, le=100, description="VRAM used ceiling, lowest sample")
+    temp_max_c: Optional[HostIdleTempLimits] = Field(
+        default_factory=HostIdleTempLimits, description="Temperature ceilings, highest sample; null ignores all"
+    )
+    allowed_procs: str = Field(
+        default="gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter",
+        description="Comma-separated process names allowed to hold a GPU",
+    )
+    fail_on_gpu_processes: StrictBool = Field(default=True, description="Fail on a GPU process outside allowed_procs")
+
+
+class HostKernelParamsConfig(_HostDriftSection):
+    required: List[str] = Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_DEFAULT))
+    required_intel: List[str] = Field(default_factory=lambda: ["intel_iommu=on"])
+    required_amd: List[str] = Field(default_factory=list)
+    forbidden: List[str] = Field(default_factory=list)
+    drift_ignore: List[str] = Field(
+        default_factory=lambda: list(HOST_KERNEL_DRIFT_IGNORE_DEFAULT),
+        description="Command line keys that legitimately differ per node and are left out of the drift comparison",
+    )
+
+    _tokens = field_validator("required", "required_intel", "required_amd", "forbidden")(_check_tokens)
+
+
+class HostOsTuningConfig(_HostDriftSection):
+    disable_idle_states_from: Optional[int] = Field(
+        default=2, ge=0, description="CPU idle states at this index or deeper must be disabled; null skips"
+    )
+    max_cstate_params: List[str] = Field(default_factory=list)
+    cpu_governor: Optional[str] = Field(default=None, min_length=1)
+
+    _tokens = field_validator("max_cstate_params")(_check_tokens)
+
+
+class HostEnvConfig(_HostDriftSection):
+    required: Dict[str, str] = Field(default_factory=lambda: dict(HOST_ENV_REQUIRED_DEFAULT))
+    sources: List[str] = Field(default_factory=lambda: ["/etc/environment"])
+    check_session: StrictBool = Field(
+        default=True, description="Also compare the value a remote command sees (skipped under SPUR and Slurm)"
+    )
+
+    @field_validator("required", mode="before")
+    @classmethod
+    def _stringify_values(cls, value):
+        if isinstance(value, dict):
+            return {
+                key: str(item) if isinstance(item, (int, float)) and not isinstance(item, bool) else item
+                for key, item in value.items()
+            }
+        return value
+
+    @field_validator("required")
+    @classmethod
+    def _check_names(cls, value):
+        for name in value:
+            if not _HOST_SETTING_NAME_RE.match(name):
+                raise ValueError(f"'{name}' is not a valid environment variable name")
+        return value
+
+    @field_validator("sources")
+    @classmethod
+    def _check_sources(cls, value):
+        for path in value:
+            if not _HOST_PATH_RE.match(path):
+                raise ValueError(f"'{path}' must be an absolute path without spaces or shell characters")
+        return value
+
+
+class HostSkuProfile(_Forbid):
+    name: str = Field(min_length=1)
+    nodes: List[str] = Field(default_factory=list)
+    dmi_product_name: Optional[str] = None
+    cpu_sockets: Optional[int] = Field(default=None, ge=0)
+    min_cpu_cores: Optional[int] = Field(default=None, ge=0)
+    dimm_count: Optional[int] = Field(default=None, ge=0)
+    dimm_size_gb: Optional[float] = Field(default=None, ge=0)
+    nvme_count: Optional[int] = Field(default=None, ge=0)
+    nvme_min_size_gb: Optional[float] = Field(default=None, ge=0)
+    frontend_nic_count: Optional[int] = Field(default=None, ge=0)
+    frontend_nic_interfaces: Optional[List[str]] = None
+    min_ram_gb: Optional[float] = Field(default=None, ge=0)
+
+
+class HostInventoryConfig(_HostDriftSection):
+    default_profile: Optional[str] = None
+    sku_profiles: List[HostSkuProfile] = Field(default_factory=list)
+    export_json: StrictBool = True
+
+    @model_validator(mode="after")
+    def _check_profiles(self):
+        names = [profile.name for profile in self.sku_profiles]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"sku_profiles has duplicate profile name(s): {', '.join(duplicates)}")
+        listed = {}
+        for profile in self.sku_profiles:
+            for node in profile.nodes:
+                if node in listed and listed[node] != profile.name:
+                    raise ValueError(f"node {node} is listed in profiles {listed[node]} and {profile.name}")
+                listed[node] = profile.name
+        if self.default_profile and self.default_profile not in names:
+            raise ValueError(f"default_profile '{self.default_profile}' does not name a profile in sku_profiles")
+        return self
+
+
+class HostLimitsConfig(_Forbid):
+    memlock: Optional[Literal["unlimited"]] = Field(default="unlimited", description="null skips memlock")
+    nofile_min: Optional[int] = Field(default=1048576, ge=0, description="null skips nofile")
+
+
+class HostRocmLibDepsConfig(_Forbid):
+    enabled: StrictBool = False
+    max_depth: int = Field(default=2, ge=1)
+    timeout_sec: int = Field(default=120, ge=1)
+
+
+class HostPlatformExtrasConfig(_HostReadinessSection):
+    large_bar: StrictBool = True
+    atomic_ops: StrictBool = True
+    cwsr_enable: Optional[int] = Field(default=None, ge=0, description="null records the value and does not compare")
+    limits: Optional[HostLimitsConfig] = Field(default_factory=HostLimitsConfig, description="null skips both limits")
+    rdma_modules: List[str] = Field(default_factory=lambda: list(HOST_RDMA_MODULES_DEFAULT))
+    rocm_lib_deps: HostRocmLibDepsConfig = Field(default_factory=HostRocmLibDepsConfig)
+    rocm_path: str = "/opt/rocm"
+
+    @field_validator("rdma_modules")
+    @classmethod
+    def _check_modules(cls, value):
+        for module in value:
+            if not _HOST_MODULE_RE.match(module):
+                raise ValueError(f"'{module}' is not a kernel module name")
+        return value
+
+    @field_validator("rocm_path")
+    @classmethod
+    def _check_rocm_path(cls, value):
+        if not _HOST_PATH_RE.match(value):
+            raise ValueError("rocm_path must be an absolute path without spaces or shell characters")
+        return value
+
+
+HOST_READINESS_SECTION_MODELS = {
+    "idle_state": HostIdleStateConfig,
+    "kernel_params": HostKernelParamsConfig,
+    "os_tuning": HostOsTuningConfig,
+    "env": HostEnvConfig,
+    "inventory": HostInventoryConfig,
+    "platform_extras": HostPlatformExtrasConfig,
+}
+
+
 def validate_config_file(
     config_path: Union[str, Path], config_type: str = "auto"
 ) -> Union[

@@ -72,7 +72,103 @@
         "_comment_ifoe_fw_version": "Expected IFoE/AFM device firmware version from 'afmctl show device'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
        "ifoe_kmod_version": "",
        "_example_ifoe_kmod_version": "1.0.0",
-        "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match."
+        "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
+       "host_readiness":
+       {
+           "_comment": "Host readiness checks (test_gpu_idle_state, test_host_kernel_params, test_host_os_tuning, test_host_persistent_env, test_host_inventory, test_host_platform_extras). Remove a section or set enabled to false to skip that test. on_mismatch is fail (a gap fails the node) or warn (a gap is recorded as a warning). drift is warn, fail or off and sets how a difference from the other nodes of the same hardware group is reported.",
+           "idle_state":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "samples": 3,
+               "interval_sec": 2,
+               "gfx_util_max_pct": 5,
+               "mem_util_max_pct": 5,
+               "vram_used_max_pct": 5,
+               "temp_max_c": {"hotspot": 85, "mem": 85, "edge": 85},
+               "_comment_temp_max_c": "Highest sample must be at or under each limit. null on one sensor ignores it; null for the whole object ignores temperature.",
+               "allowed_procs": "gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter",
+               "_comment_allowed_procs": "Comma-separated process names allowed to hold a GPU. Any other GPU process fails the node, which is what catches a workload paused between two kernels.",
+               "fail_on_gpu_processes": true
+           },
+           "kernel_params":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "drift": "warn",
+               "required": ["pci=realloc=off", "pci=bfsort", "iommu=pt", "numa_balancing=disable", "modprobe.blacklist=amdgpu"],
+               "required_intel": ["intel_iommu=on"],
+               "required_amd": [],
+               "_comment_required_amd": "For example [\"amd_iommu=on\"]. Applied only on AMD CPUs.",
+               "forbidden": [],
+               "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
+           },
+           "os_tuning":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "drift": "warn",
+               "disable_idle_states_from": 2,
+               "_comment_disable_idle_states_from": "Every CPU idle state at this index or deeper must be disabled on every CPU. null skips the idle state check.",
+               "max_cstate_params": [],
+               "_example_max_cstate_params": ["processor.max_cstate=1"],
+               "cpu_governor": null,
+               "_example_cpu_governor": "performance"
+           },
+           "env":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "drift": "warn",
+               "required": {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"},
+               "sources": ["/etc/environment"],
+               "_comment_sources": "Files are parsed, never sourced. A directory means its *.sh files; the last definition wins.",
+               "check_session": true,
+               "_comment_check_session": "Also compare the value an SSH session sees. Skipped under SPUR and Slurm, where the job step does not go through pam_env."
+           },
+           "inventory":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "drift": "warn",
+               "default_profile": "",
+               "sku_profiles": [],
+               "_comment_sku_profiles": "Leave empty for the first run: nothing is compared with a profile, nodes of the same hardware are still compared with each other, and host_inventory.json lists the real numbers. Then add one object per hardware type.",
+               "_example_sku_profiles": [
+                   {
+                       "name": "gpu-node",
+                       "nodes": [],
+                       "dmi_product_name": "",
+                       "cpu_sockets": 2,
+                       "min_cpu_cores": 128,
+                       "dimm_count": 24,
+                       "dimm_size_gb": 64,
+                       "nvme_count": 8,
+                       "nvme_min_size_gb": 3000,
+                       "frontend_nic_count": 1,
+                       "frontend_nic_interfaces": [],
+                       "min_ram_gb": 1500
+                   }
+               ],
+               "_example_default_profile": "gpu-node",
+               "export_json": true
+           },
+           "platform_extras":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "large_bar": true,
+               "atomic_ops": true,
+               "_comment_atomic_ops": "Needs passwordless sudo for lspci. Set to false to skip.",
+               "cwsr_enable": null,
+               "_comment_cwsr_enable": "Always recorded. Compared only when set to a number.",
+               "limits": {"memlock": "unlimited", "nofile_min": 1048576},
+               "_comment_limits": "Persistent login limits from limits.conf and limits.d. null skips both; null on one field skips that field.",
+               "rdma_modules": ["ib_core", "ib_uverbs", "rdma_ucm", "rdma_cm"],
+               "rocm_lib_deps": {"enabled": false, "max_depth": 2, "timeout_sec": 120},
+               "rocm_path": "/opt/rocm"
+           }
+       }
     }
 
 }
