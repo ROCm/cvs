@@ -31,6 +31,20 @@ from cvs.tests.inference.vllm._shared import validate_vllm_execution_mode
 
 log = globals.log
 VLLM_INFERENCE_TEST = 'test_vllm_inference'
+# Any test missing here sorts after test_teardown and runs against a torn-down container.
+STAGE_RANK = {
+    "test_launch_container": 0,
+    "test_support_matrix_gate": 1,
+    "test_setup_sshd": 2,
+    "test_wide_ep_mori": 3,
+    "test_discover_topology": 4,
+    "test_model_fetch": 5,
+    "test_openai_compatible_smoke": 6,
+    VLLM_INFERENCE_TEST: 7,
+    "test_accuracy_eval": 8,
+    "test_print_results_table": 9,
+    "test_teardown": 10,
+}
 
 
 def _is_inference_report(report) -> bool:
@@ -178,24 +192,12 @@ def inf_res_dict(cvs_results_dict):
 def pytest_collection_modifyitems(config, items):
     """Pin the lifecycle order explicitly instead of relying on definition order.
 
-    Sort deterministically: launch, sshd, fetch, the benchmark cells, the
-    results table, then teardown last. Items from other modules keep their
-    relative order.
+    Sort deterministically by STAGE_RANK: launch, sshd, wide-EP mori, fetch,
+    the benchmark cells, the results table, then teardown last. Items from
+    other modules keep their relative order.
     """
     validate_vllm_execution_mode(config)
-    rank = {
-        "test_launch_container": 0,
-        "test_support_matrix_gate": 1,
-        "test_setup_sshd": 2,
-        "test_discover_topology": 3,
-        "test_model_fetch": 4,
-        "test_openai_compatible_smoke": 5,
-        VLLM_INFERENCE_TEST: 6,
-        "test_accuracy_eval": 7,
-        "test_print_results_table": 8,
-        "test_teardown": 9,
-    }
-    items.sort(key=lambda it: rank.get(it.originalname or it.name.split("[")[0], 99))
+    items.sort(key=lambda it: STAGE_RANK.get(it.originalname or it.name.split("[")[0], 99))
 
 
 @pytest.hookimpl(hookwrapper=True, trylast=True)
