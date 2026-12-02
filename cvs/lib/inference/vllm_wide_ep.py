@@ -25,7 +25,7 @@ MORI_ENSURE_CMD = "bash -c " + shlex.quote(_MORI_ENSURE_SCRIPT)
 def wide_ep_enabled(variant):
     """True when the variant runs wide-EP: expert parallel across more than one data-parallel rank."""
     params = variant.server_params
-    return bool(params.enable_expert_parallel) and int(params.data_parallel_size) > 1
+    return bool(params.ep) and int(params.dp) > 1
 
 
 def mori_failures(out_dict):
