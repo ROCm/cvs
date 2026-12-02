@@ -1,5 +1,5 @@
 {
-    "_comment": "SGLang disaggregated  deepseek-ai/DeepSeek-V4-Flash-Base workload with cache-aware prefill and decode routing.",
+    "_comment": "SGLang disaggregated deepseek-ai/DeepSeek-V4-Flash-Base workload with cache-aware prefill and decode routing.",
     "enforce_thresholds": false,
     "gpu_name" : "<changeme> mi325",
     "threshold_json": "mi325_sglang_deepseek_v4_flash_tp8_threshold.json",
@@ -70,7 +70,7 @@
       "context_length": "163840",
       "chunked_prefill_size": "8192",
       "max_prefill_tokens": "8192",
-      "_comment": "If --disaggregation-transfer-backend mori is removed, it defaults to mooncake",
+      "_comment": "If --disaggregation-transfer-backend mori is removed, it defaults to Mooncake",
       "add_flags": ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
     },
     "benchmark_params": {
@@ -138,4 +138,5 @@
       ]
     }
   }
+
   

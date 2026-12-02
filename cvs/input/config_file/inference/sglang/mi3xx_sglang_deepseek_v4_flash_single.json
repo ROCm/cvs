@@ -23,7 +23,7 @@
           "shm_size": "128G",
           "volumes": [
             "/home/{user-id}:/home/{user-id}",
-            "/mnt/dtni/models:/root/models"
+            "<changeme> /path/to/models:/root/models"
           ],
           "devices": ["/dev/dri", "/dev/kfd"],
           "env": {
@@ -48,7 +48,7 @@
       "backend": "sglang",
       "nnodes": "1",
       "log_level": "info",
-      "model": "/root/models/DeepSeek-V4-Flash-Base",
+      "model": "<changeme> /root/models/DeepSeek-V4-Flash-Base",
       "max_concurrency": "256",
       "tensor_parallelism": "8",
       "pipeline_parallelism": "1",
@@ -114,4 +114,5 @@
       ]
     }
   }
+
   
