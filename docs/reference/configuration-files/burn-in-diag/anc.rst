@@ -83,7 +83,7 @@ The following table describes each key in the ``anc`` configuration block.
    * - ``ANC_INSTALL_PATH``
      - **Tar installs only:** relocatable prefix (entrypoint ``<prefix>/anc/anc.py``), also where each suite probes for an existing install when set. Deb/rpm packages ignore this key and install under ``/opt/amdtools``. Validated (shell-safe, non-root) when the prefix is resolved for use. Leave blank to keep the default ``/opt/amdtools``.
    * - ``print_all_to_console``
-     - ``True`` echoes ANC group output to the console; ``False`` suppresses it (install and ldconfig diagnostics still print).
+     - ``True`` echoes ANC group output to the console; ``False`` suppresses it (install diagnostics still print).
    * - ``ADD_ANC_LOGS_TO_HTML_REPORTS``
      - ``True`` always bundles each node's ANC log tarball into the pytest-html report. ``False`` (default) bundles tarballs only when the test fails.
 
