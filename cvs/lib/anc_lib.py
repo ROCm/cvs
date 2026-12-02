@@ -412,10 +412,35 @@ _SUDO_ARG_PREFIX = "__cvs_arg_"
 SUDO_ENV_CAPTURE_FAILED = "CVS_SUDO_ENV_CAPTURE_FAILED"
 
 
-def _env_vars_problem(cluster_dict):
+def _resolved_env_vars(orch, cluster_dict):
     '''
-    Return a problem string if the cluster file's env_vars cannot be forwarded
-    into ANC, else None.
+    Return the env_vars the orchestrator actually exports on the nodes.
+
+    OrchestratorConfig.from_configs merges the testsuite config and any
+    overrides OVER the cluster file, and dict.update REPLACES rather than
+    deep-merges, so a test config can substitute env_vars entirely. That merged
+    value is what reaches the parallel handle and becomes the export prefix, so
+    reading the raw cluster-file mapping here would diverge from it three ways:
+    a test-config-only name would never be forwarded, a name the test config
+    replaced would be forwarded although no export ran for it -- where "$NAME"
+    expands to nothing and ``env NAME=`` sets the EMPTY STRING, which is not the
+    same as unset -- and a search path would contribute the superseded entries.
+
+    Falls back to the cluster file when the handle exposes no config: direct
+    callers, and the orchestrator fakes in the unit tests.
+    '''
+    config = getattr(orch, "config", None)
+    if config is not None and callable(getattr(config, "get", None)):
+        return config.get("env_vars")
+    return (cluster_dict or {}).get("env_vars")
+
+
+def _env_vars_problem(env_vars):
+    '''
+    Return a problem string if ``env_vars`` cannot be forwarded into ANC, else None.
+
+    Takes the RESOLVED mapping (see _resolved_env_vars), not the cluster dict,
+    so it judges exactly what the orchestrator exports.
 
     Composes env_lib's per-entry check, which is the same rule build_env_prefix
     applies, so ANC never rejects a cluster file the rest of CVS would run. The
@@ -424,7 +449,6 @@ def _env_vars_problem(cluster_dict):
     whereas ANC interpolates these into a sudo'd command and has a test-failure
     channel to report on, so it fails the test instead of proceeding without it.
     '''
-    env_vars = (cluster_dict or {}).get("env_vars")
     if env_vars is None:
         return None
     if not isinstance(env_vars, dict):
@@ -462,7 +486,7 @@ def _cluster_path_addition(name, value):
     return ":".join(part for part in text.split(":") if part and part != marker)
 
 
-def _sudo_env_forward(cluster_dict):
+def _sudo_env_forward(env_vars):
     '''
     Build the shell fragments that carry cluster env_vars through ``sudo`` into ANC.
 
@@ -524,11 +548,10 @@ def _sudo_env_forward(cluster_dict):
         a cluster file the rest of CVS would run). install_anc and
         run_anc_selection both report it through fail_test.
     '''
-    env_vars = (cluster_dict or {}).get("env_vars")
     if not isinstance(env_vars, dict) or not env_vars:
         return "", ""
 
-    problem = _env_vars_problem(cluster_dict)
+    problem = _env_vars_problem(env_vars)
     if problem:
         raise ValueError(problem)
 
@@ -1051,7 +1074,7 @@ def install_anc(orch, cluster_dict, config_dict, strict=False):
     # orchestrator's own export prefix before that. Check the shape here, at the
     # same chokepoint, so a bad one is a reported CVS failure BEFORE an install
     # runs -- rather than a traceback out of every group test after one already has.
-    env_problem = _env_vars_problem(cluster_dict)
+    env_problem = _env_vars_problem(_resolved_env_vars(orch, cluster_dict))
     if env_problem:
         fail_test(env_problem)
         update_test_result()
@@ -2251,7 +2274,7 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
     # readiness chokepoint, but a direct caller can reach here without it, so
     # report rather than traceback.
     try:
-        env_prelude, sudo_env = _sudo_env_forward(cluster_dict)
+        env_prelude, sudo_env = _sudo_env_forward(_resolved_env_vars(orch, cluster_dict))
     except ValueError as exc:
         fail_test(f"ANC {test_name}: {exc}")
         update_test_result()
