@@ -16,6 +16,20 @@ from cvs.lib import globals
 
 log = globals.log
 
+# rocminfo also prints generic ISA names (gfx9-4-generic, gfx12-generic). A token
+# match on those sorts ahead of the real target, so only the agent Name line counts.
+_AGENT_GPU_ARCH_RE = re.compile(r'^\s*Name:\s+(gfx[0-9a-f]+)\s*$')
+
+
+def _gpu_archs_from_rocminfo(output):
+    """Return sorted unique GPU archs from rocminfo agent Name lines."""
+    found = set()
+    for line in output.splitlines():
+        match = _AGENT_GPU_ARCH_RE.match(line)
+        if match:
+            found.add(match.group(1))
+    return sorted(found)
+
 
 @pytest.fixture(scope="module")
 def cluster_file(pytestconfig):
@@ -172,7 +186,8 @@ def _detect_gpu_arch(hdl, config_dict):
     Return the GPU architecture string (e.g. 'gfx942') for RCCL/rccl-tests builds.
 
     Uses config gpu_arch when set. Otherwise runs rocminfo on every node reached
-    by hdl, warns if architectures differ across nodes, and returns the detected arch.
+    by hdl and reads the agent Name (for example gfx942). Generic ISA names such
+    as gfx9-4-generic are ignored. Warns if architectures differ across nodes.
     Returns empty string on failure so callers can skip the flag gracefully.
     """
     config_arch = str(config_dict.get("gpu_arch") or "").strip()
@@ -181,7 +196,7 @@ def _detect_gpu_arch(hdl, config_dict):
         return config_arch
 
     rocm_path = config_dict.get("rocm_path", "/opt/rocm").rstrip("/")
-    rocminfo_cmd = f"{rocm_path}/bin/rocminfo 2>/dev/null | grep -oP 'gfx[0-9a-f]+' | sort -u"
+    rocminfo_cmd = f"{rocm_path}/bin/rocminfo 2>/dev/null"
     log.info("Auto-detecting GPU architecture via rocminfo")
     try:
         out_dict = hdl.exec(rocminfo_cmd, timeout=60, print_console=False)
@@ -191,7 +206,7 @@ def _detect_gpu_arch(hdl, config_dict):
 
     arch_per_node = {}
     for node, output in out_dict.items():
-        archs = [a.strip() for a in output.strip().splitlines() if a.strip()]
+        archs = _gpu_archs_from_rocminfo(output)
         if archs:
             arch_per_node[node] = archs[0]
         else:
@@ -527,6 +542,7 @@ def _install_rccl_lib(hdl, config_dict):
     failed = [node for node, res in result.items() if res.get('exit_code') != 0]
     if failed:
         fail_test(f"RCCL library build (cmake/make) failed on nodes {failed}: {result[failed[0]].get('output', '')}")
+        return None, ""  # defensive: fail_test raises, but guard the caller
     nccl_home = rccl_build_dir
     search_roots = [rccl_build_dir, rccl_project_dir]
 
@@ -639,8 +655,9 @@ def test_install_rccl_tests(orch, config_dict):
       3. Verify the user-supplied OMPI installation is present and functional.
          Bail out immediately if the check fails.
       4. If rccl_lib_install=True, clone and build the RCCL library from
-         source for rccl-tests. If rccl_lib_install=False, use bundled ROCm
-         RCCL from rocm_path/lib (rccl_lib_install_dir is ignored).
+         source for rccl-tests. Bail out if that build fails. If
+         rccl_lib_install=False, use bundled ROCm RCCL from rocm_path/lib
+         (rccl_lib_install_dir is ignored).
       5. Clone and build rccl-tests against the resolved RCCL and OMPI paths.
          GPU architecture is passed explicitly (AMDGPU_TARGETS / GPU_TARGETS)
          either from config gpu_arch or auto-detected via rocminfo.
@@ -713,6 +730,9 @@ def test_install_rccl_tests(orch, config_dict):
     custom_rccl_lib_path = ""
     if rccl_lib_install:
         rccl_lib_prefix, custom_rccl_lib_path = _install_rccl_lib(hdl, config_dict)
+        if not rccl_lib_prefix:
+            update_test_result()
+            return
         use_custom_rccl_lib = True
     else:
         rccl_lib_prefix = detect_rocm_path(hdl, config_dict.get("rocm_path", ""))
