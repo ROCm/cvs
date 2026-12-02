@@ -266,7 +266,7 @@ def fail_unreachable_nodes(expected, out_dict, action, tool):
     respond simply drops out of ``out_dict``. Callers that judge pass/fail from
     ``out_dict`` alone would silently treat such a node as a success. This flags
     every expected host missing from ``out_dict`` as a failed ``action`` (e.g.
-    "install", "ldconfig").
+    "install", "install location probe").
 
     Returns:
       list[str]: the expected hosts that were missing from ``out_dict``.

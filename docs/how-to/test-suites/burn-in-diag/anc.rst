@@ -91,7 +91,7 @@ CPU groups
 
 The DIMM/UMC groups are part of ``anc_test_cpu`` because ANC reports them under the CPU device.
 
-Run every CPU group (install + ldconfig once, then each group as its own test):
+Run every CPU group (install once, then each group as its own test):
 
 .. code:: bash
 
