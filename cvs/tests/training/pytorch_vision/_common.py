@@ -21,7 +21,7 @@ from tabulate import tabulate
 from cvs.lib import globals
 from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
 from cvs.lib.training.pytorch_vision import staging as staging_lib
-from cvs.lib.training.pytorch_vision.job import PyTorchVisionJob
+from cvs.lib.training.pytorch_vision.job import image_ids, PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import (
     GATED_METRICS,
     METRICS,
@@ -190,6 +190,8 @@ def launch_container(orch, lifecycle, request):
     if not orch.verify_containers_running(name):
         lifecycle.failed = True
         pytest.fail(f"container {name} is not running after launch")
+    # Read after launch so an image pulled by the launch is already local.
+    lifecycle.image_ids = image_ids(orch, orch.container_config["image"])
 
 
 def verify_environment(orch, variant_config, lifecycle, request):
@@ -634,16 +636,42 @@ def print_results_table(variant_config, training_results, metric_rows, train_res
 def teardown(orch, variant_config, lifecycle, request):
     name = orch.get_container_name(orch.container_config, orch.container_config["image"])
     start = time.monotonic()
+    cleanup_error = None
+    per_run = orch.container_config.get("lifetime", "per_run") == "per_run"
+    if not per_run:
+        # Teardown leaves these containers running, so the staged scripts
+        # must go first. Teardown still runs if the removal fails.
+        sweep_name = variant_config.training.enabled_sweeps()[0].name
+        try:
+            PyTorchVisionJob(orch, variant_config, sweep_name).remove_staged_files()
+        except RuntimeError as exc:
+            cleanup_error = exc
     if not orch.teardown_containers():
         pytest.fail(f"failed to tear down container {name}")
     lifecycle.record(request.node.nodeid, "teardown", time.monotonic() - start)
-    status = orch.runtime.is_running(name)
-    running = [host for host, info in status.items() if info.get("running")]
-    probe_failures = [host for host, info in status.items() if info.get("exit_code") != 0]
-    if running or probe_failures:
-        pytest.fail(f"container teardown verification failed: running={running}, probe_failures={probe_failures}")
+    if per_run:
+        status = orch.runtime.is_running(name)
+        running = [host for host, info in status.items() if info.get("running")]
+        probe_failures = [host for host, info in status.items() if info.get("exit_code") != 0]
+        if running or probe_failures:
+            pytest.fail(f"container teardown verification failed: running={running}, probe_failures={probe_failures}")
     lifecycle.torn_down = True
     staging = variant_config.training.dataset_staging
     if staging.enabled and staging.remove_after_run:
         for host, summary in sorted(staging_lib.remove_staged_dataset(orch.all, orch.hosts, staging).items()):
             log.info("%s: %s", host, summary)
+    if cleanup_error:
+        pytest.fail(f"staged scripts were not removed from the container: {cleanup_error}")
+    verify_image_unchanged(orch, lifecycle)
+
+
+def verify_image_unchanged(orch, lifecycle):
+    before = {host: image_id for host, image_id in lifecycle.image_ids.items() if image_id}
+    if not before:
+        log.info("No image ID was recorded at launch; skipping the image check")
+        return
+    after = image_ids(orch, orch.container_config["image"])
+    changed = {host: (before[host], after.get(host, "")) for host in before if after.get(host, "") != before[host]}
+    if changed:
+        pytest.fail(f"container image changed during the run (host: (before, after)): {changed}")
+    log.info("Image %s is unchanged on %d host(s)", orch.container_config["image"], len(before))

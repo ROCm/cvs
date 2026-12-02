@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cvs.lib.training.pytorch_vision.job import _BoundedHostHandle, PyTorchVisionJob
+from cvs.lib.training.pytorch_vision.job import _BoundedHostHandle, image_ids, PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import ARTIFACT_METRICS
 
 
@@ -159,6 +159,42 @@ class TestPyTorchVisionJob(unittest.TestCase):
         self.assertIn("> /tmp/cvs_pytorch_vision_w1.py", benchmark)
         self.assertIn("> /tmp/cvs_pytorch_vision_w1_tasks.py", tasks)
         self.assertNotIn("_tasks.py", benchmark)
+
+    def test_removes_only_the_scripts_it_staged(self):
+        orch = FakeOrchestrator()
+        PyTorchVisionJob(orch, _variant(), "w1").remove_staged_files()
+        self.assertEqual(
+            orch.commands[-1][0], "rm -f /tmp/cvs_pytorch_vision_w1.py /tmp/cvs_pytorch_vision_w1_tasks.py"
+        )
+
+    def test_never_removes_the_trainer_that_ships_in_the_image(self):
+        variant = _variant()
+        variant.training.trainer = "image"
+        variant.training.image_script = "/opt/vision/benchmark.py"
+        orch = FakeOrchestrator()
+        PyTorchVisionJob(orch, variant, "w1").remove_staged_files()
+        self.assertEqual(orch.commands, [])
+
+    def test_failed_script_removal_is_reported(self):
+        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "Permission denied"}})
+        with self.assertRaisesRegex(RuntimeError, "remove staged PyTorch Vision scripts failed"):
+            PyTorchVisionJob(orch, _variant(), "w1").remove_staged_files()
+
+    def test_reads_the_image_id_for_every_host(self):
+        orch = FakeOrchestrator(
+            {
+                "node0": {"exit_code": 0, "output": "sha256:aaa\n"},
+                "node1": {"exit_code": 0, "output": "noise\nsha256:bbb\n"},
+            }
+        )
+        orch.sudo_prefix = lambda: "sudo -n "
+        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": "sha256:aaa", "node1": "sha256:bbb"})
+        self.assertEqual(orch.commands[-1][0], "sudo -n docker image inspect --format '{{.Id}}' cvs/img:1")
+
+    def test_a_host_that_cannot_report_an_image_id_gets_an_empty_one(self):
+        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "No such image"}})
+        orch.sudo_prefix = lambda: ""
+        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
 
     def test_image_trainer_uses_the_container_script(self):
         variant = _variant()

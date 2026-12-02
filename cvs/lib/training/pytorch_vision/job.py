@@ -41,6 +41,23 @@ def _output_text(result):
     return str(result or "")
 
 
+def image_ids(orch, image):
+    """Map each host to its local ID for ``image``.
+
+    The ID changes only when the image is rebuilt, retagged, or committed, so
+    equal IDs before and after a run show the run left the image as it found it.
+    An empty string means the host could not report one.
+    """
+    command = f"{orch.sudo_prefix()}docker image inspect --format '{{{{.Id}}}}' {shlex.quote(image)}"
+    result = orch.all.exec(command, timeout=30, detailed=True, print_console=False)
+    ids = {}
+    for host, host_result in (result or {}).items():
+        failed = isinstance(host_result, dict) and host_result.get("exit_code", 1) != 0
+        lines = _output_text(host_result).strip().splitlines()
+        ids[host] = "" if failed or not lines else lines[-1].strip()
+    return ids
+
+
 class _BoundedHostHandle:
     def __init__(self, handle, expected_hosts):
         self._handle = handle
@@ -127,6 +144,16 @@ class PyTorchVisionJob:
             command = f"mkdir -p {shlex.quote(self.output_dir)} && {_write(name, target)}"
             result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
             self._require_success(result, f"stage PyTorch Vision {name}")
+
+    def remove_staged_files(self):
+        # A per-run container is deleted along with these files, but a
+        # persistent or pre-existing one would keep them. An image trainer
+        # belongs to the image, so it is never ours to delete.
+        if getattr(self.variant.training, "trainer", "staged") == "image":
+            return
+        paths = " ".join(shlex.quote(path) for path in (self.benchmark_path, self.tasks_path))
+        result = self.orch.exec(f"rm -f {paths}", timeout=30, detailed=True, print_console=False)
+        self._require_success(result, "remove staged PyTorch Vision scripts")
 
     def verify_environment(self):
         hosts = self.orch.hosts

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `install_mori` builds MoRI from `git_url` at `git_ref` into `mori_dir`, using the MORI config, before `mori_benchmark_test` runs. In container mode it needs `container.lifetime` `persistent` or `no_launch`. The MORI run card shows the built commit.
+- PyTorch Vision teardown deletes the scripts it staged when the container survives (`persistent` or `no_launch`), and fails the run if a node's image ID differs from the one read at launch. The check that the container is gone now applies only to `per_run` containers, so a `persistent` run no longer fails `test_teardown`.
 
 ### Changed
 

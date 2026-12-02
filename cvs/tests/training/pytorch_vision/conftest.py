@@ -93,6 +93,7 @@ class Lifecycle:
     def __init__(self):
         self.failed = False
         self.torn_down = False
+        self.image_ids = {}
         self.repeat_schedule_done = False
         self.sweep_failures = {}
         self.grad_norm_series = {}

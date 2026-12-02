@@ -201,7 +201,17 @@ Tests run in this pinned order. ``[sweep]`` = one row per enabled sweep;
    * - 11
      - ``test_teardown``
      - once
-     - Tear the container down
+     - Tear the container down and confirm the image ID is unchanged
+
+The suite never modifies the image. It starts a container from it and stages
+the trainer scripts into that container's ``/tmp``. With ``container.lifetime``
+``per_run`` (the default) teardown removes the container and everything in it.
+With ``persistent`` or ``no_launch`` the container survives, so teardown
+deletes the staged scripts first, except an image trainer
+(``training.trainer`` ``image``), which belongs to the image. Teardown then
+compares each node's image ID with the one read at launch and fails the run if
+they differ. Run logs, results, and checkpoints written under mounted host
+paths are not removed.
 
 On a training failure or timeout, lingering ranks are killed so the next sweep
 does not launch on top of them. A training failure is isolated to that sweep's
