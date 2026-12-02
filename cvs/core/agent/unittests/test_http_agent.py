@@ -7,7 +7,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 # Unit tests for cvs/core/agent/http_agent.py: AgentRegistry bookkeeping/readiness,
 # the bearer-token auth dependency, /v1/exec out_path confinement, and the /v1/register,
-# /v1/health route behavior.
+# /v1/health route behavior, the token-free probe routes, and /v1/shutdown stopping processes.
 
 import asyncio
 import os
@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import uuid
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,7 +86,7 @@ class TestTerminateProcessGroup(unittest.IsolatedAsyncioTestCase):
 class HttpAgentTestBase(unittest.TestCase):
     AUTH_FIXTURE = "fixture-auth-123"
 
-    def _make_client(self, world_rank: int, world_size: int = 1) -> TestClient:
+    def _make_client(self, world_rank: int, world_size: int = 1, run_id=None) -> TestClient:
         tmp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(tmp_dir.cleanup)
         self.run_dir = Path(tmp_dir.name)
@@ -99,6 +100,7 @@ class HttpAgentTestBase(unittest.TestCase):
             world_size=world_size,
             own_hostname="rank0-host" if world_rank == 0 else None,
             own_port=9000 if world_rank == 0 else None,
+            run_id=run_id,
         )
         client = TestClient(app)
         client.__enter__()  # runs the app's lifespan startup so app.state.auth_token is populated
@@ -155,6 +157,27 @@ class TestAuth(HttpAgentTestBase):
         response = client.get(messages.HEALTH_PATH, headers=self._auth_headers())
         self.assertEqual(response.status_code, 200)
         self.assertTrue(messages.HealthResponse(**response.json()).ok)
+
+    def test_health_returns_run_id(self):
+        client = self._make_client(world_rank=0, run_id="job-42")
+        response = client.get(messages.HEALTH_PATH, headers=self._auth_headers())
+        self.assertEqual(response.json(), {"ok": True, "run_id": "job-42"})
+
+    def test_only_probe_routes_skip_auth(self):
+        client = self._make_client(world_rank=0)
+        probes = {messages.HEALTHZ_PATH, messages.READYZ_PATH}
+        seen = set()
+        for route in client.app.routes:
+            for method in sorted(route.methods - {"HEAD"}):
+                with self.subTest(path=route.path, method=method):
+                    response = client.request(method, route.path)
+                    if route.path in probes:
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json(), {"ok": True})
+                    else:
+                        self.assertEqual(response.status_code, 401)
+                seen.add(route.path)
+        self.assertLessEqual(probes | {messages.HEALTH_PATH, messages.SHUTDOWN_PATH}, seen)
 
 
 class TestRegisterAgent(HttpAgentTestBase):
@@ -689,8 +712,11 @@ class TestExecConcurrency(HttpAgentTestBase):
 
 
 class TestShutdown(HttpAgentTestBase):
-    def test_shutdown_with_no_running_processes_signals_self_and_returns_ok(self):
-        client = self._make_client(world_rank=0)
+    def test_shutdown_stops_processes_without_signalling_self(self):
+        client = self._make_client(world_rank=1, world_size=2)
+        process = client.portal.call(partial(asyncio.create_subprocess_exec, "sleep", "30", start_new_session=True))
+        self.addCleanup(lambda: process.returncode is None and os.killpg(process.pid, signal.SIGKILL))
+        client.portal.call(client.app.state.process_registry.register, "cmd-1", process)
         with patch("cvs.core.agent.http_agent.os.kill") as mock_kill:
             response = client.post(
                 messages.SHUTDOWN_PATH,
@@ -699,7 +725,9 @@ class TestShutdown(HttpAgentTestBase):
             )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(messages.ShutdownResponse(**response.json()).ok)
-        mock_kill.assert_called_once_with(os.getpid(), signal.SIGTERM)
+        self.assertEqual(process.returncode, -signal.SIGTERM)
+        mock_kill.assert_not_called()
+        self.assertTrue(client.app.state.stop_requested.is_set())
 
 
 if __name__ == "__main__":
