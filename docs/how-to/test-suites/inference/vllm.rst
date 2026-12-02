@@ -139,9 +139,9 @@ Leave these paths as shipped unless you are changing the layout:
        ``docker rm -f`` and deletes the container writable layer. Files
        under this host path remain.
 
-The single-node file also runs three lm-eval tasks (``gsm8k_flex``,
-``gsm8k_strict``, ``gsm8k_stderr``) after the sweep. Remove the
-``accuracy`` block to skip accuracy evaluation on the first run.
+The single-node file also runs one lm-eval task (``gsm8k_flex``) after the
+sweep. Remove the ``accuracy`` block to skip accuracy evaluation on the first
+run.
 
 For the **distributed** file, replace the same image, model, models mount,
 and NIC lines, and also replace:

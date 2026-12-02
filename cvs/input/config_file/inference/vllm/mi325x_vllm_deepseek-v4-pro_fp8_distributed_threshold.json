@@ -398,9 +398,7 @@
           "kind": "min",
           "value": 0
         }
-      },
-      "gsm8k_strict": {},
-      "gsm8k_stderr": {}
+      }
     }
   }
 }
