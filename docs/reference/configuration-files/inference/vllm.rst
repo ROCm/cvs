@@ -93,6 +93,9 @@ A vLLM configuration file has these top-level keys:
    * - ``threshold_json``
      - no
      - Path to the threshold file. See :ref:`vllm-threshold-file`.
+   * - ``hf_id``
+     - no
+     - The model's Hugging Face repo ID, as ``org/name``, checked at load. It is not the weights path, which goes in ``server_params.model``.
    * - ``container``
      - yes
      - Container/Docker settings. See :ref:`vllm-container`.
