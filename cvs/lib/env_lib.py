@@ -140,7 +140,7 @@ def env_var_problem(key, value):
     Exposed separately so a caller with a validation chokepoint of its own can
     report the problem the way it reports every other config problem.
     '''
-    if not isinstance(key, str) or not ENV_VAR_NAME_RE.match(key):
+    if not isinstance(key, str) or not ENV_VAR_NAME_RE.fullmatch(key):
         return (
             f"env_vars key {key!r} is not a valid environment variable name "
             f"(expected letters, digits and underscore, not starting with a digit); "
