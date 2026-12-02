@@ -744,46 +744,94 @@ class TestClusterPathAddition(unittest.TestCase):
         self.assertEqual(anc_lib._cluster_path_addition("PATH", ":"), "")
 
 
+class TestResolvedEnvVars(unittest.TestCase):
+    """_resolved_env_vars reads what the orchestrator actually exports."""
+
+    @staticmethod
+    def _orch_with_config(env_vars, *, has_key=True):
+        class FakeConfig:
+            def get(self, key, default=None):
+                if key == "env_vars" and has_key:
+                    return env_vars
+                return default
+
+        class FakeOrch:
+            config = FakeConfig()
+
+        return FakeOrch()
+
+    def test_orchestrator_config_wins_over_the_cluster_file(self):
+        # from_configs merges the testsuite config OVER the cluster file, and
+        # dict.update replaces, so the cluster value can be superseded entirely.
+        cluster = {"env_vars": {"ROCM_PATH": "/stale-from-cluster"}}
+        orch = self._orch_with_config({"ROCM_PATH": "/from-test-config"})
+        self.assertEqual(anc_lib._resolved_env_vars(orch, cluster), {"ROCM_PATH": "/from-test-config"})
+
+    def test_test_config_only_name_is_not_dropped(self):
+        orch = self._orch_with_config({"HSA_OVERRIDE": "1"})
+        self.assertEqual(anc_lib._resolved_env_vars(orch, {}), {"HSA_OVERRIDE": "1"})
+
+    def test_config_reporting_none_is_not_overridden_by_a_stale_cluster_value(self):
+        # None means "nothing is exported", not "look somewhere else".
+        orch = self._orch_with_config(None)
+        self.assertIsNone(anc_lib._resolved_env_vars(orch, {"env_vars": {"ROCM_PATH": "/stale"}}))
+
+    def test_falls_back_to_the_cluster_file_without_a_config(self):
+        # Direct callers and the orchestrator fakes in these tests.
+        class BareOrch:
+            pass
+
+        cluster = {"env_vars": {"ROCM_PATH": "/x"}}
+        self.assertEqual(anc_lib._resolved_env_vars(BareOrch(), cluster), {"ROCM_PATH": "/x"})
+
+    def test_absent_everywhere_is_none(self):
+        class BareOrch:
+            pass
+
+        self.assertIsNone(anc_lib._resolved_env_vars(BareOrch(), {}))
+        self.assertIsNone(anc_lib._resolved_env_vars(None, None))
+
+
 class TestSudoEnvForward(unittest.TestCase):
     """_sudo_env_forward carries cluster env_vars past sudo's env_reset."""
 
     def test_no_env_vars_key_yields_empty(self):
-        self.assertEqual(anc_lib._sudo_env_forward({"node_dict": {}}), ("", ""))
+        self.assertEqual(anc_lib._sudo_env_forward(None), ("", ""))
 
     def test_empty_env_vars_yields_empty(self):
-        self.assertEqual(anc_lib._sudo_env_forward({"env_vars": {}}), ("", ""))
+        self.assertEqual(anc_lib._sudo_env_forward({}), ("", ""))
 
     def test_non_dict_env_vars_yields_empty(self):
         for bad in ("ROCM_PATH=/x", ["ROCM_PATH"], 7, None):
-            self.assertEqual(anc_lib._sudo_env_forward({"env_vars": bad}), ("", ""))
+            self.assertEqual(anc_lib._sudo_env_forward(bad), ("", ""))
 
     def test_single_var_forwarded_by_name(self):
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"ROCM_PATH": "/opt/custom-rocm"}})
+        prelude, seg = anc_lib._sudo_env_forward({"ROCM_PATH": "/opt/custom-rocm"})
         self.assertEqual(prelude, "")
         self.assertEqual(seg, 'env ROCM_PATH="$ROCM_PATH" ')
 
     def test_value_is_never_interpolated_for_a_plain_var(self):
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"FOO": "'; rm -rf / #"}})
+        prelude, seg = anc_lib._sudo_env_forward({"FOO": "'; rm -rf / #"})
         self.assertEqual((prelude, seg), ("", 'env FOO="$FOO" '))
 
     def test_illegal_names_rejected(self):
         for bad in ("FOO; rm -rf /", "FOO BAR", "2FOO", "", "FOO-BAR", "FOO$BAR", "FOO'"):
             with self.assertRaises(ValueError):
-                anc_lib._sudo_env_forward({"env_vars": {bad: "v"}})
+                anc_lib._sudo_env_forward({bad: "v"})
 
     def test_non_string_name_rejected(self):
         with self.assertRaises(ValueError):
-            anc_lib._sudo_env_forward({"env_vars": {7: "v"}})
+            anc_lib._sudo_env_forward({7: "v"})
 
     def test_illegal_name_rejected_even_when_value_blank(self):
         with self.assertRaises(ValueError):
-            anc_lib._sudo_env_forward({"env_vars": {"BAD NAME": ""}})
+            anc_lib._sudo_env_forward({"BAD NAME": ""})
 
     def test_search_path_keeps_root_value_first(self):
         # Replacing PATH would substitute the login user's PATH for sudoers
         # secure_path, dropping /sbin and /bin and with them the root-only
         # helpers ANC shells out to.
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"PATH": "/opt/tools/bin:$PATH"}})
+        prelude, seg = anc_lib._sudo_env_forward({"PATH": "/opt/tools/bin:$PATH"})
         self.assertIn("__cvs_sudo_PATH=$(sudo -n printenv PATH", prelude)
         self.assertIn('__cvs_arg_PATH="PATH=${__cvs_sudo_PATH}:"/opt/tools/bin', prelude)
         self.assertEqual(seg, 'env ${__cvs_arg_PATH:+"$__cvs_arg_PATH"} ')
@@ -792,22 +840,22 @@ class TestSudoEnvForward(unittest.TestCase):
         # "$PATH" in the configured value expands to the login user's ENTIRE
         # PATH; forwarding that would put user-writable dirs on root's path.
         for form in ("/opt/tools/bin:$PATH", "$PATH:/opt/tools/bin"):
-            prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"PATH": form}})
+            prelude, seg = anc_lib._sudo_env_forward({"PATH": form})
             self.assertIn("/opt/tools/bin", prelude)
             self.assertNotIn("${PATH}", prelude)
             self.assertNotIn('"$PATH"', prelude)
             self.assertNotIn("${PATH}", seg)
 
     def test_separator_only_when_root_had_a_value(self):
-        prelude, _ = anc_lib._sudo_env_forward({"env_vars": {"LD_LIBRARY_PATH": "/x"}})
-        _, seg = anc_lib._sudo_env_forward({"env_vars": {"LD_LIBRARY_PATH": "/x"}})
+        prelude, _ = anc_lib._sudo_env_forward({"LD_LIBRARY_PATH": "/x"})
+        _, seg = anc_lib._sudo_env_forward({"LD_LIBRARY_PATH": "/x"})
         self.assertIn("${__cvs_sudo_LD_LIBRARY_PATH:+:}", seg)
 
     def test_search_path_adding_nothing_is_skipped(self):
-        self.assertEqual(anc_lib._sudo_env_forward({"env_vars": {"PATH": "$PATH"}}), ("", ""))
+        self.assertEqual(anc_lib._sudo_env_forward({"PATH": "$PATH"}), ("", ""))
 
     def test_configured_entries_are_shell_quoted(self):
-        prelude, _ = anc_lib._sudo_env_forward({"env_vars": {"PATH": "/opt/a b;rm -rf /"}})
+        prelude, _ = anc_lib._sudo_env_forward({"PATH": "/opt/a b;rm -rf /"})
         self.assertIn("'/opt/a b;rm -rf /'", prelude)
 
     def test_refused_path_capture_emits_no_assignment_at_all(self):
@@ -815,7 +863,7 @@ class TestSudoEnvForward(unittest.TestCase):
         # would hand root a PATH of only the configured entries -- worse than the
         # replace this exists to prevent, and severe enough that /bin/sh stops
         # resolving. The argument must expand to nothing instead.
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"PATH": "/opt/tools/bin"}})
+        prelude, seg = anc_lib._sudo_env_forward({"PATH": "/opt/tools/bin"})
         self.assertIn('__cvs_arg_PATH=""', prelude)
         self.assertIn('if [ -n "$__cvs_sudo_PATH" ]', prelude)
         self.assertEqual(seg, 'env ${__cvs_arg_PATH:+"$__cvs_arg_PATH"} ')
@@ -824,7 +872,7 @@ class TestSudoEnvForward(unittest.TestCase):
         # Root legitimately has no LD_LIBRARY_PATH, so an empty capture there is
         # normal and the configured entries become the whole value -- it must NOT
         # be dropped the way a refused PATH capture is.
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"LD_LIBRARY_PATH": "/opt/x"}})
+        prelude, seg = anc_lib._sudo_env_forward({"LD_LIBRARY_PATH": "/opt/x"})
         self.assertNotIn("__cvs_arg_LD_LIBRARY_PATH", prelude)
         self.assertEqual(
             seg,
@@ -834,10 +882,10 @@ class TestSudoEnvForward(unittest.TestCase):
     def test_capture_marker_only_for_path(self):
         # Root legitimately has no LD_LIBRARY_PATH (sudo strips LD_*) or
         # PYTHONPATH, so a marker there would fire on every healthy run.
-        prelude, _ = anc_lib._sudo_env_forward({"env_vars": {"PATH": "/x"}})
+        prelude, _ = anc_lib._sudo_env_forward({"PATH": "/x"})
         self.assertIn(anc_lib.SUDO_ENV_CAPTURE_FAILED, prelude)
         for name in ("LD_LIBRARY_PATH", "PYTHONPATH"):
-            prelude, _ = anc_lib._sudo_env_forward({"env_vars": {name: "/x"}})
+            prelude, _ = anc_lib._sudo_env_forward({name: "/x"})
             self.assertIn(f"__cvs_sudo_{name}=$(sudo -n printenv {name}", prelude)
             self.assertNotIn(anc_lib.SUDO_ENV_CAPTURE_FAILED, prelude)
 
@@ -845,26 +893,26 @@ class TestSudoEnvForward(unittest.TestCase):
         # MANPATH is excluded: a leading/trailing colon there is meaningful.
         self.assertEqual(anc_lib._SUDO_MERGE_PATH_VARS, frozenset({"PATH", "LD_LIBRARY_PATH", "PYTHONPATH"}))
         for name in ("MANPATH", "PKG_CONFIG_PATH", "LIBRARY_PATH", "CPATH"):
-            prelude, seg = anc_lib._sudo_env_forward({"env_vars": {name: "/x"}})
+            prelude, seg = anc_lib._sudo_env_forward({name: "/x"})
             self.assertEqual(prelude, "")
             self.assertEqual(seg, f'env {name}="${name}" ')
 
     def test_blank_value_is_not_forwarded(self):
         for blank in ("", "   "):
-            self.assertEqual(anc_lib._sudo_env_forward({"env_vars": {"ROCM_PATH": blank}}), ("", ""))
+            self.assertEqual(anc_lib._sudo_env_forward({"ROCM_PATH": blank}), ("", ""))
 
     def test_null_value_is_rejected_not_treated_as_blank(self):
         # An explicitly-supplied key with a null value is a mistake, not "unset".
         with self.assertRaises(ValueError):
-            anc_lib._sudo_env_forward({"env_vars": {"ROCM_PATH": None}})
+            anc_lib._sudo_env_forward({"ROCM_PATH": None})
 
     def test_blank_value_skipped_but_others_kept(self):
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"ROCM_PATH": "", "HSA_OVERRIDE": "1"}})
+        prelude, seg = anc_lib._sudo_env_forward({"ROCM_PATH": "", "HSA_OVERRIDE": "1"})
         self.assertEqual(prelude, "")
         self.assertEqual(seg, 'env HSA_OVERRIDE="$HSA_OVERRIDE" ')
 
     def test_mixed_merge_and_replace(self):
-        prelude, seg = anc_lib._sudo_env_forward({"env_vars": {"PATH": "/x", "ROCM_PATH": "/y"}})
+        prelude, seg = anc_lib._sudo_env_forward({"PATH": "/x", "ROCM_PATH": "/y"})
         self.assertIn("__cvs_sudo_PATH=", prelude)
         self.assertNotIn("__cvs_sudo_ROCM_PATH", prelude)
         self.assertIn('ROCM_PATH="$ROCM_PATH"', seg)
@@ -967,6 +1015,30 @@ class TestRunAncSelectionForwardsEnv(unittest.TestCase):
         self.assertNotIn("cmd", ran)
         ft.assert_called_once()
         self.assertIn("env_vars", ft.call_args[0][0])
+
+    def test_command_uses_the_resolved_env_not_the_cluster_file(self):
+        # A test config that replaces env_vars must be what reaches sudo.
+        class FakeConfig:
+            def get(self, key, default=None):
+                return {"ROCM_PATH": "/from-test-config"} if key == "env_vars" else default
+
+        cluster = self._cluster({"ROCM_PATH": "/stale-from-cluster"})
+        cfg = {"anc": {"print_all_to_console": "True"}}
+        captured = {}
+
+        class FakeOrch:
+            config = FakeConfig()
+
+            def exec(self, cmd, inactivity_timeout=None, timeout=None):  # noqa: ARG002
+                # The sudo capability probe runs first; keep the ANC command.
+                if "anc.py" in cmd:
+                    captured["cmd"] = cmd
+                return {"node1": "SUDO_ENV_OK"}
+
+        with _patch_run_dir("/ws/cvs_runs/1"):
+            with patch.object(anc_lib, "print_test_output"), patch.object(anc_lib, "update_test_result"):
+                anc_lib.run_anc_groups(FakeOrch(), cluster, cfg, ["cpu_content_check"], "test_cpu_content_check")
+        self.assertIn('ROCM_PATH="$ROCM_PATH"', captured["cmd"])
 
     def test_path_capture_precedes_the_cd_in_print_all_mode(self):
         # The capture has to run before the command it feeds, in the same shell.
