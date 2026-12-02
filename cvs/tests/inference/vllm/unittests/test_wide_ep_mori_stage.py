@@ -29,13 +29,8 @@ class _Lifecycle:
         self.recorded.append((nodeid, label, unit))
 
 
-def _variant(enable_expert_parallel=True, data_parallel_size=16):
-    return SimpleNamespace(
-        server_params=SimpleNamespace(
-            enable_expert_parallel=enable_expert_parallel,
-            data_parallel_size=data_parallel_size,
-        )
-    )
+def _variant(ep=True, dp=16):
+    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, dp=dp))
 
 
 _REQUEST = SimpleNamespace(node=SimpleNamespace(nodeid="vllm_distributed.py::test_wide_ep_mori"))

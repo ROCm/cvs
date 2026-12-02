@@ -100,7 +100,7 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
     if not wide_ep_enabled(variant_config):
-        pytest.skip("wide-EP is not enabled (needs enable_expert_parallel and data_parallel_size > 1)")
+        pytest.skip("wide-EP is not enabled (needs server_params.ep and server_params.dp > 1)")
     started = time.monotonic()
     out = orch.exec(MORI_ENSURE_CMD, timeout=MORI_INSTALL_TIMEOUT_SEC, detailed=True)
     lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)

@@ -7,15 +7,9 @@ from cvs.lib.report.profile import load_json_profile
 from cvs.lib.report.profiles.hooks.vllm_run_card import vllm_run_card_display
 
 
-def _variant(tp=16, pp=1, dp=1, enable_expert_parallel=False):
+def _variant(tp=1, pp=1, dp=1, ep=False):
     return SimpleNamespace(
-        server_params=SimpleNamespace(
-            model="deepseek-ai/DeepSeek-V4-Flash",
-            tensor_parallel_size=tp,
-            pipeline_parallel_size=pp,
-            data_parallel_size=dp,
-            enable_expert_parallel=enable_expert_parallel,
-        ),
+        server_params=SimpleNamespace(model="deepseek-ai/DeepSeek-V4-Flash", tp=tp, pp=pp, dp=dp, ep=ep),
         gpu_arch="MI325X",
         enforce_thresholds=False,
     )
@@ -27,10 +21,13 @@ def _display(variant, provenance=None):
 
 class TestVllmRunCard(unittest.TestCase):
     def test_wide_ep_shows_tp_and_ep_without_pp(self):
-        display = _display(_variant(tp=16, dp=16, enable_expert_parallel=True))
-        self.assertEqual(display["TP"], "16")
+        display = _display(_variant(tp=1, dp=16, ep=True))
+        self.assertEqual(display["TP"], "1")
         self.assertEqual(display["EP"], "16")
         self.assertNotIn("PP", display)
+
+    def test_wide_ep_group_size_is_tp_times_dp(self):
+        self.assertEqual(_display(_variant(tp=2, dp=8, ep=True))["EP"], "16")
 
     def test_plain_distributed_shows_tp_and_pp_without_ep(self):
         display = _display(_variant(tp=8, pp=2))
@@ -39,7 +36,7 @@ class TestVllmRunCard(unittest.TestCase):
         self.assertNotIn("EP", display)
 
     def test_expert_parallel_on_one_dp_rank_is_not_wide_ep(self):
-        display = _display(_variant(tp=8, dp=1, enable_expert_parallel=True))
+        display = _display(_variant(tp=8, dp=1, ep=True))
         self.assertEqual(display["PP"], "1")
         self.assertNotIn("EP", display)
 

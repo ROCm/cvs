@@ -5,13 +5,8 @@ from types import SimpleNamespace
 from cvs.lib.inference import vllm_wide_ep
 
 
-def _variant(enable_expert_parallel, data_parallel_size):
-    return SimpleNamespace(
-        server_params=SimpleNamespace(
-            enable_expert_parallel=enable_expert_parallel,
-            data_parallel_size=data_parallel_size,
-        )
-    )
+def _variant(ep, dp):
+    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, dp=dp))
 
 
 class TestWideEpEnabled(unittest.TestCase):
