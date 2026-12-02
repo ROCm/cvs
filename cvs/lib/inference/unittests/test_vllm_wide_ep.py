@@ -1,3 +1,4 @@
+import shlex
 import unittest
 from types import SimpleNamespace
 
@@ -26,13 +27,26 @@ class TestWideEpEnabled(unittest.TestCase):
 
 
 class TestMoriEnsureCmd(unittest.TestCase):
-    def test_imports_first_then_pip_installs_and_reimports(self):
-        cmd = vllm_wide_ep.MORI_ENSURE_CMD
-        self.assertTrue(cmd.startswith("bash -c "))
-        self.assertIn("import mori", cmd)
-        self.assertIn("python3 -m pip install mori", cmd)
-        self.assertIn(vllm_wide_ep.MORI_VERSION_MARKER, cmd)
-        self.assertLess(cmd.index("import mori"), cmd.index("pip install mori"))
+    @staticmethod
+    def _script():
+        argv = shlex.split(vllm_wide_ep.MORI_ENSURE_CMD)
+        return argv[0], argv[1], argv[2]
+
+    def test_checks_distribution_first_then_installs_pinned_version(self):
+        shell, flag, script = self._script()
+        self.assertEqual((shell, flag), ("bash", "-c"))
+        self.assertIn('m.version("amd_mori")', script)
+        self.assertIn("python3 -m pip install '" + vllm_wide_ep.MORI_REQUIREMENT + "'", script)
+        self.assertIn(vllm_wide_ep.MORI_VERSION_MARKER, script)
+        self.assertLess(script.index("m.version("), script.index("pip install"))
+
+    def test_requirement_pins_the_exact_image_version(self):
+        self.assertEqual(vllm_wide_ep.MORI_REQUIREMENT, "amd_mori==1.2.3.post2.dev48+g2958fce6b")
+
+    def test_does_not_install_unpinned_mori_from_index(self):
+        _, _, script = self._script()
+        self.assertNotIn("pip install mori", script)
+        self.assertNotIn("pip install 'mori'", script)
 
 
 class TestMoriFailures(unittest.TestCase):
