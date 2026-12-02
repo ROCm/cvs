@@ -1,5 +1,6 @@
 {
   "_comment": "vLLM single-node DeepSeek-V4-Flash baseline on MI455X: TP4 PP1, AITER on, FP8 KV cache; no MTP, no TunableOp, stock RCCL. Set paths.shared_fs and server_params.model before running.",
+  "hf_id": "deepseek-ai/DeepSeek-V4-Flash",
   "enforce_thresholds": true,
   "threshold_json": "mi455x_vllm_deepseek-v4-flash_fp8_single_threshold.json",
   "paths": {

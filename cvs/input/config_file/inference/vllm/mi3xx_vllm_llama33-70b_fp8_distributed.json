@@ -1,5 +1,6 @@
 {
   "_comment": "MI325X distributed serving workload, TP8/PP2 on two eight-GPU nodes. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+  "hf_id": "amd/Llama-3.3-70B-Instruct-FP8-KV",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_llama33-70b_fp8_distributed_threshold.json",
   "paths": {

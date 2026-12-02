@@ -1,5 +1,6 @@
 {
   "_comment": "MI325X distributed serving workload, TP8/PP2 on two eight-GPU nodes. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+  "hf_id": "amd/Qwen3.5-397B-A17B-MXFP4",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_qwen35-397b-a17b_mxfp4_distributed_threshold.json",
   "paths": {

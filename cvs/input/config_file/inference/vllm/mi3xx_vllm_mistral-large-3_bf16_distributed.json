@@ -1,5 +1,6 @@
 {
   "_comment": "vLLM distributed workload. Set container.image, server_params.model, the socket-interface environment, and the models mount before running.",
+  "hf_id": "mistralai/Mistral-Large-3-675B-Instruct-2512",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_mistral-large-3_bf16_distributed_threshold.json",
   "paths": {

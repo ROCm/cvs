@@ -1,5 +1,6 @@
 {
   "_comment": "vLLM single-node workload. Set container.image, server_params.model, and the models mount before running.",
+  "hf_id": "amd/Llama-3.3-70B-Instruct-FP8-KV",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_llama33-70b_fp8_single_threshold.json",
   "paths": {

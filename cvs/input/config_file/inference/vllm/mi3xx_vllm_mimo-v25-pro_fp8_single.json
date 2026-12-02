@@ -1,5 +1,6 @@
 {
   "_comment": "vLLM single-node workload. Set container.image, server_params.model, and the models mount before running.",
+  "hf_id": "XiaomiMiMo/MiMo-V2.5-Pro",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_mimo-v25-pro_fp8_single_threshold.json",
   "paths": {
