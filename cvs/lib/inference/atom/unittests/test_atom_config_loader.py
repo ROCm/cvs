@@ -27,13 +27,10 @@ from cvs.lib.inference.atom.unittests.shipped_configs import (
 from cvs.parsers.schemas import ServingContainerSpec
 
 
-def _variant(env=None, volumes=None, image="img", pin="", cluster_env=None):
+def _variant(env=None, volumes=None, image="img", pin=""):
     args = {"volumes": volumes} if volumes is not None else {}
     return SimpleNamespace(
-        container=ServingContainerSpec(
-            name="c", image=image, runtime={"name": "docker", "args": args}, env=cluster_env or {}
-        ),
-        atom=SimpleNamespace(env=env or {}),
+        container=ServingContainerSpec(name="c", image=image, runtime={"name": "docker", "args": args}, env=env or {}),
         paths=SimpleNamespace(hf_token_file="/home/x/.hf"),
         run_card=SimpleNamespace(atom_image_pin=pin),
     )
@@ -77,11 +74,9 @@ class TestImagePin(unittest.TestCase):
 
 class TestContainerBlock(unittest.TestCase):
     def test_server_env_becomes_container_env_without_tokens(self):
-        variant = _variant(
-            env={"HF_TOKEN": "hf_secret_value", "HUGGINGFACE_HUB_TOKEN": "hf_alias_secret", "VLLM_ROCM_USE_AITER": "1"},
-            volumes=["/home/x:/home/x"],
-        )
-        block = atom_container_block({}, variant)
+        variant = _variant(env={"VLLM_ROCM_USE_AITER": "1"}, volumes=["/home/x:/home/x"])
+        cluster = {"env": {"HF_TOKEN": "hf_secret_value", "HUGGINGFACE_HUB_TOKEN": "hf_alias_secret"}}
+        block = atom_container_block(cluster, variant)
         self.assertEqual(block["env"], {"VLLM_ROCM_USE_AITER": "1"})
         self.assertNotIn("hf_secret_value", str(block))
         self.assertNotIn("hf_alias_secret", str(block))
@@ -151,8 +146,8 @@ class TestShippedConfigs(unittest.TestCase):
 
     def test_a_mi355x_mxfp4_config_gets_no_triton_env(self):
         variant = load_shipped("mi355x_atom_kimi-k27-code_mxfp4_single.json")
-        self.assertNotIn("ATOM_USE_TRITON_MOE", variant.atom.env)
-        self.assertNotIn("ATOM_USE_TRITON_GEMM", variant.atom.env)
+        self.assertNotIn("ATOM_USE_TRITON_MOE", variant.container.env)
+        self.assertNotIn("ATOM_USE_TRITON_GEMM", variant.container.env)
 
     def test_the_drivers_come_from_the_file_dialect(self):
         cases = (
@@ -167,8 +162,9 @@ class TestShippedConfigs(unittest.TestCase):
     def test_the_multinode_config_keeps_its_topology(self):
         variant = load_shipped("mi3xx_atom_vllm_deepseek-r1_fp8_distributed.json")
         self.assertEqual((variant.server_params.nnodes, variant.server_params.pp), (2, 2))
-        self.assertEqual(variant.atom.ib_netdev, "auto")
-        self.assertEqual(variant.atom.ib_hca_devices, "auto")
+        self.assertEqual(variant.container.env["NCCL_IB_GID_INDEX"], "3")
+        self.assertNotIn("NCCL_IB_HCA", variant.container.env)
+        self.assertNotIn("NCCL_SOCKET_IFNAME", variant.container.env)
         self.assertEqual(variant.benchmark_params.scaling_baseline_output_throughput, 1500)
         self.assertIn("scaling.efficiency_pct", variant.thresholds.get("ISL=512,OSL=512,TP=8,PP=2,CONC=16"))
 

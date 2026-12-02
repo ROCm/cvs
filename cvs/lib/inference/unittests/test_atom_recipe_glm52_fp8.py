@@ -19,7 +19,7 @@ class TestAtomRecipeGlm52Fp8(unittest.TestCase):
         self.assertEqual(variant.server_params.tp, 8)
         self.assertNotIn("--method", variant.atom.atom_args)
         self.assertFalse(variant.enforce_thresholds)
-        self.assertEqual(variant.atom.env["AITER_QUICK_REDUCE_QUANTIZATION"], "INT4")
+        self.assertEqual(variant.container.env["AITER_QUICK_REDUCE_QUANTIZATION"], "INT4")
         for cell in variant.expected_cells():
             self.assertIn(cell, variant.thresholds.cells)
 
@@ -48,7 +48,7 @@ class TestAtomRecipeGlm52Fp8(unittest.TestCase):
         self.assertEqual(sglang_pp.server_params.nnodes, 2)
         self.assertEqual(sglang_pp.server_params.pp, 2)
         self.assertEqual(
-            sglang.atom.env["SGLANG_EXTERNAL_MODEL_PACKAGE"],
+            sglang.container.env["SGLANG_EXTERNAL_MODEL_PACKAGE"],
             "atom.plugin.sglang.models",
         )
         for stem in (sglang, sglang_pp):

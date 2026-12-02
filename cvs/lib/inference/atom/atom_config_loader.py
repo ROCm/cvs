@@ -194,8 +194,8 @@ def atom_container_block(cluster_container, variant):
     """Merge cluster and variant container config, then bind the token file.
 
     The cluster block is the fallback for every ``runtime.args`` key the variant
-    leaves unset. A non-empty ``atom.env`` replaces the variant's container
-    ``env``, so the server variables are also ``docker -e`` flags.
+    leaves unset. The variant's ``container.env`` holds the server variables, so
+    they are also ``docker -e`` flags.
 
     Secret env keys are removed after the merge. Stripping the variant first
     would leave a token set in the cluster ``container.env`` or in
@@ -206,8 +206,6 @@ def atom_container_block(cluster_container, variant):
     """
     block = variant.container.model_dump()
     block["runtime"]["args"] = variant.container.runtime.args.model_dump(exclude_unset=True)
-    if variant.atom.env:
-        block["env"] = dict(variant.atom.env)
     merged = _deep_merge(cluster_container or {}, block)
     blocks = [merged]
     runtime = merged.get("runtime") if isinstance(merged, dict) else None

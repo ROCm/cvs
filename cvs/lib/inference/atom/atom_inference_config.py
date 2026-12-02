@@ -13,9 +13,9 @@ current ATOM serving dialect still loads, with one warning.
 import re
 import shlex
 import warnings
-from typing import Dict, List, Literal, Optional, Union
+from typing import List, Literal
 
-from pydantic import Field, create_model, field_validator, model_validator
+from pydantic import Field, create_model, model_validator
 
 from cvs.lib import globals
 from cvs.lib.inference.atom.atom_config_loader import (
@@ -123,33 +123,15 @@ def wait_schedule(timeouts):
     }
 
 
-def _normalize_ib_netdev(cls, value):
-    raw = (value or "").strip()
-    if raw and raw.lower() != "auto" and _IB_HCA_NETDEV_RE.match(raw):
-        log.warning(
-            "atom.ib_netdev=%r looks like an IB HCA name; coercing to 'auto' "
-            "(socket netdev is discovered from cluster IPs at runtime)",
-            raw,
-        )
-        return "auto"
-    return value
-
-
 AtomBlock = create_model(
     "AtomBlock",
     __base__=_Forbid,
-    __validators__={"_normalize_ib_netdev": field_validator("ib_netdev", mode="after")(_normalize_ib_netdev)},
     driver=(Literal["atom", "vllm_atom", "sglang"], "atom"),
     # CLI tokens appended to ``python -m atom.entrypoints.openai_server`` (driver atom).
     atom_args=(List[str], Field(default_factory=list)),
     # CLI tokens appended to ``python3 -m sglang.launch_server`` (driver sglang).
     sglang_args=(List[str], Field(default_factory=list)),
-    # "auto" or absent uses what ibv_devinfo reports; a list is checked against it.
-    ib_hca_devices=(Union[Literal["auto"], List[str], None], None),
-    # "auto" or absent resolves the socket netdev from cluster IPs at runtime.
-    ib_netdev=(Optional[str], None),
     master_addr=(str, ""),
-    env=(Dict[str, str], Field(default_factory=dict)),
     reuse_server_across_sweep=(bool, True),
 )
 
@@ -168,7 +150,7 @@ def _check_atom(self):
     server = self.server_params
     atom = self.atom
     nnodes = server.nnodes or 1
-    atom.env = merge_mxfp4_triton_env(self.model.precision, atom.env, gpu_arch=self.gpu_arch)
+    self.container.env = merge_mxfp4_triton_env(self.model.precision, self.container.env, gpu_arch=self.gpu_arch)
 
     if atom.driver == "atom" and nnodes > 1 and server.pp > 1:
         raise ValueError(
@@ -260,9 +242,6 @@ _OLD_KEYS = {
     "server_params.context_length": "server_params.max_model_length",
     "benchmark_params.max_model_length": "server_params.max_model_length",
     "server_params.master_addr": "atom.master_addr",
-    "server_params.ib_hca_devices": "atom.ib_hca_devices",
-    "server_params.ib_netdev": "atom.ib_netdev",
-    "server_params.env": "atom.env",
     "benchmark_params.reuse_server_across_sweep": "atom.reuse_server_across_sweep",
     "accuracy.tasks": "accuracy.lm_eval.tasks",
     "mtp_quality": "accuracy.mtp_quality",
@@ -342,6 +321,82 @@ def _flags_rule(config):
             raise ValueError("server_params.add_flags is only read by the sglang driver")
         rows["server_params.add_flags"] = OldKey("atom.sglang_args")
     return rows
+
+
+SOCKET_NETDEV_ENV = ("NCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+
+
+def _is_multinode(config):
+    try:
+        return int(str(_section(config, "server_params").get("nnodes") or 1)) > 1
+    except ValueError:
+        return False
+
+
+def _merged_old_env(server, args):
+    """The env main ran with: ``runtime.args.env`` over ``server_params.env``, nulls skipped."""
+    env = dict(server.get("env")) if isinstance(server.get("env"), dict) else {}
+    if isinstance(args.get("env"), dict):
+        env.update({str(name): str(value) for name, value in args["env"].items() if value is not None})
+    return env
+
+
+def _env_rows(server, args, env):
+    rows = {}
+    for path, block in (
+        (("server_params", "env"), server.get("env")),
+        (("container", "runtime", "args", "env"), args.get("env")),
+    ):
+        if not isinstance(block, dict):
+            continue
+        if not block:
+            rows[path] = OLD_KEY_DROPPED
+        for name, value in block.items():
+            if value is None and path[0] == "container":
+                rows[(*path, name)] = OLD_KEY_DROPPED
+            else:
+                rows[(*path, name)] = OldKey(("container", "env", name), value=env[name])
+    return rows
+
+
+def _device_rows(server, env, multinode):
+    """Explicit device keys become the variables main exported on a multinode run.
+
+    The server's own env won over them. ``auto`` and an HCA name in ``ib_netdev``
+    left discovery in charge, and a single-node run never read either key, so
+    those drop.
+    """
+    rows = {}
+    if "ib_hca_devices" in server:
+        hcas = server["ib_hca_devices"]
+        if hcas is None or hcas == "auto" or hcas == []:
+            rows["server_params.ib_hca_devices"] = OLD_KEY_DROPPED
+        elif not isinstance(hcas, list):
+            rows["server_params.ib_hca_devices"] = OLD_KEY_UNMAPPED
+        elif multinode and "NCCL_IB_HCA" not in env:
+            rows["server_params.ib_hca_devices"] = OldKey(
+                ("container", "env", "NCCL_IB_HCA"), value=",".join(str(name) for name in hcas)
+            )
+        else:
+            rows["server_params.ib_hca_devices"] = OLD_KEY_DROPPED
+    if "ib_netdev" in server:
+        netdev = str(server["ib_netdev"] or "").strip()
+        names = [name for name in SOCKET_NETDEV_ENV if name not in env]
+        explicit = netdev and netdev.lower() != "auto" and not _IB_HCA_NETDEV_RE.match(netdev)
+        if not (explicit and multinode and names):
+            rows["server_params.ib_netdev"] = OLD_KEY_DROPPED
+        else:
+            rows["server_params.ib_netdev"] = OldKey(("container", "env", names[0]), value=netdev)
+            for name in names[1:]:
+                rows[("server_params", "ib_netdev", name)] = OldKey(("container", "env", name), value=netdev)
+    return rows
+
+
+def _env_rule(config):
+    server = _section(config, "server_params")
+    args = _section(_section(_section(config, "container"), "runtime"), "args")
+    env = _merged_old_env(server, args)
+    return {**_env_rows(server, args, env), **_device_rows(server, env, _is_multinode(config))}
 
 
 def _client_rule(config):
@@ -621,6 +676,7 @@ def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
             _backend_rule,
             _ports_rule,
             _flags_rule,
+            _env_rule,
             _client_rule,
             _server_timeout_rule,
             _client_timeout_rule,
