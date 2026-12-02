@@ -1,8 +1,8 @@
 {
-    "_comment": "SGLang disaggregated DeepSeek-R1-0528 workload with cache-aware prefill and decode routing.",
+    "_comment": "SGLang disaggregated deepseek-ai/DeepSeek-V4-Flash-Base workload with cache-aware prefill and decode routing.",
     "enforce_thresholds": false,
     "gpu_name" : "<changeme> mi325",
-    "threshold_json": "mi325_sglang_deepseek_r1_0528_threshold.json",
+    "threshold_json": "mi325_sglang_deepseek_v4_flash_tp8_threshold.json",
     "paths": {
       "shared_fs": "/home/{user-id}",
       "models_dir": "/root/models",
@@ -40,35 +40,37 @@
             "SGLANG_USE_AITER": "1",
             "AMDGCN_USE_BUFFER_OPS": "1",
             "ROCM_QUICK_REDUCE_QUANTIZATION": "INT8",
-            "GPU_ARCHS": "gfx942"
+            "GPU_ARCHS": "gfx942",
+            "SGLANG_HACK_FLASHMLA_BACKEND": "triton"
           }
         }
       }
     },
     "_sglang_cli_note": "CLI forms for SGLang v0.5.23 and later images. For older images set false, sglang_router.launch_router and sglang.bench_serving, or delete this block to detect the image in the container.",
     "sglang_cli": {
-        "split_cuda_graph_flags": true,
-        "router_binary": "sgl-router",
-        "benchmark_module": "sglang.benchmark.serving"
+      "split_cuda_graph_flags": true,
+      "router_binary": "sgl-router",
+      "benchmark_module": "sglang.benchmark.serving"
     },
-
+  
     "server_params": {
       "backend": "sglang",
       "nnodes": "2",
       "log_level": "info",
-      "model": "/root/models/DeepSeek-R1-0528",
+      "model": "/root/models/DeepSeek-V4-Flash-Base",
       "max_concurrency": "256",
       "prefill_policy": "cache_aware",
       "decode_policy": "cache_aware",
       "tensor_parallelism": "8",
       "pipeline_parallelism": "1",
-      "memory_fraction": "0.7",
+      "memory_fraction": "0.5",
       "tokenizer_mode": "auto",
       "inference_poll_iterations": "16",
       "lng_ctx_activate": false,
       "context_length": "163840",
       "chunked_prefill_size": "8192",
       "max_prefill_tokens": "8192",
+      "_comment": "If --disaggregation-transfer-backend mori is removed, it defaults to Mooncake",
       "add_flags": ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
     },
     "benchmark_params": {
@@ -76,7 +78,7 @@
       "data_set_name": "random",
       "num_prompts": "25",
       "random_range_ratio": "0.5",
-      "model_num_params": "671000000000",
+      "model_num_params": "13000000000",
       "peak_gpu_tflops": "2615"
     },
     "long_ctx_niah": {
@@ -108,8 +110,7 @@
           "tasks": "gsm8k",
           "num_fewshot": "5",
           "batch_size": "auto",
-          "limit": "100",
-          "num_concurrent": "4",
+          "num_concurrent": "50",
           "exec_timeout_sec": "7200",
           "extra_model_args": "tokenizer_backend=huggingface"
         }
@@ -137,3 +138,5 @@
       ]
     }
   }
+
+  

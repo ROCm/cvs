@@ -69,7 +69,7 @@ Set up config
 
 Shipped templates are named ``mi3xx_sglang_<model>_<topology>.json`` and
 ``mi35x_sglang_<model>_<topology>.json``. ``<model>`` is ``llama_70b``,
-``deepseek_r1_0528``, or ``qwen35_397b``. ``<topology>`` is ``single``, ``distributed``,
+``deepseek_r1_0528``, ``deepseek_v4_flash``, or ``qwen35_397b``. ``<topology>`` is ``single``, ``distributed``,
 or ``disaggregated``. MI30x configs use the ``mi325_sglang_*_threshold.json`` files.
 MI35x configs use the ``mi355_sglang_*_threshold.json`` files.
 
