@@ -7,8 +7,78 @@ built-in unittest framework.
 
 import shlex
 import unittest
-from cvs.lib.env_lib import build_env_prefix, redact_secrets
+from unittest.mock import patch
+
+from cvs.lib import env_lib
+from cvs.lib.env_lib import build_env_prefix, env_var_problem, redact_secrets
 from cvs.unittests.support import FAKE_CRED, TMP
+
+
+class TestEnvVarProblem(unittest.TestCase):
+    """A name cannot be quoted in ``export <name>=value``, so it must be legal."""
+
+    def test_legal_entries_have_no_problem(self):
+        for key, value in (("PATH", "/x"), ("_FOO", "1"), ("A1_b2", ""), ("X", "a b;c")):
+            self.assertIsNone(env_var_problem(key, value))
+
+    def test_injection_name_reported(self):
+        problem = env_var_problem("FOO; rm -rf /", "/x")
+        self.assertIsNotNone(problem)
+        self.assertIn("cannot be quoted", problem)
+
+    def test_other_illegal_names_reported(self):
+        for bad in ("FOO BAR", "2FOO", "", "FOO-BAR", "FOO$BAR", "FOO'", "FOO\nBAR", 7):
+            self.assertIsNotNone(env_var_problem(bad, "v"))
+
+    def test_non_string_value_reported(self):
+        for bad in (123, None, ["/x"], {"a": 1}):
+            problem = env_var_problem("FOO", bad)
+            self.assertIsNotNone(problem)
+            self.assertIn("must be a string", problem)
+
+
+class TestBuildEnvPrefixSkipsUnsafeEntries(unittest.TestCase):
+    """Unsafe entries are skipped, never raised and never emitted."""
+
+    def _build(self, env_vars):
+        """Build and return (result, number_of_warnings)."""
+        with patch.object(env_lib.log, "warning") as warn:
+            result = build_env_prefix(env_vars)
+        return result, warn.call_count
+
+    def test_injection_key_is_not_emitted(self):
+        result, warned = self._build({"FOO; touch /tmp/pwn #": "/x"})
+        self.assertEqual(result, "")
+        self.assertEqual(warned, 1)
+
+    def test_injection_key_skipped_for_every_value_form(self):
+        for value in ("/x", "/x:$FOO", "$FOO:/x"):
+            result, warned = self._build({"FOO; id #": value})
+            self.assertEqual(result, "")
+            self.assertEqual(warned, 1)
+
+    def test_non_string_value_is_skipped_not_raised(self):
+        # Previously an AttributeError escaped from .endswith during orchestrator
+        # construction; it must now be a warning and a skip.
+        for bad in (123, None, ["/x"]):
+            result, warned = self._build({"ROCM_PATH": bad})
+            self.assertEqual(result, "")
+            self.assertEqual(warned, 1)
+
+    def test_non_mapping_is_skipped_not_raised(self):
+        result, warned = self._build(["A=1"])
+        self.assertEqual(result, "")
+        self.assertEqual(warned, 1)
+
+    def test_good_entries_survive_a_bad_sibling(self):
+        result, warned = self._build({"BAD KEY": "1", "GOOD": "2"})
+        self.assertEqual(result, "export GOOD=2")
+        self.assertEqual(warned, 1)
+
+    def test_nothing_warned_for_a_clean_mapping(self):
+        result, warned = self._build({"FOO": "bar"})
+        self.assertEqual(result, "export FOO=bar")
+        self.assertEqual(warned, 0)
 
 
 class TestBuildEnvPrefix(unittest.TestCase):
