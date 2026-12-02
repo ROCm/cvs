@@ -80,6 +80,38 @@ class TestVersionsAndConfig(unittest.TestCase):
         self.assertTrue(amdtools_lib.as_bool("True"))
         self.assertFalse(amdtools_lib.as_bool(None, default=False))
 
+    def test_unreachable_marker_in_output_counts_as_unreachable(self):
+        # Both SSH backends KEEP an unreachable host and give it the marker as
+        # its output, so checking only for an absent key misses the real shape.
+        from cvs.lib.parallel.phandle import UNREACHABLE_MARKER
+
+        out = {"a": "ok", "b": UNREACHABLE_MARKER}
+        with patch.object(amdtools_lib, "fail_test") as fail:
+            self.assertEqual(amdtools_lib.fail_unreachable_nodes(["a", "b"], out, "install", "ANC"), ["b"])
+            fail.assert_called_once()
+            self.assertIn("unreachable", fail.call_args.args[0])
+
+    def test_unreachable_marker_appended_to_partial_output(self):
+        # inform_unreachability APPENDS the marker to whatever was captured.
+        from cvs.lib.parallel.phandle import UNREACHABLE_MARKER
+
+        out = {"a": "some partial output" + UNREACHABLE_MARKER}
+        with patch.object(amdtools_lib, "fail_test"):
+            self.assertEqual(amdtools_lib.fail_unreachable_nodes(["a"], out, "install", "ANC"), ["a"])
+
+    def test_absent_and_marker_hosts_are_both_reported(self):
+        from cvs.lib.parallel.phandle import UNREACHABLE_MARKER
+
+        out = {"a": "ok", "b": UNREACHABLE_MARKER}
+        with patch.object(amdtools_lib, "fail_test") as fail:
+            self.assertEqual(amdtools_lib.fail_unreachable_nodes(["a", "b", "c"], out, "install", "ANC"), ["b", "c"])
+            self.assertEqual(fail.call_count, 2)
+
+    def test_reachable_output_is_not_mistaken_for_unreachable(self):
+        self.assertFalse(amdtools_lib.is_unreachable_output("ANC_PRESENT"))
+        self.assertFalse(amdtools_lib.is_unreachable_output(""))
+        self.assertFalse(amdtools_lib.is_unreachable_output(None))
+
     def test_run_path(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

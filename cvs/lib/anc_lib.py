@@ -1783,10 +1783,11 @@ def resolve_anc_install_location(orch, cluster_dict, config_dict):
     found in the path <path>" for that node and fail_test (the caller's
     update_test_result turns the recorded failure into a pytest failure).
 
-    Node coverage: any expected node that is unreachable (absent from the exec
-    output) is failed as an unreachable "install location probe" rather than
-    silently passing -- and rather than being misreported as a missing install.
-    Each node yields exactly one failure message, never both.
+    Node coverage: any expected node that is unreachable -- absent from the exec
+    output, or carrying the transport's unreachable marker -- is failed as an
+    unreachable "install location probe" rather than silently passing, and
+    rather than being misreported as a missing install. Each node yields exactly
+    one failure message, never both.
 
     Returns:
       AncPaths on success; None when the location could not be verified on every
@@ -1801,11 +1802,12 @@ def resolve_anc_install_location(orch, cluster_dict, config_dict):
     out_dict = orch.exec(f"test -f '{paths.anc_bin}' && echo ANC_PRESENT || true", timeout=60)
     print_test_output(log, out_dict)
 
-    # orch.exec only returns reachable hosts, so an unreachable node drops out of
-    # out_dict entirely. Flag those as unreachable BEFORE the presence loop and
-    # skip them there, so a node that never answered is not also reported as a
-    # missing install -- which it is not, and which would send the user to debug
-    # a healthy install path.
+    # A node that did not answer is either absent from out_dict or present with
+    # the transport's unreachable marker as its output -- the SSH backends keep
+    # the host and mark it. Flag both BEFORE the presence loop and skip them
+    # there, so a node that never answered is not also reported as a missing
+    # install, which it is not, and which would send the user to debug a healthy
+    # install path.
     unreachable = set(_fail_unreachable_nodes(cluster_dict, out_dict, "install location probe"))
 
     all_present = True
