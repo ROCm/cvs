@@ -3,7 +3,7 @@
 Tests performed (in order):
 1. test_launch_container          - Launch the vLLM container
 2. test_setup_sshd                - Always skipped; vLLM needs no in-container sshd
-3. test_discover_topology         - No-op for single-node execution
+3. test_discover_topology         - Wide-EP only: check the GPUs on the node; otherwise no-op
 4. test_model_fetch               - Verify the model cache has weights
 5. test_openai_compatible_smoke   - Short-lived server answers the OpenAI-compatible API
 6. test_vllm_inference[cell]      - Benchmark one sweep cell and verify its metrics
