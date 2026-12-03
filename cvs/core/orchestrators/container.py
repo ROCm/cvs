@@ -41,11 +41,12 @@ def ib_device_expansion(dev_dir="/dev/infiniband"):
     """Shell substitution that emits ``--device <node>:<node>`` for each entry in *dev_dir*.
 
     The shell on each host expands it when ``docker run`` executes, so every
-    host passes only the RDMA device nodes it has. A glob that matches nothing
-    stays literal, hence the ``-e`` test: without it, a host lacking *dev_dir*
-    would pass the pattern itself as a device path.
+    host passes only the RDMA device nodes it has. The ``-c`` test keeps only
+    character devices: a glob that matches nothing stays literal and fails it, and
+    so do the ``by-ibdev``/``by-path`` directories, which docker rejects as
+    "not a device node".
     """
-    return f'$(for dev in {dev_dir}/*; do [ -e "$dev" ] && echo -n "--device $dev:$dev "; done)'
+    return f'$(for dev in {dev_dir}/*; do [ -c "$dev" ] && echo -n "--device $dev:$dev "; done)'
 
 
 def covered_by_ib_expansion(device, dev_dir="/dev/infiniband"):
@@ -191,11 +192,13 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Returns:
             list: List of capability names
         """
-        capabilities = list(DEFAULT_CONTAINER_ARGS['capabilities'])
-
         # Merge with config.json runtime args
         runtime_config = self.container_config.get('runtime', {})
         runtime_args = runtime_config.get('args', {})
+        # Sites whose container policy denies a default (e.g. SYS_ADMIN) can drop it via
+        # runtime.args.exclude_default_caps.
+        excluded = set(runtime_args.get('exclude_default_caps', []))
+        capabilities = [c for c in DEFAULT_CONTAINER_ARGS['capabilities'] if c not in excluded]
         config_capabilities = runtime_args.get('cap_add', [])
         capabilities.extend(config_capabilities)
 
@@ -208,7 +211,10 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Returns:
             list: List of security option strings
         """
-        security_opts = list(DEFAULT_CONTAINER_ARGS['security_opts'])
+        excluded = set(
+            self.container_config.get('runtime', {}).get('args', {}).get('exclude_default_security_opts', [])
+        )
+        security_opts = [o for o in DEFAULT_CONTAINER_ARGS['security_opts'] if o not in excluded]
 
         # Merge with config.json runtime args
         runtime_config = self.container_config.get('runtime', {})
