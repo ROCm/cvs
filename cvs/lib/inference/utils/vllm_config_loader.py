@@ -51,6 +51,7 @@ _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations
 _NOT_IMPLEMENTED_FIELDS = (
     "server_params.dp",
     "server_params.ep",
+    "server_params.attention_dp",
     "server_params.prefill_nnodes",
     "server_params.long_context",
     "benchmark_params.scaling_baseline_output_throughput",
