@@ -88,7 +88,7 @@ Both templates share the same top-level shape.
 
 .. note::
 
-  ``{user-id}`` is expanded to the user running CVS (``USER``, then ``LOGNAME``, then ``USERNAME``, then ``root``) when a suite loads the cluster file, and when you run ``cvs monitor check_cluster_health``. ``cvs exec`` and ``cvs scp`` leave the characters ``{user-id}`` as the SSH user and key path. Put a literal username in a file you pass to those two commands. The placeholders ``{xx.xx.xx.xx|hostname-N}`` are examples for real IPs or hostnames.
+  ``{user-id}`` is expanded to the user running CVS (``USER``, then ``LOGNAME``, then ``USERNAME``, then ``root``) when a suite loads the cluster file, and by ``cvs exec``, ``cvs scp`` and ``cvs monitor check_cluster_health``. Replace each ``<changeme>-xx.xx.xx.xx|hostname-N`` with a real IP or hostname, one ``node_dict`` entry per node; CVS exits naming the field if any ``<changeme>`` remains.
 
 .. dropdown:: ``cluster_container.json``
 
@@ -100,19 +100,19 @@ Both templates share the same top-level shape.
         "priv_key_file": "/home/{user-id}/.ssh/id_rsa",
 
         "head_node_dict": {
-            "mgmt_ip": "{xx.xx.xx.xx|hostname-1}"
+            "mgmt_ip": "<changeme>-xx.xx.xx.xx|hostname-1"
         },
 
         "env_vars": {},
 
         "node_dict": {
-            "{xx.xx.xx.xx|hostname-1}": {
+            "<changeme>-xx.xx.xx.xx|hostname-1": {
                 "bmc_ip": "NA",
-                "vpc_ip": "{xx.xx.xx.xx|hostname-1}"
+                "vpc_ip": "<changeme>-xx.xx.xx.xx|hostname-1"
             },
-            "{xx.xx.xx.xx|hostname-2}": {
+            "<changeme>-xx.xx.xx.xx|hostname-2": {
                 "bmc_ip": "NA",
-                "vpc_ip": "{xx.xx.xx.xx|hostname-2}"
+                "vpc_ip": "<changeme>-xx.xx.xx.xx|hostname-2"
             }
         },
 
@@ -148,7 +148,7 @@ The following table describes every key accepted at the top level of the cluster
      - ``baremetal`` or ``container``. Suites in the scope table either follow it, force ``container``, or ignore it.
    * - ``username``
      - ``{user-id}``
-     - SSH username for all hosts. Expanded for ``cvs run`` and ``cvs monitor check_cluster_health``. Left literal by ``cvs exec`` and ``cvs scp``.
+     - SSH username for all hosts. ``{user-id}`` is expanded by every ``cvs`` command that reads the cluster file.
    * - ``priv_key_file``
      - ``/home/{user-id}/.ssh/id_rsa``
      - Absolute path to the SSH private key used for every host. The same ``{user-id}`` rule as ``username``.

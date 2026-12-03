@@ -139,9 +139,16 @@ class TestCollectSwitchHosts(unittest.TestCase):
 # ===========================================================================
 
 
+def _patch_key_file_exists(test):
+    patcher = patch("cvs.cli_plugins.exec_plugin.os.path.isfile", return_value=True)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 class TestExecPluginRunErrors(unittest.TestCase):
     def setUp(self):
         self.plugin = ExecPlugin()
+        _patch_key_file_exists(self)
 
     def _make_args(self, **kwargs):
         args = MagicMock()
@@ -210,6 +217,45 @@ class TestExecPluginRunErrors(unittest.TestCase):
                 self.plugin.run(args)
         self.assertEqual(cm.exception.code, 1)
 
+    def test_missing_key_file_exits_with_message(self):
+        args = self._make_args(cluster_file="/fake/cluster.json", target="computes")
+        with (
+            patch("builtins.open", mock_open(read_data=json.dumps(PLAIN_CLUSTER))),
+            patch("cvs.cli_plugins.exec_plugin.os.path.isfile", return_value=False),
+            patch.object(self.plugin, "_run_on_hosts") as mock_run,
+            patch("builtins.print") as mock_print,
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                self.plugin.run(args)
+        self.assertEqual(cm.exception.code, 1)
+        mock_run.assert_not_called()
+        printed = " ".join(str(c) for c in mock_print.call_args_list)
+        self.assertIn("priv_key_file '/home/user/.ssh/id_rsa' does not exist", printed)
+
+    def test_user_id_placeholder_resolved(self):
+        cluster = dict(PLAIN_CLUSTER, username="{user-id}", priv_key_file="/home/{user-id}/.ssh/id_rsa")
+        args = self._make_args(cluster_file="/fake/cluster.json", target="computes")
+        with (
+            patch.dict(os.environ, {"USER": "jdoe"}),
+            patch("builtins.open", mock_open(read_data=json.dumps(cluster))),
+            patch.object(self.plugin, "_run_on_hosts", return_value=(True, {})) as mock_run,
+        ):
+            self.plugin.run(args)
+        self.assertEqual(mock_run.call_args[0][1], "jdoe")
+        self.assertEqual(mock_run.call_args.kwargs["pkey"], "/home/jdoe/.ssh/id_rsa")
+
+    def test_changeme_host_exits_before_ssh(self):
+        cluster = dict(PLAIN_CLUSTER, node_dict={"<changeme>-node-1": {"bmc_ip": "NA", "vpc_ip": "<changeme>-node-1"}})
+        args = self._make_args(cluster_file="/fake/cluster.json", target="computes")
+        with (
+            patch("builtins.open", mock_open(read_data=json.dumps(cluster))),
+            patch.object(self.plugin, "_run_on_hosts") as mock_run,
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                self.plugin.run(args)
+        self.assertEqual(cm.exception.code, 1)
+        mock_run.assert_not_called()
+
 
 # ===========================================================================
 # ExecPlugin.run — target routing
@@ -219,6 +265,7 @@ class TestExecPluginRunErrors(unittest.TestCase):
 class TestExecPluginRunTargets(unittest.TestCase):
     def setUp(self):
         self.plugin = ExecPlugin()
+        _patch_key_file_exists(self)
 
     def _make_args(
         self, target="computes", timeout=30, connect_timeout=15, cmd="hostname", json_output=False, verbose=False
@@ -554,6 +601,7 @@ class TestExecPluginMetadata(unittest.TestCase):
 class TestJsonOutput(unittest.TestCase):
     def setUp(self):
         self.plugin = ExecPlugin()
+        _patch_key_file_exists(self)
 
     def _make_args(
         self, target="computes", timeout=30, connect_timeout=15, cmd="hostname", json_output=False, verbose=False
