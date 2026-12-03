@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cvs.lib.inference.sglang import sglang_config_loader as loader
+from cvs.lib.inference.sglang import sglang_common, sglang_config_loader as loader
 from cvs.unittests.support import FAKE_CRED
 
 FAKE_CRED_FILE = '/home/user/.hf_token'
@@ -246,6 +246,24 @@ class TestUnifiedRuntimeViews(unittest.TestCase):
             },
         }
 
+    def test_sglang_cli_section_reaches_the_controller_dict(self):
+        self.raw['sglang_cli'] = {
+            'split_cuda_graph_flags': False,
+            'router_binary': 'sglang_router.launch_router',
+            'benchmark_module': 'sglang.bench_serving',
+        }
+        inference, _params, _server = loader._unified_runtime_views(self.raw, self.thresholds)
+        self.assertEqual(inference['sglang_cli'], self.raw['sglang_cli'])
+
+    def test_missing_sglang_cli_section_is_left_out_of_the_controller_dict(self):
+        inference, _params, _server = loader._unified_runtime_views(self.raw, self.thresholds)
+        self.assertNotIn('sglang_cli', inference)
+
+    def test_invalid_sglang_cli_section_fails_at_load(self):
+        self.raw['sglang_cli'] = {'split_cuda_graph_flags': True}
+        with self.assertRaisesRegex(ValueError, 'sglang_cli requires'):
+            loader._unified_runtime_views(self.raw, self.thresholds)
+
     def test_builds_existing_controller_dicts(self):
         inference, params, server = loader._unified_runtime_views(self.raw, self.thresholds)
 
@@ -426,6 +444,9 @@ class TestUnifiedPackagedConfigs(unittest.TestCase):
                 'mi35x_sglang_deepseek_r1_0528_disaggregated.json',
                 'mi35x_sglang_deepseek_r1_0528_distributed.json',
                 'mi35x_sglang_deepseek_r1_0528_single.json',
+                'mi35x_sglang_deepseek_v4_flash_disaggregated.json',
+                'mi35x_sglang_deepseek_v4_flash_distributed.json',
+                'mi35x_sglang_deepseek_v4_flash_single.json',
                 'mi35x_sglang_llama_70b_disaggregated.json',
                 'mi35x_sglang_llama_70b_distributed.json',
                 'mi35x_sglang_llama_70b_single.json',
@@ -435,6 +456,9 @@ class TestUnifiedPackagedConfigs(unittest.TestCase):
                 'mi3xx_sglang_deepseek_r1_0528_disaggregated.json',
                 'mi3xx_sglang_deepseek_r1_0528_distributed.json',
                 'mi3xx_sglang_deepseek_r1_0528_single.json',
+                'mi3xx_sglang_deepseek_v4_flash_disaggregated.json',
+                'mi3xx_sglang_deepseek_v4_flash_distributed.json',
+                'mi3xx_sglang_deepseek_v4_flash_single.json',
                 'mi3xx_sglang_llama_70b_disaggregated.json',
                 'mi3xx_sglang_llama_70b_distributed.json',
                 'mi3xx_sglang_llama_70b_single.json',
@@ -598,6 +622,35 @@ class TestUnifiedPackagedConfigs(unittest.TestCase):
         self.assertEqual(variant.topology, 'single')
         self.assertEqual(variant.inference['_execution_hosts'], ['node-a'])
         self.assertEqual(variant.inference['benchmark_serv_node'], 'node-a')
+        self.assertEqual(variant.inference['sglang_cli'], raw['sglang_cli'])
+
+    def test_every_packaged_config_names_the_newer_cli_forms(self):
+        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
+        configs = [path for path in sorted(config_dir.glob('*_sglang_*.json')) if 'threshold' not in path.name]
+        self.assertTrue(configs)
+        for path in configs:
+            with self.subTest(path.name):
+                section = json.loads(path.read_text(encoding='utf-8'))['sglang_cli']
+                self.assertEqual(sglang_common.parse_sglang_cli_config(section), sglang_common.SGLANG_CLI_LATEST)
+
+    def test_packaged_config_with_older_sglang_cli_reaches_the_variant(self):
+        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
+        config_path = config_dir / 'mi3xx_sglang_llama_70b_single.json'
+        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
+        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
+        raw['sglang_cli'] = {
+            'split_cuda_graph_flags': False,
+            'router_binary': 'sglang_router.launch_router',
+            'benchmark_module': 'sglang.bench_serving',
+        }
+        cluster = {'username': 'test', 'node_dict': {'node-a': {'mgmt_ip': 'node-a'}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_config = Path(tmp) / config_path.name
+            temp_config.write_text(json.dumps(raw), encoding='utf-8')
+            variant = loader.load_variant(str(temp_config), cluster)
+
+        self.assertEqual(variant.inference['sglang_cli'], raw['sglang_cli'])
 
     def test_distributed_selects_first_nnodes_from_cluster(self):
         config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
@@ -621,6 +674,69 @@ class TestUnifiedPackagedConfigs(unittest.TestCase):
         self.assertEqual(variant.inference['_execution_hosts'], ['node-a', 'node-b'])
         self.assertEqual(variant.inference['benchmark_serv_node'], 'node-a')
         self.assertEqual(variant.inference['server_node_list'], ['node-a', 'node-b'])
+
+    def _load_v4_flash(self, prefix='mi35x', drop=(), **server_overrides):
+        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
+        config_path = config_dir / f'{prefix}_sglang_deepseek_v4_flash_distributed.json'
+        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
+        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
+        raw['server_params'].update(server_overrides)
+        for key in drop:
+            raw['server_params'].pop(key, None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_config = Path(tmp) / config_path.name
+            temp_config.write_text(json.dumps(raw), encoding='utf-8')
+            return loader.load_variant(str(temp_config), {'username': 'test'})
+
+    def test_v4_flash_config_runs_wide_ep_on_the_distributed_topology(self):
+        for prefix in ('mi35x', 'mi3xx'):
+            with self.subTest(prefix):
+                variant = self._load_v4_flash(prefix)
+                self.assertEqual(variant.topology, 'distributed')
+                self.assertTrue(sglang_common.wide_ep_enabled(variant.inference))
+                self.assertEqual(variant.benchmark_params['expert_parallelism'], '16')
+                self.assertEqual(variant.benchmark_params['attn_data_parallelism'], '16')
+                self.assertIn('--moe-a2a-backend mori', variant.benchmark_params['add_flags'])
+
+    def test_wide_ep_flag_accepts_a_string(self):
+        variant = self._load_v4_flash(enable_wideEP='true')
+        self.assertTrue(sglang_common.wide_ep_enabled(variant.inference))
+
+    def test_missing_or_false_flag_loads_as_plain_distributed(self):
+        for kwargs in ({'enable_wideEP': 'false'}, {'enable_wideEP': False}, {'drop': ('enable_wideEP',)}):
+            with self.subTest(kwargs):
+                variant = self._load_v4_flash(**kwargs)
+                self.assertEqual(variant.topology, 'distributed')
+                self.assertFalse(sglang_common.wide_ep_enabled(variant.inference))
+
+    def test_false_flag_skips_the_wide_ep_layout_checks(self):
+        variant = self._load_v4_flash(enable_wideEP='false', expert_parallelism='8', attn_data_parallelism='4')
+        self.assertFalse(sglang_common.wide_ep_enabled(variant.inference))
+
+    def test_wide_ep_rejects_an_invalid_flag_value(self):
+        with self.assertRaisesRegex(ValueError, 'enable_wideEP must be true or false'):
+            self._load_v4_flash(enable_wideEP='yes')
+
+    def test_wide_ep_requires_the_distributed_topology(self):
+        with self.assertRaisesRegex(ValueError, 'only supported by the distributed topology'):
+            self._load_v4_flash(nnodes='1', tensor_parallelism='8', expert_parallelism='8', attn_data_parallelism='8')
+
+    def test_wide_ep_rejects_expert_size_that_differs_from_tensor_parallel(self):
+        with self.assertRaisesRegex(ValueError, 'expert_parallelism == tensor_parallelism'):
+            self._load_v4_flash(expert_parallelism='8')
+
+    def test_wide_ep_rejects_tensor_parallel_that_does_not_split_across_nnodes(self):
+        with self.assertRaisesRegex(ValueError, 'split evenly across nnodes'):
+            self._load_v4_flash(nnodes='3')
+
+    def test_wide_ep_rejects_add_flags_that_override_the_layout(self):
+        with self.assertRaisesRegex(ValueError, '--ep-size'):
+            self._load_v4_flash(add_flags=['--moe-a2a-backend mori', '--ep-size 8'])
+
+    def test_wide_ep_rejects_unknown_deepep_mode(self):
+        with self.assertRaisesRegex(ValueError, 'deepep_mode in'):
+            self._load_v4_flash(deepep_mode='fast')
 
     def test_distributed_fails_when_cluster_is_smaller_than_nnodes(self):
         config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'

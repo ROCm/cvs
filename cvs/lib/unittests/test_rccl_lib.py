@@ -14,6 +14,34 @@ from cvs.unittests.support import TMP
 
 GUIDE_BARS = {'mi300x_rccl_single_node_config.json': 304.0, 'mi350x_rccl_single_node_config.json': 350.0}
 HOSTFILE = '/tmp/rccl_hosts_file_Ab12Cd34Ef'
+# Built from rdma-core load_driver()'s warning format, not a verbatim captured log.
+PVRDMA_WARNING = (
+    "libibverbs: Warning: couldn't load driver 'libvmw_pvrdma-rdmav34.so': "
+    "libvmw_pvrdma-rdmav34.so: cannot open shared object file: No such file or directory"
+)
+PROVIDER_VARIANTS = tuple(
+    PVRDMA_WARNING.replace('libvmw_pvrdma', provider) for provider in ('libionic', 'libbnxt_re', 'libmlx5')
+)
+PVRDMA_OTHER_ERROR = (
+    "libibverbs: Warning: couldn't load driver 'libvmw_pvrdma-rdmav34.so': "
+    "libvmw_pvrdma-rdmav34.so: undefined symbol: verbs_register_driver_34"
+)
+PVRDMA_MENTION = "cp: cannot stat '/opt/libvmw_pvrdma-rdmav34.so': No such file or directory"
+BASH_MISSING = (
+    'bash: /opt/rccl-tests/build/all_reduce_perf: No such file or directory',
+    'bash: /opt/vmware/x: No such file or directory',
+)
+PVRDMA_WITH_TRAILER = PVRDMA_WARNING + ' ORTE was unable to reliably start'
+RCCL_OUT_WITH_PVRDMA = (
+    PVRDMA_WARNING
+    + '\n'
+    + '[1,0]<stderr>:'
+    + PVRDMA_WARNING
+    + '\n'
+    + '#       size         count      type   redop    root     time   algbw   busbw #wrong\n'
+    + '  8589934592    2147483648     float     sum      -1  37000.0  232.0  406.0      0\n'
+    + '# Avg bus bandwidth    : 406.0\n'
+)
 
 
 def _download_writes_suffixed_path(content, host='head'):
@@ -105,21 +133,70 @@ class TestRcclLib(unittest.TestCase):
         }
 
     @patch('cvs.lib.rccl_lib.fail_test')
-    def test_bus_bw_tolerance_defaults_to_five_percent(self, mock_fail_test):
-        rows = [{'size': 1024, 'inPlace': 1, 'busBw': 95.0}]
+    def test_bus_bw_tolerance_defaults_to_exact_reference(self, mock_fail_test):
+        rows = [{'size': 1024, 'inPlace': 1, 'busBw': 100.0}]
         expected = {'1024': {'bus_bw': 100.0}}
         verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {})
-        self.assertEqual(verifier.bus_bw_tolerance(), 0.95)
+        self.assertEqual(rccl_lib.RcclVerifier.DEFAULT_BUS_BW_TOLERANCE, 1.0)
+        self.assertEqual(verifier.bus_bw_tolerance(), 1.0)
         verifier.check_bus_bw()
         mock_fail_test.assert_not_called()
         self.assertEqual(verifier.verdicts[0]['status'], 'pass')
-        self.assertAlmostEqual(verifier.verdicts[0]['threshold'], 95.0)
+        self.assertEqual(verifier.verdicts[0]['threshold'], 100.0)
 
-        rows[0]['busBw'] = 94.9
+        rows[0]['busBw'] = 99.9
         verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {})
         verifier.check_bus_bw()
         mock_fail_test.assert_called_once()
-        self.assertIn('5% tolerance: 95.00', mock_fail_test.call_args.args[0])
+        self.assertIn('0% tolerance: 100.00', mock_fail_test.call_args.args[0])
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_bus_bw_tolerance_below_one_warns(self, mock_fail_test):
+        rows = [{'size': 1024, 'inPlace': 1, 'busBw': 95.0}]
+        expected = {'1024': {'bus_bw': 100.0}}
+        verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {'bus_bw_tolerance': '0.95'})
+        with self.assertLogs(rccl_lib.log, level='WARNING') as captured:
+            verifier.check_bus_bw()
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn('bus_bw_tolerance', captured.output[0])
+        self.assertIn('5.0% below', captured.output[0])
+        self.assertEqual(verifier.verdicts[0]['status'], 'pass')
+        self.assertEqual(verifier.verdicts[0]['threshold'], 95.0)
+        mock_fail_test.assert_not_called()
+
+        verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {'bus_bw_tolerance': '1.0'})
+        # assertNoLogs is Python 3.10+; the project supports 3.9.
+        with patch.object(rccl_lib.log, 'warning') as mock_warning:
+            verifier.check_bus_bw()
+        mock_warning.assert_not_called()
+        mock_fail_test.assert_called_once()
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_verify_bus_bw_defaults_on(self, mock_fail_test):
+        rows = [{'size': 8589934592, 'inPlace': 1, 'busBw': 349.9}]
+        expected = {'8589934592': {'bus_bw': 350.0}}
+        for params in ({}, None, {'nic_model': 'thor'}):
+            with self.subTest(params=params):
+                mock_fail_test.reset_mock()
+                verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, params)
+                verifier.check()
+                self.assertEqual(
+                    [(v['check'], v['size'], v['status']) for v in verifier.verdicts],
+                    [('bus_bw', 8589934592, 'fail')],
+                )
+                mock_fail_test.assert_called_once()
+
+        mock_fail_test.reset_mock()
+        verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {'verify_bus_bw': 'False'})
+        verifier.check()
+        self.assertEqual(verifier.verdicts, [])
+        mock_fail_test.assert_not_called()
+
+        verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, None, {})
+        verifier.check()
+        self.assertEqual([(v['check'], v['status']) for v in verifier.verdicts], [('bus_bw', 'fail')])
+        self.assertIn('No bus bandwidth thresholds', verifier.verdicts[0]['message'])
+        mock_fail_test.assert_called_once()
 
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_bus_bw_tolerance_one_enforces_reference(self, mock_fail_test):
@@ -171,7 +248,9 @@ class TestRcclLib(unittest.TestCase):
             for expected in (None, {}):
                 with self.subTest(flag=flag, expected=expected):
                     mock_fail_test.reset_mock()
-                    verifier = rccl_lib.RcclVerifier('all_reduce_perf', self._taper_results(), expected, {flag: 'True'})
+                    verifier = rccl_lib.RcclVerifier(
+                        'all_reduce_perf', self._taper_results(), expected, {'verify_bus_bw': 'False', flag: 'True'}
+                    )
                     verifier.check()
                     mock_fail_test.assert_called_once()
                     self.assertIn(label, mock_fail_test.call_args.args[0])
@@ -290,6 +369,95 @@ class TestRcclLib(unittest.TestCase):
                 self.assertEqual(float(expected['8589934592']['bus_bw']), bar)
                 self.assertNotIn('<changeme>', json.dumps(config['results']))
 
+    def test_shipped_configs_sweep_ends_at_guide_size(self):
+        def parse_size(value):
+            value = str(value).lower()
+            suffix = value[-1]
+            return int(value[:-1]) * 1024 ** {'k': 1, 'm': 2, 'g': 3}[suffix] if suffix in 'kmg' else int(value)
+
+        for name in ('rccl_config.json', *GUIDE_BARS):
+            with self.subTest(config=name):
+                config = self._shipped_config() if name == 'rccl_config.json' else self._guide_config(name)
+                params = config['rccl_test_params']
+                self.assertEqual(params['end_msg_size'], rccl_lib.DEFAULT_END_MSG_SIZE)
+                self.assertEqual(params['end_msg_size'], '8g')
+                size = parse_size(params['start_msg_size'])
+                end = parse_size(params['end_msg_size'])
+                factor = int(params['step_function'])
+                sweep = []
+                while size <= end:
+                    sweep.append(size)
+                    size *= factor
+                self.assertEqual(sweep[-1], 8589934592)
+                for namespace, entries in config['results'].items():
+                    if namespace in (*rccl_lib.NIC_TYPES, 'scale_up'):
+                        entries_to_check = entries.values()
+                    else:
+                        entries_to_check = (entries,)
+                    for entry in entries_to_check:
+                        if entry is None:
+                            continue
+                        thresholds = entry.get('bus_bw', entry)
+                        self.assertTrue({int(key) for key in thresholds}.issubset(sweep))
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_shipped_config_gates_by_default_at_guide_size(self, mock_fail_test):
+        config = self._shipped_config()
+        self.assertEqual(config['cvs_params']['verify_bus_bw'], 'True')
+        self.assertEqual(config['cvs_params']['bus_bw_tolerance'], '1.0')
+        job = self._configured_job(config)
+        self.assertEqual(job.no_of_global_ranks, 16)
+        expected = job._expected_results(['float'])
+        self.assertEqual(expected, {'8589934592': {'bus_bw': 350.0}})
+        row = {'size': 8589934592, 'inPlace': 1, 'busBw': 349.99}
+        job._verify_results([row], expected)
+        self.assertEqual(len(job.verdicts), 1)
+        self.assertEqual(
+            (job.verdicts[0]['size'], job.verdicts[0]['threshold'], job.verdicts[0]['status']),
+            (8589934592, 350.0, 'fail'),
+        )
+        self.assertIn('msg size 8589934592', mock_fail_test.call_args.args[0])
+
+        mock_fail_test.reset_mock()
+        row['busBw'] = 350.0
+        job._verify_results([row], expected)
+        self.assertEqual((job.verdicts[0]['size'], job.verdicts[0]['status']), (8589934592, 'pass'))
+        mock_fail_test.assert_not_called()
+
+        del config['cvs_params']['bus_bw_tolerance']
+        del config['cvs_params']['verify_bus_bw']
+        job = self._configured_job(config)
+        row['busBw'] = 349.99
+        job._verify_results([row], job._expected_results(['float']))
+        self.assertEqual(
+            (job.verdicts[0]['size'], job.verdicts[0]['threshold'], job.verdicts[0]['status']),
+            (8589934592, 350.0, 'fail'),
+        )
+        mock_fail_test.assert_called_once()
+
+    def test_flat_shipped_thresholds_only_at_guide_size(self):
+        for collective, entry in self._flat_shipped_config()['results'].items():
+            with self.subTest(collective=collective):
+                self.assertEqual(set(entry['bus_bw']), {'8589934592'})
+
+    def test_default_end_msg_size_in_commands(self):
+        config = self._shipped_config()
+        del config['rccl_test_params']['end_msg_size']
+        for method in ('run_regression', 'run_perf'):
+            with self.subTest(method=method):
+                job = self._configured_job(config)
+                with (
+                    patch.object(job, 'prepare'),
+                    patch.object(job, 'execute', return_value=None) as execute,
+                    patch.object(job, 'read_results', return_value=[]),
+                    patch.object(job, '_save_topology_checks'),
+                    patch.object(job, 'save_results'),
+                    patch.object(job, 'collect_gpu_info'),
+                    patch.object(job.launcher, 'cleanup'),
+                ):
+                    getattr(job, method)()
+                self.assertIn(' -e 8g ', execute.call_args.args[0])
+
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_guide_configs_enforce_bar_at_8gib_in_place(self, mock_fail_test):
         for name, bar in GUIDE_BARS.items():
@@ -349,7 +517,7 @@ class TestRcclLib(unittest.TestCase):
         config = self._shipped_config()
         collectives = config['rccl_test_params']['rccl_collective']
         thor = config['results']['thor']
-        ranks = range(16, 129, 8)
+        ranks = [8, *range(16, 129, 8)]
         self.assertEqual(
             set(thor),
             {f'{collective}-float-{rank}' for collective in collectives for rank in ranks},
@@ -368,6 +536,71 @@ class TestRcclLib(unittest.TestCase):
                 else:
                     self.assertIsNone(thor[key])
                     self.assertEqual(expected, {})
+
+    def test_shipped_single_node_entries_are_95_percent_of_measured_baselines(self):
+        # Measured medians (in-place, 8 GiB, one healthy node): MI350X 382 GB/s, MI300X 319.7 GB/s.
+        baselines = {'thor': 382.0, 'connectx': 319.7}
+        for nic_model, baseline in baselines.items():
+            with self.subTest(nic_model=nic_model):
+                config = self._shipped_config()
+                config['cvs_params']['nic_model'] = nic_model
+                job = self._configured_job(config)
+                job.no_of_global_ranks = 8
+                job.test_name = 'all_reduce_perf'
+                expected = job._expected_results(['float'])
+                self.assertEqual(list(expected), ['8589934592'])
+                self.assertAlmostEqual(expected['8589934592']['bus_bw'], baseline * 0.95, delta=0.05)
+        self.assertEqual(
+            self._shipped_config()['results']['thor']['all_reduce_perf-float-8']['8589934592']['bus_bw'], '362.90'
+        )
+        self.assertEqual(
+            self._shipped_config()['results']['connectx']['all_reduce_perf-float-8']['8589934592']['bus_bw'], '303.70'
+        )
+
+    def test_shipped_single_node_unpublished_collectives_are_not_gated(self):
+        # With no 8-rank entry a collective would fall back to the generic flat examples
+        # (for example all_gather 330), which a healthy single node cannot reach.
+        for nic_model in ('thor', 'connectx'):
+            config = self._shipped_config()
+            config['cvs_params']['nic_model'] = nic_model
+            job = self._configured_job(config)
+            job.no_of_global_ranks = 8
+            for collective in config['rccl_test_params']['rccl_collective']:
+                if collective == 'all_reduce_perf':
+                    continue
+                with self.subTest(nic_model=nic_model, collective=collective):
+                    job.test_name = collective
+                    self.assertEqual(job._expected_results(['float']), {})
+
+    def test_shipped_connectx_table_leaves_multi_node_on_flat_reference(self):
+        config = self._shipped_config()
+        config['cvs_params']['nic_model'] = 'connectx'
+        job = self._configured_job(config)
+        job.no_of_global_ranks = 16
+        job.test_name = 'all_reduce_perf'
+        flat = self._configured_job(self._flat_shipped_config())
+        flat.no_of_global_ranks = 16
+        flat.test_name = 'all_reduce_perf'
+        self.assertEqual(job._expected_results(['float']), flat._expected_results(['float']))
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_shipped_single_node_gate_passes_measured_and_fails_below(self, mock_fail_test):
+        cases = (('thor', 382.0, 362.9), ('connectx', 319.7, 303.7))
+        for nic_model, measured, bar in cases:
+            config = self._shipped_config()
+            config['cvs_params'].update({'nic_model': nic_model, 'verify_bus_bw': 'True'})
+            job = self._configured_job(config)
+            job.no_of_global_ranks = 8
+            job.test_name = 'all_reduce_perf'
+            expected = job._expected_results(['float'])
+            for bandwidth, failed in ((measured, False), (bar, False), (bar - 0.1, True)):
+                with self.subTest(nic_model=nic_model, bandwidth=bandwidth):
+                    mock_fail_test.reset_mock()
+                    job.verdicts = []
+                    job._verify_results([{'size': 8589934592, 'inPlace': 1, 'busBw': bandwidth}], expected)
+                    self.assertEqual(mock_fail_test.called, failed)
+                    self.assertEqual(job.verdicts[0]['status'], 'fail' if failed else 'pass')
+                    self.assertAlmostEqual(job.verdicts[0]['threshold'], bar, places=2)
 
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_guide_all_reduce_gate_is_absolute(self, mock_fail_test):
@@ -452,7 +685,7 @@ class TestRcclLib(unittest.TestCase):
         job = self._configured_job(config)
         self.assertEqual(
             job._expected_results(['float']),
-            {'8589934592': {'bus_bw': 330.0}, '17179869184': {'bus_bw': 350.0}},
+            {'8589934592': {'bus_bw': 330.0}},
         )
 
     def test_expected_results_accepts_transposed_shape(self):
@@ -571,7 +804,7 @@ class TestRcclLib(unittest.TestCase):
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_dip_flags_enable_their_checks(self, mock_fail_test):
         job = self._configured_job(self._flat_shipped_config())
-        expected = job._expected_results(['float'])
+        expected = {'8589934592': {'bus_bw': 330.0}, '17179869184': {'bus_bw': 350.0}}
         for flag, failure in (
             ('verify_bw_dip', 'BusBW'),
             ('verify_lat_dip', 'latency'),
@@ -605,14 +838,19 @@ class TestRcclLib(unittest.TestCase):
         self.assertEqual(mock_fail_test.call_count, 2)
 
     @patch('cvs.lib.rccl_lib.fail_test')
-    def test_shipped_verification_is_disabled(self, mock_fail_test):
+    def test_shipped_verification_gates_bus_bw_but_not_dips(self, mock_fail_test):
         job = self._configured_job(self._shipped_config())
-        for flag in ('verify_bus_bw', 'verify_bw_dip', 'verify_lat_dip'):
+        self.assertEqual(job.cvs_params['verify_bus_bw'], 'True')
+        for flag in ('verify_bw_dip', 'verify_lat_dip'):
             self.assertEqual(job.cvs_params[flag], 'False')
-        rccl_lib.RcclVerifier(
+        verifier = rccl_lib.RcclVerifier(
             job.test_name, self._taper_results(), job._expected_results(['float']), job.cvs_params
-        ).check()
-        mock_fail_test.assert_not_called()
+        )
+        verifier.check()
+        self.assertEqual(
+            [(v['check'], v['size'], v['status']) for v in verifier.verdicts], [('bus_bw', 8589934592, 'fail')]
+        )
+        mock_fail_test.assert_called_once()
 
     def test_shipped_collectives_have_numeric_thresholds(self):
         config = self._flat_shipped_config()
@@ -642,7 +880,7 @@ class TestRcclLib(unittest.TestCase):
         self.assertEqual([v['unit'] for v in verifier.verdicts], ['GB/s', 'GB/s'])
         for verdict in verifier.verdicts:
             self.assertEqual(verdict['check'], 'bus_bw')
-            self.assertAlmostEqual(verdict['threshold'], 76.0)
+            self.assertAlmostEqual(verdict['threshold'], 80.0)
         self.assertEqual(verifier.verdicts[0]['message'], '')
         mock_fail_test.assert_called_once_with(verifier.verdicts[1]['message'])
 
@@ -660,7 +898,7 @@ class TestRcclLib(unittest.TestCase):
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_dip_checks_record_verdicts_after_first_size(self, mock_fail_test):
         expected = {'8589934592': {'bus_bw': 330.0}, '17179869184': {'bus_bw': 350.0}}
-        params = {'verify_bw_dip': 'True', 'verify_lat_dip': 'True'}
+        params = {'verify_bus_bw': 'False', 'verify_bw_dip': 'True', 'verify_lat_dip': 'True'}
         verifier = rccl_lib.RcclVerifier('all_reduce_perf', self._taper_results(), expected, params)
         verifier.check()
         self.assertEqual(
@@ -693,7 +931,9 @@ class TestRcclLib(unittest.TestCase):
         self.assertEqual(mock_fail_test.call_count, 2)
 
     def test_disabled_checks_record_no_verdicts(self):
-        job = self._configured_job(self._shipped_config())
+        config = self._shipped_config()
+        config['cvs_params']['verify_bus_bw'] = 'False'
+        job = self._configured_job(config)
         verifier = rccl_lib.RcclVerifier(
             job.test_name, self._taper_results(), job._expected_results(['float']), job.cvs_params
         )
@@ -957,7 +1197,7 @@ class TestRcclLib(unittest.TestCase):
         verifier = rccl_lib.RcclVerifier('all_reduce_perf', rows, expected, {'verify_bus_bw': 'True'})
         verifier.check()
         mock_fail_test.assert_called_once()
-        self.assertTrue(mock_fail_test.call_args.args[0].endswith('(threshold with 5% tolerance: 76.00) [type=half]'))
+        self.assertTrue(mock_fail_test.call_args.args[0].endswith('(threshold with 0% tolerance: 80.00) [type=half]'))
         self.assertEqual([verdict['status'] for verdict in verifier.verdicts], ['pass', 'fail'])
 
         mock_fail_test.reset_mock()
@@ -969,7 +1209,7 @@ class TestRcclLib(unittest.TestCase):
         mock_fail_test.reset_mock()
         untyped_row = {key: value for key, value in raw_row.items() if key != 'type'}
         rccl_lib.RcclVerifier('all_reduce_perf', [untyped_row], expected, {'verify_bus_bw': 'True'}).check()
-        self.assertTrue(mock_fail_test.call_args.args[0].endswith('(threshold with 5% tolerance: 76.00)'))
+        self.assertTrue(mock_fail_test.call_args.args[0].endswith('(threshold with 0% tolerance: 80.00)'))
 
     # Tests for new verification functions
 
@@ -1069,6 +1309,69 @@ class TestRcclLib(unittest.TestCase):
         )
 
     @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_ignores_unselected_pvrdma_warning(self, mock_fail_test):
+        rccl_lib.RcclVerifier.scan_logs(RCCL_OUT_WITH_PVRDMA)
+        mock_fail_test.assert_not_called()
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_fails_selected_provider_missing(self, mock_fail_test):
+        for line in PROVIDER_VARIANTS:
+            with self.subTest(line=line):
+                mock_fail_test.reset_mock()
+                rccl_lib.RcclVerifier.scan_logs(line + '\n# Avg bus bandwidth    : 406.0\n')
+                mock_fail_test.assert_called_once_with(f'ERROR - {line}')
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_fails_pvrdma_other_error(self, mock_fail_test):
+        output = PVRDMA_OTHER_ERROR + '\nNCCL ERROR: unhandled system error\n# Avg bus bandwidth    : 406.0\n'
+        rccl_lib.RcclVerifier.scan_logs(output)
+        mock_fail_test.assert_called_once_with('ERROR - NCCL ERROR: unhandled system error')
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_fails_non_libibverbs_pvrdma_mention(self, mock_fail_test):
+        rccl_lib.RcclVerifier.scan_logs(PVRDMA_MENTION + '\n# Avg bus bandwidth    : 406.0\n')
+        mock_fail_test.assert_called_once_with(f'ERROR - {PVRDMA_MENTION}')
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_fails_bash_missing_binary(self, mock_fail_test):
+        for line in BASH_MISSING:
+            with self.subTest(line=line):
+                mock_fail_test.reset_mock()
+                rccl_lib.RcclVerifier.scan_logs(line + '\n# Avg bus bandwidth    : 406.0\n')
+                mock_fail_test.assert_called_once_with(f'ERROR - {line}')
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_orte_and_nccl_still_fail_with_pvrdma_warning(self, mock_fail_test):
+        errors = ('ORTE was unable to reliably start', 'NCCL ERROR: unhandled system error', 'Test failure common.cu')
+        for line in errors:
+            with self.subTest(line=line):
+                mock_fail_test.reset_mock()
+                rccl_lib.RcclVerifier.scan_logs(RCCL_OUT_WITH_PVRDMA + line + '\n')
+                mock_fail_test.assert_called_once_with(f'ERROR - {line}')
+                self.assertNotIn('libvmw_pvrdma', mock_fail_test.call_args.args[0])
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_pvrdma_warning_without_bandwidth_still_fails(self, mock_fail_test):
+        rccl_lib.RcclVerifier.scan_logs(PVRDMA_WARNING + '\n')
+        mock_fail_test.assert_called_once_with(
+            'RCCL test did not complete successfully, no bandwidth numbers printed - pls check'
+        )
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_logs_ignored_pvrdma_count(self, mock_fail_test):
+        with patch.object(rccl_lib.log, 'info') as mock_info:
+            rccl_lib.RcclVerifier.scan_logs(RCCL_OUT_WITH_PVRDMA)
+        mock_info.assert_called_once_with(
+            'Ignored %d libibverbs libvmw_pvrdma provider warning line(s) in RCCL output', 2
+        )
+        mock_fail_test.assert_not_called()
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_pvrdma_warning_with_error_trailer_still_fails(self, mock_fail_test):
+        rccl_lib.RcclVerifier.scan_logs(PVRDMA_WITH_TRAILER + '\n# Avg bus bandwidth    : 406.0\n')
+        self.assertIn(f'ERROR - {PVRDMA_WITH_TRAILER}', [call.args[0] for call in mock_fail_test.call_args_list])
+
+    @patch('cvs.lib.rccl_lib.fail_test')
     def test_check_bus_bw_success(self, mock_fail_test):
         """Test successful bus bandwidth validation"""
         test_name = "all_reduce_perf"
@@ -1103,9 +1406,7 @@ class TestRcclLib(unittest.TestCase):
                 "time": 12.3,
             }
         ]
-        exp_res_dict = {
-            "1024": {"bus_bw": 80.0}  # 95% threshold would be 76.0
-        }
+        exp_res_dict = {"1024": {"bus_bw": 80.0}}
 
         rccl_lib.RcclVerifier(test_name, output, exp_res_dict).check_bus_bw()
         mock_fail_test.assert_called()
@@ -1387,7 +1688,10 @@ class TestRcclLib(unittest.TestCase):
         aggregated = rccl_lib.RcclJob.aggregate_results(raw_rows)
         rows = rccl_lib.RcclJob._verification_results(aggregated, [])
         rccl_lib.RcclVerifier(
-            'all_reduce_perf', rows, expected, {'verify_bw_dip': 'True', 'verify_lat_dip': 'True'}
+            'all_reduce_perf',
+            rows,
+            expected,
+            {'verify_bus_bw': 'False', 'verify_bw_dip': 'True', 'verify_lat_dip': 'True'},
         ).check()
 
         self.assertEqual(len(aggregated), 4)
@@ -1976,6 +2280,51 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('Avg bus bandwidth', result)
         self.assertEqual(rccl_lib.globals.error_list, [])
         orch.exec.assert_not_called()
+
+    def test_exec_rccl_launch_with_pvrdma_warning_returns_native_output(self):
+        rccl_lib.globals.error_list = []
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': {'output': RCCL_OUT_WITH_PVRDMA, 'exit_code': 0}}
+        job = self._job(orch)
+        with patch.object(job, 'launch_command', return_value='spur run --overlap --'):
+            result = job.execute('all_reduce_perf', 'unit')
+        self.assertEqual(result, RCCL_OUT_WITH_PVRDMA)
+        self.assertEqual(rccl_lib.globals.error_list, [])
+        self.assertEqual(job.verdicts, [])
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_run_perf_dtype_reaches_bus_bw_gate_with_pvrdma_warning(self, mock_fail_test):
+        rccl_lib.globals.error_list = []
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': {'output': RCCL_OUT_WITH_PVRDMA, 'exit_code': 0}}
+        job = self._job(orch)
+        row = {
+            'numCycle': 0,
+            'name': 'AllReduce',
+            'size': 8589934592,
+            'type': 'float',
+            'redop': 'sum',
+            'inPlace': 1,
+            'time': 37000.0,
+            'algBw': 232.0,
+            'busBw': 406.0,
+            'wrong': '0',
+        }
+        with (
+            patch.object(job, 'launch_command', return_value='spur run --overlap --'),
+            patch.object(job, 'read_results', return_value=[row]),
+            patch.object(job, '_check_reported_topology'),
+        ):
+            results, validated = job._run_perf_dtype('float', '/shared/rccl_float.json')
+        verifier = rccl_lib.RcclVerifier('all_reduce_perf', results, {'8589934592': {'bus_bw': 400.0}})
+        verifier.check_bus_bw()
+        self.assertEqual(results, [row])
+        self.assertEqual(len(validated), 1)
+        self.assertEqual(verifier.verdicts[0]['check'], 'bus_bw')
+        self.assertEqual(verifier.verdicts[0]['status'], 'pass')
+        self.assertEqual(verifier.verdicts[0]['actual'], 406.0)
+        self.assertEqual(job.verdicts, [])
+        mock_fail_test.assert_not_called()
 
     def test_rccl_regression_failed_launch_preserves_graph_generation(self):
         env = {

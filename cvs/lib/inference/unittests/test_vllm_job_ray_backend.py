@@ -4,7 +4,7 @@ All rights reserved.
 
 Unit tests for the Ray distributed-executor-backend support added to
 cvs.lib.inference.vllm_job.VllmJob and
-cvs.lib.conf_lib.schemas.vllm.VariantConfig.
+cvs.lib.inference.utils.vllm_config_loader.VllmConfig.
 
 These tests were originally derived from the Ray execution contract before
 implementation and retain coverage of its observable behavior.
@@ -60,7 +60,8 @@ import unittest.mock as mock
 from pydantic import ValidationError
 
 from cvs.lib.inference.vllm_topology import EffectiveVllmTopology
-from cvs.lib.conf_lib.schemas.vllm import VariantConfig, serialize_cli_options
+from cvs.lib.inference.unittests.vllm_variant import old_vllm_config
+from cvs.lib.inference.utils.vllm_config_loader import serialize_cli_options
 from cvs.lib.inference.vllm_job import VllmJob
 
 RAY = {"distributed-executor-backend": "ray"}
@@ -201,20 +202,24 @@ def _responder_fatal_grep(fatal_hosts, fatal_text=_FATAL):
     return r
 
 
-def _responder_readiness(exit_code=0, empty=False):
+READY_LINE = "INFO:     Application startup complete.\n"
+
+
+def _responder_readiness(output=READY_LINE, exit_code=0, empty=False, results=None):
     """is_ready() greps each non-skipped rank's readiness log via
-    orch.exec(detailed=True) and returns {host: {"exit_code": ...}}; exit_code 0
-    means the readiness pattern was found (server ready). empty=True returns {}
-    to exercise the `not out` (empty result) False path. Non-detailed calls
-    return clean text (unused by is_ready)."""
+    orch.exec(detailed=True); a rank is ready only when the returned output holds
+    a readiness line. results replaces the whole detailed result, for a result
+    with several host entries. empty=True returns {} to exercise the `not out` path."""
 
     def r(cmd, hosts, detailed):
         if empty:
             return {}
+        if results is not None:
+            return results
         host = hosts[0] if hosts else HEAD
         if detailed:
-            return {host: {"exit_code": exit_code, "output": "", "stdout": ""}}
-        return {host: ""}
+            return {host: {"exit_code": exit_code, "output": output}}
+        return {host: output}
 
     return r
 
@@ -226,7 +231,7 @@ def _variant(
     options = {key.replace("-", "_"): value for key, value in (serve_args or {}).items()}
     distributed_executor_backend = options.pop("distributed_executor_backend", "mp")
     cell = f"ISL=1024,OSL=1024,TP={tp},PP={pp},CONC=16"
-    return VariantConfig(
+    return old_vllm_config(
         enforce_thresholds=False,
         threshold_json="threshold.json",
         ib_netdev=ib_netdev,
@@ -941,33 +946,41 @@ class TestServerSignatureRay(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 class TestVllmJobIsReady(unittest.TestCase):
     """is_ready() greps rank-0's readiness log via orch.exec(detailed=True) and
-    returns True iff the collected result is non-empty AND every grepped rank's
-    exit_code == 0 (exit 0 = readiness pattern found). rank>0 workers are skipped
-    when int(nnodes) > 1 (the pre-existing guard, NOT ray-gated -- spec RC9).
-    These tests pin the True path, both False paths (non-zero exit, empty result),
-    and the multi-node worker-skip; none of it was exercised before (is_ready is
-    never called by the start_server tests)."""
+    returns True iff the result is non-empty AND every grepped rank's output holds
+    a readiness line, whatever its exit code: the SSH layer can report exit 0
+    before grep finishes. rank>0 workers are skipped when int(nnodes) > 1."""
+
+    def _single(self, **responder):
+        orch = RecordingOrch(responder=_responder_readiness(**responder), hosts=[HEAD])
+        return _job(orch=orch, serve_args={}, nnodes="1", pp="1", ib_netdev=None)
 
     def test_true_when_readiness_found(self):
-        orch = RecordingOrch(responder=_responder_readiness(exit_code=0), hosts=[HEAD])
-        job = _job(orch=orch, serve_args={}, nnodes="1", pp="1", ib_netdev=None)
-        self.assertTrue(job.is_ready())
+        self.assertTrue(self._single().is_ready())
+
+    def test_false_when_exit_zero_but_no_line(self):
+        self.assertFalse(self._single(output="", exit_code=0).is_ready())
 
     def test_false_when_readiness_absent(self):
-        orch = RecordingOrch(responder=_responder_readiness(exit_code=1), hosts=[HEAD])
-        job = _job(orch=orch, serve_args={}, nnodes="1", pp="1", ib_netdev=None)
-        self.assertFalse(job.is_ready())
+        self.assertFalse(self._single(output="", exit_code=1).is_ready())
+
+    def test_false_on_timeout_text(self):
+        timeout = "Timeout\nABORT: Timeout Error in Host: " + HEAD + "\n"
+        self.assertFalse(self._single(output=timeout, exit_code=-1).is_ready())
 
     def test_false_when_result_empty(self):
-        # `not out` branch: an empty/None exec result must read as NOT ready.
-        orch = RecordingOrch(responder=_responder_readiness(empty=True), hosts=[HEAD])
-        job = _job(orch=orch, serve_args={}, nnodes="1", pp="1", ib_netdev=None)
-        self.assertFalse(job.is_ready())
+        self.assertFalse(self._single(empty=True).is_ready())
+
+    def test_started_server_alone_is_not_ready(self):
+        self.assertFalse(self._single(output="INFO:     Started server process [4242]\n").is_ready())
+
+    def test_false_when_one_host_not_ready(self):
+        results = {HEAD: {"exit_code": 0, "output": READY_LINE}, WORKER: {"exit_code": 0, "output": ""}}
+        self.assertFalse(self._single(results=results).is_ready())
 
     def test_multinode_skips_workers_and_only_checks_rank0(self):
         # nnodes=2: only rank 0 (head) is grepped; the rank-1 worker is skipped
         # (rank>0 & nnodes>1 guard), so readiness is decided from rank 0 alone.
-        orch = RecordingOrch(responder=_responder_readiness(exit_code=0))
+        orch = RecordingOrch(responder=_responder_readiness())
         job = _job(orch=orch, serve_args={}, nnodes="2", pp="2")
         self.assertTrue(job.is_ready())
         self.assertEqual(_calls_to(orch, WORKER), [], "rank>0 worker must be skipped by is_ready under nnodes>1")
@@ -1100,7 +1113,7 @@ class TestVllmJobWaitReady(unittest.TestCase):
         # expected poll count without depending on the internal attribute name).
         poll_count = 3
         variant = _variant(serve_args={}, pp="1", ib_netdev=None)
-        variant.server_params.server_poll_iterations = poll_count
+        variant.timeouts.server_ready_s = 330 + poll_count * 60
         job = VllmJob(
             orch=RecordingOrch(responder=_responder_ok(), hosts=[HEAD]),
             variant=variant,

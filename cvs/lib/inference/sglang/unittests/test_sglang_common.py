@@ -472,6 +472,265 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(obj.proxy_node, ['n0'])
         self.assertEqual(obj.benchmark_serv_node, ['n0'])
 
+    def _proxy_router_launch(self, cli):
+        obj = SglangDisaggPD.__new__(SglangDisaggPD)
+        obj.inf_dict = {
+            'prefill_coordinator_addr': '10.0.0.1',
+            'prefill_serv_port': '30001',
+            'decode_coordinator_addr': '10.0.0.2',
+            'decode_serv_port': '30002',
+            'proxy_router_serv_port': '8000',
+            'log_dir': '/logs/sglang',
+        }
+        obj.bp_dict = {'model': '/root/models/DeepSeek-R1-0528'}
+        obj.log_dir = '/logs/sglang'
+        obj.prefill_node_list = ['proxy0']
+        obj.proxy_node = ['proxy0']
+        obj._sglang_cli = cli
+
+        with (
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'),
+        ):
+            obj.launch_proxy_router()
+
+        stage.assert_called_once()
+        self.assertEqual(stage.call_args.args[1], ['proxy0'])
+        self.assertEqual(stage.call_args.args[2], '/tmp/proxy_router_launch_script.sh')
+        self.assertEqual(stage.call_args.args[5], '/logs/sglang/proxy_router_node/proxy_router.log')
+        return stage.call_args.args[3]
+
+    def test_proxy_router_launches_sgl_router_on_newer_images(self):
+        self.assertEqual(
+            self._proxy_router_launch(dict(sglang_common.SGLANG_CLI_LATEST)),
+            "sgl-router \\\n"
+            "    --model-id /root/models/DeepSeek-R1-0528 \\\n"
+            "    --no-tokenizer \\\n"
+            "    --worker-urls http://10.0.0.1:30001 http://10.0.0.2:30002 \\\n"
+            "    --host 0.0.0.0 \\\n"
+            "    --port 8000\n",
+        )
+
+    def test_proxy_router_launches_sglang_router_module_on_older_images(self):
+        self.assertEqual(
+            self._proxy_router_launch({**sglang_common.SGLANG_CLI_LATEST, 'sgl_router': False}),
+            "python3 -m sglang_router.launch_router \\\n"
+            "    --pd-disaggregation \\\n"
+            "    --prefill http://10.0.0.1:30001 \\\n"
+            "    --decode http://10.0.0.2:30002 \\\n"
+            "    --host 0.0.0.0 \\\n"
+            "    --port 8000 \\\n"
+            "    --log-dir /logs/sglang\n",
+        )
+
+    def test_parse_sglang_cli_probe_reads_first_host_with_marker(self):
+        out = {
+            'n0': 'no marker here',
+            'n1': 'noise\nCVS_SGLANG_CLI {"split_cuda_graph_flags": false, "sgl_router": false, '
+            '"benchmark_serving_module": false}\n',
+        }
+        self.assertEqual(
+            sglang_common.parse_sglang_cli_probe(out),
+            {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False},
+        )
+
+    def test_parse_sglang_cli_probe_returns_none_without_usable_output(self):
+        self.assertIsNone(sglang_common.parse_sglang_cli_probe({}))
+        self.assertIsNone(sglang_common.parse_sglang_cli_probe({'n0': 'CVS_SGLANG_CLI {not json}'}))
+
+    def test_probe_sglang_cli_falls_back_to_newest_layout_when_unreadable(self):
+        exec_in_container = mock.Mock(return_value={'n0': 'Traceback'})
+        cli = sglang_common.probe_sglang_cli(exec_in_container, ['n0'])
+        self.assertEqual(cli, sglang_common.SGLANG_CLI_LATEST)
+        self.assertIsNot(cli, sglang_common.SGLANG_CLI_LATEST)
+        self.assertEqual(exec_in_container.call_args.kwargs['hosts'], ['n0'])
+
+    def test_probe_sglang_cli_falls_back_to_newest_layout_when_exec_raises(self):
+        exec_in_container = mock.Mock(side_effect=TimeoutError('ssh timed out'))
+        cli = sglang_common.probe_sglang_cli(exec_in_container, ['n0'])
+        self.assertEqual(cli, sglang_common.SGLANG_CLI_LATEST)
+        self.assertIsNot(cli, sglang_common.SGLANG_CLI_LATEST)
+
+    def test_parse_sglang_cli_config_maps_both_image_generations(self):
+        newer = sglang_common.parse_sglang_cli_config(
+            {
+                'split_cuda_graph_flags': True,
+                'router_binary': 'sgl-router',
+                'benchmark_module': 'sglang.benchmark.serving',
+            }
+        )
+        older = sglang_common.parse_sglang_cli_config(
+            {
+                'split_cuda_graph_flags': False,
+                'router_binary': 'sglang_router.launch_router',
+                'benchmark_module': 'sglang.bench_serving',
+            }
+        )
+        self.assertEqual(newer, sglang_common.SGLANG_CLI_LATEST)
+        self.assertEqual(
+            older, {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False}
+        )
+
+    def test_parse_sglang_cli_config_rejects_bad_sections(self):
+        valid = {
+            'split_cuda_graph_flags': True,
+            'router_binary': 'sgl-router',
+            'benchmark_module': 'sglang.benchmark.serving',
+        }
+        cases = [
+            ('not an object', ['sgl-router'], 'must be an object'),
+            ('missing key', {'split_cuda_graph_flags': True}, 'missing'),
+            ('unknown key', {**valid, 'extra': 1}, 'unknown'),
+            ('string flag', {**valid, 'split_cuda_graph_flags': 'true'}, 'true or false'),
+            ('bad router', {**valid, 'router_binary': 'router'}, 'router_binary must be one of'),
+            ('bad benchmark', {**valid, 'benchmark_module': 'bench'}, 'benchmark_module must be one of'),
+        ]
+        for name, section, message in cases:
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, message):
+                    sglang_common.parse_sglang_cli_config(section)
+
+    def test_resolve_sglang_cli_uses_config_without_probing(self):
+        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
+        owner.inf_dict = {
+            'sglang_cli': {
+                'split_cuda_graph_flags': False,
+                'router_binary': 'sglang_router.launch_router',
+                'benchmark_module': 'sglang.bench_serving',
+            }
+        }
+        cli = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        self.assertEqual(cli, {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False})
+        self.assertIs(sglang_common.resolve_sglang_cli(owner, ['n0']), cli)
+        owner._container_exec.assert_not_called()
+
+    def test_resolve_sglang_cli_rejects_invalid_config_instead_of_probing(self):
+        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
+        owner.inf_dict = {'sglang_cli': {'split_cuda_graph_flags': True}}
+        with self.assertRaisesRegex(ValueError, 'sglang_cli requires'):
+            sglang_common.resolve_sglang_cli(owner, ['n0'])
+        owner._container_exec.assert_not_called()
+
+    def test_resolve_sglang_cli_probes_when_config_has_no_section(self):
+        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
+        owner.inf_dict = {}
+        owner._container_exec.return_value = {
+            'n0': 'CVS_SGLANG_CLI {"split_cuda_graph_flags": false, "sgl_router": false, '
+            '"benchmark_serving_module": false}'
+        }
+        cli = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        self.assertFalse(cli['sgl_router'])
+        owner._container_exec.assert_called_once()
+
+    def test_resolve_sglang_cli_caches_the_fallback_after_a_failed_probe(self):
+        owner = mock.Mock(spec=['_container_exec'])
+        owner._container_exec.side_effect = RuntimeError('no containers running')
+        first = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        second = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        self.assertEqual(first, sglang_common.SGLANG_CLI_LATEST)
+        self.assertIs(first, second)
+        owner._container_exec.assert_called_once()
+
+    def test_resolve_sglang_cli_reuses_a_cached_value_that_is_falsy(self):
+        owner = mock.Mock(spec=['_container_exec'])
+        owner._sglang_cli = {}
+        self.assertEqual(sglang_common.resolve_sglang_cli(owner, ['n0']), {})
+        owner._container_exec.assert_not_called()
+
+    def test_resolve_sglang_cli_probes_once_per_owner(self):
+        owner = mock.Mock(spec=['_container_exec'])
+        owner._container_exec.return_value = {
+            'n0': 'CVS_SGLANG_CLI {"split_cuda_graph_flags": false, "sgl_router": true, '
+            '"benchmark_serving_module": false}'
+        }
+        first = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        second = sglang_common.resolve_sglang_cli(owner, ['n0'])
+        self.assertIs(first, second)
+        owner._container_exec.assert_called_once()
+
+    def test_disagg_probes_the_first_prefill_node_once_for_every_role(self):
+        obj = SglangDisaggPD.__new__(SglangDisaggPD)
+        obj.prefill_node_list = ['p0', 'p1']
+        obj.decode_node_list = ['d0']
+        obj.proxy_node = ['p0']
+        obj.benchmark_serv_node = ['p0']
+        obj.orch = mock.Mock()
+        obj.orch.exec.return_value = {
+            'p0': 'CVS_SGLANG_CLI {"split_cuda_graph_flags": false, "sgl_router": false, '
+            '"benchmark_serving_module": false}'
+        }
+
+        clis = [obj._resolve_cli() for _ in range(4)]
+
+        obj.orch.exec.assert_called_once()
+        self.assertEqual(obj.orch.exec.call_args.kwargs['hosts'], ['p0'])
+        self.assertTrue(all(cli is clis[0] for cli in clis))
+        self.assertFalse(clis[0]['sgl_router'])
+
+    def test_cli_helpers_select_flags_for_each_image_generation(self):
+        latest = dict(sglang_common.SGLANG_CLI_LATEST)
+        older = {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False}
+        self.assertEqual(
+            sglang_common.cuda_graph_flags(latest), '--disable-decode-cuda-graph --disable-prefill-cuda-graph'
+        )
+        self.assertEqual(sglang_common.cuda_graph_flags(older), '--disable-cuda-graph')
+        self.assertEqual(sglang_common.benchmark_serving_module(latest), 'sglang.benchmark.serving')
+        self.assertEqual(sglang_common.benchmark_serving_module(older), 'sglang.bench_serving')
+        self.assertEqual(sglang_common.random_length_flags(latest), ('--random-input-len', '--random-output-len'))
+        self.assertEqual(sglang_common.random_length_flags(older), ('--random-input', '--random-output'))
+
+    def _single_commands(self, cli):
+        obj = SglangSingle.__new__(SglangSingle)
+        obj.execution_hosts = ['n0']
+        obj.log_dir = '/logs'
+        obj.inf_dict = {'proxy_router_serv_port': '8000', 'log_level': 'info'}
+        obj.bp_dict = {
+            'model': 'm',
+            'tensor_parallelism': '8',
+            'memory_fraction': '0.85',
+            'max_concurrency': '64',
+            'inference_tests': {
+                'bench_serv_random': {
+                    'backend': 'sglang',
+                    'num_prompts': '10',
+                    'input_length': '1024',
+                    'output_length': '256',
+                    'random_range_ratio': '1.0',
+                }
+            },
+        }
+        obj._sglang_cli = cli
+        obj.inference_results_dict = {}
+        obj._container_exec_per_host = mock.Mock()
+        obj.poll_for_inference_completion = mock.Mock()
+        obj.verify_inference_results = mock.Mock()
+
+        with (
+            mock.patch('cvs.lib.inference.sglang.sglang_single_lib.stage_and_start_launch_script') as stage,
+            mock.patch('cvs.lib.inference.sglang.sglang_single_lib.time.sleep'),
+        ):
+            obj.launch_server()
+            obj.benchserv_test_random(verify=False)
+
+        bench_cmd = obj._container_exec_per_host.call_args.args[0]('n0')
+        return stage.call_args.args[3], bench_cmd
+
+    def test_single_uses_newer_image_commands(self):
+        launch, bench = self._single_commands(dict(sglang_common.SGLANG_CLI_LATEST))
+        self.assertIn('--disable-decode-cuda-graph --disable-prefill-cuda-graph', launch)
+        self.assertNotIn('--disable-cuda-graph', launch)
+        self.assertIn('python3 -m sglang.benchmark.serving', bench)
+        self.assertIn('--random-input-len 1024', bench)
+        self.assertIn('--random-output-len 256', bench)
+
+    def test_single_uses_older_image_commands(self):
+        older = {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False}
+        launch, bench = self._single_commands(older)
+        self.assertIn('--disable-radix-cache --disable-cuda-graph', launch)
+        self.assertIn('python3 -m sglang.bench_serving', bench)
+        self.assertIn('--random-input 1024', bench)
+        self.assertIn('--random-output 256', bench)
+
     def test_single_host_exec_uses_exec_on_host_first_node_only(self):
         from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
 
@@ -628,6 +887,31 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(node['benchmark_duration'], '120.5')
         self.assertEqual(node['median_tpot_ms'], '12.9')
         self.assertEqual(node['goodput'], '1.000000')
+
+    def test_parse_inference_bench_results_reads_padded_bench_serving_output(self):
+        log = "\n".join(
+            [
+                "============ Serving Benchmark Result ============",
+                "Successful requests:                     100       ",
+                "Benchmark duration (s):                  120.50    ",
+                "Total input tokens:                      819200    ",
+                "Total generated tokens:                  51200     ",
+                "Total generated tokens (retokenized):    51100     ",
+                "Request throughput (req/s):              0.83      ",
+                "Output token throughput (tok/s):         426.67    ",
+                "Mean E2E Latency (ms):                   250.00    ",
+                "Mean TTFT (ms):                          45.50     ",
+                "Mean TPOT (ms):                          12.50     ",
+                "Mean ITL (ms):                           11.00     ",
+                "==================================================",
+            ]
+        )
+        node = sglang_common.parse_inference_bench_results({'n1': log}, include_itl=True)['n1']
+        self.assertEqual(node['successful_requests'], '100')
+        self.assertEqual(node['total_generated_tokens'], '51200')
+        self.assertEqual(node['output_throughput_per_sec'], '426.67')
+        self.assertEqual(node['mean_e2e_latency_ms'], '250.00')
+        self.assertEqual(node['mean_itl_ms'], '11.00')
 
     def test_parse_inference_bench_results_disagg_extras(self):
         parsed = sglang_common.parse_inference_bench_results(
@@ -990,6 +1274,217 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertTrue(hung)
         fail.assert_called_once()
         self.assertIn('completion_endpoint', fail.call_args.args[0])
+
+
+class TestWideEPEnabled(unittest.TestCase):
+    def test_missing_or_empty_flag_is_false(self):
+        self.assertFalse(sglang_common.wide_ep_enabled({}))
+        self.assertFalse(sglang_common.wide_ep_enabled({'enable_wideEP': None}))
+        self.assertFalse(sglang_common.wide_ep_enabled({'enable_wideEP': ''}))
+
+    def test_accepts_booleans_and_true_false_strings(self):
+        for value in (True, 'true', 'True', ' TRUE '):
+            with self.subTest(value=value):
+                self.assertTrue(sglang_common.wide_ep_enabled({'enable_wideEP': value}))
+        for value in (False, 'false', 'False'):
+            with self.subTest(value=value):
+                self.assertFalse(sglang_common.wide_ep_enabled({'enable_wideEP': value}))
+
+    def test_rejects_any_other_value(self):
+        for value in ('yes', '1', 1, 'enabled'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'enable_wideEP must be true or false'):
+                sglang_common.wide_ep_enabled({'enable_wideEP': value})
+
+
+class TestValidateWideEPLayout(unittest.TestCase):
+    _VALID = {
+        'tensor_parallelism': '16',
+        'pipeline_parallelism': '1',
+        'expert_parallelism': '16',
+        'attn_data_parallelism': '16',
+    }
+
+    def test_accepts_matching_expert_and_attention_sizes(self):
+        sglang_common.validate_wide_ep_layout(dict(self._VALID))
+
+    def test_rejects_missing_key_before_checking_sizes(self):
+        params = dict(self._VALID)
+        del params['attn_data_parallelism']
+        with self.assertRaisesRegex(ValueError, 'enable_wideEP requires attn_data_parallelism'):
+            sglang_common.validate_wide_ep_layout(params)
+
+    def test_rejects_blank_value_as_missing(self):
+        params = dict(self._VALID, expert_parallelism='')
+        with self.assertRaisesRegex(ValueError, 'requires expert_parallelism'):
+            sglang_common.validate_wide_ep_layout(params)
+
+    def test_rejects_pipeline_parallel(self):
+        with self.assertRaisesRegex(ValueError, 'pipeline_parallelism 1, got 2'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, pipeline_parallelism='2'))
+
+    def test_rejects_expert_size_that_differs_from_tensor_parallel(self):
+        with self.assertRaisesRegex(ValueError, 'expert_parallelism == tensor_parallelism'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, expert_parallelism='8', attn_data_parallelism='8'))
+
+    def test_rejects_attention_dp_that_differs_from_expert_size(self):
+        with self.assertRaisesRegex(ValueError, 'attn_data_parallelism == expert_parallelism'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, attn_data_parallelism='8'))
+
+    def test_rejects_tensor_parallel_that_does_not_split_across_nnodes(self):
+        with self.assertRaisesRegex(ValueError, 'tensor_parallelism=16 nnodes=3'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID), nnodes=3)
+
+    def test_rejects_fewer_than_two_nnodes(self):
+        for nnodes in (0, 1, '0', '1'):
+            with self.subTest(nnodes=nnodes), self.assertRaisesRegex(ValueError, 'nnodes >= 2'):
+                sglang_common.validate_wide_ep_layout(dict(self._VALID), nnodes=nnodes)
+
+    def test_reads_nnodes_from_params_when_not_passed(self):
+        with self.assertRaisesRegex(ValueError, 'split evenly across nnodes'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, nnodes='3'))
+        sglang_common.validate_wide_ep_layout(dict(self._VALID, nnodes='2'))
+
+    def test_rejects_unknown_deepep_mode(self):
+        with self.assertRaisesRegex(ValueError, 'deepep_mode in normal, low_latency, auto'):
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, deepep_mode='fast'))
+        for mode in sglang_common.WIDE_EP_DEEPEP_MODES:
+            sglang_common.validate_wide_ep_layout(dict(self._VALID, deepep_mode=mode))
+
+    def test_rejects_add_flags_that_repeat_launcher_owned_flags(self):
+        for flag in (
+            '--ep-size 8',
+            '--tp-size=8',
+            '--enable-dp-attention',
+            '--dp-size 8',
+            '--nnodes 4',
+            '--model-path /root/models/other',
+        ):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'add_flags may not set'):
+                sglang_common.validate_wide_ep_layout(dict(self._VALID, add_flags=['--moe-a2a-backend mori', flag]))
+
+    def test_accepts_add_flags_the_launcher_does_not_own(self):
+        sglang_common.validate_wide_ep_layout(
+            dict(self._VALID, add_flags=['--attention-backend aiter', '--moe-a2a-backend mori'])
+        )
+
+
+class TestWideEPPreflight(unittest.TestCase):
+    _MARKER = sglang_common.WIDE_EP_PREFLIGHT_MARKER
+    _OK = 'noise\n' + _MARKER + '{"gpus": 8, "mori": "0.1", "model_found": true}\n'
+
+    def _failures(self, out_dict, **overrides):
+        kwargs = {'tp': 16, 'nnodes': 2, 'model': '/root/models/m', 'check_mori': True}
+        kwargs.update(overrides)
+        return sglang_common.wide_ep_preflight_failures(out_dict, **kwargs)
+
+    def test_uses_mori_reads_the_a2a_backend_flag(self):
+        mori = {'add_flags': ['--attention-backend aiter', '--moe-a2a-backend mori']}
+        self.assertTrue(sglang_common.wide_ep_uses_mori(mori))
+        self.assertTrue(sglang_common.wide_ep_uses_mori({'add_flags': ['--moe-a2a-backend=MORI']}))
+        self.assertFalse(sglang_common.wide_ep_uses_mori({'add_flags': ['--moe-a2a-backend mooncake']}))
+        self.assertFalse(sglang_common.wide_ep_uses_mori({'add_flags': ['--attention-backend aiter']}))
+        self.assertFalse(sglang_common.wide_ep_uses_mori({}))
+
+    def test_last_a2a_flag_wins(self):
+        params = {'add_flags': ['--moe-a2a-backend mooncake', '--moe-a2a-backend mori']}
+        self.assertTrue(sglang_common.wide_ep_uses_mori(params))
+
+    def test_cmd_carries_model_and_mori_switch_as_arguments(self):
+        cmd = sglang_common.wide_ep_preflight_cmd('/root/models/DeepSeek V4', True)
+        self.assertTrue(cmd.startswith('cd / && python3 -c '))
+        self.assertIn("'/root/models/DeepSeek V4' 1", cmd)
+        self.assertIn(self._MARKER, cmd)
+        self.assertTrue(sglang_common.wide_ep_preflight_cmd('/m', False).rstrip().endswith('0 2>&1'))
+
+    def test_parse_reads_the_marker_line(self):
+        self.assertEqual(
+            sglang_common.parse_wide_ep_preflight(self._OK),
+            {'gpus': 8, 'mori': '0.1', 'model_found': True},
+        )
+
+    def test_parse_returns_none_without_a_readable_marker(self):
+        self.assertIsNone(sglang_common.parse_wide_ep_preflight(''))
+        self.assertIsNone(sglang_common.parse_wide_ep_preflight(None))
+        self.assertIsNone(sglang_common.parse_wide_ep_preflight('Traceback (most recent call last):'))
+        self.assertIsNone(sglang_common.parse_wide_ep_preflight(self._MARKER + '{oops'))
+        self.assertIsNone(sglang_common.parse_wide_ep_preflight(self._MARKER + '[1]'))
+
+    def test_passes_when_every_node_has_gpus_mori_and_model(self):
+        self.assertEqual(self._failures({'node-a': self._OK, 'node-b': self._OK}), [])
+
+    def test_fails_when_mori_is_not_importable(self):
+        bad = self._MARKER + '{"gpus": 8, "mori_error": "ImportError: no mori"}'
+        failures = self._failures({'node-a': self._OK, 'node-b': bad})
+        self.assertEqual(len(failures), 1)
+        self.assertIn('node-b: MoRI is not importable', failures[0])
+        self.assertIn('ImportError: no mori', failures[0])
+
+    def test_skips_mori_when_not_required(self):
+        probe = self._MARKER + '{"gpus": 8, "model_found": true}'
+        self.assertEqual(self._failures({'node-a': probe}, check_mori=False), [])
+        self.assertEqual(len(self._failures({'node-a': probe}, check_mori=True)), 1)
+
+    def test_fails_when_a_node_has_too_few_gpus(self):
+        failures = self._failures({'node-a': self._MARKER + '{"gpus": 4, "mori": "0.1"}'})
+        self.assertEqual(len(failures), 1)
+        self.assertIn('node-a: sees 4 GPUs', failures[0])
+        self.assertIn('needs 8 per node', failures[0])
+
+    def test_fails_when_gpus_cannot_be_counted(self):
+        broken = self._MARKER + '{"gpus_error": "ImportError: torch", "mori": "0.1"}'
+        self.assertIn('could not count GPUs', self._failures({'node-a': broken})[0])
+
+    def test_fails_when_model_directory_is_missing(self):
+        probe = self._MARKER + '{"gpus": 8, "mori": "0.1", "model_found": false}'
+        failures = self._failures({'node-a': probe})
+        self.assertEqual(len(failures), 1)
+        self.assertIn('/root/models/m has no config.json', failures[0])
+
+    def test_hugging_face_model_id_has_no_model_directory_probe(self):
+        probe = self._MARKER + '{"gpus": 8, "mori": "0.1"}'
+        self.assertEqual(self._failures({'node-a': probe}, model='org/model'), [])
+
+    def test_fails_when_probe_prints_no_result(self):
+        failures = self._failures({'node-a': 'python3: command not found'})
+        self.assertEqual(len(failures), 1)
+        self.assertIn('node-a: preflight probe printed no result', failures[0])
+        self.assertIn('command not found', failures[0])
+
+
+class TestWideEPDpAttention(unittest.TestCase):
+    def test_parses_each_flag_form_from_any_node(self):
+        self.assertEqual(
+            sglang_common.parse_wide_ep_dp_attention({'node-a': 'noise\nWIDE_EP_DP_ATTENTION=attn-dp-size\n'}),
+            'attn-dp-size',
+        )
+        self.assertEqual(
+            sglang_common.parse_wide_ep_dp_attention(
+                {'node-a': '', 'node-b': 'WIDE_EP_DP_ATTENTION=enable-dp-attention'}
+            ),
+            'enable-dp-attention',
+        )
+
+    def test_unknown_or_missing_output_parses_to_none(self):
+        self.assertIsNone(sglang_common.parse_wide_ep_dp_attention({'node-a': 'WIDE_EP_DP_ATTENTION=unknown'}))
+        self.assertIsNone(sglang_common.parse_wide_ep_dp_attention({'node-a': 'Traceback: no module'}))
+        self.assertIsNone(sglang_common.parse_wide_ep_dp_attention({}))
+        self.assertIsNone(sglang_common.parse_wide_ep_dp_attention(None))
+
+    def test_attn_dp_size_form_is_a_single_flag(self):
+        self.assertEqual(sglang_common.wide_ep_dp_attention_lines('attn-dp-size', '16'), '    --attn-dp-size 16 \\\n')
+
+    def test_enable_dp_attention_form_pairs_dp_size_with_the_switch(self):
+        self.assertEqual(
+            sglang_common.wide_ep_dp_attention_lines('enable-dp-attention', '16'),
+            '    --dp-size 16 \\\n    --enable-dp-attention \\\n',
+        )
+
+    def test_probe_command_checks_the_launch_server_help_text(self):
+        cmd = sglang_common.WIDE_EP_DP_ATTENTION_CMD
+        self.assertTrue(cmd.startswith('bash -c '))
+        self.assertIn('launch_server --help', cmd)
+        self.assertIn('attn-dp-size', cmd)
+        self.assertIn('enable-dp-attention', cmd)
 
 
 class TestSglangGpuTopology(unittest.TestCase):

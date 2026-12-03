@@ -12,15 +12,33 @@ Copyright 2025 Advanced Micro Devices, Inc.
 All rights reserved.
 """
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Generic, List, Optional, TypeVar, Union
+from typing import Annotated, Any, Dict, Generic, List, Literal, Optional, TypeVar, Union
+import json
+import logging
 import math
+import re
 import warnings
 
-from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    create_model,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 
 # =============================================================================
@@ -1297,13 +1315,1172 @@ def is_pytorch_xdit_unified_config(raw_config):
 
 
 # =============================================================================
+# Shared Config Blocks
+# =============================================================================
+#
+# Blocks every suite's config is built from. Keys that start with ``_`` are
+# comments: each block drops them at its own level, so a ``_`` key inside a
+# free-form map such as ``container.env`` reaches the suite unchanged.
+
+
+def _drop_comment_keys(value):
+    if isinstance(value, dict):
+        return {key: item for key, item in value.items() if not (isinstance(key, str) and key.startswith("_"))}
+    return value
+
+
+class _Forbid(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_comments(cls, data):
+        return _drop_comment_keys(data)
+
+
+class _Allow(_Forbid):
+    model_config = ConfigDict(extra="allow")
+
+
+class _DropUnset(_Forbid):
+    @model_serializer(mode="wrap")
+    def _drop_unset(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+Paths = create_model(
+    "Paths",
+    __base__=_Forbid,
+    shared_fs=(str, ...),
+    models_dir=(str, ...),
+    log_dir=(str, ...),
+    hf_token_file=(str, ...),
+    # Host-user-namespaced scratch for the jaxmaxtext launchers, which set it to
+    # /tmp/{user-id}/jaxmaxtext so container-root /tmp/root is never used.
+    temp_dir=(str, ""),
+)
+
+ModelSpec = create_model(
+    "ModelSpec",
+    __base__=_Forbid,
+    id=(str, ...),
+    remote=(Literal[0, 1], ...),
+    precision=(str, ""),
+)
+
+# One part of a Hugging Face repo ID, per huggingface_hub's validate_repo_id:
+# word characters, "-" and ".", at most 96, starting and ending on a word character.
+_HF_ID_PART = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,94}[A-Za-z0-9_])?"
+_HF_ID_RE = re.compile(rf"{_HF_ID_PART}/{_HF_ID_PART}")
+
+
+def _check_hf_id(value):
+    if not _HF_ID_RE.fullmatch(value) or "--" in value or ".." in value or value.endswith(".git"):
+        raise ValueError("must be a Hugging Face repo ID of the form org/name, not a path")
+    return value
+
+
+# The Hugging Face repo ID of the model. Set it whenever the config names a model,
+# and never derive it from model.id or server_params.model: those may be local
+# weight paths.
+HfId = Annotated[str, AfterValidator(_check_hf_id)]
+
+# The base the shared inference variant configs build on.
+_ForbidWithHfId = create_model(
+    "_ForbidWithHfId",
+    __base__=_Forbid,
+    hf_id=(Optional[HfId], None),
+)
+
+RuntimeSpec = create_model(
+    "RuntimeSpec",
+    __base__=_Allow,
+    name=(str, ...),
+    args=(Dict[str, Any], Field(default_factory=dict)),
+)
+
+# The container orchestrator reads ``env`` as ``docker run -e`` arguments, so
+# ``container.model_dump()`` forwards it to the runtime as written.
+ContainerSpec = create_model(
+    "ContainerSpec",
+    __base__=_Forbid,
+    lifetime=(Literal["no_launch", "per_run", "persistent"], "per_run"),
+    name=(str, ...),
+    image=(str, ...),
+    runtime=(RuntimeSpec, ...),
+    env=(Dict[str, str], Field(default_factory=dict)),
+)
+
+# The ``docker run`` options the container runtime reads. An optional key left
+# unset is dropped from the dump, so the runtime keeps its own default for it.
+RuntimeArgs = create_model(
+    "RuntimeArgs",
+    __base__=_DropUnset,
+    network=(str, "host"),
+    ipc=(str, "host"),
+    privileged=(bool, True),
+    volumes=(List[str], Field(default_factory=list)),
+    devices=(List[str], Field(default_factory=list)),
+    cap_add=(Optional[List[str]], None),
+    security_opt=(Optional[List[str]], None),
+    group_add=(Optional[List[Union[str, int]]], None),
+    ulimit=(Optional[List[str]], None),
+    user=(Optional[Union[str, int]], None),
+    shm_size=(Optional[Union[str, int]], None),
+    registry=(Optional[Dict[str, str]], None),
+)
+
+
+# =============================================================================
+# Inference Config Blocks
+# =============================================================================
+#
+# The blocks every inference engine's config shares. An engine's model is
+# ``create_model(__base__=InferenceVariantConfig, <engine block>)`` in its own
+# loader module, with one after-validator for the checks only it needs.
+
+_CHANGEME_RE = re.compile(r"<changeme(?:-[^<>]*)?>", re.IGNORECASE)
+_HF_TOKEN_ENV = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
+_CELL_KEY_RE = re.compile(r"^ISL=([1-9]\d*),OSL=([1-9]\d*),TP=([1-9]\d*),PP=([1-9]\d*),CONC=([1-9]\d*)$")
+_CELL_KEY_AXES = ("isl", "osl", "tp", "pp", "concurrency")
+_FLAG_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+# Field names are lowercase and env names uppercase; a mixed-case key can be a token.
+_PLAIN_KEY_RE = re.compile(r"^(?:[a-z_][a-z0-9_]*|[A-Z_][A-Z0-9_]*)$")
+# Client flags the harness sets for every cell.
+HARNESS_CLIENT_FLAGS = frozenset(
+    {
+        "model",
+        "backend",
+        "base_url",
+        "max_concurrency",
+        "random_input_len",
+        "random_output_len",
+        "result_dir",
+        "result_filename",
+        "percentile_metrics",
+        "metric_percentiles",
+    }
+)
+# Server flags the harness sets on a multinode launch.
+HARNESS_SERVER_FLAGS = frozenset({"master_addr", "node_rank"})
+
+
+def parse_cell_key(key):
+    """Return a cell key's axes as ints; the key reads ``ISL=<n>,OSL=<n>,TP=<n>,PP=<n>,CONC=<n>``."""
+    match = _CELL_KEY_RE.fullmatch(key) if isinstance(key, str) else None
+    if not match:
+        raise ValueError("not a cell key of the form ISL=<n>,OSL=<n>,TP=<n>,PP=<n>,CONC=<n>")
+    return dict(zip(_CELL_KEY_AXES, (int(number) for number in match.groups())))
+
+
+def _check_cell_key(key):
+    parse_cell_key(key)
+    return key
+
+
+CellKey = Annotated[str, AfterValidator(_check_cell_key)]
+
+
+def check_flags(flags, section, reserved):
+    """Check a snake_case flag map: names, value shapes, and no flag the harness sets itself."""
+    for name, value in flags.items():
+        if not _FLAG_NAME_RE.fullmatch(name):
+            raise ValueError(f"{section}: flag names must be snake_case")
+        if isinstance(value, list) and any(isinstance(item, (list, dict)) for item in value):
+            raise ValueError(f"{section}.{name}: lists may hold scalar values only")
+        if isinstance(value, dict):
+            try:
+                json.dumps(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{section}.{name} must be JSON serializable") from None
+    harness = sorted(set(flags) & set(reserved))
+    if harness:
+        raise ValueError(f"{section} cannot set harness fields: {harness}")
+
+
+FlagMap = Annotated[Dict[str, Any], BeforeValidator(_drop_comment_keys)]
+
+# A threshold value as written: a number, never quoted.
+FiniteNumber = Union[StrictInt, Annotated[float, Field(strict=True, allow_inf_nan=False)]]
+
+ThresholdSpec = create_model(
+    "ThresholdSpec",
+    __base__=_Forbid,
+    kind=(Literal["min", "max", "info"], ...),
+    value=(FiniteNumber, ...),
+    optional=(bool, False),
+)
+
+ThresholdCell = Annotated[Dict[str, ThresholdSpec], BeforeValidator(_drop_comment_keys)]
+
+ThresholdAccuracy = create_model(
+    "ThresholdAccuracy",
+    __base__=_Forbid,
+    lm_eval=(Dict[str, ThresholdCell], Field(default_factory=dict)),
+    custom_eval=(Dict[str, ThresholdCell], Field(default_factory=dict)),
+    quant_parity=(ThresholdCell, Field(default_factory=dict)),
+    mtp_quality=(ThresholdCell, Field(default_factory=dict)),
+)
+
+
+class _ThresholdFileBase(_Forbid):
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_comments(cls, data):
+        data = _drop_comment_keys(data)
+        if not isinstance(data, dict) or (isinstance(data.get("cells"), dict) and set(data) <= {"cells", "accuracy"}):
+            return data
+        cells = {key: value for key, value in data.items() if key != "accuracy"}
+        grouped = {"cells": cells}
+        if "accuracy" in data:
+            grouped["accuracy"] = data["accuracy"]
+        return grouped
+
+    @model_serializer(mode="wrap")
+    def _flatten_cells(self, handler):
+        data = handler(self)
+        return {**data.pop("cells", {}), **data}
+
+    def get(self, cell_key, default=None):
+        """A cell's specs as written, as plain dicts, for the code that reads threshold dicts."""
+        cell = self.cells.get(cell_key)
+        if cell is None:
+            return default
+        return {metric: spec.model_dump(exclude_unset=True) for metric, spec in cell.items()}
+
+
+# A threshold file: one section of metric specs per cell key, plus ``accuracy``,
+# which mirrors the config's accuracy block. Each engine checks metric names.
+ThresholdFile = create_model(
+    "ThresholdFile",
+    __base__=_ThresholdFileBase,
+    cells=(Dict[CellKey, ThresholdCell], Field(default_factory=dict)),
+    accuracy=(ThresholdAccuracy, Field(default_factory=ThresholdAccuracy)),
+)
+
+ServingRuntimeSpec = create_model(
+    "ServingRuntimeSpec",
+    __base__=_Forbid,
+    name=(Literal["docker"], "docker"),
+    args=(RuntimeArgs, Field(default_factory=RuntimeArgs)),
+)
+
+ServingContainerSpec = create_model(
+    "ServingContainerSpec",
+    __base__=ContainerSpec,
+    runtime=(ServingRuntimeSpec, Field(default_factory=ServingRuntimeSpec)),
+)
+
+LongContextFlags = create_model(
+    "LongContextFlags",
+    __base__=_Forbid,
+    chunked_prefill_size=(Optional[PositiveInt], None),
+    max_prefill_tokens=(Optional[PositiveInt], None),
+)
+
+
+def _check_engine_args(self):
+    check_flags(self.engine_args, "engine_args", set(type(self).model_fields) | HARNESS_SERVER_FLAGS)
+    return self
+
+
+# One class for every engine; any other server flag goes in ``engine_args``.
+ServingServerParams = create_model(
+    "ServingServerParams",
+    __base__=_Forbid,
+    __validators__={"_check_engine_args": model_validator(mode="after")(_check_engine_args)},
+    model=(str, ...),
+    tp=(PositiveInt, ...),
+    pp=(PositiveInt, 1),
+    dp=(PositiveInt, 1),
+    # Expert parallel across the full tp x dp group; its size is always derived.
+    ep=(StrictBool, False),
+    port=(int, 8888),
+    master_port=(int, 29501),
+    # null means 1. Nothing checks a floor for distributed runs yet: the suite, not
+    # the config, picks the mode, so that check belongs where hosts are picked.
+    nnodes=(Optional[PositiveInt], None),
+    # Disaggregated only; null splits nnodes in half.
+    prefill_nnodes=(Optional[PositiveInt], None),
+    max_model_length=(Optional[PositiveInt], None),
+    long_context=(LongContextFlags, Field(default_factory=LongContextFlags)),
+    # Native server flags in snake_case; true writes a bare flag.
+    engine_args=(FlagMap, Field(default_factory=dict)),
+)
+
+
+def _check_client_args(self):
+    check_flags(self.client_args, "client_args", set(type(self).model_fields) | HARNESS_CLIENT_FLAGS)
+    return self
+
+
+# One class for every engine; any other client flag goes in ``client_args``.
+ServingBenchmarkParams = create_model(
+    "ServingBenchmarkParams",
+    __base__=_Forbid,
+    __validators__={"_check_client_args": model_validator(mode="after")(_check_client_args)},
+    num_prompts=(PositiveInt, ...),
+    random_range_ratio=(float, 0.0),
+    seed=(int, 0),
+    request_rate=(Union[str, float], "inf"),
+    burstiness=(float, 1.0),
+    random_prefix_len=(int, 0),
+    tokenizer_mode=(str, "auto"),
+    # Single-node output throughput; multinode cells report scaling against it.
+    scaling_baseline_output_throughput=(Optional[float], None),
+    # Native client flags in snake_case.
+    client_args=(FlagMap, Field(default_factory=dict)),
+)
+
+# Seconds to wait; null keeps the engine's default.
+Timeouts = create_model(
+    "Timeouts",
+    __base__=_Forbid,
+    server_ready_s=(Optional[PositiveInt], None),
+    client_s=(Optional[PositiveInt], None),
+)
+
+
+class AccuracyTask(_Forbid):
+    """One lm-evaluation-harness 0.4.12 run against the live OpenAI-compatible server.
+
+    CVS owns the endpoint, model path, output path and sample logging. Every
+    other supported ``lm_eval run`` setting has a field at its 0.4.12 default.
+    """
+
+    id: str
+    # ``task`` remains accepted so existing Atom and vLLM configs need no
+    # migration. ``tasks`` is the lm-eval 0.4.12 spelling and supports a
+    # comma-separated string or a list of task names.
+    tasks: Optional[Union[str, List[str]]] = None
+    task: Optional[str] = None
+
+    # CVS/OpenAI adapter selection. These are deliberately narrower than
+    # lm-eval's generic --model field because CVS always targets a live local
+    # OpenAI-compatible server.
+    backend: str = ""
+    lm_eval_model: Optional[Literal["local-completions", "local-chat-completions"]] = None
+    extra_model_args: str = ""
+    num_concurrent: int = 8
+
+    # lm-eval 0.4.12 evaluation settings.
+    num_fewshot: Optional[int] = None
+    batch_size: str = "1"
+    max_batch_size: Optional[int] = None
+    device: Optional[str] = None
+    gen_kwargs: Dict[str, Any] = Field(default_factory=dict)
+    limit: Optional[float] = None
+    samples: Optional[Union[str, Dict[str, Any]]] = None
+    use_cache: Optional[str] = None
+    cache_requests: Optional[Literal["true", "refresh", "delete"]] = None
+    check_integrity: bool = False
+    system_instruction: Optional[str] = None
+    apply_chat_template: Union[bool, str] = False
+    fewshot_as_multiturn: Optional[bool] = None
+    include_path: Optional[str] = None
+    predict_only: bool = False
+    seed: List[Optional[int]] = Field(default_factory=lambda: [0, 1234, 1234, 1234])
+    trust_remote_code: bool = False
+    confirm_run_unsafe_code: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    # CVS controls execution duration, not lm-eval.
+    exec_timeout_sec: int = 4 * 60 * 60
+
+    @field_validator("apply_chat_template", mode="before")
+    @classmethod
+    def _coerce_boolean_template_values(cls, value):
+        if isinstance(value, str) and value.lower() in {"true", "false", "0", "1"}:
+            return value.lower() in {"true", "1"}
+        return value
+
+    @field_validator("seed", mode="before")
+    @classmethod
+    def _normalize_seed(cls, value):
+        defaults = [0, 1234, 1234, 1234]
+        if isinstance(value, int):
+            return [value] * 4
+        if isinstance(value, str):
+            value = value.split(",")
+        if isinstance(value, list):
+            normalized = [None if item is None or item == "None" else int(item) for item in value]
+            if len(normalized) == 1:
+                return normalized * 4
+            if len(normalized) == 3:
+                return [*normalized, defaults[3]]
+            return normalized
+        return value
+
+    @field_validator("tasks", mode="before")
+    @classmethod
+    def _reject_empty_task_lists(cls, value):
+        if value == []:
+            raise ValueError("tasks must not be empty")
+        return value
+
+    @field_validator("seed")
+    @classmethod
+    def _validate_seed_count(cls, value):
+        if len(value) != 4:
+            raise ValueError("seed must contain exactly four values: python,numpy,torch,fewshot")
+        return value
+
+    @model_validator(mode="after")
+    def _resolve_legacy_task_alias(self):
+        if self.tasks is None and self.task is None:
+            raise ValueError("one of tasks or task is required")
+        if self.tasks is None:
+            self.tasks = self.task
+        elif self.task is not None and self.task_names() != self._split_task_string(self.task):
+            raise ValueError("task and tasks disagree")
+        # Preserve the historical public attribute for Atom and callers that
+        # consume a single comma-separated task selector.
+        task_names = self.task_names()
+        if not task_names:
+            raise ValueError("tasks must contain at least one task name")
+        self.task = ",".join(task_names)
+        return self
+
+    @staticmethod
+    def _split_task_string(value):
+        return [item.strip() for item in value.split(",") if item.strip()]
+
+    def task_names(self):
+        if isinstance(self.tasks, list):
+            return self.tasks
+        return self._split_task_string(self.tasks or "")
+
+    @property
+    def resolved_lm_eval_model(self):
+        if self.lm_eval_model:
+            return self.lm_eval_model
+        return "local-chat-completions" if self.apply_chat_template else "local-completions"
+
+
+def _duplicate_ids(items):
+    return sorted(item_id for item_id, count in Counter(item.id for item in items).items() if count > 1)
+
+
+def _check_unique_task_ids(self):
+    dupes = _duplicate_ids(self.tasks)
+    if dupes:
+        raise ValueError(f"duplicate task id(s): {', '.join(repr(d) for d in dupes)}")
+    return self
+
+
+# The lm-eval tasks a config runs; an empty list runs none.
+LmEval = create_model(
+    "LmEval",
+    __base__=_Forbid,
+    __validators__={"_check_unique_task_ids": model_validator(mode="after")(_check_unique_task_ids)},
+    tasks=(List[AccuracyTask], Field(default_factory=list)),
+)
+
+NiahEval = create_model(
+    "NiahEval",
+    __base__=_Forbid,
+    type=(Literal["niah"], ...),
+    id=(str, ...),
+    isl=(PositiveInt, ...),
+    osl=(PositiveInt, 32),
+    num_prompts=(PositiveInt, 8),
+    seed=(int, 42),
+)
+
+QuantParityConfig = create_model(
+    "QuantParityConfig",
+    __base__=_Forbid,
+    enabled=(bool, False),
+    probe_prompt=(str, "The capital of France is"),
+)
+
+MtpQualityConfig = create_model(
+    "MtpQualityConfig",
+    __base__=_Forbid,
+    enabled=(bool, False),
+    chat_template_prompt=(str, "Say hello in one short sentence."),
+    chat_template_expected_sha256=(str, ""),
+)
+
+
+def _check_unique_custom_eval_ids(self):
+    dupes = _duplicate_ids(self.custom_eval)
+    if dupes:
+        raise ValueError(f"duplicate custom_eval id(s): {dupes}")
+    return self
+
+
+AccuracyConfig = create_model(
+    "AccuracyConfig",
+    __base__=_Forbid,
+    __validators__={"_check_unique_custom_eval_ids": model_validator(mode="after")(_check_unique_custom_eval_ids)},
+    lm_eval=(LmEval, Field(default_factory=LmEval)),
+    # niah is the only custom eval type; a new type joins NiahEval in a union on ``type``.
+    custom_eval=(List[NiahEval], Field(default_factory=list)),
+    quant_parity=(QuantParityConfig, Field(default_factory=QuantParityConfig)),
+    mtp_quality=(MtpQualityConfig, Field(default_factory=MtpQualityConfig)),
+)
+
+
+def _printable_key(key):
+    """The key itself when it is a plain name or a cell key, else ``<key>``."""
+    if isinstance(key, str) and (_PLAIN_KEY_RE.fullmatch(key) or _CELL_KEY_RE.fullmatch(key)):
+        return key
+    return "<key>"
+
+
+def _changeme_paths(value, path):
+    if isinstance(value, str):
+        return [path] if _CHANGEME_RE.search(value) else []
+    if isinstance(value, dict):
+        items = ((key, item) for key, item in value.items() if not (isinstance(key, str) and key.startswith("_")))
+        return [found for key, item in items for found in _changeme_paths(item, f"{path}.{_printable_key(key)}")]
+    if isinstance(value, list):
+        return [found for index, item in enumerate(value) for found in _changeme_paths(item, f"{path}[{index}]")]
+    return []
+
+
+def _reject_changeme(cls, value, info):
+    found = [path.lstrip(".") for path in _changeme_paths(value, "")]
+    if found == [""]:
+        raise ValueError("replace <changeme> with the value for your setup")
+    if found:
+        raise ValueError(f"replace <changeme> with the value for your setup in {', '.join(found)}")
+    return value
+
+
+def _check_container_env(cls, value):
+    if not isinstance(value, dict):
+        return value
+    runtime = value.get("runtime")
+    args = runtime.get("args") if isinstance(runtime, dict) else None
+    if isinstance(args, dict) and "env" in args:
+        raise ValueError("runtime.args.env is not read; set these variables in container.env")
+    env = value.get("env")
+    tokens = sorted(str(name) for name in (env if isinstance(env, dict) else {}) if str(name).upper() in _HF_TOKEN_ENV)
+    if tokens:
+        raise ValueError(
+            f"env must not set {tokens}; put the Hugging Face token in the file named by paths.hf_token_file"
+        )
+    return value
+
+
+def _drop_sweep_comments(cls, value):
+    if not isinstance(value, dict):
+        return value
+    return {key: _drop_comment_keys(entry) for key, entry in _drop_comment_keys(value).items()}
+
+
+# One server serves every cell, so a cell can override only client flags.
+_CELL_RESERVED = HARNESS_CLIENT_FLAGS | set(ServingServerParams.model_fields) | {"client_args"}
+
+
+def _check_sweeps_and_runs(self):
+    parallel = (self.server_params.tp, self.server_params.pp)
+    for key, overrides in self.sweeps.items():
+        axes = parse_cell_key(key)
+        if (axes["tp"], axes["pp"]) != parallel:
+            raise ValueError(f"sweeps.{key}: TP and PP must equal server_params.tp and server_params.pp")
+        check_flags(overrides, f"sweeps.{key}", _CELL_RESERVED)
+    if not self.runs:
+        raise ValueError("runs must list at least one sweeps key")
+    repeated = [index for index, key in enumerate(self.runs) if key in self.runs[:index]]
+    if repeated:
+        raise ValueError(f"runs repeats an earlier entry at {', '.join(f'runs.{index}' for index in repeated)}")
+    unknown = [index for index, key in enumerate(self.runs) if key not in self.sweeps]
+    if unknown:
+        raise ValueError(f"runs names keys missing from sweeps at {', '.join(f'runs.{index}' for index in unknown)}")
+    return self
+
+
+def _check_threshold_coverage(self):
+    if self.enforce_thresholds:
+        missing = [key for key in self.runs if key not in self.thresholds.cells]
+        if missing:
+            raise ValueError(f"runs missing from the threshold file: {missing}")
+    return self
+
+
+class _InferenceVariantBase(_ForbidWithHfId):
+    def lm_eval_tasks(self):
+        """A new list of the lm-eval tasks to run, in config order."""
+        return list(self.accuracy.lm_eval.tasks)
+
+    def lm_eval_thresholds(self, task_id):
+        """A new dict of one lm-eval task's threshold specs as written, as plain dicts; ``{}`` when it has none."""
+        cell = self.thresholds.accuracy.lm_eval.get(task_id, {})
+        return {metric: spec.model_dump(exclude_unset=True) for metric, spec in cell.items()}
+
+
+# The config every inference engine shares. ``thresholds`` holds the threshold
+# file the loader attached; with ``enforce_thresholds`` true, every run needs a
+# threshold cell, and a threshold cell need not be run.
+InferenceVariantConfig = create_model(
+    "InferenceVariantConfig",
+    __base__=_InferenceVariantBase,
+    __validators__={
+        "_reject_changeme": field_validator("*", mode="before")(_reject_changeme),
+        "_check_container_env": field_validator("container", mode="before")(_check_container_env),
+        "_drop_sweep_comments": field_validator("sweeps", mode="before")(_drop_sweep_comments),
+        "_check_sweeps_and_runs": model_validator(mode="after")(_check_sweeps_and_runs),
+        "_check_threshold_coverage": model_validator(mode="after")(_check_threshold_coverage),
+    },
+    # false records every metric without failing.
+    enforce_thresholds=(bool, True),
+    # Threshold file next to the config or packaged. For "", attach_threshold_file
+    # sets enforce_thresholds false, so metrics record without gating.
+    threshold_json=(str, ""),
+    paths=(Paths, ...),
+    container=(ServingContainerSpec, ...),
+    server_params=(ServingServerParams, ...),
+    benchmark_params=(ServingBenchmarkParams, ...),
+    timeouts=(Timeouts, Field(default_factory=Timeouts)),
+    # Cell key -> client flags for that cell only.
+    sweeps=(Dict[CellKey, Dict[str, Any]], ...),
+    # The sweeps keys to run, in order.
+    runs=(List[str], ...),
+    accuracy=(AccuracyConfig, Field(default_factory=AccuracyConfig)),
+    thresholds=(ThresholdFile, Field(default_factory=ThresholdFile)),
+)
+
+# The non-accuracy metrics a unified inference threshold file gates, statistic first.
+# A suite adds each one a threshold cell lacks as ``info`` (``fill_info_specs``).
+UNIFIED_GATED_METRICS = frozenset(
+    {
+        "output_throughput",
+        "total_token_throughput",
+        *(f"{stat}_{name}_ms" for name in ("ttft", "tpot", "e2el") for stat in ("mean", "median", "p90", "p95", "p99")),
+        *(f"{stat}_itl_ms" for stat in ("mean", "median", "p95", "p99")),
+        "success_rate",
+        "failed",
+        "peak_gpu_memory_mb",
+        "model_load_memory_mb",
+        "model_load_s",
+        "gpu_bandwidth_util_pct",
+        "gpu_compute_util_pct",
+        "p50_queue_time_ms",
+        "p95_queue_time_ms",
+        "p50_prefill_time_ms",
+        "p95_prefill_time_ms",
+    }
+)
+
+
+def fill_info_specs(thresholds, gated, required=frozenset(), unreported=frozenset()):
+    """Add an ``info`` spec for each ``gated`` metric a threshold cell lacks.
+
+    ``thresholds`` is a raw threshold dict after old-key conversion. Metrics in
+    ``required`` are left out so coverage still fails a file that lacks them,
+    and so are the ``unreported`` ones the suite can't produce. Every spec the
+    file sets is kept, no cell is added, and ``accuracy`` is untouched.
+    Returns a new dict.
+    """
+    fill = sorted(set(gated) - set(required) - set(unreported))
+    filled = {}
+    for key, cell in thresholds.items():
+        if key == "accuracy" or key.startswith("_") or not isinstance(cell, dict):
+            filled[key] = cell
+            continue
+        filled[key] = {**cell, **{metric: {"kind": "info", "value": 0} for metric in fill if metric not in cell}}
+    return filled
+
+
+# Shared fields a suite may not run yet, each true when a config sets it off its default.
+_NOT_IMPLEMENTED_FIELDS = {
+    "server_params.dp": lambda config: config.server_params.dp != 1,
+    "server_params.ep": lambda config: config.server_params.ep,
+    "server_params.prefill_nnodes": lambda config: config.server_params.prefill_nnodes is not None,
+    "server_params.long_context": lambda config: any(
+        value is not None for value in config.server_params.long_context.model_dump().values()
+    ),
+    "benchmark_params.scaling_baseline_output_throughput": lambda config: (
+        config.benchmark_params.scaling_baseline_output_throughput is not None
+    ),
+    "accuracy.custom_eval": lambda config: bool(config.accuracy.custom_eval),
+    "accuracy.quant_parity": lambda config: config.accuracy.quant_parity != QuantParityConfig(),
+    "accuracy.mtp_quality": lambda config: config.accuracy.mtp_quality != MtpQualityConfig(),
+}
+_ENGINE_ARGS_FIELD = "server_params.engine_args."
+
+
+def not_implemented_names(config, fields=(), metrics=frozenset(), threshold_sections=()):
+    """What an inference config sets that its suite can't run yet, in a stable order.
+
+    ``fields`` names shared fields, in the order to report them, or
+    ``server_params.engine_args.<flag>`` for a native flag the suite can't
+    honor; each counts when set off its default. ``metrics`` are names the suite
+    can't report: any threshold spec on one counts, ``info`` included.
+    ``threshold_sections`` are accuracy threshold sections, such as
+    ``custom_eval``, that count when not empty. An unknown field or section name raises.
+    """
+    names = []
+    for name in fields:
+        if name.startswith(_ENGINE_ARGS_FIELD):
+            if name[len(_ENGINE_ARGS_FIELD) :] in config.server_params.engine_args:
+                names.append(name)
+            continue
+        if name not in _NOT_IMPLEMENTED_FIELDS:
+            raise ValueError(f"no not-implemented check for {name}")
+        if _NOT_IMPLEMENTED_FIELDS[name](config):
+            names.append(name)
+    names.extend(
+        f"thresholds {cell_key}.{metric}"
+        for cell_key, cell in config.thresholds.cells.items()
+        for metric in cell
+        if metric in metrics
+    )
+    for section in threshold_sections:
+        if section not in ThresholdAccuracy.model_fields:
+            raise ValueError(f"no accuracy threshold section {section}")
+        if getattr(config.thresholds.accuracy, section):
+            names.append(f"thresholds accuracy.{section}")
+    return names
+
+
+def check_not_implemented(suite, names):
+    """Raise one error naming every ``not_implemented_names`` entry, or nothing when there are none."""
+    if names:
+        raise ValueError(f"not implemented for {suite}: {', '.join(names)}; leave them at their defaults")
+
+
+_SOCKET_ENV = frozenset({"NCCL_SOCKET_IFNAME", "GLOO_SOCKET_IFNAME", "TP_SOCKET_IFNAME"})
+
+
+def container_ib_hcas(container):
+    """The devices ``container.env.NCCL_IB_HCA`` names, or None when it is not set."""
+    value = container.env.get("NCCL_IB_HCA")
+    if value is None:
+        return None
+    return [device.strip() for device in value.split(",") if device.strip()]
+
+
+def container_sets_sockets(container):
+    return bool(_SOCKET_ENV & set(container.env))
+
+
+def check_container_network_env(container):
+    """Fail socket interface variables set only in part or left empty, and an NCCL_IB_HCA naming no device."""
+    env = container.env
+    sockets = _SOCKET_ENV & set(env)
+    if sockets and sockets != _SOCKET_ENV:
+        raise ValueError(
+            f"container.env must set all socket interface variables together; missing: {sorted(_SOCKET_ENV - sockets)}"
+        )
+    empty = sorted(name for name in sockets if not env[name].strip())
+    if empty:
+        raise ValueError(f"container.env socket interface variables cannot be empty: {empty}")
+    if "NCCL_IB_HCA" in env and not container_ib_hcas(container):
+        raise ValueError("container.env.NCCL_IB_HCA must name at least one device")
+
+
+def poll_schedule(total_s, first_wait_s, interval_s):
+    """The first wait and poll count that spend a ``timeouts`` total.
+
+    The first wait is capped at the total, and there is always at least one poll.
+    """
+    if interval_s <= 0:
+        raise ValueError(f"poll interval must be positive, got {interval_s}")
+    for name, value in (("total", total_s), ("first wait", first_wait_s)):
+        if value < 0:
+            raise ValueError(f"poll {name} must not be negative, got {value}")
+    first = min(first_wait_s, total_s)
+    return first, max(1, math.ceil((total_s - first) / interval_s))
+
+
+def validation_problem_lines(exc):
+    """One ``field.path: message`` line per error in a pydantic ``ValidationError``, never an input value.
+
+    A key that fails its own check prints as ``<key>`` in every line under it, and
+    so does an unknown key that isn't a plain name: a misplaced value can land there.
+    """
+    errors = exc.errors(include_input=False, include_url=False)
+    # A threshold file's cells are grouped under ``cells`` only inside the model.
+    locs = [
+        tuple(
+            part
+            for index, part in enumerate(error["loc"])
+            if not (part == "cells" and error["loc"][index - 1 : index] == ("thresholds",))
+        )
+        for error in errors
+    ]
+    rejected = {loc[:index] for loc in locs for index, part in enumerate(loc) if part == "[key]"}
+    lines = []
+    for error, loc in zip(errors, locs):
+        parts = []
+        for index, part in enumerate(loc):
+            if part == "[key]":
+                continue
+            unknown = error["type"] == "extra_forbidden" and index == len(loc) - 1
+            if loc[: index + 1] in rejected or (unknown and _printable_key(part) != part):
+                part = "<key>"
+            parts.append(part)
+        location = ".".join(str(part) for part in parts) or "(config)"
+        lines.append(f"{location}: {error['msg'].removeprefix('Value error, ')}")
+    return lines
+
+
+# =============================================================================
+# Old Config Keys
+# =============================================================================
+
+logger = logging.getLogger(__name__)
+
+OLD_KEY_DROPPED = object()
+OLD_KEY_UNMAPPED = object()
+_OLD_VALUE = object()
+_MISSING = object()
+
+
+def _config_path_parts(path):
+    return tuple(path) if isinstance(path, tuple) else tuple(path.split("."))
+
+
+class OldKey:
+    """Row of an old-keys table that moves an old key to ``new_path``.
+
+    ``value`` replaces the old value, for a rule that computes the new value
+    from several old keys; such a row is written even when its own old path is
+    absent, provided the input holds some old key. ``keep_old`` copies the value and leaves the old key in place.
+    ``conflict`` decides what happens when ``new_path`` already holds a
+    different value: ``"fail"`` raises, ``"replace"`` overwrites it.
+    """
+
+    def __init__(self, new_path, value=_OLD_VALUE, keep_old=False, conflict="fail"):
+        if conflict not in ("fail", "replace"):
+            raise ValueError(f"Unknown old-key conflict rule: {conflict}")
+        self.new_path = _config_path_parts(new_path)
+        self.value = value
+        self.keep_old = keep_old
+        self.conflict = conflict
+
+
+def _get_config_path(config, parts):
+    node = config
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return _MISSING
+        node = node[part]
+    return node
+
+
+def _same_old_key_row(first, second):
+    if isinstance(first, OldKey) and isinstance(second, OldKey):
+        return (first.new_path, first.value, first.keep_old, first.conflict) == (
+            second.new_path,
+            second.value,
+            second.keep_old,
+            second.conflict,
+        )
+    return first is second
+
+
+def _check_dotted_path(config, path):
+    """Fail a dotted string path that misses because a key on its way holds a dot itself."""
+    parts = path.split(".")
+    if _get_config_path(config, parts) is not _MISSING:
+        return
+    node = config
+    for index, part in enumerate(parts):
+        if not isinstance(node, dict):
+            return
+        if any(".".join(parts[index:end]) in node for end in range(index + 2, len(parts) + 1)):
+            raise ValueError(f"Old-key path {path} matches nothing; write it as a tuple of keys")
+        if part not in node:
+            return
+        node = node[part]
+
+
+def _expand_old_key_rows(config, table, rules, check_dotted):
+    rows = {}
+    entries = list(table.items())
+    for rule in rules:
+        entries.extend(rule(config).items())
+    for path, row in entries:
+        if check_dotted and isinstance(path, str):
+            _check_dotted_path(config, path)
+        parts = _config_path_parts(path)
+        if isinstance(row, (str, tuple)):
+            row = OldKey(row)
+        if not isinstance(row, OldKey) and row is not OLD_KEY_DROPPED and row is not OLD_KEY_UNMAPPED:
+            raise ValueError(f"Old-key row for {'.'.join(parts)} is not a path, OldKey or OLD_KEY_* marker")
+        if parts in rows and not _same_old_key_row(rows[parts], row):
+            raise ValueError(f"Old-key rows disagree for {'.'.join(parts)}")
+        rows[parts] = row
+    return {
+        parts: row
+        for parts, row in rows.items()
+        if _get_config_path(config, parts) is not _MISSING or (isinstance(row, OldKey) and row.value is not _OLD_VALUE)
+    }
+
+
+def _write_old_key_value(converted, old_name, row, value, label, prefix):
+    new_name = prefix + ".".join(row.new_path)
+    node = converted
+    for depth, part in enumerate(row.new_path[:-1], start=1):
+        node = node.setdefault(part, {})
+        if not isinstance(node, dict):
+            raise ValueError(f"{prefix}{'.'.join(row.new_path[:depth])} must be an object to hold {new_name}")
+    key = row.new_path[-1]
+    if key in node and row.conflict == "fail":
+        if node[key] != value:
+            raise ValueError(
+                f"Conflicting {label} options: {old_name} and {new_name} must have the same value when both are provided"
+            )
+        return
+    node[key] = value
+
+
+def _drop_emptied_parents(config, parts):
+    while parts and _get_config_path(config, parts) == {}:
+        _get_config_path(config, parts[:-1]).pop(parts[-1])
+        parts = parts[:-1]
+
+
+def resolve_old_keys(
+    config,
+    table,
+    rules=(),
+    message="Deprecated config keys: {keys}. Use the new names; old keys will be removed in a future release.",
+    label="config",
+    prefix="",
+    drop_emptied=True,
+    check_dotted=True,
+):
+    """Map old config keys to their new paths, or drop them.
+
+    ``table`` maps an old path to a row: a new path, an ``OldKey``,
+    ``OLD_KEY_DROPPED``, or ``OLD_KEY_UNMAPPED`` for a key that has no place
+    in the new format. A path is a dotted string, or a tuple of keys for a key
+    that holds a dot. Each of ``rules`` is a function that reads the input
+    config and returns more rows, so it can decide from a value or compute one
+    value from several keys. Rows for paths the input does not hold are
+    ignored, and two different rows for one path fail.
+
+    Every old value is read from the input before any key is moved, so rows
+    may overlap or chain. Returns a converted deep copy and one warning message
+    naming each old key, built from ``message`` by replacing ``{keys}``, or the
+    input and ``None`` when no old key is present. An unmapped key raises
+    ``ValueError`` naming its path, never its value. ``prefix`` is prepended to
+    every path in messages. A parent that moving or dropping its keys left
+    empty is dropped too, unless ``drop_emptied`` is false. A dotted string
+    path that misses because a key on its way holds a dot fails, unless
+    ``check_dotted`` is false. Callers that load a config pass the combined message of all their calls to
+    ``warn_old_keys`` once.
+    """
+    if not isinstance(config, dict):
+        return config, None
+    rows = _expand_old_key_rows(config, table, rules, check_dotted)
+    unmapped = [prefix + ".".join(parts) for parts, row in rows.items() if row is OLD_KEY_UNMAPPED]
+    if unmapped:
+        raise ValueError(
+            f"Unsupported {label} options: {', '.join(unmapped)}; "
+            "they have no place in the new format, so move or delete them"
+        )
+    if not any(_get_config_path(config, parts) is not _MISSING for parts in rows):
+        return config, None
+
+    values = {
+        parts: deepcopy(_get_config_path(config, parts) if row.value is _OLD_VALUE else row.value)
+        for parts, row in rows.items()
+        if row is not OLD_KEY_DROPPED
+    }
+    converted = deepcopy(config)
+    for parts, row in rows.items():
+        if row is OLD_KEY_DROPPED or not row.keep_old:
+            parent = _get_config_path(converted, parts[:-1])
+            if isinstance(parent, dict) and parts[-1] in parent:
+                parent.pop(parts[-1])
+                if drop_emptied:
+                    _drop_emptied_parents(converted, parts[:-1])
+
+    changes = []
+    for parts, row in rows.items():
+        old_name = prefix + ".".join(parts)
+        present = _get_config_path(config, parts) is not _MISSING
+        if row is OLD_KEY_DROPPED:
+            changes.append(f"{old_name} (dropped)")
+            continue
+        _write_old_key_value(converted, old_name, row, values[parts], label, prefix)
+        if present:
+            changes.append(f"{old_name} -> {prefix}{'.'.join(row.new_path)}")
+    return converted, message.replace("{keys}", ", ".join(changes))
+
+
+def warn_old_keys(message):
+    """Raise one ``FutureWarning`` with ``message`` and log the same text once.
+
+    Under ``cvs run`` pytest captures a warning raised during test setup, so
+    the log is what reaches the console and the run log. Does nothing when
+    ``message`` is empty or ``None``.
+    """
+    if not message:
+        return
+    logger.warning(message)
+    warnings.warn(message, FutureWarning, stacklevel=2)
+
+
+# ---------- old-key rules for inference configs ----------
+# Each builder returns a rule for ``resolve_old_keys``; a suite passes its own table.
+
+
+def _old_section(config, name):
+    value = config.get(name) if isinstance(config, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _old_threshold_cells(config):
+    for cell_key, cell in _old_section(config, "thresholds").items():
+        if cell_key != "accuracy" and isinstance(cell, dict):
+            yield cell_key, cell
+
+
+def _old_spec_rows(cell, old_prefix, new_prefix, kinds, names=None, quoted=False):
+    rows = {}
+    for metric, spec in cell.items():
+        if not isinstance(spec, dict):
+            continue
+        new_metric = (names or {}).get(metric, metric)
+        kind = spec.get("kind")
+        if isinstance(kind, str) and kind in kinds:
+            new_path = (*new_prefix, new_metric, "kind")
+            rows[(*old_prefix, metric, "kind")] = OldKey(new_path, value=kinds[kind], conflict="replace")
+        value = spec.get("value")
+        if quoted and isinstance(value, str):
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            rows[(*old_prefix, metric, "value")] = OldKey(
+                (*new_prefix, new_metric, "value"), value=number, conflict="replace"
+            )
+    return rows
+
+
+def old_cell_kind_rule(kinds, names=None):
+    """Rewrite old threshold kinds in every threshold cell, such as ``max_ms`` to ``max``.
+
+    ``names`` is the suite's old to new metric names: this rule then renames
+    them too, as ``old_metric_name_rule`` does, so the kind lands on the
+    renamed metric whichever order the rules run in.
+    """
+
+    def rule(config):
+        rows = old_metric_name_rule(names)(config) if names else {}
+        for cell_key, cell in _old_threshold_cells(config):
+            prefix = ("thresholds", cell_key)
+            rows.update(_old_spec_rows(cell, prefix, prefix, kinds, names))
+        return rows
+
+    return rule
+
+
+def old_metric_name_rule(names):
+    """Rename old metric names in every threshold cell; a cell that sets both names fails."""
+
+    def rule(config):
+        rows = {}
+        for cell_key, cell in _old_threshold_cells(config):
+            for old_name, new_name in names.items():
+                if old_name in cell and new_name in cell:
+                    raise ValueError(f"thresholds {cell_key} sets both {old_name} and {new_name}; keep {new_name}")
+                if old_name in cell:
+                    rows[("thresholds", cell_key, old_name)] = ("thresholds", cell_key, new_name)
+        return rows
+
+    return rule
+
+
+def old_accuracy_rule(kinds=None):
+    """Move an old threshold file's ``accuracy.<id>`` under ``accuracy.lm_eval``.
+
+    Old ``kinds`` are rewritten, and a quoted value becomes a number as the old
+    verdict code read it, with ``float``. A file already in the new layout is left alone.
+    """
+
+    def rule(config):
+        accuracy = _old_section(_old_section(config, "thresholds"), "accuracy")
+        rows = {}
+        if set(accuracy) & set(ThresholdAccuracy.model_fields):
+            return rows
+        for task_id, cell in accuracy.items():
+            if task_id.startswith("_"):
+                continue
+            old, new = ("thresholds", "accuracy", task_id), ("thresholds", "accuracy", "lm_eval", task_id)
+            rows[old] = OldKey(new)
+            if isinstance(cell, dict):
+                rows.update(_old_spec_rows(cell, old, new, kinds or {}, quoted=True))
+        return rows
+
+    return rule
+
+
+def keep_sweep_cells(raw, converted):
+    """Put back every sweep cell an old-key conversion emptied and dropped.
+
+    A sweep cell is a run even when it overrides nothing, but ``resolve_old_keys``
+    drops a parent it empties, as when ``old_timeout_rule`` moves a cell's only key.
+    """
+    if converted is raw or not isinstance(raw.get("sweeps"), dict):
+        return converted
+    sweeps = converted.setdefault("sweeps", {})
+    for cell_key in raw["sweeps"]:
+        sweeps.setdefault(cell_key, {})
+    return converted
+
+
+def _old_whole(section_values, where, key, default):
+    try:
+        return int(section_values.get(key, default))
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}.{key} must be a whole number of seconds or iterations") from None
+
+
+def old_timeout_rule(new_path, keys, total, force=None, sweep_keys=frozenset()):
+    """Convert old wait and poll keys into one ``timeouts`` total.
+
+    ``keys`` are ``(section, key, default)`` triples, and ``total`` takes their
+    values in that order and returns seconds; each key name appears once. The
+    rule runs when the config holds any of the keys, or when ``force(config)``
+    is true and the config holds some other old key, since ``resolve_old_keys``
+    changes nothing without one. A sweep cell overriding one of ``sweep_keys``
+    gets its own total, and the longest wins, since one total serves every
+    cell; ``load_variant`` keeps a sweep cell the move empties.
+    """
+    names = [key for _section, key, _default in keys]
+    if len(set(names)) != len(names):
+        raise ValueError(f"old_timeout_rule needs distinct key names, got {names}")
+
+    def rule(config):
+        present = any(key in _old_section(config, section) for section, key, _default in keys)
+        if not present and not (force and force(config)):
+            return {}
+        base = {key: _old_whole(_old_section(config, section), section, key, default) for section, key, default in keys}
+        totals = [total(*base.values())]
+        cell_rows = []
+        sweeps = _old_section(config, "sweeps")
+        for cell_key in sweeps if sweep_keys else ():
+            cell = _old_section(sweeps, cell_key)
+            overridden = sorted(set(sweep_keys) & set(cell))
+            if not overridden:
+                continue
+            values = [_old_whole(cell, f"sweeps.{cell_key}", key, base[key]) for key in base]
+            totals.append(total(*values))
+            cell_rows.extend(("sweeps", cell_key, key) for key in overridden)
+        row = OldKey(new_path, value=max(totals))
+        rows = {f"{section}.{key}": row for section, key, _default in keys}
+        rows.update({path: row for path in cell_rows})
+        return rows
+
+    return rule
+
+
+# =============================================================================
 # Preflight Check Configuration Schema
 # =============================================================================
 
 
 LEGACY_PREFLIGHT_RDMA_PATHS = {
-    "gid_index": "gid_index",
-    "rdma_interfaces": "interfaces",
+    "node_check.gid_index": "connectivity_check.rdma.gid_index",
+    "node_check.rdma_interfaces": "connectivity_check.rdma.interfaces",
 }
 
 PREFLIGHT_METADATA_PREFIXES = ("_comment", "_example")
@@ -1338,48 +2515,35 @@ def normalize_legacy_preflight_rdma_config(value):
     Conflicting legacy and canonical values fail rather than silently choosing
     which RDMA inventory should be tested.
     """
-    if not isinstance(value, dict):
-        return value, None
-
-    node_check = value.get("node_check")
-    if not isinstance(node_check, dict):
-        return value, None
-
-    legacy_keys = [key for key in LEGACY_PREFLIGHT_RDMA_PATHS if key in node_check]
-    if not legacy_keys:
-        return value, None
-
-    normalized = deepcopy(value)
-    normalized_node_check = normalized["node_check"]
-    connectivity_check = normalized.setdefault("connectivity_check", {})
-    if not isinstance(connectivity_check, dict):
-        raise ValueError(
-            "preflight.connectivity_check must be an object when deprecated node_check RDMA options are used"
-        )
-    rdma = connectivity_check.setdefault("rdma", {})
-    if not isinstance(rdma, dict):
-        raise ValueError(
-            "preflight.connectivity_check.rdma must be an object when deprecated node_check RDMA options are used"
-        )
-
-    migrations = []
-    for legacy_key in legacy_keys:
-        canonical_key = LEGACY_PREFLIGHT_RDMA_PATHS[legacy_key]
-        legacy_value = normalized_node_check.pop(legacy_key)
-        if canonical_key in rdma and rdma[canonical_key] != legacy_value:
+    if any(_get_config_path(value, path.split(".")) is not _MISSING for path in LEGACY_PREFLIGHT_RDMA_PATHS):
+        connectivity_check = value.get("connectivity_check", {})
+        if not isinstance(connectivity_check, dict):
             raise ValueError(
-                f"Conflicting preflight RDMA options: preflight.node_check.{legacy_key} and "
-                f"preflight.connectivity_check.rdma.{canonical_key} must have the same value when both are provided"
+                "preflight.connectivity_check must be an object when deprecated node_check RDMA options are used"
             )
-        rdma.setdefault(canonical_key, legacy_value)
-        migrations.append(f"preflight.node_check.{legacy_key} -> preflight.connectivity_check.rdma.{canonical_key}")
-
-    warning_message = (
-        "Deprecated preflight RDMA configuration detected: "
-        + ", ".join(migrations)
-        + ". Use the preflight.connectivity_check.rdma paths; legacy paths will be removed in a future release."
+        if not isinstance(connectivity_check.get("rdma", {}), dict):
+            raise ValueError(
+                "preflight.connectivity_check.rdma must be an object when deprecated node_check RDMA options are used"
+            )
+    return resolve_old_keys(
+        value,
+        LEGACY_PREFLIGHT_RDMA_PATHS,
+        message=(
+            "Deprecated preflight RDMA configuration detected: {keys}. "
+            "Use the preflight.connectivity_check.rdma paths; legacy paths will be removed in a future release."
+        ),
+        label="preflight RDMA",
+        prefix="preflight.",
+        # Preflight output must match main: an emptied node_check stays, and dotted keys pass through.
+        drop_emptied=False,
+        check_dotted=False,
     )
-    return normalized, warning_message
+
+
+def _preflight_section_has_values(section: dict) -> bool:
+    if not isinstance(section, dict):
+        return False
+    return any(value not in (None, "") for value in section.values())
 
 
 LEGACY_PREFLIGHT_NODE_SMOKE_SECTIONS = {
@@ -1388,10 +2552,12 @@ LEGACY_PREFLIGHT_NODE_SMOKE_SECTIONS = {
 }
 
 
-def _preflight_section_has_values(section: dict) -> bool:
-    if not isinstance(section, dict):
-        return False
-    return any(value not in (None, "") for value in section.values())
+def _legacy_node_smoke_rule(config):
+    rows = {}
+    for legacy_key, canonical_key in LEGACY_PREFLIGHT_NODE_SMOKE_SECTIONS.items():
+        if isinstance(config.get(legacy_key), dict) and not _preflight_section_has_values(config.get(canonical_key)):
+            rows[legacy_key] = OldKey(canonical_key, keep_old=True, conflict="replace")
+    return rows
 
 
 def normalize_legacy_preflight_node_smoke_sections(value):
@@ -1401,35 +2567,16 @@ def normalize_legacy_preflight_node_smoke_sections(value):
     or the original value and ``None`` when no legacy keys need migration.
     Canonical sections win when both legacy and canonical blocks are populated.
     """
-    if not isinstance(value, dict):
-        return value, None
-
-    legacy_keys = [key for key in LEGACY_PREFLIGHT_NODE_SMOKE_SECTIONS if key in value]
-    if not legacy_keys:
-        return value, None
-
-    normalized = deepcopy(value)
-    migrations = []
-    for legacy_key in legacy_keys:
-        canonical_key = LEGACY_PREFLIGHT_NODE_SMOKE_SECTIONS[legacy_key]
-        legacy_block = normalized.get(legacy_key)
-        if not isinstance(legacy_block, dict):
-            continue
-        canonical_block = normalized.get(canonical_key)
-        if isinstance(canonical_block, dict) and _preflight_section_has_values(canonical_block):
-            continue
-        normalized[canonical_key] = deepcopy(legacy_block)
-        migrations.append(f"preflight.{legacy_key} -> preflight.{canonical_key}")
-
-    if not migrations:
-        return value, None
-
-    warning_message = (
-        "Deprecated preflight Node Smoke section name(s) detected: "
-        + ", ".join(migrations)
-        + ". Prefer node_smoke_tier1 and node_smoke_tier3 in new configs."
+    return resolve_old_keys(
+        value,
+        {},
+        rules=(_legacy_node_smoke_rule,),
+        message=(
+            "Deprecated preflight Node Smoke section name(s) detected: {keys}. "
+            "Prefer node_smoke_tier1 and node_smoke_tier3 in new configs."
+        ),
+        prefix="preflight.",
     )
-    return normalized, warning_message
 
 
 class PreflightParallelismConfig(BaseModel):
@@ -1490,6 +2637,11 @@ class PreflightRdmaConfig(BaseModel):
         default_factory=lambda: ["rocep28s0", "rocep62s0", "rocep79s0", "rocep96s0"],
         min_length=1,
         description="RDMA device names checked for presence, GID consistency, and connectivity",
+    )
+    expected_nic_count: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Backend RDMA NICs that must be present and active on every node; must equal len(interfaces). Defaults to len(interfaces).",
     )
     mtu_check: bool = Field(
         default=True, description="Verify RDMA active MTU, and the netdev MTU on RoCE ports, on configured interfaces"
@@ -1674,8 +2826,9 @@ class PreflightIfoeConfig(BaseModel):
         "default 2 (one station) fails an un-provisioned fabric, 0 admits it for diagnostics",
     )
     reject_partial_stations: bool = Field(
-        default=True,
-        description="Fail when any station mask nibble indicates a partial station",
+        default=False,
+        description="Fail when a station mask has a half station (nibble 3 or c); "
+        "off by default because some platforms program half stations on purpose",
     )
     allow_disabled_stations: bool = Field(
         default=True,
@@ -1779,7 +2932,7 @@ class PreflightNodeSmokeConfig(BaseModel):
     expected_rdma_nics: Optional[int] = Field(
         default=None,
         ge=1,
-        description="Hard-fail when training RDMA NIC count differs (default: len(node_check.rdma_interfaces))",
+        description="Hard-fail when training RDMA NIC count differs; defaults to connectivity_check.rdma.expected_nic_count, then len(connectivity_check.rdma.interfaces)",
     )
     ulimit_l_min_gb: float = Field(default=32.0, ge=0, description="Minimum RLIMIT_MEMLOCK in GiB (0 disables)")
     shm_min_gb: float = Field(default=8.0, ge=0, description="Minimum /dev/shm size in GiB (0 disables)")
@@ -2025,6 +3178,9 @@ def validate_config_file(
             return PytorchXditUnifiedConfigFile.model_validate(raw_config)
         else:
             raise ValueError(f"Unknown config_type: {config_type}")
+    except ValidationError as e:
+        problems = "\n".join(f"  {line}" for line in validation_problem_lines(e))
+        raise ValueError(f"Invalid configuration in {config_path}:\n{problems}") from None
     except Exception as e:
         # Re-raise with file context
         raise ValueError(f"Invalid configuration in {config_path}:\n{e}") from e

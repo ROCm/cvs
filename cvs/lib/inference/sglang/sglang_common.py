@@ -212,6 +212,169 @@ def stage_and_start_launch_script(exec_in_container, hosts, script_path, script_
     )
 
 
+_SGLANG_CLI_PROBE_MARKER = "CVS_SGLANG_CLI"
+
+# Reads the image itself rather than running ``--help`` so the probe does not
+# initialise torch or a GPU. The cuda-graph check is a text search of
+# ``server_args.py`` rather than parsing its argparse setup: the flag names are
+# literal strings in that file, importing it would pull in torch, and a missing
+# file or a rename makes the search miss, which selects the older flag form.
+_SGLANG_CLI_PROBE_SCRIPT = f'''export PYTHONPATH=/sgl-workspace/sglang/python:${{PYTHONPATH:-}}
+python3 - <<'PY'
+import importlib.util
+import json
+import shutil
+
+
+def find(name):
+    try:
+        return importlib.util.find_spec(name)
+    except ImportError:
+        return None
+
+
+server_args = find("sglang.srt.server_args")
+split_cuda_graph = False
+if server_args is not None and server_args.origin:
+    with open(server_args.origin, encoding="utf-8") as handle:
+        split_cuda_graph = "--disable-decode-cuda-graph" in handle.read()
+print("{_SGLANG_CLI_PROBE_MARKER} " + json.dumps({{
+    "split_cuda_graph_flags": split_cuda_graph,
+    "sgl_router": shutil.which("sgl-router") is not None,
+    "benchmark_serving_module": find("sglang.benchmark.serving") is not None,
+}}))
+PY
+'''
+
+# Used when the probe cannot read the image: the newest image generation, which
+# is the one the shipped sample configs name.
+SGLANG_CLI_LATEST = {
+    "split_cuda_graph_flags": True,
+    "sgl_router": True,
+    "benchmark_serving_module": True,
+}
+
+# The probe script prints its result as one line of flat JSON, which keeps this
+# non-greedy match valid; a nested or multi-line payload would need a new pattern.
+_SGLANG_CLI_PROBE_RE = re.compile(rf"{_SGLANG_CLI_PROBE_MARKER} (\{{.*?\}})")
+
+
+def parse_sglang_cli_probe(out_dict):
+    """Return the CLI feature dict from the first host whose probe output parses, else ``None``."""
+    for text in (out_dict or {}).values():
+        match = _SGLANG_CLI_PROBE_RE.search(str(text or ''))
+        if not match:
+            continue
+        try:
+            reported = json.loads(match.group(1))
+        except ValueError:
+            continue
+        return {key: bool(reported.get(key, default)) for key, default in SGLANG_CLI_LATEST.items()}
+    return None
+
+
+def probe_sglang_cli(exec_in_container, hosts):
+    """Detect which command-line generation the SGLang image in the container supports.
+
+    Older images use ``--disable-cuda-graph``, ``sglang_router.launch_router`` and
+    ``sglang.bench_serving``; newer ones split the cuda-graph flag, ship ``sgl-router``
+    and move the benchmark to ``sglang.benchmark.serving``.
+    """
+    cmd = "bash -c " + shlex.quote(_SGLANG_CLI_PROBE_SCRIPT)
+    # The transports raise their own exception types (SSH, HTTP, container
+    # runtime), so any failure here is treated as "could not detect".
+    try:
+        cli = parse_sglang_cli_probe(exec_in_container(cmd, hosts=as_node_list(hosts), timeout=120))
+    except Exception as exc:
+        log.warning('SGLang CLI probe failed on %s: %s', hosts, exc)
+        cli = None
+    if cli is None:
+        log.warning('Could not detect the SGLang CLI in the container; assuming the newest image layout')
+        return dict(SGLANG_CLI_LATEST)
+    log.info('Detected SGLang CLI features: %s', cli)
+    return cli
+
+
+# Each accepted config value maps to the boolean the command builders branch on.
+# A value outside these sets is rejected rather than passed through, because the
+# launch and benchmark flag forms are tied to exactly these two generations.
+_SGLANG_ROUTER_BINARIES = {"sgl-router": True, "sglang_router.launch_router": False}
+_SGLANG_BENCHMARK_MODULES = {"sglang.benchmark.serving": True, "sglang.bench_serving": False}
+_SGLANG_CLI_CONFIG_KEYS = ("split_cuda_graph_flags", "router_binary", "benchmark_module")
+
+
+def parse_sglang_cli_config(section):
+    """Validate a config ``sglang_cli`` object and return the CLI feature dict.
+
+    All of ``split_cuda_graph_flags``, ``router_binary`` and ``benchmark_module``
+    are required, so a config either names every CLI form or none of them.
+    """
+    if not isinstance(section, Mapping):
+        raise ValueError(f"sglang_cli must be an object, got {type(section).__name__}")
+    missing = [key for key in _SGLANG_CLI_CONFIG_KEYS if key not in section]
+    unknown = sorted(set(section) - set(_SGLANG_CLI_CONFIG_KEYS))
+    if missing or unknown:
+        raise ValueError(f"sglang_cli requires {list(_SGLANG_CLI_CONFIG_KEYS)}; missing {missing}, unknown {unknown}")
+    if not isinstance(section["split_cuda_graph_flags"], bool):
+        raise ValueError(
+            f"sglang_cli.split_cuda_graph_flags must be true or false, got {section['split_cuda_graph_flags']!r}"
+        )
+    router = section["router_binary"]
+    if router not in _SGLANG_ROUTER_BINARIES:
+        raise ValueError(f"sglang_cli.router_binary must be one of {list(_SGLANG_ROUTER_BINARIES)}, got {router!r}")
+    benchmark = section["benchmark_module"]
+    if benchmark not in _SGLANG_BENCHMARK_MODULES:
+        raise ValueError(
+            f"sglang_cli.benchmark_module must be one of {list(_SGLANG_BENCHMARK_MODULES)}, got {benchmark!r}"
+        )
+    return {
+        "split_cuda_graph_flags": section["split_cuda_graph_flags"],
+        "sgl_router": _SGLANG_ROUTER_BINARIES[router],
+        "benchmark_serving_module": _SGLANG_BENCHMARK_MODULES[benchmark],
+    }
+
+
+_NOT_PROBED = object()
+
+
+def resolve_sglang_cli(owner, hosts):
+    """Return the CLI features for ``owner``, from config when set, else by probing once.
+
+    ``inf_dict['sglang_cli']`` takes precedence and skips the container probe.
+    """
+    # Only the first call's ``hosts`` are probed. That is correct because the
+    # orchestrator starts every node's container from the single ``container.image``,
+    # so prefill, decode, proxy and benchmark nodes always share one image. If roles
+    # ever get separate images, cache per role instead of per owner.
+    cli = getattr(owner, '_sglang_cli', _NOT_PROBED)
+    if cli is _NOT_PROBED:
+        configured = (getattr(owner, 'inf_dict', None) or {}).get('sglang_cli')
+        if configured is None:
+            cli = probe_sglang_cli(owner._container_exec, hosts)
+        else:
+            cli = parse_sglang_cli_config(configured)
+            log.info('Using SGLang CLI features from config: %s', cli)
+        owner._sglang_cli = cli
+    return cli
+
+
+def cuda_graph_flags(cli):
+    if cli["split_cuda_graph_flags"]:
+        return "--disable-decode-cuda-graph --disable-prefill-cuda-graph"
+    return "--disable-cuda-graph"
+
+
+def benchmark_serving_module(cli):
+    return "sglang.benchmark.serving" if cli["benchmark_serving_module"] else "sglang.bench_serving"
+
+
+def random_length_flags(cli):
+    """Return the ``(input, output)`` length flags for the benchmark module in use."""
+    if cli["benchmark_serving_module"]:
+        return "--random-input-len", "--random-output-len"
+    return "--random-input", "--random-output"
+
+
 def textwrap_for_yml(msg_string: str) -> str:
     return '\n'.join([m.lstrip() for m in msg_string.split('\n')])
 
@@ -244,6 +407,239 @@ def resolve_distributed_execution_hosts(cluster_dict, inference):
     if len(hosts) < nnodes:
         raise ValueError(f"sglang_distributed requests {nnodes} nodes but cluster.json only has {len(hosts)}")
     return hosts[:nnodes]
+
+
+WIDE_EP_FLAG = "enable_wideEP"
+WIDE_EP_REQUIRED_KEYS = (
+    "tensor_parallelism",
+    "pipeline_parallelism",
+    "expert_parallelism",
+    "attn_data_parallelism",
+)
+WIDE_EP_ONLY_KEYS = ("expert_parallelism", "attn_data_parallelism", "deepep_mode")
+WIDE_EP_DEEPEP_MODES = ("normal", "low_latency", "auto")
+WIDE_EP_A2A_FLAG = "--moe-a2a-backend"
+WIDE_EP_MORI_BACKEND = "mori"
+# The launcher derives these from the layout fields; an add_flags copy would override the validated layout.
+# --model-path is listed because it sets the same server argument as the launcher's --model.
+WIDE_EP_LAUNCHER_FLAGS = (
+    "--model",
+    "--model-path",
+    "--tp-size",
+    "--pp-size",
+    "--ep-size",
+    "--dp-size",
+    "--attn-dp-size",
+    "--enable-dp-attention",
+    "--deepep-mode",
+    "--nnodes",
+    "--node-rank",
+    "--dist-init-addr",
+    "--mem-fraction-static",
+)
+WIDE_EP_PREFLIGHT_MARKER = "WIDE_EP_PREFLIGHT="
+
+_WIDE_EP_PROBE_PY = (
+    "import json, os, sys\n"
+    "model, check_mori = sys.argv[1], sys.argv[2] == '1'\n"
+    "out = {}\n"
+    "try:\n"
+    "    import torch\n"
+    "    out['gpus'] = torch.cuda.device_count()\n"
+    "except (ImportError, OSError, RuntimeError) as exc:\n"
+    "    out['gpus_error'] = '%s: %s' % (type(exc).__name__, exc)\n"
+    "if check_mori:\n"
+    "    try:\n"
+    "        import mori\n"
+    "        out['mori'] = str(getattr(mori, '__version__', 'unknown'))\n"
+    "    except (ImportError, OSError) as exc:\n"
+    "        out['mori_error'] = '%s: %s' % (type(exc).__name__, exc)\n"
+    "if model.startswith('/'):\n"
+    "    out['model_found'] = os.path.isfile(os.path.join(model, 'config.json'))\n"
+    f"print('{WIDE_EP_PREFLIGHT_MARKER}' + json.dumps(out))\n"
+)
+
+
+def wide_ep_enabled(params):
+    """True when ``enable_wideEP`` is set to true; a missing or empty flag means false.
+
+    Accepts JSON booleans and the strings ``"true"`` / ``"false"`` (any case). Any other
+    value raises ValueError so a typo cannot silently run plain distributed.
+    """
+    value = params.get(WIDE_EP_FLAG)
+    if value is None or value == "":
+        return False
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "false"):
+        return text == "true"
+    raise ValueError(f"{WIDE_EP_FLAG} must be true or false, got {value!r}")
+
+
+def _cli_flag_name_and_value(entry):
+    """Split one ``add_flags`` entry (``--flag value`` or ``--flag=value``) into name and value."""
+    parts = entry.replace("=", " ", 1).split(None, 1)
+    if not parts:
+        return "", None
+    return parts[0], (parts[1].strip() if len(parts) > 1 else None)
+
+
+def wide_ep_add_flag_value(params, flag):
+    """Last value ``add_flags`` gives ``flag``, or None when the flag is absent or has no value."""
+    value = None
+    for entry in _normalize_cli_flags(params.get("add_flags")):
+        name, flag_value = _cli_flag_name_and_value(entry)
+        if name == flag:
+            value = flag_value
+    return value
+
+
+def wide_ep_uses_mori(params):
+    """True when ``add_flags`` selects MoRI as the all-to-all backend."""
+    return (wide_ep_add_flag_value(params, WIDE_EP_A2A_FLAG) or "").lower() == WIDE_EP_MORI_BACKEND
+
+
+def validate_wide_ep_layout(params, nnodes=None):
+    """Reject layouts and flags a wide-EP launch cannot run.
+
+    The expert group must equal the TP world. Attention stays data-parallel
+    across those same ranks, and pipeline parallel is not used. Tensor-parallel
+    ranks must split evenly across ``nnodes`` (read from ``params`` when not
+    passed). ``add_flags`` may not repeat a flag the launcher derives from the
+    layout, because it would override the validated sizes. The all-to-all
+    backend is an ``add_flags`` entry, not a layout field.
+    """
+    prefix = f"sglang_distributed with {WIDE_EP_FLAG}"
+    missing = [key for key in WIDE_EP_REQUIRED_KEYS if params.get(key) in (None, "")]
+    if missing:
+        raise ValueError(f"{prefix} requires {', '.join(missing)}")
+    tp = int(params["tensor_parallelism"])
+    pp = int(params["pipeline_parallelism"])
+    ep = int(params["expert_parallelism"])
+    attn_dp = int(params["attn_data_parallelism"])
+    if pp != 1:
+        raise ValueError(f"{prefix} requires pipeline_parallelism 1, got {pp}")
+    if ep != tp:
+        raise ValueError(
+            f"{prefix} requires expert_parallelism == tensor_parallelism, "
+            f"got expert_parallelism={ep} tensor_parallelism={tp}"
+        )
+    if attn_dp != ep:
+        raise ValueError(
+            f"{prefix} requires attn_data_parallelism == expert_parallelism "
+            f"so attention stays data-parallel, got attn_data_parallelism={attn_dp} expert_parallelism={ep}"
+        )
+    nnodes = params.get("nnodes") if nnodes is None else nnodes
+    if nnodes not in (None, ""):
+        nnodes = int(nnodes)
+        if nnodes < 2:
+            raise ValueError(f"{prefix} requires nnodes >= 2, got {nnodes}")
+        if tp % nnodes:
+            raise ValueError(
+                f"{prefix} requires tensor_parallelism to split evenly across nnodes, "
+                f"got tensor_parallelism={tp} nnodes={nnodes}"
+            )
+    deepep_mode = params.get("deepep_mode")
+    if deepep_mode not in (None, "") and str(deepep_mode) not in WIDE_EP_DEEPEP_MODES:
+        raise ValueError(f"{prefix} needs deepep_mode in {', '.join(WIDE_EP_DEEPEP_MODES)}, got {deepep_mode!r}")
+    owned = sorted(
+        {
+            name
+            for name, _ in map(_cli_flag_name_and_value, _normalize_cli_flags(params.get("add_flags")))
+            if name in WIDE_EP_LAUNCHER_FLAGS
+        }
+    )
+    if owned:
+        raise ValueError(
+            f"{prefix} add_flags may not set {', '.join(owned)}; "
+            "the launcher derives them from the layout fields in server_params"
+        )
+
+
+def wide_ep_preflight_cmd(model, check_mori):
+    """Container command that prints one ``WIDE_EP_PREFLIGHT=<json>`` line: GPUs torch sees,
+    whether ``mori`` imports, and whether an absolute ``model`` path holds ``config.json``."""
+    probe = shlex.quote(_WIDE_EP_PROBE_PY)
+    return f"cd / && python3 -c {probe} {shlex.quote(str(model))} {'1' if check_mori else '0'} 2>&1"
+
+
+def parse_wide_ep_preflight(output):
+    """The JSON object ``wide_ep_preflight_cmd`` printed, or None when the line is missing or unreadable."""
+    for line in reversed(str(output or "").splitlines()):
+        if line.startswith(WIDE_EP_PREFLIGHT_MARKER):
+            try:
+                parsed = json.loads(line[len(WIDE_EP_PREFLIGHT_MARKER) :])
+            except ValueError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+WIDE_EP_DP_ATTENTION_MARKER = "WIDE_EP_DP_ATTENTION="
+WIDE_EP_DP_ATTENTION_FORMS = ("attn-dp-size", "enable-dp-attention")
+# Newer SGLang removed --enable-dp-attention in favor of --attn-dp-size, and older images
+# reject the newer flag. The image's own --help lists what its parser accepts, so the
+# launch asks it rather than assuming either generation.
+WIDE_EP_DP_ATTENTION_CMD = "bash -c " + shlex.quote(
+    "help=$(python3 -m sglang.launch_server --help 2>&1); "
+    'case "$help" in '
+    f"*--attn-dp-size*) echo {WIDE_EP_DP_ATTENTION_MARKER}attn-dp-size ;; "
+    f"*--enable-dp-attention*) echo {WIDE_EP_DP_ATTENTION_MARKER}enable-dp-attention ;; "
+    f"*) echo {WIDE_EP_DP_ATTENTION_MARKER}unknown ;; "
+    "esac"
+)
+
+
+def parse_wide_ep_dp_attention(out_dict):
+    """The attention data-parallel flag form from ``WIDE_EP_DP_ATTENTION_CMD`` output, or None when unreadable."""
+    for text in (out_dict or {}).values():
+        for line in str(text or "").splitlines():
+            if line.startswith(WIDE_EP_DP_ATTENTION_MARKER):
+                form = line[len(WIDE_EP_DP_ATTENTION_MARKER) :].strip()
+                if form in WIDE_EP_DP_ATTENTION_FORMS:
+                    return form
+    return None
+
+
+def wide_ep_dp_attention_lines(form, attn_dp):
+    """Launch-flag lines that set attention data parallelism to ``attn_dp`` in the ``form`` the image takes."""
+    if form == "attn-dp-size":
+        return f"    --attn-dp-size {attn_dp} \\\n"
+    return f"    --dp-size {attn_dp} \\\n    --enable-dp-attention \\\n"
+
+
+def wide_ep_preflight_failures(out_dict, *, tp, nnodes, model, check_mori):
+    """Failure messages from per-node ``wide_ep_preflight_cmd`` output; empty when every node passes.
+
+    Each node must expose ``tp // nnodes`` GPUs, import ``mori`` when ``check_mori`` is set, and
+    hold the model directory when ``model`` is an absolute path.
+    """
+    gpus_per_node = int(tp) // int(nnodes)
+    failures = []
+    for node, output in out_dict.items():
+        probe = parse_wide_ep_preflight(output)
+        if probe is None:
+            failures.append(f"{node}: preflight probe printed no result: {str(output or '').strip()[-300:]!r}")
+            continue
+        if "gpus_error" in probe:
+            failures.append(f"{node}: could not count GPUs ({probe['gpus_error']})")
+        elif int(probe.get("gpus", 0)) < gpus_per_node:
+            failures.append(
+                f"{node}: sees {probe.get('gpus', 0)} GPUs, wide-EP tensor_parallelism={tp} over "
+                f"nnodes={nnodes} needs {gpus_per_node} per node"
+            )
+        if check_mori:
+            if "mori_error" in probe:
+                failures.append(
+                    f"{node}: MoRI is not importable in the container ({probe['mori_error']}); "
+                    f"the image must ship the mori package for {WIDE_EP_A2A_FLAG} {WIDE_EP_MORI_BACKEND}"
+                )
+            elif "mori" not in probe:
+                failures.append(f"{node}: MoRI check did not run")
+        if probe.get("model_found") is False:
+            failures.append(f"{node}: model directory {model} has no config.json inside the container")
+    return failures
 
 
 def assign_disagg_pd_roles(hosts, nnodes):
@@ -754,7 +1150,7 @@ def parse_inference_bench_results(
     include_itl: bool = False,
     include_extended_e2e_percentiles: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Parse sglang.bench_serving log tail output into per-node metric dicts."""
+    """Parse SGLang benchmark-serving log tail output (``sglang.benchmark.serving`` or the older ``sglang.bench_serving``) into per-node metric dicts."""
     inference_results_dict: dict[str, dict[str, Any]] = {}
     for node, text in out_dict.items():
         inference_results_dict[node] = {}

@@ -41,11 +41,12 @@ def ib_device_expansion(dev_dir="/dev/infiniband"):
     """Shell substitution that emits ``--device <node>:<node>`` for each entry in *dev_dir*.
 
     The shell on each host expands it when ``docker run`` executes, so every
-    host passes only the RDMA device nodes it has. A glob that matches nothing
-    stays literal, hence the ``-e`` test: without it, a host lacking *dev_dir*
-    would pass the pattern itself as a device path.
+    host passes only the RDMA device nodes it has. The ``-c`` test keeps only
+    character devices: a glob that matches nothing stays literal and fails it, and
+    so do the ``by-ibdev``/``by-path`` directories, which docker rejects as
+    "not a device node".
     """
-    return f'$(for dev in {dev_dir}/*; do [ -e "$dev" ] && echo -n "--device $dev:$dev "; done)'
+    return f'$(for dev in {dev_dir}/*; do [ -c "$dev" ] && echo -n "--device $dev:$dev "; done)'
 
 
 def covered_by_ib_expansion(device, dev_dir="/dev/infiniband"):
@@ -191,11 +192,13 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Returns:
             list: List of capability names
         """
-        capabilities = list(DEFAULT_CONTAINER_ARGS['capabilities'])
-
         # Merge with config.json runtime args
         runtime_config = self.container_config.get('runtime', {})
         runtime_args = runtime_config.get('args', {})
+        # Sites whose container policy denies a default (e.g. SYS_ADMIN) can drop it via
+        # runtime.args.exclude_default_caps.
+        excluded = set(runtime_args.get('exclude_default_caps', []))
+        capabilities = [c for c in DEFAULT_CONTAINER_ARGS['capabilities'] if c not in excluded]
         config_capabilities = runtime_args.get('cap_add', [])
         capabilities.extend(config_capabilities)
 
@@ -208,7 +211,10 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Returns:
             list: List of security option strings
         """
-        security_opts = list(DEFAULT_CONTAINER_ARGS['security_opts'])
+        excluded = set(
+            self.container_config.get('runtime', {}).get('args', {}).get('exclude_default_security_opts', [])
+        )
+        security_opts = [o for o in DEFAULT_CONTAINER_ARGS['security_opts'] if o not in excluded]
 
         # Merge with config.json runtime args
         runtime_config = self.container_config.get('runtime', {})
@@ -482,6 +488,16 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         )
         return launched
 
+    def _require_container(self):
+        """
+        Raise unless setup_containers() has registered a running container.
+
+        Raises:
+            RuntimeError: If no containers are currently running
+        """
+        if not self.container_id:
+            raise RuntimeError("No containers running. Call setup_containers() first.")
+
     def setup_sshd(self):
         """
         Setup SSH daemon in containers for passwordless communication.
@@ -506,8 +522,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Raises:
             RuntimeError: If no containers are currently running
         """
-        if not self.container_id:
-            raise RuntimeError("No containers running. Call setup_containers() first.")
+        self._require_container()
 
         if is_managed_compute():
             self.log.info("Managed run: skipping in-container sshd setup; Slurm/SPUR uses srun --mpi=pmix")
@@ -674,8 +689,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Raises:
             RuntimeError: If no containers are currently running
         """
-        if not self.container_id:
-            raise RuntimeError("No containers running. Call setup_containers() first.")
+        self._require_container()
 
         return self.runtime.exec(self.container_id, cmd, hosts, timeout, detailed=detailed, print_console=print_console)
 
@@ -683,12 +697,12 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         """
         Execute different commands on different hosts inside the container.
 
-        Each cmd_list[i] runs inside the container on hosts[i] — the parallel
-        per-host equivalent of exec(). Positional correspondence between
-        cmd_list and the orchestrator's host list is the caller's responsibility.
+        cmd_list holds one command per host in hosts order, or one per currently
+        reachable host (all.reachable_hosts order). Commands for hosts pruned as
+        unreachable are not run; those hosts appear in the result as unreachable.
 
         Args:
-            cmd_list: List of commands, one per host in host order
+            cmd_list: Commands in configured or reachable host order
             timeout: Command timeout
             print_console: If False, the commands' output is returned but not
                 logged. Use for polling/bulk reads the caller surfaces itself,
@@ -700,8 +714,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Raises:
             RuntimeError: If no containers are currently running
         """
-        if not self.container_id:
-            raise RuntimeError("No containers running. Call setup_containers() first.")
+        self._require_container()
 
         return self.runtime.exec_cmd_list(self.container_id, cmd_list, timeout, print_console=print_console)
 
@@ -717,7 +730,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
 
     def exec_on_head(self, cmd, timeout=None, detailed=False, print_console=True):
         """
-        Execute command directly on head node (baremetal).
+        Execute command inside the container on the head node.
 
         Args:
             cmd: Command to execute on head node
@@ -730,7 +743,11 @@ class ContainerOrchestrator(BaremetalOrchestrator):
 
         Returns:
             Dictionary mapping head node to execution result
+
+        Raises:
+            RuntimeError: If no containers are currently running
         """
+        self._require_container()
         return self.runtime.exec_on_head(
             self.container_id, cmd, timeout, detailed=detailed, print_console=print_console
         )
@@ -760,16 +777,17 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         Returns:
             Execution results
         """
-        # Use parent class to build MPI command with wrapped rank command
-        full_mpi_cmd = super().build_mpi_cmd(
-            rank_cmd, mpi_hosts, ranks_per_host, env_vars, mpi_install_dir, mpi_extra_args, no_of_global_ranks
-        )
+        try:
+            full_mpi_cmd = super().build_mpi_cmd(
+                rank_cmd, mpi_hosts, ranks_per_host, env_vars, mpi_install_dir, mpi_extra_args, no_of_global_ranks
+            )
 
-        self.log.info("Launching MPI job in containers")
-        self.log.debug(f"MPI command: {redact_secrets(full_mpi_cmd)}")
+            self.log.info("Launching MPI job in containers")
+            self.log.debug(f"MPI command: {redact_secrets(full_mpi_cmd)}")
 
-        # Execute on head node
-        return self.exec_on_head(full_mpi_cmd, timeout=600)
+            return self.exec_on_head(full_mpi_cmd, timeout=600)
+        finally:
+            self.release_mpi_hostfiles()
 
     def cleanup(self, hosts):
         """

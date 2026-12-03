@@ -100,12 +100,62 @@ class TestContainerOrchestrator(unittest.TestCase):
 
     def test_distribute_using_mpi_logs_masked_command(self):
         orch, runtime = self._make()
+        orch.container_id = "cvs_iter_test"
         cmd = f"mpirun -x HF_TOKEN={FAKE_CRED} hostname"
         with patch.object(BaremetalOrchestrator, "build_mpi_cmd", return_value=cmd):
             orch.distribute_using_mpi("hostname", ["10.0.0.1"], 1, {"HF_TOKEN": FAKE_CRED}, "/opt/ompi")
         self.assertEqual(runtime.exec_on_head.call_args.args[1], cmd)
         logged = [c.args[0] for c in orch.log.debug.call_args_list if str(c.args[0]).startswith("MPI command: ")]
         self.assertEqual(logged, ["MPI command: mpirun -x HF_TOKEN=<redacted> hostname"])
+
+    # exec guards: no container registered
+
+    def test_exec_methods_raise_without_container(self):
+        orch, runtime = self._make()
+        self.assertIsNone(orch.container_id)
+        calls = (
+            ("exec", lambda: orch.exec("hostname")),
+            ("exec_cmd_list", lambda: orch.exec_cmd_list(["hostname", "hostname"])),
+            ("exec_on_head", lambda: orch.exec_on_head("hostname")),
+        )
+        for name, call in calls:
+            with self.subTest(method=name):
+                with self.assertRaisesRegex(RuntimeError, r"No containers running\. Call setup_containers\(\) first\."):
+                    call()
+        runtime.exec.assert_not_called()
+        runtime.exec_cmd_list.assert_not_called()
+        runtime.exec_on_head.assert_not_called()
+
+    def test_exec_on_head_raises_after_teardown(self):
+        orch, runtime = self._make(lifetime="per_run")
+        orch.container_id = "cvs_iter_test"
+        runtime.teardown_containers.return_value = True
+        self.assertTrue(orch.teardown_containers())
+        with self.assertRaises(RuntimeError):
+            orch.exec_on_head("hostname")
+        runtime.exec_on_head.assert_not_called()
+
+    def test_distribute_using_mpi_raises_without_container(self):
+        orch, runtime = self._make()
+        with patch.object(BaremetalOrchestrator, "build_mpi_cmd", return_value="mpirun hostname"):
+            with self.assertRaises(RuntimeError):
+                orch.distribute_using_mpi("hostname", ["10.0.0.1"], 1, {}, "/opt/ompi")
+        runtime.exec_on_head.assert_not_called()
+
+    def test_distribute_using_mpi_releases_mpi_hostfiles(self):
+        for should_fail in (False, True):
+            with self.subTest(should_fail=should_fail):
+                orch, _ = self._make()
+                with patch.object(BaremetalOrchestrator, "build_mpi_cmd", return_value="mpirun x"):
+                    with patch.object(orch, "release_mpi_hostfiles") as release:
+                        with patch.object(orch, "exec_on_head") as run:
+                            if should_fail:
+                                run.side_effect = RuntimeError("mpirun failed")
+                                with self.assertRaisesRegex(RuntimeError, "mpirun failed"):
+                                    orch.distribute_using_mpi("hostname", ["10.0.0.1"], 1, {}, "/opt/ompi")
+                            else:
+                                orch.distribute_using_mpi("hostname", ["10.0.0.1"], 1, {}, "/opt/ompi")
+                        release.assert_called_once_with()
 
     def test_init_creates_runtime_via_factory(self):
         orch, runtime = self._make()
@@ -377,6 +427,47 @@ class TestContainerOrchestrator(unittest.TestCase):
         runtime.teardown_containers.assert_not_called()
 
 
+class TestContainerOrchestratorRequiresContainerDocker(unittest.TestCase):
+    """The real DockerRuntime must never receive a None container name, so no
+    docker exec reaches the head node or any host without a registered container.
+    """
+
+    def setUp(self):
+        p_pssh = patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+        self.mock_pssh = p_pssh.start()
+        self.addCleanup(p_pssh.stop)
+        self.ssh = self.mock_pssh.return_value
+        self.ssh.exec.return_value = {"10.0.0.1": "1", "10.0.0.2": "1"}
+        self.ssh.exec_cmd_list.return_value = {}
+        self.orch = ContainerOrchestrator(MagicMock(), _make_orch_config())
+        self.assertIs(self.orch.head, self.ssh)
+        self.assertIs(self.orch.all, self.ssh)
+
+    def _docker_cmds_sent(self):
+        return [
+            c.args[0]
+            for m in (self.ssh.exec, self.ssh.exec_cmd_list)
+            for c in m.call_args_list
+            if c.args and "docker exec" in str(c.args[0])
+        ]
+
+    def test_exec_on_head_sends_nothing_without_container(self):
+        with self.assertRaisesRegex(RuntimeError, "No containers running"):
+            self.orch.exec_on_head("hostname")
+        self.assertEqual(self._docker_cmds_sent(), [])
+
+    def test_exec_and_exec_cmd_list_send_nothing_without_container(self):
+        calls = (
+            ("exec", lambda: self.orch.exec("hostname")),
+            ("exec_cmd_list", lambda: self.orch.exec_cmd_list(["hostname"] * 2)),
+        )
+        for name, call in calls:
+            with self.subTest(method=name):
+                with self.assertRaisesRegex(RuntimeError, "No containers running"):
+                    call()
+        self.assertEqual(self._docker_cmds_sent(), [])
+
+
 class TestContainerOrchestratorExecForwarding(unittest.TestCase):
     """print_console / detailed must survive the orchestrator -> runtime hop.
 
@@ -469,12 +560,46 @@ class TestContainerOrchestratorExecForwarding(unittest.TestCase):
         self.assertIs(self._kwarg(self.runtime.exec_on_head.call_args, "detailed", 3), True)
 
 
+class TestDefaultExclusions(unittest.TestCase):
+    """runtime.args.exclude_default_* drop hardcoded defaults a site policy denies."""
+
+    def setUp(self):
+        for target in (
+            "cvs.core.orchestrators.baremetal.MultiProcessParallelHandle",
+            "cvs.core.orchestrators.container.RuntimeFactory",
+        ):
+            p = patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _orch(self, runtime_args=None):
+        return ContainerOrchestrator(MagicMock(), _make_orch_config(runtime_args=runtime_args))
+
+    def test_defaults_unchanged_without_exclusions(self):
+        orch = self._orch({"cap_add": ["NET_ADMIN"]})
+        self.assertEqual(orch.get_capabilities(), ["SYS_PTRACE", "IPC_LOCK", "SYS_ADMIN", "NET_ADMIN"])
+        self.assertIn("apparmor=unconfined", orch.get_security_opts())
+
+    def test_exclude_default_caps(self):
+        orch = self._orch({"exclude_default_caps": ["SYS_ADMIN"], "cap_add": ["NET_ADMIN"]})
+        self.assertEqual(orch.get_capabilities(), ["SYS_PTRACE", "IPC_LOCK", "NET_ADMIN"])
+
+    def test_exclude_default_caps_does_not_drop_explicit_cap_add(self):
+        orch = self._orch({"exclude_default_caps": ["SYS_ADMIN"], "cap_add": ["SYS_ADMIN"]})
+        self.assertEqual(orch.get_capabilities().count("SYS_ADMIN"), 1)
+
+    def test_exclude_default_security_opts(self):
+        orch = self._orch({"exclude_default_security_opts": ["apparmor=unconfined"], "security_opt": ["label=disable"]})
+        self.assertEqual(orch.get_security_opts(), ["seccomp=unconfined", "label=disable"])
+
+
 class TestInfinibandDeviceExpansion(unittest.TestCase):
     """ib_device_expansion() as the host shell expands it in the `docker run` line.
 
     Runs under bash and under sh (dash on Ubuntu) against temporary directories,
     so the result never depends on whether the test machine has /dev/infiniband.
-    Regular files stand in for device nodes; the guard only tests existence.
+    Symlinks to /dev/null stand in for device nodes (``[ -c ]`` follows symlinks),
+    since creating real device nodes needs root.
     """
 
     SHELLS = ("bash", "sh")
@@ -502,12 +627,24 @@ class TestInfinibandDeviceExpansion(unittest.TestCase):
     def test_each_entry_becomes_one_device_flag(self):
         paths = [os.path.join(self.dev_dir, name) for name in ("rdma_cm", "umad0", "uverbs0")]
         for path in paths:
-            open(path, "w").close()
+            os.symlink("/dev/null", path)
         for shell in self.SHELLS:
             with self.subTest(shell=shell):
                 words = _shell_words(shell, ib_device_expansion(self.dev_dir))
                 self.assertEqual(words[0::2], ["--device"] * len(paths))
                 self.assertCountEqual(words[1::2], [f"{path}:{path}" for path in paths])
+
+    def test_non_device_entries_are_skipped(self):
+        # /dev/infiniband holds by-ibdev/ and by-path/ directories next to the device
+        # nodes; docker rejects them with "not a device node".
+        device = os.path.join(self.dev_dir, "uverbs0")
+        os.symlink("/dev/null", device)
+        os.mkdir(os.path.join(self.dev_dir, "by-ibdev"))
+        open(os.path.join(self.dev_dir, "regular"), "w").close()
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                words = _shell_words(shell, ib_device_expansion(self.dev_dir))
+                self.assertEqual(words, ["--device", f"{device}:{device}"])
 
 
 class TestCoveredByIbExpansion(unittest.TestCase):

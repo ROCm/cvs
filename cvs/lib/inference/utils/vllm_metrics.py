@@ -122,7 +122,7 @@ METRIC_REGISTRY = (
         ('total_token_throughput', 'tp', 'pp'),
     ),
     _derived(
-        'decode_throughput_p50',
+        'p50_decode_throughput',
         'tok/s',
         'throughput',
         'min',
@@ -179,7 +179,7 @@ METRIC_REGISTRY = (
     _raw('p99_e2el_ms', 'ms', 'e2el', 'max'),
     *_gpu_definitions(),
     MetricDefinition(
-        'queue_time_p50_ms',
+        'p50_queue_time_ms',
         None,
         'histogram_quantile_p50',
         ('vllm:request_queue_time_seconds.before', 'vllm:request_queue_time_seconds.after'),
@@ -189,7 +189,7 @@ METRIC_REGISTRY = (
         'max',
     ),
     MetricDefinition(
-        'queue_time_p95_ms',
+        'p95_queue_time_ms',
         None,
         'histogram_quantile_p95',
         ('vllm:request_queue_time_seconds.before', 'vllm:request_queue_time_seconds.after'),
@@ -199,7 +199,7 @@ METRIC_REGISTRY = (
         'max',
     ),
     MetricDefinition(
-        'prefill_time_p50_ms',
+        'p50_prefill_time_ms',
         None,
         'histogram_quantile_p50',
         ('vllm:request_prefill_time_seconds.before', 'vllm:request_prefill_time_seconds.after'),
@@ -209,7 +209,7 @@ METRIC_REGISTRY = (
         'max',
     ),
     MetricDefinition(
-        'prefill_time_p95_ms',
+        'p95_prefill_time_ms',
         None,
         'histogram_quantile_p95',
         ('vllm:request_prefill_time_seconds.before', 'vllm:request_prefill_time_seconds.after'),
@@ -378,18 +378,22 @@ def validate_threshold_spec(metric, spec):
     definition = METRICS_BY_NAME.get(metric)
     if definition is None:
         raise ValueError(f'unknown vLLM threshold metric {metric!r}')
-    if type(spec.get('kind')) is not str or spec['kind'] != definition.direction:
-        raise ValueError(f'{metric} threshold kind must be {definition.direction!r}, got {spec.get("kind")!r}')
+    if type(spec.get('kind')) is not str or spec['kind'] not in (definition.direction, 'info'):
+        raise ValueError(
+            f'{metric} threshold kind must be {definition.direction!r} or \'info\', got {spec.get("kind")!r}'
+        )
     if not is_finite_number(spec.get('value')):
         raise ValueError(f'{metric} threshold value must be a finite built-in int or float')
 
 
 def metric_verdict(metric, actual, spec):
-    '''Evaluate one canonical vLLM min/max threshold without coercion.'''
+    '''Evaluate one canonical vLLM min/max threshold without coercion; ``info`` never gates.'''
     try:
         validate_threshold_spec(metric, spec)
     except (AttributeError, KeyError, ValueError) as exc:
         return 'fail', str(exc)
+    if spec['kind'] == 'info':
+        return 'pass', ''
     if not is_finite_number(actual):
         return 'fail', f'{metric}: actual must be a finite built-in int or float, got {actual!r}'
 
