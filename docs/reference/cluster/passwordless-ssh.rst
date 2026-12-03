@@ -86,3 +86,8 @@ To undo the change, restore the backup from step 2:
 
   cvs exec --cmd 'test ! -f ~/.ssh/config.pre-cvs || mv ~/.ssh/config.pre-cvs ~/.ssh/config' \
     --cluster_file ~/cvs_workspace/cluster.json
+
+Run on managed compute
+----------------------
+
+In a Slurm or SPUR job step (see :doc:`/how-to/run-on-managed-compute`), rank 0 copies the key files into its own ``remote_ssh_dir`` instead of sending them to each node. The keys reach every node only when ``remote_ssh_dir`` is on storage shared by every node, such as a shared home; otherwise the suite fails on every node but rank 0. ``cvs exec`` uses SSH, so on a shared home run the quoted backup and restore commands once in a shell on any node instead.
