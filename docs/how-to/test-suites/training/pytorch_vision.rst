@@ -167,38 +167,42 @@ Tests run in this pinned order. ``[sweep]`` = one row per enabled sweep;
      - once
      - Launch and verify the container on every node
    * - 3
+     - ``test_support_matrix_gate``
+     - once
+     - Stop the run when a sweep's model or precision is unsupported on the detected GPU architecture or ROCm version
+   * - 4
      - ``test_verify_environment``
      - once
      - Verify torch, torchvision, HIP, GPU count, and GPU architecture
-   * - 4
+   * - 5
      - ``test_real_data_smoke[sweep]``
      - smoke profiles
      - Prove real ImageNet flows end to end before longer profiles are trusted
-   * - 5
+   * - 6
      - ``test_training[sweep]``
      - per sweep
      - Stage, train, scan the log, and parse the result artifact
-   * - 6
+   * - 7
      - ``test_rocal_overhead_comparisons``
      - once
      - Require a GPU-standard baseline for every CPU-decode and heavy-augmentation sweep
-   * - 7
+   * - 8
      - ``test_metric[sweep-metric]``
      - per sweep x metric
      - Threshold PASS/FAIL per metric
-   * - 8
+   * - 9
      - ``test_loss_curve[sweep]``
      - per sweep
      - Render loss PNG; gate on downward trend
-   * - 9
+   * - 10
      - ``test_convergence[sweep]``
      - per sweep
      - Steps and wall-clock time to the configured accuracy target
-   * - 10
+   * - 11
      - ``test_print_results_table``
      - once
      - Console table + metric results HTML
-   * - 11
+   * - 12
      - ``test_teardown``
      - once
      - Tear the container down and confirm the image ID is unchanged

@@ -7,15 +7,16 @@ PyTorch Vision Single-Node Training Validation Suite.
 Tests performed (in order):
 1. test_stage_dataset                 - Stage the dataset onto the node (training.dataset_staging)
 2. test_launch_container              - Launch the training container
-3. test_verify_environment            - Verify torch/torchvision/GPU count and arch
-4. test_real_data_smoke[sweep]        - rocAL smoke profiles only: short real-data run
-5. test_training[sweep]               - Run one training sweep and parse its metrics
-6. test_rocal_overhead_comparisons    - Require the rocAL CPU/GPU and augmentation baselines
-7. test_metric[sweep-metric]          - Validate each metric against its threshold
-8. test_loss_curve[sweep]             - Render the loss curve and check it decreases
-9. test_convergence[sweep]            - Steps/time to the configured accuracy target
-10. test_print_results_table          - Console tables + metric-results HTML
-11. test_teardown                     - Tear the container down
+3. test_support_matrix_gate           - Stop if a sweep's model or precision is unsupported on this GPU/ROCm
+4. test_verify_environment            - Verify torch/torchvision/GPU count and arch
+5. test_real_data_smoke[sweep]        - rocAL smoke profiles only: short real-data run
+6. test_training[sweep]               - Run one training sweep and parse its metrics
+7. test_rocal_overhead_comparisons    - Require the rocAL CPU/GPU and augmentation baselines
+8. test_metric[sweep-metric]          - Validate each metric against its threshold
+9. test_loss_curve[sweep]             - Render the loss curve and check it decreases
+10. test_convergence[sweep]            - Steps/time to the configured accuracy target
+11. test_print_results_table          - Console tables + metric-results HTML
+12. test_teardown                     - Tear the container down
 
 Metrics validated per sweep (namespace training.*): images_per_sec,
 images_per_sec_per_gpu, tflops_per_sec_per_gpu, mfu_pct,
@@ -50,6 +51,12 @@ def test_stage_dataset(orch, variant_config, lifecycle, request):
 def test_launch_container(orch, lifecycle, request):
     """Launch and verify the PyTorch Vision training container is running."""
     return _common.launch_container(orch, lifecycle, request)
+
+
+def test_support_matrix_gate(orch, variant_config, lifecycle, request):
+    """Stop the run if a sweep's model or precision is unsupported on the detected
+    GPU arch or ROCm version (CVS_SUPPORT_MATRIX_GATE controls enforcement)."""
+    return _common.support_matrix_gate(orch, variant_config, lifecycle, request)
 
 
 def test_verify_environment(orch, variant_config, lifecycle, request):

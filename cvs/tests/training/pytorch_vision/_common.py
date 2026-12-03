@@ -20,6 +20,7 @@ from tabulate import tabulate
 
 from cvs.lib import globals
 from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
+from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate
 from cvs.lib.training.pytorch_vision import staging as staging_lib
 from cvs.lib.training.pytorch_vision.job import image_ids, PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import (
@@ -192,6 +193,28 @@ def launch_container(orch, lifecycle, request):
         pytest.fail(f"container {name} is not running after launch")
     # Read after launch so an image pulled by the launch is already local.
     lifecycle.image_ids = image_ids(orch, orch.container_config["image"])
+
+
+def support_matrix_gate(orch, variant_config, lifecycle, request):
+    """Stop early when an enabled sweep's model or precision is unsupported on the
+    detected GPU arch or ROCm version. Runs right after container launch so ROCm is
+    read inside the container. Enforcement is controlled by CVS_SUPPORT_MATRIX_GATE
+    (see cvs/lib/support_matrix/README.md)."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    start = time.monotonic()
+    precisions_by_model = {}
+    for sweep in variant_config.training.enabled_sweeps():
+        precisions_by_model.setdefault(sweep.model, set()).add(str(sweep.precision).lower())
+    violations = []
+    for model, precisions in sorted(precisions_by_model.items()):
+        result = run_support_matrix_gate("training", "pytorch_vision", model, {"precision": sorted(precisions)}, orch)
+        if not result.passed:
+            violations.extend(f"{model}: {violation}" for violation in result.violations)
+    lifecycle.record(request.node.nodeid, "support_matrix_gate", time.monotonic() - start)
+    if violations:
+        lifecycle.failed = True
+        pytest.fail("support matrix gate blocked this run: " + "; ".join(violations))
 
 
 def verify_environment(orch, variant_config, lifecycle, request):
