@@ -120,7 +120,7 @@ class TestWideEpGpuCheckInTopology(unittest.TestCase):
         self.assertFalse(lifecycle.failed)
 
 
-def _gpu_variant(tp=1, dp=16, ep=True):
+def _gpu_variant(tp=16, dp=16, ep=True):
     return SimpleNamespace(server_params=SimpleNamespace(ep=ep, tp=tp, dp=dp))
 
 
@@ -128,7 +128,7 @@ class TestWideEpGpuCheckInTopology(unittest.TestCase):
     def test_single_host_wide_ep_checks_gpus_and_passes(self):
         orch = _Orch({"node-a": "VLLM_GPUS=16\n"})
         lifecycle = _Lifecycle()
-        _common.discover_topology(orch, _gpu_variant(tp=2, dp=8), [["node-a"]], lifecycle, _REQUEST)
+        _common.discover_topology(orch, _gpu_variant(tp=16, dp=8), [["node-a"]], lifecycle, _REQUEST)
         self.assertEqual(orch.calls, [(vllm_wide_ep.GPU_COUNT_CMD, {"timeout": vllm_wide_ep.GPU_COUNT_TIMEOUT_SEC})])
         self.assertFalse(lifecycle.failed)
         self.assertEqual(lifecycle.ib_hcas, [])
@@ -137,8 +137,9 @@ class TestWideEpGpuCheckInTopology(unittest.TestCase):
         orch = _Orch({"node-a": "VLLM_GPUS=8\n"})
         lifecycle = _Lifecycle()
         with self.assertRaises(pytest.fail.Exception) as ctx:
-            _common.discover_topology(orch, _gpu_variant(tp=2, dp=8), [["node-a"]], lifecycle, _REQUEST)
+            _common.discover_topology(orch, _gpu_variant(tp=16, dp=8), [["node-a"]], lifecycle, _REQUEST)
         self.assertIn("node-a: sees 8 GPUs", str(ctx.exception))
+        self.assertIn("= 16 per node", str(ctx.exception))
         self.assertTrue(lifecycle.failed)
 
     def test_no_gpu_probe_when_wide_ep_is_off(self):

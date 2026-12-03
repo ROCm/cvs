@@ -109,6 +109,8 @@ def _check_vllm(self):
             raise ValueError(
                 "server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp"
             )
+        if server.tp % server.dp:
+            raise ValueError("server_params.dp > 1 requires server_params.tp to be a multiple of server_params.dp")
 
     check_flags(server.engine_args, "server_params.engine_args", _HARNESS_SERVER_FLAGS)
     refuse_false(server.engine_args, "server_params.engine_args")
