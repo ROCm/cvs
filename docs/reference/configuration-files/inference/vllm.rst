@@ -303,6 +303,8 @@ With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the co
 
 The stage fails when a node still cannot import ``mori``, and the later stages are skipped. The check runs whatever ``all2all_backend`` the config selects. The install lives in the container's writable layer, so under ``per_run`` it repeats on every run. Use an image that ships ``amd_mori`` to skip it.
 
+``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
+
 The packaged ``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` runs wide-EP on two eight-GPU hosts: ``tp`` 1, ``dp`` 16, ``ep`` true, and ``all2all_backend`` ``mori_high_throughput`` in ``engine_args``. Its threshold file is ``mi325x_vllm_deepseek-v4-flash_base_distributed_threshold.json``.
 
 Multinode prerequisites
@@ -1229,6 +1231,8 @@ Common error messages and their causes and fixes are listed below.
      - Wide-EP runs on ``mp`` without pipeline parallelism.
    * - ``wide-EP mori check failed``
      - A node's container has no ``amd_mori``, and the pinned ``pip install`` did not fix it. The message ends with that node's pip output. Use an image that ships ``amd_mori``, or give the nodes a pip index that serves the pinned version.
+   * - ``wide-EP GPU count check failed``
+     - A node reports fewer GPUs than ``tp`` × ``dp`` divided by the host count. The message gives the count the node reported. Lower ``tp`` or ``dp``, or run on hosts with enough GPUs. ``could not read the GPU count`` means ``python3`` or ``torch`` did not load in the container, and the message ends with that output.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters``
      - Set the socket interface. If you set any of the three socket variables, set all of them. A legacy ``ib_netdev`` also satisfies this check.
    * - ``ib_discovery preflight: requested HCA devices <missing> not found on <host>``

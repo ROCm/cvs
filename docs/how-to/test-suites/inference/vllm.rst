@@ -406,8 +406,9 @@ Using wide expert parallelism (wide-EP)
 ---------------------------------------
 
 Wide-EP serves a mixture-of-experts model as several data-parallel ranks,
-with the experts spread across every GPU. ``vllm_distributed`` turns it on
-when ``server_params`` sets ``ep`` to ``true`` and ``dp`` above 1:
+with the experts spread across every GPU. Wide-EP is on when ``server_params``
+sets ``ep`` to ``true`` and ``dp`` above 1. ``vllm_single`` accepts the same
+settings; see the MoRI note below for what it skips:
 
 .. code:: json
 
@@ -437,7 +438,10 @@ on every node. When a node has it, the stage passes without installing
 anything. When it is missing, the stage runs ``pip install`` for the pinned
 ``amd_mori`` version and passes once ``import mori`` works. If the install
 fails, the stage fails, and the later stages are skipped instead of starting a
-server without MoRI.
+server without MoRI. Only ``vllm_distributed`` runs this check. A one-host
+``vllm_single`` run with wide-EP on still runs the GPU check, but it does not
+check MoRI, so a run that uses the MoRI backend can fail when the server
+starts.
 
 The install lasts only as long as the container. With the default
 ``container.lifetime`` of ``per_run``, it repeats on every run. To skip it, use
@@ -503,6 +507,12 @@ Troubleshooting
        pinned ``pip install`` did not fix it. The message ends with the
        pip output. Use an image that includes ``amd_mori``, or give the
        nodes access to a pip index that serves the pinned version.
+   * - ``wide-EP GPU count check failed``
+     - A node reports fewer GPUs than ``tp`` × ``dp`` divided by the host
+       count. The message gives the count the node reported. Lower ``tp`` or
+       ``dp``, or run on hosts with enough GPUs. ``could not read the GPU
+       count`` means ``python3`` or ``torch`` did not load in the container;
+       the message ends with that output.
 
 Related resources
 =================
