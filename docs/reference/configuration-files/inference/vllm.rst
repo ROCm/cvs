@@ -287,8 +287,10 @@ Wide-EP serves a mixture-of-experts model as ``server_params.dp`` data-parallel 
      - ``server_params.dp > 1 requires server_params.ep=true``
    * - ``pp`` is 1 and ``vllm.distributed_executor_backend`` is ``"mp"``
      - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
+   * - ``tp`` is a multiple of ``dp``
+     - ``server_params.dp > 1 requires server_params.tp to be a multiple of server_params.dp``
 
-``tp`` is the tensor-parallel size of each data-parallel rank, so the run uses ``tp`` × ``dp`` GPUs across the hosts, and the cell keys use ``tp``. CVS passes ``tp`` as ``--tensor-parallel-size`` and adds ``--enable-expert-parallel`` and ``--data-parallel-size``. On two or more hosts it adds ``--data-parallel-size-local`` (``dp`` divided by the host count), ``--data-parallel-address`` (the cluster head), and ``--data-parallel-rpc-port`` (``master_port``). Every host above the first also gets ``--data-parallel-start-rank`` and ``--headless``. The mp ``--node-rank``, ``--master-addr``, and ``--nnodes`` flags are not emitted. Set ``dp`` to a multiple of the host count.
+With wide-EP on, ``tp`` is the total GPU count of the group across all hosts, and the cell keys use ``tp``. Each of the ``dp`` ranks runs ``tp`` ÷ ``dp`` GPUs, so ``tp`` 16 and ``dp`` 16 is one GPU per rank. CVS passes ``tp`` ÷ ``dp`` as ``--tensor-parallel-size`` and adds ``--enable-expert-parallel`` and ``--data-parallel-size``. On two or more hosts it adds ``--data-parallel-size-local`` (``dp`` divided by the host count), ``--data-parallel-address`` (the cluster head), and ``--data-parallel-rpc-port`` (``master_port``). Every host above the first also gets ``--data-parallel-start-rank`` and ``--headless``. The mp ``--node-rank``, ``--master-addr``, and ``--nnodes`` flags are not emitted. Set ``dp`` to a multiple of the host count.
 
 ``ep`` with ``dp`` 1 adds only ``--enable-expert-parallel``. That is not wide-EP, and ``test_wide_ep_mori`` skips.
 
@@ -305,7 +307,7 @@ The stage fails when a node still cannot import ``mori``, and the later stages a
 
 ``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
 
-The packaged ``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` runs wide-EP on two eight-GPU hosts: ``tp`` 1, ``dp`` 16, ``ep`` true, and ``all2all_backend`` ``mori_high_throughput`` in ``engine_args``. Its threshold file is ``mi325x_vllm_deepseek-v4-flash_base_distributed_threshold.json``.
+The packaged ``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` runs wide-EP on two eight-GPU hosts: ``tp`` 16, ``dp`` 16, ``ep`` true, and ``all2all_backend`` ``mori_high_throughput`` in ``engine_args``. Its threshold file is ``mi325x_vllm_deepseek-v4-flash_base_distributed_threshold.json``.
 
 Multinode prerequisites
 -----------------------
@@ -318,7 +320,7 @@ Beyond the validation rules, a multinode run needs:
 - ``container.env.GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — generally the frontend/control-plane interface.
 - ``container.env.NCCL_IB_GID_INDEX`` — the index for the intended RoCE/IB fabric. Use ``show_gids`` inside the container and choose an entry available on every selected HCA and node. If that command is unavailable, inspect ``ibv_devinfo -v`` and ``/sys/class/infiniband/<hca>/ports/<port>/gid_attrs/``.
 
-With wide-EP on, ``test_discover_topology`` also runs on one host and checks GPUs. It counts them with ``torch.cuda.device_count()`` in the container. Each node must have ``tensor_parallel_size`` × ``data_parallel_size`` divided by the host count, so a 16-GPU run on two hosts needs 8 per host. A short node fails with the count it saw.
+With wide-EP on, ``test_discover_topology`` also runs on one host and checks GPUs. It counts them with ``torch.cuda.device_count()`` in the container. Each node must have ``tp`` divided by the host count, so a 16-GPU run on two hosts needs 8 per host. A short node fails with the count it saw.
 
 On two or more hosts, ``test_discover_topology`` checks HCAs. It checks that every node has the same non-empty HCA list (``ibv_devinfo -l``, otherwise ``/sys/class/infiniband``) and that every requested ``NCCL_IB_HCA`` name is in that list. A missing name fails with ``ib_discovery preflight: requested HCA devices <missing> not found on <host>. Available: <devs>``. It does not check socket-interface names, the GID index, or link state. One host, including one-host ``vllm_distributed``, skips the HCA check. When ``NCCL_IB_HCA`` is set, discovery does not overwrite it. When it is unset, the discovered list is exported as ``NCCL_IB_HCA`` in the per-command env script.
 
@@ -553,7 +555,9 @@ option goes in ``engine_args``, in snake case.
      - Local model path supplied as the positional ``vllm serve`` argument.
    * - ``tp``
      - none
-     - Tensor-parallel degree; equals TP in every cell key.
+     - Tensor-parallel degree; equals TP in every cell key. With wide-EP on it
+       is the total GPU count of the group, and each ``dp`` rank runs
+       ``tp`` ÷ ``dp`` GPUs.
    * - ``pp``
      - ``1``
      - Pipeline-parallel degree; equals PP in every cell key. On one host, vLLM
@@ -568,12 +572,12 @@ option goes in ``engine_args``, in snake case.
    * - ``dp``
      - ``1``
      - Data-parallel ranks. Greater than 1 turns on wide-EP and needs ``ep``
-       true, ``pp`` 1 and the ``mp`` backend. The run then uses ``tp`` ×
-       ``dp`` GPUs. See :ref:`vllm-wide-ep`.
+       true, ``pp`` 1, the ``mp`` backend, and ``tp`` a multiple of ``dp``.
+       See :ref:`vllm-wide-ep`.
    * - ``ep``
      - ``false``
-     - Expert parallel across the full ``tp`` × ``dp`` group, with the size
-       derived. Adds ``--enable-expert-parallel``. See :ref:`vllm-wide-ep`.
+     - Expert parallel across the full ``tp`` group, with the size derived.
+       Adds ``--enable-expert-parallel``. See :ref:`vllm-wide-ep`.
    * - ``max_model_length``
      - derived
      - ``--max-model-len``. See below.
@@ -1229,10 +1233,12 @@ Common error messages and their causes and fixes are listed below.
      - Set ``server_params.ep`` to ``true``, or set ``server_params.dp`` to 1.
    * - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
      - Wide-EP runs on ``mp`` without pipeline parallelism.
+   * - ``server_params.dp > 1 requires server_params.tp to be a multiple of server_params.dp``
+     - ``tp`` is the group's total GPU count and each of the ``dp`` ranks gets ``tp`` ÷ ``dp`` of them. Set ``tp`` to a multiple of ``dp``.
    * - ``wide-EP mori check failed``
      - A node's container has no ``amd_mori``, and the pinned ``pip install`` did not fix it. The message ends with that node's pip output. Use an image that ships ``amd_mori``, or give the nodes a pip index that serves the pinned version.
    * - ``wide-EP GPU count check failed``
-     - A node reports fewer GPUs than ``tp`` × ``dp`` divided by the host count. The message gives the count the node reported. Lower ``tp`` or ``dp``, or run on hosts with enough GPUs. ``could not read the GPU count`` means ``python3`` or ``torch`` did not load in the container, and the message ends with that output.
+     - A node reports fewer GPUs than ``tp`` divided by the host count. The message gives the count the node reported. Lower ``tp``, or run on hosts with enough GPUs. ``could not read the GPU count`` means ``python3`` or ``torch`` did not load in the container, and the message ends with that output.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters``
      - Set the socket interface. If you set any of the three socket variables, set all of them. A legacy ``ib_netdev`` also satisfies this check.
    * - ``ib_discovery preflight: requested HCA devices <missing> not found on <host>``

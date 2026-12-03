@@ -65,7 +65,7 @@
   },
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
-    "_comment_wide_ep": "Wide-EP: tp is the tensor-parallel size of each data-parallel rank, so the run uses tp x dp GPUs (16 here, on two eight-GPU nodes). dp above 1 requires ep true, pp 1 and vllm.distributed_executor_backend mp. Leave dp at 1 and ep false for plain distributed serving.",
+    "_comment_wide_ep": "Wide-EP: tp is the total GPU count of the group (16 here, on two eight-GPU nodes), so each of the dp ranks runs tp / dp GPUs and tp must be a multiple of dp. dp above 1 requires ep true, pp 1 and vllm.distributed_executor_backend mp. Leave dp at 1 and ep false for plain distributed serving.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
     "model": "<changeme>",
     "tp": 16,
@@ -107,15 +107,15 @@
   },
   "_comment_sweeps": "Canonical run cells; entries override benchmark_params for that cell.",
   "sweeps": {
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=16": {},
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=32": {},
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=64": {}
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=16": {},
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=32": {},
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=64": {}
   },
   "_comment_runs": "Explicit ordered run cells to execute.",
   "runs": [
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=16",
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=32",
-    "ISL=1024,OSL=1024,TP=1,PP=1,CONC=64"
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=16",
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=32",
+    "ISL=1024,OSL=1024,TP=16,PP=1,CONC=64"
   ],
   "_comment_validation": "Serving completion was exercised with vLLM 0.29.1.dev0+g98dff2a81.d20260911.rocm101 on gfx942. These settings do not establish model accuracy or calibrated performance thresholds.",
   "accuracy": {

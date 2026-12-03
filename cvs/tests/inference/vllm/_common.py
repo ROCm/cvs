@@ -122,12 +122,7 @@ def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
     started = time.monotonic()
     out = orch.exec(GPU_COUNT_CMD, timeout=GPU_COUNT_TIMEOUT_SEC)
     lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
-    failures = wide_ep_gpu_failures(
-        out,
-        tp=variant_config.server_params.tp,
-        dp=variant_config.server_params.dp,
-        nnodes=nnodes,
-    )
+    failures = wide_ep_gpu_failures(out, tp=variant_config.server_params.tp, nnodes=nnodes)
     if failures:
         lifecycle.failed = True
         pytest.fail("wide-EP GPU count check failed:\n" + "\n".join(failures))

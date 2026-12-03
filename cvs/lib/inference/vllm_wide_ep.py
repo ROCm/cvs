@@ -63,12 +63,12 @@ def parse_gpu_count(output):
     return None
 
 
-def wide_ep_gpu_failures(out_dict, *, tp, dp, nnodes):
+def wide_ep_gpu_failures(out_dict, *, tp, nnodes):
     """Failure messages from per-node ``GPU_COUNT_CMD`` output; empty when every node has the GPUs its ranks need.
 
-    Each of the ``nnodes`` hosts runs ``dp // nnodes`` data-parallel ranks of ``tp`` GPUs each.
+    ``tp`` is the GPU count of the whole wide-EP group, spread evenly over the ``nnodes`` hosts.
     """
-    needed = int(tp) * (int(dp) // int(nnodes))
+    needed = int(tp) // int(nnodes)
     failures = []
     for node, output in (out_dict or {}).items():
         count = parse_gpu_count(output)
@@ -77,8 +77,5 @@ def wide_ep_gpu_failures(out_dict, *, tp, dp, nnodes):
                 f"{node}: could not read the GPU count from the container: {str(output or '').strip()[-300:]!r}"
             )
         elif count < needed:
-            failures.append(
-                f"{node}: sees {count} GPUs, wide-EP needs tensor_parallel_size * data_parallel_size / nodes "
-                f"= {needed} per node"
-            )
+            failures.append(f"{node}: sees {count} GPUs, wide-EP needs server_params.tp / nodes = {needed} per node")
     return failures
