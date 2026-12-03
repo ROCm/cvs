@@ -26,6 +26,13 @@
       "when_empty": "hide"
     },
     {
+      "type": "table",
+      "id": "path-gates",
+      "title": "Path bars",
+      "bind": "datasets.status_matrix.meta.path_gates",
+      "when_empty": "hide"
+    },
+    {
       "type": "metric_charts",
       "id": "nics",
       "title": "Per-NIC bandwidth",

@@ -53,6 +53,12 @@ def config_dict(pytestconfig, cluster_dict):
             log.warning(
                 'expected_results.%s is not covered by msg_size_list/qp_count_list and will not be checked', path
             )
+    path_types = ibperf_lib.configured_path_types(d)
+    ibperf_lib.configured_sweep_mode(d)
+    ibperf_lib.configured_nic_link_speed(d)
+    path_bars = ibperf_lib.resolve_path_bars(d)
+    for path in ibperf_lib.find_unused_path_bars(path_bars, path_types):
+        log.warning('path_bars.%s is not in path_type_list %s and will not be checked', path, path_types)
     log.debug('Ibperf config: %s', d)
     return d
 
@@ -139,4 +145,8 @@ def ibperf_variant_config(config_dict, orch):
         'duration': config_dict.get('duration'),
         'expected_results': config_dict.get('expected_results'),
         'verify_bw': config_dict.get('verify_bw'),
+        'path_type_list': ibperf_lib.configured_path_types(config_dict),
+        'sweep_mode': ibperf_lib.configured_sweep_mode(config_dict),
+        'path_bars': ibperf_lib.resolve_path_bars(config_dict),
+        'nic_link_speed': ibperf_lib.configured_nic_link_speed(config_dict),
     }
