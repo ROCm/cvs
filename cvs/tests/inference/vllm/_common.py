@@ -20,7 +20,15 @@ from cvs.lib.inference.utils.vllm_metrics import (
 from cvs.lib.inference.utils.vllm_server_metrics import to_prom_metrics
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
 from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
-from cvs.lib.inference.vllm_wide_ep import MORI_ENSURE_CMD, MORI_INSTALL_TIMEOUT_SEC, mori_failures, wide_ep_enabled
+from cvs.lib.inference.vllm_wide_ep import (
+    GPU_COUNT_CMD,
+    GPU_COUNT_TIMEOUT_SEC,
+    MORI_ENSURE_CMD,
+    MORI_INSTALL_TIMEOUT_SEC,
+    mori_failures,
+    wide_ep_enabled,
+    wide_ep_gpu_failures,
+)
 from cvs.lib.utils.gpu import (
     agg_readings,
     capture_gpu_metrics,
@@ -110,9 +118,26 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
         pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
 
 
+def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
+    started = time.monotonic()
+    out = orch.exec(GPU_COUNT_CMD, timeout=GPU_COUNT_TIMEOUT_SEC)
+    lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
+    failures = wide_ep_gpu_failures(
+        out,
+        tp=variant_config.server_params.tp,
+        dp=variant_config.server_params.dp,
+        nnodes=nnodes,
+    )
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("wide-EP GPU count check failed:\n" + "\n".join(failures))
+
+
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
+    if wide_ep_enabled(variant_config):
+        _check_wide_ep_gpus(orch, variant_config, len(vllm_targets[0]), lifecycle, request)
     if len(vllm_targets[0]) == 1:
         lifecycle.ib_hcas = []
         return
