@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cluster file `env_vars` entry whose name is not a valid environment variable name, or whose value is not a string, is skipped with a warning instead of being passed to the remote shell.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
 - The RCCL Run Deck (`rccl_perf`, `rccl_regression`, `rccl_pairwise`) shows FAIL whenever the pytest run fails, including dmesg errors and other failures that are not bandwidth checks. It shows PASS only when bus bandwidth or dip checks ran and the run passed, and RECORD when no check ran and nothing failed. It previously always showed RECORD.
 - Preflight IFoE fabric admission accepts programmed half-station masks (for example `000fff333000fff333`) by default: each station is checked against the ports its mask nibble enables (`f` both ports, `3` the even port, `c` the odd port, `0` none), so a node no longer fails node health when every enabled port is UP. An enabled port that is DOWN or missing still fails the node, and the reduced-fabric warning reports full, half and disabled stations. Set `reject_partial_stations` to `true` to restore the old strict behavior.
