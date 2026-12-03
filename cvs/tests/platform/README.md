@@ -2,6 +2,18 @@ Host OS config checks, BIOS checks, Firmware/Driver checks, Network config check
 The host check scripts, which can validate anything on host side like new model load balancing enable, PCIE checks, kernel version, rocm version, IFoE/AFM device firmware and ifoe kernel module version and so on.
 
 
+# Host readiness checks
+
+Host readiness tests check that each node is configured for a GPU workload: `test_host_kernel_params`. They read the `host.host_readiness` block of the same `host_config.json`; a missing or disabled section skips its test. Probes are in `cvs/lib/preflight/host_*.py`, and each test is wired through `_run_host_readiness` in `host_configs_cvs.py`.
+
+To run only these:
+
+```
+cvs run host_configs_cvs test_host_kernel_params --cluster_file ~/cvs_workspace/cluster.json --config_file ~/cvs_workspace/platform/host_config.json --capture=tee-sys -vvv -s
+```
+
+For the fields and drift, see the platform pages under `docs/how-to/test-suites/burn-in-diag/platform.rst` and `docs/reference/configuration-files/burn-in-diag/platform.rst`.
+
 # How to run the tests
 
 This Pytest script can be run in the following fashion (for the details on arguments and their purpose, please refer the main README under the CVS parent folder

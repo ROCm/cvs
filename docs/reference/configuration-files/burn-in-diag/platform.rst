@@ -187,3 +187,75 @@ The following parameters are available in the platform configuration file. Set e
      - ``""`` (report-only)
      - Expected ``ifoe`` kernel module version from ``modinfo ifoe``. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record the detected version; set a value to require an exact match
 
+.. _platform-host-readiness-config:
+
+Host readiness parameters
+=========================
+
+The ``host_readiness`` object inside ``host`` configures the host readiness tests described in :ref:`platform-host-readiness`. It ships with working defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test. A key that is not listed here is rejected and fails that section's test, naming the key. A section name that is not listed here is ignored with a warning.
+
+.. dropdown:: ``host.host_readiness``
+
+  .. code:: json
+
+    "host_readiness":
+    {
+        "kernel_params":
+        {
+            "enabled": true,
+            "on_mismatch": "fail",
+            "drift": "warn",
+            "required": ["pci=realloc=off", "pci=bfsort", "iommu=pt", "numa_balancing=disable", "modprobe.blacklist=amdgpu"],
+            "required_intel": ["intel_iommu=on"],
+            "required_amd": [],
+            "forbidden": []
+        }
+    }
+
+Common fields
+-------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``enabled``
+     - ``true``
+     - ``false`` skips the section's test. Must be a JSON boolean
+   * - ``on_mismatch``
+     - ``"fail"``
+     - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes
+   * - ``drift``
+     - ``"warn"``
+     - ``kernel_params`` only. How a difference from the other nodes in the cluster is reported: ``warn``, ``fail`` or ``off``
+
+``kernel_params``
+-----------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``required``
+     - ``pci=realloc=off``, ``pci=bfsort``, ``iommu=pt``, ``numa_balancing=disable``, ``modprobe.blacklist=amdgpu``
+     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter. ``numa_balancing=disable`` is read from ``/proc/sys/kernel/numa_balancing``
+   * - ``required_intel``
+     - ``["intel_iommu=on"]``
+     - Extra required tokens, applied only on Intel CPUs
+   * - ``required_amd``
+     - ``[]``
+     - Extra required tokens, applied only on AMD CPUs, for example ``["amd_iommu=on"]``
+   * - ``forbidden``
+     - ``[]``
+     - Tokens that must not be present
+   * - ``drift_ignore``
+     - ``BOOT_IMAGE``, ``root``, ``resume`` and other per-node keys
+     - Command line keys left out of the drift comparison. Setting it replaces the list
+
+With ``modprobe.blacklist=amdgpu`` required, a node whose ``amdgpu`` driver is not loaded (``initstate`` ``live``) is an error in both ``fail`` and ``warn`` mode.

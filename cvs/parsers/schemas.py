@@ -3059,6 +3059,77 @@ class PreflightConfigFile(BaseModel):
         return self
 
 
+# =============================================================================
+# Host readiness (host_configs_cvs) configuration
+# =============================================================================
+
+
+HOST_KERNEL_REQUIRED_DEFAULT = [
+    "pci=realloc=off",
+    "pci=bfsort",
+    "iommu=pt",
+    "numa_balancing=disable",
+    "modprobe.blacklist=amdgpu",
+]
+HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
+    "BOOT_IMAGE",
+    "root",
+    "rootflags",
+    "resume",
+    "resume_offset",
+    "initrd",
+    "rd.luks.uuid",
+    "rd.lvm.lv",
+    "rd.md.uuid",
+    "cryptdevice",
+    "ostree",
+]
+
+
+class _HostReadinessSection(_Forbid):
+    """Fields every host readiness section shares."""
+
+    enabled: StrictBool = Field(default=True, description="Run this check; false reports its test as skipped")
+    on_mismatch: Literal["fail", "warn"] = Field(
+        default="fail",
+        description="fail makes a configuration gap a node failure; warn records it as a warning",
+    )
+
+
+class _HostDriftSection(_HostReadinessSection):
+    """A section whose nodes are also compared with their peers."""
+
+    drift: Literal["warn", "fail", "off"] = Field(
+        default="warn",
+        description="How a difference from the other nodes in the group is reported; off disables the comparison",
+    )
+
+
+def _check_tokens(tokens):
+    for token in tokens:
+        if not token or any(ch.isspace() for ch in token) or token.startswith("="):
+            raise ValueError(f"'{token}' is not a kernel parameter token")
+    return tokens
+
+
+class HostKernelParamsConfig(_HostDriftSection):
+    required: List[str] = Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_DEFAULT))
+    required_intel: List[str] = Field(default_factory=lambda: ["intel_iommu=on"])
+    required_amd: List[str] = Field(default_factory=list)
+    forbidden: List[str] = Field(default_factory=list)
+    drift_ignore: List[str] = Field(
+        default_factory=lambda: list(HOST_KERNEL_DRIFT_IGNORE_DEFAULT),
+        description="Command line keys that legitimately differ per node and are left out of the drift comparison",
+    )
+
+    _tokens = field_validator("required", "required_intel", "required_amd", "forbidden")(_check_tokens)
+
+
+HOST_READINESS_SECTION_MODELS = {
+    "kernel_params": HostKernelParamsConfig,
+}
+
+
 def validate_config_file(
     config_path: Union[str, Path], config_type: str = "auto"
 ) -> Union[
