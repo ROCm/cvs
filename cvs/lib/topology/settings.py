@@ -5,15 +5,31 @@ import json
 import os
 import re
 
-from cvs.lib.transferbench import tool
+from cvs.lib.transferbench import multirank, tool
 
 ENV_NICS = 'CVS_TOPO_NICS'
 ENV_TB_BIN = 'CVS_TOPO_TB_BIN'
 ENV_ROCM_PATH = 'CVS_TOPO_ROCM_PATH'
 ENV_EXPECTED_GPUS = 'CVS_TOPO_EXPECTED_GPUS'
 ENV_EXPECTED_NICS = 'CVS_TOPO_EXPECTED_NICS'
-ENV_VARS = (ENV_NICS, ENV_TB_BIN, ENV_ROCM_PATH, ENV_EXPECTED_GPUS, ENV_EXPECTED_NICS)
-DEFAULT_CONFIG = {'advanced': {'transferbench_env': {}}}
+ENV_TB_PORT = 'CVS_TOPO_TB_PORT'
+ENV_VARS = (ENV_NICS, ENV_TB_BIN, ENV_ROCM_PATH, ENV_EXPECTED_GPUS, ENV_EXPECTED_NICS, ENV_TB_PORT)
+DEFAULT_TB_PORT = multirank.DEFAULT_SOCKET_MASTER_PORT
+DEFAULT_CONFIG = {
+    'coverage': 'auto',
+    'flag_below_pct_of_median': 90,
+    'traffic_class': 'auto',
+    'advanced': {
+        'message_size': '64M',
+        'queue_pairs': 4,
+        'iterations': 10,
+        'warmup_iterations': 3,
+        # Unset by default: a fixed cap cannot track the work, so the run
+        # derives one from the pairs it generates unless told otherwise.
+        'timeout': None,
+        'transferbench_env': {},
+    },
+}
 TB_ENV_ALLOWLIST = (
     'NUM_CPU_DEVICES',
     'IP_ADDRESS_FAMILY',
@@ -22,6 +38,15 @@ TB_ENV_ALLOWLIST = (
     'NIC_RELAX_ORDER',
     'NIC_CHUNK_BYTES',
 )
+
+
+def message_size_bytes(value):
+    """Byte count for a TransferBench size such as ``64M``, or None."""
+    units = {'K': 1024, 'M': 1024**2, 'G': 1024**3}
+    match = re.fullmatch(r'(\d+)([KMG]?)', value, re.IGNORECASE) if isinstance(value, str) else None
+    if match:
+        return int(match.group(1)) * units.get(match.group(2).upper(), 1)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 class TopologySettingsError(ValueError):
@@ -74,6 +99,29 @@ def load_topology_config(section):
                 result['advanced'][subkey] = subvalue
         else:
             result[key] = value
+    checks = {
+        'coverage': lambda v: v in ('full', 'quick', 'auto'),
+        'flag_below_pct_of_median': lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 100,
+        'traffic_class': lambda v: v == 'auto' or (type(v) is int and 0 <= v <= 255),
+        # TransferBench takes the byte count as argv and rejects a value that
+        # is not a positive multiple of 4; 0 makes it sweep a range instead.
+        'advanced.message_size': lambda v: (message_size_bytes(v) or 0) > 0 and message_size_bytes(v) % 4 == 0,
+        'advanced.queue_pairs': lambda v: type(v) is int and v >= 1,
+        'advanced.iterations': lambda v: type(v) is int and v >= 1,
+        'advanced.warmup_iterations': lambda v: type(v) is int and v >= 0,
+        'advanced.timeout': lambda v: v is None or (type(v) is int and v >= 1),
+    }
+    for path, check in checks.items():
+        section_name, _, leaf = path.partition('.')
+        value = result['advanced'][leaf] if leaf else result[section_name]
+        if not check(value):
+            if path == 'advanced.message_size':
+                raise TopologySettingsError(
+                    f'topology_validation.advanced.message_size is invalid: {value!r}; '
+                    'use a byte count, optionally suffixed K, M or G, '
+                    'that is greater than 0 and a multiple of 4 bytes'
+                )
+            raise TopologySettingsError(f'topology_validation.{path} is invalid: {value!r}')
     result['advanced']['transferbench_env'] = validate_transferbench_env(result['advanced']['transferbench_env'])
     return result
 
@@ -98,6 +146,10 @@ def read_env_overrides(environ=None):
                 if not re.fullmatch(r'/[A-Za-z0-9_./+@\-]*', value):
                     raise ValueError('expected an absolute shell-safe path')
                 result[key] = value
+            elif var == ENV_TB_PORT:
+                if not re.fullmatch(r'\d+', value) or not 1 <= int(value) <= 65535:
+                    raise ValueError('expected port 1..65535')
+                result[key] = int(value)
             else:
                 if not re.fullmatch(r'\d+', value) or int(value) < 1:
                     raise ValueError('expected a positive integer')

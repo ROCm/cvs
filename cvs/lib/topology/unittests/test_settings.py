@@ -16,9 +16,17 @@ class TestTopologySettings(unittest.TestCase):
         self.assertEqual(settings.load_topology_config({'_comment': 'ignored'}), section)
 
     def test_invalid_fields_name_path(self):
-        for key, value in {'coverage': 'auto', 'unknown': 1, 'traceroute': True}.items():
+        # coverage is a real field now that test_nic_bandwidth reads it;
+        # traceroute stays unknown until the proximity check needs it.
+        for key, value in {'unknown': 1, 'traceroute': True}.items():
             with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
                 settings.load_topology_config({key: value})
+        for key, value in {'coverage': 'sideways', 'flag_below_pct_of_median': 0, 'traffic_class': 256}.items():
+            with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
+                settings.load_topology_config({key: value})
+        for key, value in {'message_size': '6', 'queue_pairs': 0, 'warmup_iterations': -1, 'timeout': 0}.items():
+            with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
+                settings.load_topology_config({'advanced': {key: value}})
         with self.assertRaisesRegex(settings.TopologySettingsError, 'advanced must be a mapping'):
             settings.load_topology_config({'advanced': 3})
 
@@ -62,7 +70,16 @@ class TestTopologySettings(unittest.TestCase):
             ):
                 settings.read_env_overrides({'CVS_TOPO_EXPECTED_GPUS': bad})
         self.assertEqual(settings.read_env_overrides({'CVS_TOPO_NICS': '  '}), {})
-        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_TB_PORT': '1251', 'CVS_TOPO_GID_INDEX': '3'}), {})
+        # TB_PORT is read now that the multi-rank bandwidth run uses it;
+        # GID_INDEX stays ignored until the proximity check needs it.
+        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_TB_PORT': '1251'}), {'TB_PORT': 1251})
+        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_GID_INDEX': '3'}), {})
+        for bad in ('0', '65536', 'x'):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(settings.TopologySettingsError, 'CVS_TOPO_TB_PORT'),
+            ):
+                settings.read_env_overrides({'CVS_TOPO_TB_PORT': bad})
 
     def test_resolved_settings(self):
         rows = settings.ResolvedSettings()
