@@ -199,6 +199,21 @@ def _is_fsdp(model):
     return isinstance(model, FSDP)
 
 
+def _microstep_sync(model, index, accumulation_steps, reduce_every_microbatch=False):
+    """Return the context a microbatch backward pass runs in.
+
+    Every microbatch but the last skips the gradient reduction through
+    no_sync(). FSDP then keeps whole, unsharded gradients between microbatches,
+    which for a 72B model adds well over 100 GB per GPU. With
+    reduce_every_microbatch each microbatch reduce-scatters its gradients
+    instead, so they stay sharded at the cost of one extra reduction per step.
+    """
+    skip_reduction = index < accumulation_steps - 1 and not reduce_every_microbatch
+    if skip_reduction and hasattr(model, "no_sync"):
+        return model.no_sync()
+    return contextlib.nullcontext()
+
+
 def _wrap(model, args, device, local_rank, layer_classes=(), sync_from_rank0=False):
     opts = _options(args)
     if opts.get("strategy", "ddp") == "ddp":
@@ -967,10 +982,11 @@ def run_task(bench, args, rank, world_size, device, local_rank):
         losses, samples, tokens = [], 0, 0
         for index in range(args.gradient_accumulation_steps):
             batch = next(batches)
-            sync = (
-                model.no_sync()
-                if index < args.gradient_accumulation_steps - 1 and hasattr(model, "no_sync")
-                else contextlib.nullcontext()
+            sync = _microstep_sync(
+                model,
+                index,
+                args.gradient_accumulation_steps,
+                bool(task.opts.get("reduce_every_microbatch", False)),
             )
             with sync:
                 with bench._autocast(args.precision):

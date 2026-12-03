@@ -7,7 +7,7 @@ from unittest import mock
 try:
     import torch
 
-    from cvs.lib.training.pytorch_vision import benchmark
+    from cvs.lib.training.pytorch_vision import benchmark, tasks
     from cvs.lib.training.pytorch_vision.benchmark import (
         _HFStepTimer,
         _build_lr_scheduler,
@@ -22,6 +22,7 @@ try:
 except ModuleNotFoundError:
     torch = None
     benchmark = None
+    tasks = None
     _build_lr_scheduler = None
     _eval_ranks = None
     _evaluation_meets_convergence_target = None
@@ -474,3 +475,35 @@ class TestHFStepTimerMilestones(unittest.TestCase):
         timer = _HFStepTimer(warmup_steps=0, sample_every=1, milestones="")
         timer.on_log(1, 9.0)
         self.assertEqual(timer.milestone_losses, {})
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestMicrostepSync(unittest.TestCase):
+    """Gradient accumulation skips reduction on all but the last microbatch,
+    unless the run asks to reduce every microbatch to keep FSDP gradients sharded."""
+
+    def _model(self):
+        model = mock.MagicMock()
+        model.no_sync.return_value = "no-sync-context"
+        return model
+
+    def test_every_microbatch_but_the_last_skips_reduction(self):
+        model = self._model()
+        self.assertEqual(tasks._microstep_sync(model, 0, 3), "no-sync-context")
+        self.assertEqual(tasks._microstep_sync(model, 1, 3), "no-sync-context")
+        self.assertNotEqual(tasks._microstep_sync(model, 2, 3), "no-sync-context")
+
+    def test_reducing_every_microbatch_never_calls_no_sync(self):
+        model = self._model()
+        for index in range(3):
+            tasks._microstep_sync(model, index, 3, reduce_every_microbatch=True)
+        model.no_sync.assert_not_called()
+
+    def test_a_single_microbatch_always_reduces(self):
+        model = self._model()
+        tasks._microstep_sync(model, 0, 1)
+        model.no_sync.assert_not_called()
+
+    def test_a_model_without_no_sync_gets_a_plain_context(self):
+        with tasks._microstep_sync(object(), 0, 2):
+            pass
