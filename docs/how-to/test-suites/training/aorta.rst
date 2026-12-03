@@ -34,8 +34,9 @@ Copy a JSON variant and its sibling threshold file:
    cvs config copy benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_distributed.json --output ./aorta_distributed.json
    cvs config copy benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_threshold.json --output ./mi3xx_aorta_profile_overlap_2gpu_threshold.json
 
-Replace every ``<changeme>`` in the selected variant. Set the repository storage path, GPU
-count, and distributed fabric interfaces for your cluster. Place Aorta at ``aorta_path`` on
+Replace every ``<changeme>`` in the selected variant. Set the repository storage path, the ranks
+per node, and the NCCL and Gloo socket interfaces (the data-plane interface that carries each
+node's ``vpc_ip``) for both single-node and distributed runs. Place Aorta at ``aorta_path`` on
 each node, or enable ``aorta_auto_clone`` and provide ``aorta_clone_url``. Keep the configured
 GPU count consistent with the selected Aorta YAML and profiling workload. On bare metal,
 prefer writable local/scratch storage when root-squashed NFS prevents the container from
@@ -90,7 +91,7 @@ Aorta adds these suite-specific requirements:
 - Request one node for ``aorta_single`` and two or more for ``aorta_distributed``, with
   at least ``gpus_per_node`` GPUs on each node.
 - The generated cluster file uses each node's hostname as its ``vpc_ip``, so
-  torchrun rendezvous uses the first node's hostname. To use a fabric address
+  rendezvous (``MASTER_ADDR``) uses the first node's hostname. To use a fabric address
   instead, either:
 
   - Set ``multi_node.master_addr`` in the Aorta config; or
@@ -100,8 +101,8 @@ Aorta adds these suite-specific requirements:
 - Keep the config file, its sibling threshold file and ``aorta_path`` on storage that
   every node sees at the same path. If compute nodes cannot reach ``aorta_clone_url``,
   clone Aorta from a login node and leave ``aorta_auto_clone`` false.
-- Set ``output_dir`` to an absolute path on shared storage. A relative ``output_dir``
-  resolves against the working directory of ``cvs run`` on the job's first node.
+- Set ``output_dir`` to a writable path on the machine running CVS. A relative ``output_dir``
+  resolves against the working directory of ``cvs run``.
 - CVS starts one torchrun process per node inside the Aorta containers.
 - Set the job time limit higher than ``timeout_seconds`` plus the time for container
   launch and the RCCL build.
