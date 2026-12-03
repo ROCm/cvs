@@ -72,8 +72,8 @@ The block below is the shipped file with the ``_example_*`` and ``_comment_*`` n
             },
             "io_read": {
                 "BUFF_SIZE:4194304,TRANSFER_SIZE:128,QP_COUNT:1": {
-                    "524288": { "max_bw": "45.0", "avg_lat": "1500" },
-                    "1048576": { "max_bw": "46.0", "avg_lat": "2920" }
+                    "524288": { "max_bw": "22.5", "avg_lat": "2990" },
+                    "1048576": { "max_bw": "22.5", "avg_lat": "5970" }
                 },
                 "BUFF_SIZE:4194304,TRANSFER_SIZE:128,QP_COUNT:8": {
                     "524288": { "max_bw": "45.0", "avg_lat": "1500" },
@@ -82,8 +82,8 @@ The block below is the shipped file with the ``_example_*`` and ``_comment_*`` n
             },
             "io_write": {
                 "BUFF_SIZE:4194304,TRANSFER_SIZE:128,QP_COUNT:1": {
-                    "524288": { "max_bw": "45.0", "avg_lat": "1500" },
-                    "1048576": { "max_bw": "46.0", "avg_lat": "2920" }
+                    "524288": { "max_bw": "23.5", "avg_lat": "2860" },
+                    "1048576": { "max_bw": "24.0", "avg_lat": "5600" }
                 },
                 "BUFF_SIZE:4194304,TRANSFER_SIZE:128,QP_COUNT:8": {
                     "524288": { "max_bw": "45.0", "avg_lat": "1500" },
@@ -211,6 +211,8 @@ The I/O matrix is fixed. Each case sweeps 8 bytes, doubling, up to the buffer si
      - Gates 524288 and 1048576 bytes only.
 
 A size that is in ``expected_results`` but never appears in the table is not a failure. Only a printed row is compared. The shipped numbers are what the checker uses for those keys. Replace them for your fabric. The suite has no second threshold table.
+
+The shipped ``QP_COUNT:1`` bars are set for MI355X with AINIC, where one queue pair carries about half of what eight do. On Broadcom Thor2 one queue pair reaches the ``QP_COUNT:8`` bars, so use those for ``QP_COUNT:1`` on Thor2 nodes.
 
 IBGDA write
 -----------
