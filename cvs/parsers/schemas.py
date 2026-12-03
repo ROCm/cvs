@@ -1584,17 +1584,29 @@ def _check_engine_args(self):
     return self
 
 
+def _check_attention_dp(self):
+    if self.attention_dp and not self.ep:
+        raise ValueError("attention_dp needs ep true")
+    return self
+
+
 # One class for every engine; any other server flag goes in ``engine_args``.
 ServingServerParams = create_model(
     "ServingServerParams",
     __base__=_Forbid,
-    __validators__={"_check_engine_args": model_validator(mode="after")(_check_engine_args)},
+    __validators__={
+        "_check_engine_args": model_validator(mode="after")(_check_engine_args),
+        "_check_attention_dp": model_validator(mode="after")(_check_attention_dp),
+    },
     model=(str, ...),
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
     dp=(PositiveInt, 1),
     # Expert parallel across the full tp x dp group; its size is always derived.
     ep=(StrictBool, False),
+    # Attention data-parallel across the tp ranks while experts shard across them;
+    # unlike dp, it adds no replicas.
+    attention_dp=(StrictBool, False),
     port=(int, 8888),
     master_port=(int, 29501),
     # null means 1. Nothing checks a floor for distributed runs yet: the suite, not
@@ -1784,6 +1796,8 @@ NiahEval = create_model(
     osl=(PositiveInt, 32),
     num_prompts=(PositiveInt, 8),
     seed=(int, 42),
+    # Unset leaves the request's chat template kwargs alone.
+    enable_thinking=(Optional[StrictBool], None),
 )
 
 QuantParityConfig = create_model(
@@ -1988,6 +2002,7 @@ def fill_info_specs(thresholds, gated, required=frozenset(), unreported=frozense
 _NOT_IMPLEMENTED_FIELDS = {
     "server_params.dp": lambda config: config.server_params.dp != 1,
     "server_params.ep": lambda config: config.server_params.ep,
+    "server_params.attention_dp": lambda config: config.server_params.attention_dp,
     "server_params.prefill_nnodes": lambda config: config.server_params.prefill_nnodes is not None,
     "server_params.long_context": lambda config: any(
         value is not None for value in config.server_params.long_context.model_dump().values()
