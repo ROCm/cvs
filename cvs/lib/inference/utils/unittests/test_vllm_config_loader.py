@@ -17,10 +17,10 @@ from pydantic import ValidationError
 
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
 from cvs.parsers.schemas import keep_sweep_cells
+from cvs.lib.inference.utils.serving_flags import merged_container
 from cvs.lib.inference.utils.vllm_config_loader import (
     VllmConfig,
     load_variant,
-    merged_container,
     resolve_old_vllm_keys,
 )
 from cvs.lib.inference.utils.vllm_metrics import METRICS_BY_NAME

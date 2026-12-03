@@ -15,7 +15,7 @@ import json
 import unittest
 import unittest.mock as mock
 from cvs.lib.inference.unittests.vllm_variant import old_vllm_config
-from cvs.lib.inference.utils.vllm_config_loader import serialize_cli_options
+from cvs.lib.inference.utils.serving_flags import serialize_cli_options
 from cvs.lib.inference.vllm_job import VllmJob
 from cvs.unittests.support import TMP
 
