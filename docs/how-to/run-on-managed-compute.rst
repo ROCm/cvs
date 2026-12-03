@@ -57,6 +57,13 @@ Requirements
 - If the login node cannot create a virtual environment, update the checkout
   there and run ``make install`` inside a GPU-node job step.
 
+Use a workspace that only the account running CVS can read and write. Each run
+keeps its agents' access token and command files there. Anything running as
+that account can take the token and plant commands for the agents to run, and
+other users who can write the workspace can capture the token or stop the run.
+If your team shares one account, use that workspace only for the team's CVS
+runs.
+
 Quickstart
 ==========
 
