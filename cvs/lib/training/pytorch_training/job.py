@@ -61,7 +61,10 @@ class _BoundedHostHandle:
         # accepted for the shared verify_lib caller and always forced off.
         del print_console
         if "dmesg --time-format iso -x" in command:
-            command = (
+            # Scheduler-managed runs execute host commands through /bin/sh (dash on
+            # Ubuntu), which has no `set -o pipefail`; SSH mode got bash from the login
+            # shell. Run the pipeline under bash explicitly so both modes behave alike.
+            command = "bash -c " + shlex.quote(
                 "set -o pipefail; sudo -n dmesg --time-format iso -x | "
                 "awk '$0 !~ /ALLOWED|DENIED|IPVS: .*no destination available/'"
             )
