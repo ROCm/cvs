@@ -245,6 +245,8 @@ Run the HIP/Verbs Acceptance test:
        --config_file ~/cvs_workspace/health/health_config.json \
        --capture=tee-sys -vvv -s
 
+hva picks a policy for each node's GPU and NIC; the NIC comes from the PCI vendor ID of the RDMA device, not its name. The Run Deck summary for each node names that policy. When hva has no policy for the node (``policy none``), or cannot read the ROCm release version, it runs every affected test as must-pass, and the node gets a ``policy`` entry saying so. Failures on such a node may be tests the platform's policy would have skipped or tolerated. Set ``policy`` in the configuration to choose the file yourself.
+
 Run on managed compute
 ~~~~~~~~~~~~~~~~~~~~~~
 

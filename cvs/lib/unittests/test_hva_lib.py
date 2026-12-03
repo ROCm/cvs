@@ -15,8 +15,8 @@ def _test(test_id, status, cls='must_pass', gate_fail=False, **extra):
 
 def _report(tests, summary=None):
     return {
-        'schema_version': '1.0',
-        'harness': {'version': '0.1.0', 'git_sha': 'abc1234'},
+        'schema_version': '1.4',
+        'harness': {'version': '0.1.1', 'git_sha': 'abc1234'},
         'summary': summary or {'passed': 1, 'failed': 0, 'skipped': 0, 'not_applicable': 0},
         'tests': tests,
     }
@@ -41,8 +41,8 @@ class TestInstallCommands(unittest.TestCase):
         self.assertIn('git clone -q https://github.com/ROCm/hip-verbs-acceptance.git /opt/hva', inner)
 
     def test_checkout_prints_exact_tag(self):
-        inner = _inner(hva_lib.checkout_cmd('/opt/hva', 'v0.1.0'))
-        self.assertIn('git checkout -q v0.1.0', inner)
+        inner = _inner(hva_lib.checkout_cmd('/opt/hva', 'v0.1.1'))
+        self.assertIn('git checkout -q v0.1.1', inner)
         self.assertTrue(inner.endswith('git describe --tags --exact-match'))
 
     def test_build_enables_hip_and_verbs_and_installs(self):
@@ -58,16 +58,16 @@ class TestInstallCommands(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_parse_version(self):
-        self.assertEqual(hva_lib.parse_version('hva 0.1.0 (git 8cfe768)\n'), ('0.1.0', '8cfe768'))
+        self.assertEqual(hva_lib.parse_version('hva 0.1.1 (git 8cfe768)\n'), ('0.1.1', '8cfe768'))
 
     def test_parse_version_missing(self):
         self.assertEqual(hva_lib.parse_version('bash: hva: command not found'), (None, None))
 
     def test_tag_matches_version(self):
-        self.assertTrue(hva_lib.tag_matches_version('v0.1.0', '0.1.0'))
-        self.assertTrue(hva_lib.tag_matches_version('0.1.0', '0.1.0'))
-        self.assertFalse(hva_lib.tag_matches_version('v0.2.0', '0.1.0'))
-        self.assertFalse(hva_lib.tag_matches_version('v0.1.0', None))
+        self.assertTrue(hva_lib.tag_matches_version('v0.1.1', '0.1.1'))
+        self.assertTrue(hva_lib.tag_matches_version('0.1.1', '0.1.1'))
+        self.assertFalse(hva_lib.tag_matches_version('v0.2.0', '0.1.1'))
+        self.assertFalse(hva_lib.tag_matches_version('v0.1.1', None))
 
 
 class TestRocmProbe(unittest.TestCase):
@@ -163,7 +163,7 @@ class TestVerdict(unittest.TestCase):
     def test_pass(self):
         result = hva_lib.verdict(hva_lib.parse_run_output(_output(0, _report([_test('A', 'pass')]))))
         self.assertTrue(result['passed'])
-        self.assertEqual(result['version'], '0.1.0 (abc1234)')
+        self.assertEqual(result['version'], '0.1.1 (abc1234)')
 
     def test_gate_failure(self):
         tests = [_test('A', 'pass'), _test('B', 'fail', gate_fail=True, reason='hipMalloc returned 2')]
@@ -192,6 +192,62 @@ class TestVerdict(unittest.TestCase):
         result = hva_lib.verdict(hva_lib.parse_run_output(_output(2)))
         self.assertFalse(result['passed'])
         self.assertIn('without writing report.json', result['error'])
+        self.assertEqual(result['warnings'], [])
+
+    def test_policy_key(self):
+        report = _report([_test('A', 'pass')])
+        report.update(
+            mode='gate', policy={'path': '/h/policy/mi350_thor.csv', 'selected_by': 'auto', 'key': 'mi350_thor'}
+        )
+        result = hva_lib.verdict(hva_lib.parse_run_output(_output(0, report)))
+        self.assertEqual(result['policy'], 'mi350_thor')
+        self.assertEqual(result['warnings'], [])
+
+    def test_pre_1_4_report_has_no_policy(self):
+        result = hva_lib.verdict(hva_lib.parse_run_output(_output(0, _report([_test('A', 'pass')]))))
+        self.assertEqual(result['policy'], '')
+        self.assertEqual(result['warnings'], [])
+
+
+class TestRunWarnings(unittest.TestCase):
+    def test_discovery_names_keys_and_paths(self):
+        report = {
+            'mode': 'discovery',
+            'policy': {
+                'path': None,
+                'selected_by': 'auto',
+                'key': 'mi450_ionic',
+                'gpu_key': 'mi450',
+                'nic_key': 'ionic',
+                'tried': ['/h/policy/mi450_ionic.csv', '/h/policy/ionic.csv'],
+            },
+        }
+        self.assertEqual(hva_lib.policy_label(report), 'none')
+        self.assertEqual(
+            hva_lib.run_warnings(report),
+            [
+                'no hva policy for gpu=mi450 nic=ionic (tried: /h/policy/mi450_ionic.csv, /h/policy/ionic.csv); '
+                'every test ran as must-pass'
+            ],
+        )
+
+    def test_discovery_without_policy_object(self):
+        self.assertEqual(hva_lib.run_warnings({'mode': 'discovery'}), ['no hva policy; every test ran as must-pass'])
+
+    def test_unknown_rocm_version(self):
+        report = {
+            'mode': 'gate',
+            'nodes': [
+                {'host': 'n1', 'environment': {'rocm_version': '7.2.0'}},
+                {'host': 'n2', 'environment': {'rocm_version': None, 'rocm_version_source': 'none'}},
+            ],
+        }
+        warnings = hva_lib.run_warnings(report)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('ROCm release version unknown on n2', warnings[0])
+
+    def test_missing_rocm_field_is_not_a_warning(self):
+        self.assertEqual(hva_lib.run_warnings({'nodes': [{'host': 'n1', 'environment': {}}]}), [])
 
 
 class TestDescribeTest(unittest.TestCase):

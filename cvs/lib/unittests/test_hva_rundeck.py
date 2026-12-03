@@ -12,7 +12,7 @@ def _test(test_id, status, cls='must_pass', gate_fail=False, **extra):
 
 
 def _parsed(tests, summary, exit_code=0):
-    report = {'harness': {'version': '0.1.0', 'git_sha': 'abc1234'}, 'summary': summary, 'tests': tests}
+    report = {'harness': {'version': '0.1.1', 'git_sha': 'abc1234'}, 'summary': summary, 'tests': tests}
     return {'exit_code': exit_code, 'report': report, 'log_tail': '', 'error': ''}
 
 
@@ -69,6 +69,23 @@ class TestNodeRecord(unittest.TestCase):
         self.assertEqual(record['status'], 'fail')
         self.assertEqual(record['items_summary'], 'with n2: hva exited 2 without writing report.json')
 
+    def test_policy_named_in_summary(self):
+        parsed = _parsed([_test('A', 'pass')], SUMMARY)
+        parsed['report'].update(mode='gate', policy={'key': 'mi350_thor'})
+        record = hva_rundeck.node_record_from_run(parsed)
+        self.assertTrue(record['items_summary'].endswith('; policy mi350_thor'))
+        self.assertEqual(record['items'], [])
+
+    def test_discovery_adds_na_policy_item(self):
+        parsed = _parsed([_test('A', 'pass')], SUMMARY)
+        parsed['report'].update(mode='discovery', policy={'gpu_key': 'mi450', 'nic_key': 'ionic', 'tried': []})
+        record = hva_rundeck.node_record_from_run(parsed)
+        self.assertEqual(record['status'], 'pass')
+        self.assertIn('; policy none', record['items_summary'])
+        self.assertEqual(record['items'][-1]['name'], 'policy')
+        self.assertEqual(record['items'][-1]['status'], 'na')
+        self.assertIn('gpu=mi450 nic=ionic', record['items'][-1]['message'])
+
     def test_peer_named_in_summary(self):
         record = hva_rundeck.node_record_from_run(_parsed([_test('A', 'pass')], SUMMARY), peer='n2')
         self.assertTrue(record['items_summary'].startswith('with n2: '))
@@ -81,7 +98,7 @@ class TestRecordRun(unittest.TestCase):
         parsed = _parsed([_test('A', 'pass')], SUMMARY)
         hva_rundeck.record_run(res, 'verbs', {'n1': (parsed, 'n2'), 'n2': (parsed, 'n1')}, meta=meta)
         self.assertEqual(sorted(res['groups']['verbs']['nodes']), ['n1', 'n2'])
-        self.assertEqual(res['_meta']['version'], '0.1.0 (abc1234)')
+        self.assertEqual(res['_meta']['version'], '0.1.1 (abc1234)')
         self.assertEqual(res['_meta']['suite'], 'hva_cvs')
 
     def test_rerun_overwrites_group(self):

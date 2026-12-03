@@ -9,7 +9,10 @@ One group per run (``hip``, ``verbs``), one node record per node. A node fails
 when any test fails the gate or no usable report came back. Its drill-down
 lists every test that did not pass; passing tests are only counted, since a
 node runs dozens of them. A known failure that did not fail the gate shows as
-``na`` with its ticket so it stays visible without turning the cell red.
+``na`` with its ticket so it stays visible without turning the cell red. The
+summary names the policy the run gated on (``policy none`` in discovery mode),
+and a run with no policy or an unknown ROCm release version gets an ``na``
+``policy`` item saying so.
 
 Shape (consumed by cvs/lib/report/rundeck/dataset_builders/status_matrix.py)::
 
@@ -100,7 +103,10 @@ def node_record_from_run(parsed, peer=None):
 
     tests = parsed["report"].get("tests") or []
     items = [_item(t) for t in tests if t.get("status") != "pass" or t.get("gate_fail")]
+    items += [{"name": "policy", "status": "na", "message": w} for w in result["warnings"]]
     summary = prefix + summarize_counts(result["counts"], len(result["known_failures"]))
+    if result["policy"]:
+        summary += f"; policy {result['policy']}"
     if result["error"]:
         items.append({"name": "hva", "status": "fail", "message": result["error"]})
         summary = f"{summary}; {result['error']}"

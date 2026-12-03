@@ -194,14 +194,54 @@ def describe_test(test):
     return ' '.join(parts)
 
 
+def policy_label(report):
+    '''Policy the run gated on: its key (e.g. ``mi350_thor``), or ``none``.
+
+    Reports before schema 1.4 carry no ``policy`` object and give ``''``.
+    '''
+    report = report or {}
+    if report.get('mode') == 'discovery':
+        return 'none'
+    policy = report.get('policy') or {}
+    return policy.get('key') or ''
+
+
+def run_warnings(report):
+    '''Conditions that weaken a run's verdict without failing it.
+
+    Both make hva run tests as must-pass that a policy would have skipped or
+    tolerated, so a red cell may not be a regression:
+    discovery mode (no policy for the node's GPU and NIC) and an unknown ROCm
+    release version (``rocm``-gated policy rows cannot be evaluated).
+    '''
+    report = report or {}
+    warnings = []
+    if report.get('mode') == 'discovery':
+        policy = report.get('policy') or {}
+        keys = ''
+        if policy.get('gpu_key') or policy.get('nic_key'):
+            keys = f" for gpu={policy.get('gpu_key') or '?'} nic={policy.get('nic_key') or '?'}"
+        tried = ', '.join(policy.get('tried') or [])
+        tried = f' (tried: {tried})' if tried else ''
+        warnings.append(f'no hva policy{keys}{tried}; every test ran as must-pass')
+    for node in report.get('nodes') or []:
+        env = node.get('environment') or {}
+        if 'rocm_version' in env and not env['rocm_version']:
+            warnings.append(
+                f"ROCm release version unknown on {node.get('host') or '?'}; rocm-gated policy rows ran as must-pass"
+            )
+    return warnings
+
+
 def verdict(parsed):
     '''Summarize one parsed run.
 
     Returns:
       dict: ``passed`` (bool), ``counts`` (summary dict), ``gate_failures``
-        and ``known_failures`` (lists of report test entries), ``version``
-        and ``error``. A known failure is a KNOWN_FAILURE test that failed
-        as expected and did not fail the gate.
+        and ``known_failures`` (lists of report test entries), ``version``,
+        ``policy`` (see policy_label), ``warnings`` (see run_warnings) and
+        ``error``. A known failure is a KNOWN_FAILURE test that failed as
+        expected and did not fail the gate.
     '''
     report = parsed.get('report')
     if report is None:
@@ -211,6 +251,8 @@ def verdict(parsed):
             'gate_failures': [],
             'known_failures': [],
             'version': '',
+            'policy': '',
+            'warnings': [],
             'error': parsed.get('error') or 'no report',
         }
     tests = report.get('tests') or []
@@ -231,6 +273,8 @@ def verdict(parsed):
         'gate_failures': gate_failures,
         'known_failures': known,
         'version': version,
+        'policy': policy_label(report),
+        'warnings': run_warnings(report),
         'error': error,
     }
 

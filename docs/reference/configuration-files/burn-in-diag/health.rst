@@ -151,7 +151,7 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
         {
             "path": "/home/{user-id}/INSTALL/hip-verbs-acceptance",
             "git_url": "https://github.com/ROCm/hip-verbs-acceptance.git",
-            "git_tag": "v0.1.0",
+            "git_tag": "v0.1.1",
             "rocm_path": "",
             "policy": "",
             "allow_known_failures": true,
@@ -449,7 +449,7 @@ HIP/Verbs Acceptance configuration parameters live in the ``hip_verbs_acceptance
      - `https://github.com/ROCm/hip-verbs-acceptance.git <https://github.com/ROCm/hip-verbs-acceptance.git>`_
      - URL for Git repo
    * - ``git_tag``
-     - ``v0.1.0``
+     - ``v0.1.1``
      - Required. hva release tag to install; the installed ``hva --version`` must match it.
    * - ``rocm_path``
      - ``""``

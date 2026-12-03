@@ -99,11 +99,14 @@ def _check_run(node, parsed, label):
         fail_test(f'hva {label} on node {node}: {result["error"]}')
     for test in result['known_failures']:
         log.info('hva %s on node %s: known failure %s', label, node, hva_lib.describe_test(test))
+    for warning in result['warnings']:
+        log.warning('hva %s on node %s: %s', label, node, warning)
     log.info(
-        'hva %s on node %s: %s',
+        'hva %s on node %s: %s (policy %s)',
         label,
         node,
         hva_rundeck.summarize_counts(result['counts'], len(result['known_failures'])),
+        result['policy'] or 'not reported',
     )
 
 
