@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from typing import Any, List, Mapping, Tuple
 
+from cvs.lib.report.run_record import run_record_rows
+
 
 RunCardRow = Tuple[str, str, bool]
 
@@ -118,6 +120,7 @@ class ProvenanceCollector:
             )
         if image_display and image_display != "\u2014":
             rows.append(("Image", str(image_display), False))
+        rows.extend(run_record_rows(provenance))
         if provenance.get("launch_summary"):
             rows.append(("Launch", str(provenance["launch_summary"]), False))
         if provenance.get("cluster_file"):
