@@ -41,7 +41,7 @@ import time
 from typing import Optional
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import serialize_cli_options
+from cvs.lib.inference.utils.serving_flags import serialize_cli_options
 from cvs.parsers.schemas import container_ib_hcas, container_sets_sockets, poll_schedule
 from cvs.lib.inference.utils.vllm_metrics import project_vllm_metrics
 from cvs.lib.utils.model_query_lib import OpenAIProbe
