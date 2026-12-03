@@ -130,12 +130,13 @@ class TestRepeatSchedule(unittest.TestCase):
             outcome = outcomes.get(name, {}).get(calls.count(name))
             if isinstance(outcome, Exception):
                 raise outcome
-            job = SimpleNamespace(loss_series=[(1, 1.0)], startup_retries_used=0)
+            job = SimpleNamespace(loss_series=[(1, 1.0)], grad_norm_series=[], startup_retries_used=0)
             return job, {"h1": {"training.images_per_sec": 100.0}}, outcome or []
 
         results, losses, failures = {}, {}, {}
         with mock.patch.object(_common, "_run_sweep_once", side_effect=fake_run):
-            _common._execute_sweeps_with_repeats(None, _variant(names, repeats), results, losses, failures)
+            lifecycle = SimpleNamespace(sweep_failures=failures, grad_norm_series={})
+            _common._execute_sweeps_with_repeats(None, _variant(names, repeats), results, losses, lifecycle)
         return calls, results, failures
 
     def test_a_sweep_that_raises_is_recorded_and_not_rerun(self):
