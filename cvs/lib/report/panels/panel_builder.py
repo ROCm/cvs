@@ -94,15 +94,11 @@ class ComparisonPanelBuilder:
 
         parity_path = resolve_parity_ref_json_path(self.config.framework_parity_ref_json)
         if parity_path:
-            driver = "atom"
-            if variant_config is not None:
-                params = getattr(variant_config, "params", None)
-                if params is not None:
-                    driver = str(getattr(params, "driver", "atom"))
+            driver = getattr(getattr(variant_config, "atom", None), "driver", None) or "atom"
             parity_panel = build_framework_parity_panel(
                 cells,
                 Path(parity_path),
-                driver=driver,
+                driver=str(driver),
                 headline_metric=self.config.headline_metric,
             )
             if parity_panel:
