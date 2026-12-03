@@ -174,15 +174,16 @@ def orch(cluster_dict, variant_config, lifecycle):
 def pytest_collection_modifyitems(items):
     order = {
         "test_launch_container": 0,
-        "test_verify_environment": 1,
-        "test_prepare_data": 2,
-        "test_training": 3,
-        "test_ga_overhead_pairs": 4,
-        "test_metric": 5,
-        "test_loss_curve": 6,
-        "test_convergence": 7,
-        "test_print_results_table": 8,
-        "test_teardown": 9,
+        "test_support_matrix_gate": 1,
+        "test_verify_environment": 2,
+        "test_prepare_data": 3,
+        "test_training": 4,
+        "test_ga_overhead_pairs": 5,
+        "test_metric": 6,
+        "test_loss_curve": 7,
+        "test_convergence": 8,
+        "test_print_results_table": 9,
+        "test_teardown": 10,
     }
     items.sort(key=lambda item: order.get(item.originalname or item.name.split("[")[0], 99))
 

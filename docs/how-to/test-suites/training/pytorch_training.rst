@@ -92,38 +92,42 @@ Test lifecycle (report rows)
      - once
      - Launch and verify the container on every node
    * - 2
+     - ``test_support_matrix_gate``
+     - once
+     - Stop the run when a sweep's model or precision is unsupported on the detected GPU architecture or ROCm version
+   * - 3
      - ``test_verify_environment``
      - once
      - Verify torch, transformers, torchao, HIP, GPU count, and architecture
-   * - 3
+   * - 4
      - ``test_prepare_data[sweep]``
      - per sweep
      - Tokenize the corpus once per tokenizer into the token cache
-   * - 4
+   * - 5
      - ``test_training[sweep]``
      - per sweep
      - Train, run the checkpoint round trip, evaluate, and parse the artifact
-   * - 5
+   * - 6
      - ``test_ga_overhead_pairs``
      - once
      - Pair each GA>1 sweep with the GA=1 sweep at the same micro batch
-   * - 6
+   * - 7
      - ``test_metric[sweep-metric]``
      - per sweep x metric
      - Threshold PASS/FAIL per metric
-   * - 7
+   * - 8
      - ``test_loss_curve[sweep]``
      - per sweep
      - Render the loss PNG; gate on a downward trend in accuracy profiles
-   * - 8
+   * - 9
      - ``test_convergence[sweep]``
      - per sweep
      - Step and time to the configured loss target
-   * - 9
+   * - 10
      - ``test_print_results_table``
      - once
      - Console table and metric results HTML
-   * - 10
+   * - 11
      - ``test_teardown``
      - once
      - Tear the container down

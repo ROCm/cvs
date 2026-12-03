@@ -142,6 +142,95 @@
           "unsupported_params": {}
         }
       }
-    }
+    },
+      "pytorch_training": {
+        "models": {
+          "deepseek-v2-lite": {
+            "aliases": [
+              "deepseek-ai/DeepSeek-V2-Lite"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "llama-3.1-8b": {
+            "aliases": [
+              "meta-llama/Llama-3.1-8B"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {
+              "precision": {
+                "mxfp8": [
+                  "mi300x",
+                  "mi325x"
+                ],
+                "mxfp4": [
+                  "mi300x",
+                  "mi325x"
+                ]
+              }
+            },
+            "notes": "MXFP8 and MXFP4 need MI355X."
+          },
+          "llama-3.3-70b": {
+            "aliases": [
+              "meta-llama/Llama-3.3-70B-Instruct",
+              "llama-3.3-70b-fp8"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "llama-3.1-405b": {
+            "aliases": [
+              "meta-llama/Llama-3.1-405B"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "mixtral-8x22b": {
+            "aliases": [
+              "mistralai/Mixtral-8x22B-v0.1"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen2.5-72b": {
+            "aliases": [
+              "Qwen/Qwen2.5-72B"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen3-30b-a3b": {
+            "aliases": [
+              "Qwen/Qwen3-30B-A3B"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "gpt-oss-20b": {
+            "aliases": [
+              "openai/gpt-oss-20b"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          }
+        }
+      }
   }
 }

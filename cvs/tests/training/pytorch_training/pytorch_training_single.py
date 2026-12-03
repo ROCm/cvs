@@ -6,15 +6,16 @@ PyTorch Training (LLM) Single-Node Validation Suite.
 
 Tests performed (in order):
 1. test_launch_container         - Launch the training container
-2. test_verify_environment       - Verify torch/transformers/torchao and the GPU count and arch
-3. test_prepare_data[sweep]      - Tokenize the corpus once per tokenizer, or reuse the cache
-4. test_training[sweep]          - Train one sweep, then parse its metrics
-5. test_ga_overhead_pairs        - Require a GA=1 partner for every GA>1 sweep
-6. test_metric[sweep-metric]     - Validate each metric against its threshold
-7. test_loss_curve[sweep]        - Render the loss curve and check it decreases
-8. test_convergence[sweep]       - Steps/time to the configured loss target
-9. test_print_results_table      - Console table + metric-results HTML
-10. test_teardown                - Tear the container down
+2. test_support_matrix_gate      - Stop if a sweep's model or precision is unsupported on this GPU/ROCm
+3. test_verify_environment       - Verify torch/transformers/torchao and the GPU count and arch
+4. test_prepare_data[sweep]      - Tokenize the corpus once per tokenizer, or reuse the cache
+5. test_training[sweep]          - Train one sweep, then parse its metrics
+6. test_ga_overhead_pairs        - Require a GA=1 partner for every GA>1 sweep
+7. test_metric[sweep-metric]     - Validate each metric against its threshold
+8. test_loss_curve[sweep]        - Render the loss curve and check it decreases
+9. test_convergence[sweep]       - Steps/time to the configured loss target
+10. test_print_results_table     - Console table + metric-results HTML
+11. test_teardown                - Tear the container down
 
 Metrics validated per sweep (namespace training.*): tokens_per_sec,
 tokens_per_sec_per_gpu, tflops_per_sec_per_gpu, mfu_pct,
@@ -42,6 +43,12 @@ from cvs.tests.training.pytorch_training import _common
 def test_launch_container(orch, lifecycle, request):
     """Launch and verify the PyTorch Training container is running."""
     return _common.launch_container(orch, lifecycle, request)
+
+
+def test_support_matrix_gate(orch, variant_config, lifecycle, request):
+    """Stop the run if a sweep's model or precision is unsupported on the detected
+    GPU arch or ROCm version (CVS_SUPPORT_MATRIX_GATE controls enforcement)."""
+    return _common.support_matrix_gate(orch, variant_config, lifecycle, request)
 
 
 def test_verify_environment(orch, variant_config, lifecycle, request):
