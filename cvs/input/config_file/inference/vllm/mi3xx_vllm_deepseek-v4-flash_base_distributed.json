@@ -68,7 +68,7 @@
     "_comment_wide_ep": "Wide-EP: tp is the tensor-parallel size of each data-parallel rank, so the run uses tp x dp GPUs (16 here, on two eight-GPU nodes). dp above 1 requires ep true, pp 1 and vllm.distributed_executor_backend mp. Leave dp at 1 and ep false for plain distributed serving.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
     "model": "<changeme>",
-    "tp": 1,
+    "tp": 16,
     "pp": 1,
     "dp": 16,
     "ep": true,
