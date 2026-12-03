@@ -47,7 +47,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - ``vllm_distributed`` only. Check ``amd_mori`` in the container on every node and install the pinned version when it is missing. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
-     - Resolve IB HCA devices; no-op for effective single-node execution.
+     - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
    * - 5
      - ``test_model_fetch``
      - Stage model weights.
@@ -316,7 +316,9 @@ Beyond the validation rules, a multinode run needs:
 - ``container.env.GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — generally the frontend/control-plane interface.
 - ``container.env.NCCL_IB_GID_INDEX`` — the index for the intended RoCE/IB fabric. Use ``show_gids`` inside the container and choose an entry available on every selected HCA and node. If that command is unavailable, inspect ``ibv_devinfo -v`` and ``/sys/class/infiniband/<hca>/ports/<port>/gid_attrs/``.
 
-``test_discover_topology`` runs only for two or more hosts. It checks that every node has the same non-empty HCA list (``ibv_devinfo -l``, otherwise ``/sys/class/infiniband``) and that every requested ``NCCL_IB_HCA`` name is in that list. A missing name fails with ``ib_discovery preflight: requested HCA devices <missing> not found on <host>. Available: <devs>``. It does not check socket-interface names, the GID index, or link state. One host, including one-host ``vllm_distributed``, skips this stage. When ``NCCL_IB_HCA`` is set, discovery does not overwrite it. When it is unset, the discovered list is exported as ``NCCL_IB_HCA`` in the per-command env script.
+With wide-EP on, ``test_discover_topology`` also runs on one host and checks GPUs. It counts them with ``torch.cuda.device_count()`` in the container. Each node must have ``tensor_parallel_size`` × ``data_parallel_size`` divided by the host count, so a 16-GPU run on two hosts needs 8 per host. A short node fails with the count it saw.
+
+On two or more hosts, ``test_discover_topology`` checks HCAs. It checks that every node has the same non-empty HCA list (``ibv_devinfo -l``, otherwise ``/sys/class/infiniband``) and that every requested ``NCCL_IB_HCA`` name is in that list. A missing name fails with ``ib_discovery preflight: requested HCA devices <missing> not found on <host>. Available: <devs>``. It does not check socket-interface names, the GID index, or link state. One host, including one-host ``vllm_distributed``, skips the HCA check. When ``NCCL_IB_HCA`` is set, discovery does not overwrite it. When it is unset, the discovered list is exported as ``NCCL_IB_HCA`` in the per-command env script.
 
 .. _vllm-container:
 

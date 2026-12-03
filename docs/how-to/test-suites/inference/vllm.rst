@@ -226,7 +226,8 @@ row. The row names correspond to the test functions:
        the container, and install the pinned version when it is missing.
        Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
-     - HCA preflight. A no-op when the effective topology is one host.
+     - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
+       count on every node, on one host too.
    * - ``test_model_fetch``
      - Verify that ``paths.models_dir`` (``/models`` in the packaged file)
        contains bytes inside the container.
@@ -336,7 +337,7 @@ A legacy top-level ``ib_netdev`` also satisfies that check. Set ``GLOO_SOCKET_IF
 HCA preflight
 -------------
 
-``test_discover_topology`` runs only when the effective host list has two or more hosts. It does not run for ``vllm_single`` or for one-host ``vllm_distributed``.
+``test_discover_topology`` checks HCAs only when the effective host list has two or more hosts. With wide-EP on, it also runs on one host and checks GPUs: each node must have ``tp`` × ``dp`` divided by the host count, and a short node fails before launch.
 
 On a multi-host run it checks:
 

@@ -44,3 +44,41 @@ def mori_failures(out_dict):
                 f"did not fix it: {output.strip()[-500:]!r}"
             )
     return failures
+
+
+GPU_COUNT_MARKER = "VLLM_GPUS="
+GPU_COUNT_TIMEOUT_SEC = 120
+GPU_COUNT_CMD = (
+    "python3 -c " + shlex.quote(f"import torch; print('{GPU_COUNT_MARKER}' + str(torch.cuda.device_count()))") + " 2>&1"
+)
+
+
+def parse_gpu_count(output):
+    """GPU count printed by ``GPU_COUNT_CMD``, or None when no marker line is present."""
+    for line in str(output or "").splitlines():
+        if line.startswith(GPU_COUNT_MARKER):
+            text = line[len(GPU_COUNT_MARKER) :].strip()
+            if text.isdigit():
+                return int(text)
+    return None
+
+
+def wide_ep_gpu_failures(out_dict, *, tp, dp, nnodes):
+    """Failure messages from per-node ``GPU_COUNT_CMD`` output; empty when every node has the GPUs its ranks need.
+
+    Each of the ``nnodes`` hosts runs ``dp // nnodes`` data-parallel ranks of ``tp`` GPUs each.
+    """
+    needed = int(tp) * (int(dp) // int(nnodes))
+    failures = []
+    for node, output in (out_dict or {}).items():
+        count = parse_gpu_count(output)
+        if count is None:
+            failures.append(
+                f"{node}: could not read the GPU count from the container: {str(output or '').strip()[-300:]!r}"
+            )
+        elif count < needed:
+            failures.append(
+                f"{node}: sees {count} GPUs, wide-EP needs tensor_parallel_size * data_parallel_size / nodes "
+                f"= {needed} per node"
+            )
+    return failures
