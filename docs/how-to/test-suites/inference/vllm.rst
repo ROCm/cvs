@@ -337,7 +337,7 @@ A legacy top-level ``ib_netdev`` also satisfies that check. Set ``GLOO_SOCKET_IF
 HCA preflight
 -------------
 
-``test_discover_topology`` checks HCAs only when the effective host list has two or more hosts. With wide-EP on, it also runs on one host and checks GPUs: each node must have ``tp`` × ``dp`` divided by the host count, and a short node fails before launch.
+``test_discover_topology`` checks HCAs only when the effective host list has two or more hosts. With wide-EP on, it also runs on one host and checks GPUs: each node must have ``tp`` divided by the host count, and a short node fails before launch.
 
 On a multi-host run it checks:
 
@@ -414,7 +414,7 @@ settings; see the MoRI note below for what it skips:
 
     {
       "server_params": {
-        "tp": 1,
+        "tp": 16,
         "pp": 1,
         "dp": 16,
         "ep": true
@@ -424,11 +424,12 @@ settings; see the MoRI note below for what it skips:
       }
     }
 
-``tp`` is the tensor-parallel size of each data-parallel rank, so the run uses
-``tp`` × ``dp`` GPUs across all hosts (16 above). The cell keys in ``sweeps``
-and ``runs`` use ``tp`` (``TP=1`` above). Wide-EP needs ``pp`` 1 and the
-``mp`` backend, and two or more hosts do not need pipeline parallelism on this
-path. Set ``dp`` to a multiple of the host count. The packaged
+For wide-EP, ``tp`` is the total GPU count of the group (16 above), so each of
+the ``dp`` ranks runs ``tp`` ÷ ``dp`` GPUs, one GPU per rank above. ``tp`` must
+be a multiple of ``dp``. The cell keys in ``sweeps`` and ``runs`` use ``tp``
+(``TP=16`` above). Wide-EP needs ``pp`` 1 and the ``mp`` backend, and two or
+more hosts do not need pipeline parallelism on this path. Set ``dp`` to a
+multiple of the host count. The packaged
 ``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` uses this layout on two
 eight-GPU hosts.
 
@@ -499,8 +500,9 @@ Troubleshooting
      - The vLLM schema accepts only ``"docker"`` as the runtime name.
    * - ``server_params.dp > 1 requires ...``
      - A wide-EP setting is inconsistent. Set ``server_params.ep`` to
-       ``true``, ``server_params.pp`` to 1, and
-       ``vllm.distributed_executor_backend`` to ``"mp"``. See
+       ``true``, ``server_params.pp`` to 1,
+       ``vllm.distributed_executor_backend`` to ``"mp"``, and
+       ``server_params.tp`` to a multiple of ``server_params.dp``. See
        :ref:`vllm-wide-ep-run`.
    * - ``wide-EP mori check failed``
      - ``amd_mori`` is not in the container on the named node, and the
@@ -508,9 +510,9 @@ Troubleshooting
        pip output. Use an image that includes ``amd_mori``, or give the
        nodes access to a pip index that serves the pinned version.
    * - ``wide-EP GPU count check failed``
-     - A node reports fewer GPUs than ``tp`` × ``dp`` divided by the host
-       count. The message gives the count the node reported. Lower ``tp`` or
-       ``dp``, or run on hosts with enough GPUs. ``could not read the GPU
+     - A node reports fewer GPUs than ``tp`` divided by the host count. The
+       message gives the count the node reported. Lower ``tp``, or run on
+       hosts with enough GPUs. ``could not read the GPU
        count`` means ``python3`` or ``torch`` did not load in the container;
        the message ends with that output.
 

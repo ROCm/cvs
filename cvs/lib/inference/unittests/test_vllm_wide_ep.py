@@ -24,28 +24,28 @@ class TestWideEpEnabled(unittest.TestCase):
 class TestWideEpGpuFailures(unittest.TestCase):
     def test_passes_when_each_node_has_its_share_of_gpus(self):
         out = {"node-a": "VLLM_GPUS=8\n", "node-b": "VLLM_GPUS=8\n"}
-        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures(out, tp=1, dp=16, nnodes=2), [])
+        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures(out, tp=16, nnodes=2), [])
 
-    def test_single_host_needs_tp_times_dp(self):
-        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures({"node-a": "VLLM_GPUS=16"}, tp=2, dp=8, nnodes=1), [])
-        failures = vllm_wide_ep.wide_ep_gpu_failures({"node-a": "VLLM_GPUS=8"}, tp=2, dp=8, nnodes=1)
+    def test_single_host_needs_the_whole_group(self):
+        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures({"node-a": "VLLM_GPUS=16"}, tp=16, nnodes=1), [])
+        failures = vllm_wide_ep.wide_ep_gpu_failures({"node-a": "VLLM_GPUS=8"}, tp=16, nnodes=1)
         self.assertEqual(len(failures), 1)
         self.assertIn("node-a: sees 8 GPUs", failures[0])
         self.assertIn("= 16 per node", failures[0])
 
     def test_each_node_is_judged_on_its_own_count(self):
         out = {"node-a": "VLLM_GPUS=4", "node-b": "VLLM_GPUS=8"}
-        failures = vllm_wide_ep.wide_ep_gpu_failures(out, tp=1, dp=16, nnodes=2)
+        failures = vllm_wide_ep.wide_ep_gpu_failures(out, tp=16, nnodes=2)
         self.assertEqual(len(failures), 1)
         self.assertIn("node-a", failures[0])
 
     def test_marker_is_found_among_other_output(self):
         out = {"node-a": "UserWarning: something\nVLLM_GPUS=8\n"}
-        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures(out, tp=1, dp=8, nnodes=1), [])
+        self.assertEqual(vllm_wide_ep.wide_ep_gpu_failures(out, tp=8, nnodes=1), [])
 
     def test_unreadable_count_fails_with_the_output(self):
         out = {"node-a": "ModuleNotFoundError: No module named 'torch'"}
-        failures = vllm_wide_ep.wide_ep_gpu_failures(out, tp=1, dp=8, nnodes=1)
+        failures = vllm_wide_ep.wide_ep_gpu_failures(out, tp=8, nnodes=1)
         self.assertEqual(len(failures), 1)
         self.assertIn("could not read the GPU count", failures[0])
         self.assertIn("torch", failures[0])

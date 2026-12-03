@@ -21,13 +21,13 @@ def _display(variant, provenance=None):
 
 class TestVllmRunCard(unittest.TestCase):
     def test_wide_ep_shows_tp_and_ep_without_pp(self):
-        display = _display(_variant(tp=1, dp=16, ep=True))
-        self.assertEqual(display["TP"], "1")
+        display = _display(_variant(tp=16, dp=16, ep=True))
+        self.assertEqual(display["TP"], "16")
         self.assertEqual(display["EP"], "16")
         self.assertNotIn("PP", display)
 
-    def test_wide_ep_group_size_is_tp_times_dp(self):
-        self.assertEqual(_display(_variant(tp=2, dp=8, ep=True))["EP"], "16")
+    def test_wide_ep_group_size_is_tp_whatever_the_dp(self):
+        self.assertEqual(_display(_variant(tp=16, dp=8, ep=True))["EP"], "16")
 
     def test_plain_distributed_shows_tp_and_pp_without_ep(self):
         display = _display(_variant(tp=8, pp=2))

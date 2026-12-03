@@ -17,8 +17,8 @@ def vllm_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str
     """Run card rows for a vLLM run.
 
     Wide-EP runs spread experts over every GPU and use data-parallel attention
-    instead of pipeline stages, so they show ``EP`` (``tp`` times ``dp``, the
-    total GPU count) and no ``PP``. Other runs show ``PP``.
+    instead of pipeline stages, so they show ``EP`` (``tp``, the total GPU
+    count) and no ``PP``. Other runs show ``PP``.
     """
     params = variant.server_params
     rows: List[Tuple[str, str, bool]] = [
@@ -31,7 +31,7 @@ def vllm_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str
     if framework:
         rows.insert(2, ("Framework", framework, False))
     if wide_ep_enabled(variant):
-        rows.append(("EP", str(params.tp * params.dp), False))
+        rows.append(("EP", str(params.tp), False))
     else:
         rows.append(("PP", str(params.pp), False))
     rows.extend(provenance_link_rows(provenance))

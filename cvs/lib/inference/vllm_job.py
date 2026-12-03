@@ -193,6 +193,7 @@ class VllmJob:
 
         self.expert_parallel = p.ep
         self.dp = p.dp
+        self.rank_tp = str(int(self.tp) // self.dp)
         self.model_id = p.model
         self.log_dir = variant.paths.log_dir
         self.serve_args = dict(p.engine_args)
@@ -252,7 +253,7 @@ class VllmJob:
             "serve",
             self.model_id,
             "--tensor-parallel-size",
-            str(self.tp),
+            self.rank_tp,
             "--port",
             str(self.port_no),
         ]
