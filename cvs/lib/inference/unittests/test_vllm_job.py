@@ -103,7 +103,7 @@ def _job(responder=None, hosts=(HEAD,), log_dir="/logs", wide_ep=None):
     )
 
 
-WIDE_EP = {"tensor_parallel_size": 1, "ep": True, "dp": 8}
+WIDE_EP = {"tensor_parallel_size": 16, "ep": True, "dp": 8}
 
 
 class TestWideEpServerArgv(unittest.TestCase):
@@ -111,7 +111,7 @@ class TestWideEpServerArgv(unittest.TestCase):
         job = _job(hosts=(HEAD, WORKER), wide_ep=WIDE_EP)
         head, worker = job._server_argv(0), job._server_argv(1)
         for argv in (head, worker):
-            self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "1")
+            self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "2")
             self.assertIn("--enable-expert-parallel", argv)
             self.assertEqual(argv[argv.index("--data-parallel-size") + 1], "8")
             self.assertEqual(argv[argv.index("--data-parallel-size-local") + 1], "4")
@@ -121,6 +121,18 @@ class TestWideEpServerArgv(unittest.TestCase):
         self.assertNotIn("--data-parallel-start-rank", head)
         self.assertIn("--headless", worker)
         self.assertEqual(worker[worker.index("--data-parallel-start-rank") + 1], "4")
+
+    def test_one_gpu_per_rank_when_tp_equals_dp(self):
+        argv = _job(hosts=(HEAD, WORKER), wide_ep={"tensor_parallel_size": 16, "ep": True, "dp": 16})._server_argv(0)
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "1")
+        self.assertEqual(argv[argv.index("--data-parallel-size") + 1], "16")
+        self.assertEqual(argv[argv.index("--data-parallel-size-local") + 1], "8")
+
+    def test_expert_parallel_on_one_rank_keeps_the_full_tensor_parallel_size(self):
+        argv = _job(wide_ep={"ep": True})._server_argv(0)
+        self.assertIn("--enable-expert-parallel", argv)
+        self.assertNotIn("--data-parallel-size", argv)
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "8")
 
     def test_single_node_has_no_rendezvous_flags(self):
         argv = _job(wide_ep=WIDE_EP)._server_argv(0)

@@ -192,23 +192,25 @@ class TestVllmConfigModel(unittest.TestCase):
             self.assertIn(name, lines[0])
 
     def test_vllm_wide_ep_layout(self):
-        wide = {"model": "m", "tp": 1, "dp": 16, "ep": True}
-        cell = "ISL=1024,OSL=1024,TP=1,PP=1,CONC=16"
+        wide = {"model": "m", "tp": 16, "dp": 16, "ep": True}
+        cell = "ISL=1024,OSL=1024,TP=16,PP=1,CONC=16"
         raw = new_config(
             server_params=wide, sweeps={cell: {}}, runs=[cell], thresholds={cell: {}}, enforce_thresholds=False
         )
         server = validate(raw).server_params
-        self.assertEqual((server.tp, server.dp, server.ep), (1, 16, True))
+        self.assertEqual((server.tp, server.dp, server.ep), (16, 16, True))
         bad = (
             ({"ep": False}, "server_params.dp > 1 requires server_params.ep=true"),
             ({"pp": 2}, "requires server_params.pp=1 and vllm.distributed_executor_backend=mp"),
+            ({"tp": 24}, "requires server_params.tp to be a multiple of server_params.dp"),
         )
         for params, message in bad:
             with self.subTest(params=params):
-                overrides = dict(raw, server_params={**wide, **params})
-                if "pp" in params:
-                    pp_cell = "ISL=1024,OSL=1024,TP=1,PP=2,CONC=16"
-                    overrides.update(sweeps={pp_cell: {}}, runs=[pp_cell], thresholds={pp_cell: {}})
+                merged = {**wide, **params}
+                bad_cell = f"ISL=1024,OSL=1024,TP={merged['tp']},PP={merged.get('pp', 1)},CONC=16"
+                overrides = dict(
+                    raw, server_params=merged, sweeps={bad_cell: {}}, runs=[bad_cell], thresholds={bad_cell: {}}
+                )
                 self.assertIn(message, " ".join(problems(overrides)))
         ray = dict(raw, vllm={"distributed_executor_backend": "ray"})
         self.assertIn("vllm.distributed_executor_backend=mp", " ".join(problems(ray)))
