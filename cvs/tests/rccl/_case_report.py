@@ -2,7 +2,7 @@
 
 from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
 
-RCCL_CASE_TESTS = ('test_rccl_perf', 'test_rccl_pairwise', 'test_rccl_incremental')
+RCCL_CASE_TESTS = ('test_rccl_perf', 'test_rccl_pairwise', 'test_rccl_incremental', 'test_rccl_acceptance_sweep')
 
 
 def _measurement(actual, threshold, unit):
