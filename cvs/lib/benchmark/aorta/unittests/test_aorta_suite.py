@@ -43,6 +43,12 @@ class TestAortaStages(unittest.TestCase):
         self.assertIn("test", holder)
         self.assertEqual(holder["test"]["avg_iteration_time_ms"][0], report["performance"]["avg_iteration_time_ms"])
 
+    def test_parse_results_aggregates_with_ranks_per_node(self):
+        self.job.config.multi_node.nproc_per_node = 1
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            _common.parse_results(self.job, self.lifecycle)
+        self.assertEqual(self.lifecycle.benchmark_result.gpus_per_node, 1)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

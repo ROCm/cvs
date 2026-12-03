@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Aorta `aorta_single`: the sample's relative `output_dir` no longer fails with `PermissionError: /aorta_results`; a relative path resolves against the `cvs run` working directory. Script mode now launches `gpus_per_node` (or `multi_node.nproc_per_node`) ranks and uses `multi_node.master_addr` or the first node's `vpc_ip` for `MASTER_ADDR`, like torchrun mode; if ranks hang after initialising, set `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in `multi_node.extra_env`, which the sample configs now include.
 - Container launch no longer fails on hosts whose `/dev/infiniband` holds directories such as `by-ibdev` and `by-path`. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
 - The RCCL Run Deck (`rccl_perf`, `rccl_regression`, `rccl_pairwise`) shows FAIL whenever the pytest run fails, including dmesg errors and other failures that are not bandwidth checks. It shows PASS only when bus bandwidth or dip checks ran and the run passed, and RECORD when no check ran and nothing failed. It previously always showed RECORD.

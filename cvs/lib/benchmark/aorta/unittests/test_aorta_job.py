@@ -193,6 +193,7 @@ class TestAortaJob(unittest.TestCase):
 
     def test_script_mode_launches_with_effective_config(self):
         self.orch.hosts = ["node-a"]
+        self.raw["multi_node"] = {"master_port": 29500}
         self.raw["base_config"] = "config/profile_overlap_2gpu.yaml"
         self.raw["training_overrides"] = {"training.max_steps": 15, "profiling.active": 6}
         self.orch.exec.return_value = {"node-a": {"exit_code": 0, "output": ""}}
@@ -222,6 +223,7 @@ class TestAortaJob(unittest.TestCase):
 
     def test_script_mode_without_overrides_uses_base_config(self):
         self.orch.hosts = ["node-a"]
+        self.raw["multi_node"] = {"master_port": 29500}
         job = self.job()
         commands = job.build_launch_cmd()
         self.assertEqual(shlex.split(commands[0])[2], "/mnt/config/distributed.yaml")
@@ -231,6 +233,7 @@ class TestAortaJob(unittest.TestCase):
 
     def test_script_mode_fails_when_base_config_download_missing(self):
         self.orch.hosts = ["node-a"]
+        self.raw["multi_node"] = {"master_port": 29500}
         self.raw["training_overrides"] = {"training.max_steps": 15}
         self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
         self.orch.download_file.return_value = {}
@@ -238,6 +241,120 @@ class TestAortaJob(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "base config"):
             job.build_launch_cmd()
         self.assertEqual(job.launch_commands, [])
+
+    def test_relative_output_dir_resolves_against_working_directory(self):
+        original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, original_cwd)
+        os.chdir(self.tmp.name)
+        self.orch.hosts = ["node-a"]
+        self.raw["output_dir"] = "aorta_results"
+        self.raw["multi_node"] = {"master_port": 29500}
+        self.raw["training_overrides"] = {"training.max_steps": 15}
+        self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
+
+        def fake_download(remote, local, hosts=None):
+            Path(local).write_text("training:\n  max_steps: 12\n")
+            return {"node-a": local}
+
+        self.orch.download_file.side_effect = fake_download
+        job = self.job()
+        job.build_launch_cmd()
+        self.assertEqual(job.output_dir, Path(self.tmp.name).resolve() / "aorta_results" / job.run_id)
+        downloaded_path = Path(self.orch.download_file.call_args.args[1])
+        self.assertTrue(downloaded_path.is_absolute())
+        self.assertTrue(downloaded_path.is_relative_to(job.output_dir))
+
+    def test_script_mode_rendezvous_uses_fabric_then_explicit_address(self):
+        self.orch.hosts = ["node-a"]
+        self.raw["multi_node"] = {"master_port": 29500}
+        self.assertEqual(self.job(node_vpc_ips={"node-a": "10.0.0.1"}).master_addr, "10.0.0.1")
+        self.raw["multi_node"]["master_addr"] = "explicit"
+        self.assertEqual(self.job(node_vpc_ips={"node-a": "10.0.0.1"}).master_addr, "explicit")
+        del self.raw["multi_node"]["master_addr"]
+        self.assertEqual(self.job().master_addr, "node-a")
+
+    def test_script_mode_probes_port_when_unset(self):
+        self.orch.hosts = ["node-a"]
+        self.orch.exec.return_value = {"node-a": {"exit_code": 0, "output": "34567\n"}}
+        job = self.job()
+        job.build_launch_cmd()
+        self.assertEqual(job.master_port, 34567)
+        self.assertEqual(self.orch.exec.call_args.kwargs["hosts"], ["node-a"])
+
+    def test_script_mode_wrapper_exports_rendezvous_and_rank_count(self):
+        root = Path(self.tmp.name)
+        self.orch.hosts = ["node-a"]
+        self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
+        self.raw["aorta_path"] = str(root)
+        self.raw["container_mount_path"] = str(root)
+        self.raw["container"]["runtime"]["args"]["volumes"] = [f"{root}:{root}"]
+        self.raw["multi_node"] = {"master_port": 29500}
+        job = self.job(node_vpc_ips={"node-a": "10.0.0.1"})
+        job.build_launch_cmd()
+        job._start_phase(['printf "%s %s %s\\n" "$MASTER_ADDR" "$MASTER_PORT" "$NPROC"'], "benchmark", job.launch_env)
+        wrapped = self.orch.exec_cmd_list.call_args_list[-2].args[0][0]
+        script = shlex.split(shlex.split(wrapped)[2])[2]
+        result = run_trusted(["bash"], input=script, text=True, capture_output=True, env={"PATH": os.defpath})
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("10.0.0.1 29500 2", result.stdout)
+
+    def test_ranks_per_node_precedence(self):
+        self.raw["multi_node"] = {"master_port": 29500}
+        self.assertEqual(self.job().ranks_per_node, 2)
+        self.raw["multi_node"]["nproc_per_node"] = 4
+        job = self.job()
+        self.assertEqual(job.ranks_per_node, 4)
+        self.assertIn("--nproc_per_node=4", job.build_launch_cmd()[0])
+        self.orch.hosts = ["node-a"]
+        job = self.job()
+        job.build_launch_cmd()
+        self.assertEqual(job.launch_env, {"NPROC": "4"})
+
+    def test_torchrun_mode_has_no_launch_env(self):
+        self.raw["multi_node"] = {"master_port": 29500}
+        job = self.job()
+        job.build_launch_cmd()
+        self.assertEqual(job.launch_env, {})
+
+    def test_script_mode_warns_on_conflicting_rank_settings(self):
+        self.orch.hosts = ["node-a"]
+        self.raw["multi_node"] = {"master_port": 29500}
+        self.raw["container"]["env"]["NPROC"] = "8"
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            job = self.job()
+            job.build_launch_cmd()
+        self.assertIn("NPROC=8", logs.output[0])
+        self.assertEqual(job.launch_env["NPROC"], "2")
+        del self.raw["container"]["env"]["NPROC"]
+        self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0"
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            self.job().build_launch_cmd()
+        self.assertIn("HIP_VISIBLE_DEVICES", logs.output[0])
+        self.raw["container"]["env"]["NPROC"] = "2"
+        self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0,1"
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            self.job().build_launch_cmd()
+
+    def test_rccl_build_phase_does_not_export_nproc(self):
+        job = self.job()
+        job._start_phase(["true", "true"], "rccl")
+        wrapped = self.orch.exec_cmd_list.call_args_list[-2].args[0][0]
+        script = shlex.split(shlex.split(wrapped)[2])[2]
+        self.assertNotIn("export NPROC=", script)
+
+    def test_warn_on_rank_mismatch(self):
+        self.orch.hosts = ["node-a"]
+        job = self.job()
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            self.assertTrue(job.warn_on_rank_mismatch(2))
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            self.assertFalse(job.warn_on_rank_mismatch(8))
+        self.assertIn("parsed 8 ranks", logs.output[0])
+        self.orch.hosts = ["node-a", "node-b"]
+        job = self.job()
+        self.assertTrue(job.warn_on_rank_mismatch(4))
+        self.raw["multi_node"] = {"collect_traces": False}
+        self.assertTrue(self.job().warn_on_rank_mismatch(2))
 
     def test_torchrun_mode_does_not_write_effective_config(self):
         self.raw["training_overrides"] = {"training.max_steps": 15, "profiling.active": 6}
