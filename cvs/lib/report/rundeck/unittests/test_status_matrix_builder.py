@@ -338,3 +338,15 @@ class TestResultsTable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTopologyTables(unittest.TestCase):
+    def test_tables_pass_through(self):
+        table = {'headers': ['A'], 'rows': [['x']]}
+        result = build_status_matrix_datasets(_sources({'tables': {'valid': table}}), {})
+        self.assertEqual(result['tables'], {'valid': table})
+
+    def test_malformed_and_absent_tables(self):
+        result = build_status_matrix_datasets(_sources({'tables': {'bad': {'headers': 'A', 'rows': []}}}), {})
+        self.assertEqual(result['tables'], {})
+        self.assertEqual(build_status_matrix_datasets(_sources({}), {})['tables'], {})

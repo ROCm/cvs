@@ -1,6 +1,6 @@
 .. meta::
   :description: Learn how CVS scales parallel SSH execution from small labs to thousands of nodes using gevent sharding, and how to tune performance with environment variables.
-  :keywords: CVS, ROCm, AMD, AMD Instinct, scalability, performance, parallel SSH, sharding, gevent, cluster, CVS_HOSTS_PER_SHARD, CVS_WORKERS_PER_CPU
+  :keywords: CVS, ROCm, AMD, AMD Instinct, scalability, performance, parallel SSH, sharding, gevent, cluster, CVS_HOSTS_PER_SHARD, CVS_WORKERS_PER_CPU, CVS_TOPO_NICS, CVS_TOPO_GID_INDEX, CVS_TOPO_TB_BIN, CVS_TOPO_ROCM_PATH, CVS_TOPO_TB_PORT, CVS_TOPO_LAT_PORT
 
 ***********************************************************************
 Cluster Validation Suite (CVS) scalability and parallel SSH performance
@@ -47,6 +47,36 @@ Sets the number of worker processes per CPU core for parallel operations. The to
 .. code:: bash
 
   export CVS_WORKERS_PER_CPU=8  # Use 8 workers per CPU core instead of default 4
+
+Topology validation overrides (``CVS_TOPO_*``)
+----------------------------------------------
+
+The topology suite reads these values on the CVS host. Leave them unset to use inference and defaults.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Variable
+     - Value
+     - Effect when set
+   * - ``CVS_TOPO_NICS``
+     - Comma-separated RDMA device names
+     - Selects backend NICs; PCI-topology fallback still probes ``lshw``.
+   * - ``CVS_TOPO_GID_INDEX``
+     - Non-negative integer
+     - Replaces the inferred RoCE v2 IPv4-mapped GID index.
+   * - ``CVS_TOPO_TB_BIN``
+     - Absolute binary or directory path
+     - Replaces the TransferBench search through ``PATH``, ROCm ``bin``, ``/opt/rocm/bin`` and ``/opt/amdtools/transferbench``.
+   * - ``CVS_TOPO_ROCM_PATH``
+     - Absolute path
+     - Replaces ROCm path detection.
+   * - ``CVS_TOPO_TB_PORT``
+     - Port 1–65535
+     - Replaces the default TransferBench master port for later checks.
+   * - ``CVS_TOPO_LAT_PORT``
+     - Port 1–65535
+     - Replaces the default latency port for later checks.
 
 Performance tuning examples
 ===========================
