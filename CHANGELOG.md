@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Platform `test_check_ifoe_sw_details` reads the IFoE/AFM device firmware from `afmctl show device --json` via the shared AFM parser instead of scraping the text output. A node with passwordless sudo for `afmctl` needs no other change.
 - `cvs exec` and `cvs scp` expand `{user-id}` in the cluster file like `cvs run`, exit naming the field when a `<changeme>` remains, and exit with a clear message when `priv_key_file` does not exist. The `cluster.json` and `cluster_container.json` samples mark node and head-node addresses with `<changeme>` (was `{xx.xx.xx.xx|hostname}`), so an unedited copy stops at startup.
 - The health sample config installs TransferBench `v1.71.01` (was `v1.67.00`), which fixes timing and DMA measurement errors in the older release. TransferBench results can differ from earlier runs; configs that set `transferbench.git_tag` keep their version.
+- The ibperf sample config sets `gid_index` to `"auto"` (was `"3"`, which is empty on AINIC NICs). Configs copied from the 0.3.0 sample keep `"3"`; set `"auto"` or your NICs' index.
 
 ### Fixed
 
