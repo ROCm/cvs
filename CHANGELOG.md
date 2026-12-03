@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `sglang_distributed` suite runs wide expert parallelism when `server_params.enable_wideEP` is `true`, with a `test_wide_ep_preflight` stage before launch. New `mi{3xx,35x}_sglang_deepseek_v4_flash_distributed.json` configs use it; see the SGLang configuration reference.
 - vLLM configs carry an optional top-level `hf_id`, the Hugging Face repo ID of the model, for the hardware support matrix. Set it whenever your config names a model.
 
+- `cvs run atom` ships a native ATOM stem for DeepSeek-V4-Flash-Base TP8 on one mi3xx node (`mi3xx_atom_deepseek-v4-flash_single`). Thresholds are bring-up values and stay unenforced.
+
 ### Changed
 
 - SGLang sample configs name `rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120` and `rocm/sgl-dev:v0.5.23-rocm10-mi35x-20261120` as the `_image_example`. The `mi3xx` disaggregated samples use the MoRI KV-transfer backend (`--disaggregation-transfer-backend mori` in `add_flags`) instead of SGLang's default Mooncake; remove that flag to go back to Mooncake. The disaggregated samples no longer add `--disable-custom-all-reduce` and `--disable-overlap-schedule`; configs copied from older samples keep their flags.
