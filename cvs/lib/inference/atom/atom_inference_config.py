@@ -68,8 +68,8 @@ _QUEUE_PREFILL_METRICS = frozenset(
 )
 # A threshold spec on one fails on these drivers; the vllm_atom driver accepts it.
 _DRIVERS_WITHOUT_QUEUE_PREFILL = frozenset({"atom", "sglang"})
-# The GPU poll reports these as ``gpu.<name>`` when platform.gpu_metrics_poll is on,
-# so the shared unprefixed fill never applies to them.
+# The GPU poll records these only when platform.gpu_metrics_poll is on, so the
+# fill leaves them out rather than add rows that a run without the poll never fills.
 GPU_METRICS = frozenset(
     {
         "peak_gpu_memory_mb",
@@ -190,11 +190,11 @@ def _check_atom(self):
         if missing:
             raise ValueError(f"threshold cells missing required metric specs: {missing}")
     if nnodes > 1 and self.benchmark_params.scaling_baseline_output_throughput is not None:
-        lacking = [key for key in self.runs if "scaling.efficiency_pct" not in cells.get(key, {})]
+        lacking = [key for key in self.runs if "scaling_efficiency_pct" not in cells.get(key, {})]
         if lacking:
             message = (
                 "multinode config with scaling_baseline_output_throughput requires "
-                f"scaling.efficiency_pct in every run cell; missing: {lacking}"
+                f"scaling_efficiency_pct in every run cell; missing: {lacking}"
             )
             if self.enforce_thresholds:
                 raise ValueError(message)
@@ -236,6 +236,11 @@ AtomConfig = create_model(
 
 _OLD_BACKEND_DRIVERS = {"atom": "atom", "vllm": "vllm_atom", "vllm_atom": "vllm_atom", "sglang": "sglang"}
 _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
+# ATOM metrics renamed to the shared inference names.
+_OLD_METRIC_NAMES = {
+    "output_tput_per_gpu": "output_throughput_per_gpu",
+    "scaling.efficiency_pct": "scaling_efficiency_pct",
+}
 _OLD_KEYS = {
     "server_params.tensor_parallelism": "server_params.tp",
     "server_params.pipeline_parallelism": "server_params.pp",
@@ -692,7 +697,7 @@ def resolve_old_atom_keys(raw, file_gpu_arch=None):
             _accuracy_rule,
             _dead_default_rule,
             _gpu_arch_rule(file_gpu_arch),
-            old_cell_kind_rule(_OLD_THRESHOLD_KINDS),
+            old_cell_kind_rule(_OLD_THRESHOLD_KINDS, names=_OLD_METRIC_NAMES),
             old_accuracy_rule(_OLD_THRESHOLD_KINDS),
         ),
         message="Deprecated ATOM config keys: {keys}. Use the new names; old keys will be removed in a future release.",

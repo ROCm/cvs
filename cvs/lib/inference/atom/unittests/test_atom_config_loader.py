@@ -204,7 +204,7 @@ class TestShippedConfigs(unittest.TestCase):
         self.assertNotIn("NCCL_IB_HCA", variant.container.env)
         self.assertNotIn("NCCL_SOCKET_IFNAME", variant.container.env)
         self.assertEqual(variant.benchmark_params.scaling_baseline_output_throughput, 1500)
-        self.assertIn("scaling.efficiency_pct", variant.thresholds.get("ISL=512,OSL=512,TP=8,PP=2,CONC=16"))
+        self.assertIn("scaling_efficiency_pct", variant.thresholds.get("ISL=512,OSL=512,TP=8,PP=2,CONC=16"))
 
     def test_the_mtp3_profile_enables_mtp_quality(self):
         variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single_mtp3.json")

@@ -24,14 +24,14 @@ def gpu_results_from_poll(poll_readings: list, *, load_s=None, load_mb=None) -> 
 
     agg = agg_readings(poll_readings)
     out = {
-        "gpu.peak_gpu_memory_mb": agg.get("peak_gpu_memory_mb"),
-        "gpu.gpu_bandwidth_util_pct": agg.get("gpu_bandwidth_util_pct"),
-        "gpu.gpu_compute_util_pct": agg.get("gpu_compute_util_pct"),
+        "peak_gpu_memory_mb": agg.get("peak_gpu_memory_mb"),
+        "gpu_bandwidth_util_pct": agg.get("gpu_bandwidth_util_pct"),
+        "gpu_compute_util_pct": agg.get("gpu_compute_util_pct"),
     }
     if load_s is not None:
-        out["gpu.model_load_s"] = load_s
+        out["model_load_s"] = load_s
     if load_mb is not None:
-        out["gpu.model_load_memory_mb"] = load_mb
+        out["model_load_memory_mb"] = load_mb
     return out
 
 

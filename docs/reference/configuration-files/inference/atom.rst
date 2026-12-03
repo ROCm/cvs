@@ -326,7 +326,7 @@ Native-layout files use ``params``. Serving-schema files use ``server_params`` f
    * - ``reuse_server_across_sweep``
      - ``true`` keeps the server across cells that share model, shape, and server arguments.
    * - ``scaling_baseline_output_throughput``
-     - Single-node output tok/s used to compute ``scaling.efficiency_pct`` on multinode runs.
+     - Single-node output tok/s used to compute ``scaling_efficiency_pct`` on multinode runs.
    * - ``server_precheck_wait_s``, ``server_warmup_wait_s``, ``server_poll_count``, ``server_poll_wait_time``
      - How long the suite waits for the server log and for ready.
    * - ``client_initial_wait_s``, ``client_poll_count``, ``client_poll_wait_time``
@@ -379,7 +379,7 @@ Native ``atom`` with ``nnodes`` greater than 1 is data parallel. ``pipeline_para
 Threshold files
 ===============
 
-A threshold file maps cell keys at the top level. Each cell maps a bare metric name to ``{kind, value}``.
+A threshold file maps cell keys at the top level. Each cell maps a metric name, the same name the results use, to ``{kind, value}``. The older ATOM names ``output_tput_per_gpu`` and ``scaling.efficiency_pct`` are renamed on load with a deprecation warning.
 
 With ``enforce_thresholds`` true, every gated metric in a cell needs a spec. Metrics absent from the benchmark artifact are skipped. A tier whose gated metrics are all absent fails that ``test_cell_metrics`` row. The ``scaling`` tier skips when ``nnodes`` is 1.
 
@@ -390,9 +390,9 @@ Gated tiers:
    :header-rows: 1
 
    * - Tier
-     - Bare metric names
+     - Metric names
    * - ``throughput``
-     - ``total_token_throughput``, ``output_throughput``, ``per_gpu_throughput``, ``output_tput_per_gpu``
+     - ``total_token_throughput``, ``output_throughput``, ``per_gpu_throughput``, ``output_throughput_per_gpu``
    * - ``ttft``
      - ``mean_ttft_ms``, ``p99_ttft_ms``
    * - ``tpot``
@@ -400,7 +400,7 @@ Gated tiers:
    * - ``health``
      - ``success_rate``, ``failed``
    * - ``scaling``
-     - ``scaling.efficiency_pct`` (multinode)
+     - ``scaling_efficiency_pct`` (multinode)
    * - ``record``
      - Remaining client metrics. Logged, and not gated.
 
@@ -444,7 +444,7 @@ Example multinode cell:
 
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
     "output_throughput": {"kind": "min_tok_s", "value": 2500},
-    "scaling.efficiency_pct": {"kind": "min", "value": 80}
+    "scaling_efficiency_pct": {"kind": "min", "value": 80}
   }
 
 Non-sweep keys in the same file are ``accuracy``, ``mtp_quality``, ``quant_parity``, and ``long_context_accuracy``. They are consulted only when ``enforce_thresholds`` is true and that stage is enabled.
