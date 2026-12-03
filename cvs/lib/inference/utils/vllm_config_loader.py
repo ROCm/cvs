@@ -15,9 +15,7 @@ from typing import List, Literal, Optional, Union
 
 from pydantic import Field, PrivateAttr, TypeAdapter, ValidationError, create_model, field_validator, model_validator
 
-from cvs.lib.inference.utils.serving_flags import merged_container as merged_container
 from cvs.lib.inference.utils.serving_flags import refuse_false
-from cvs.lib.inference.utils.serving_flags import serialize_cli_options as serialize_cli_options
 from cvs.lib.inference.utils.vllm_metrics import validate_threshold_spec
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
