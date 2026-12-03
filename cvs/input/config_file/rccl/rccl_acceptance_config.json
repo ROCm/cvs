@@ -1,0 +1,78 @@
+{
+    "rccl": {
+        "profile": "acceptance",
+        "_comment_profile": "Runs rccl_acceptance as the AMD Instinct System Acceptance guide's multi-node RCCL test. The profile pins mpi_params.no_of_nodes (every node in the cluster file), the collective list, the message range (8 B to 16 GB), threads_per_gpu, no_of_cycles, the verify_* switches and acceptance.duration_s. A pinned key set to another value fails the run; other keys stay configurable.",
+        "acceptance": {
+            "duration_s": "36000",
+            "_comment_duration_s": "Total sweep time in seconds (guide: 10 hours). Pinned by the profile. Cycles over every collective repeat until this time is used; a collective starts only if its previous run still fits.",
+            "monotonic_tolerance_pct": "1.0",
+            "_comment_monotonic_tolerance_pct": "Bus bandwidth must rise with message size, or stay flat once the links saturate. A size whose bus bandwidth falls more than this percentage below the best smaller size fails."
+        },
+        "mpi_params": {
+            "no_of_local_ranks": "8",
+            "_comment_mpi_pml": "MPI Point-to-Point Messaging Layer: 'auto' (auto-detect UCX support), 'ucx' (force UCX), or 'ob1' (force OpenIB/TCP fallback). This remains in config because it is an MPI launch option, not an env-script setting.",
+            "mpi_pml": "auto",
+            "_comment_mpi_dir": "Open MPI install prefix. A trailing /bin is stripped. Used for mpirun and, on Spur/Slurm, OPAL_PREFIX plus OMPI_MCA_* exports \u2014 do not put those in the env script.",
+            "mpi_dir": "/home/{user-id}/openmpi",
+            "_comment_mpi_oob_port": "TCP OOB interface. Bare metal: mpirun --mca btl/oob_tcp_if_include. Managed: OMPI_MCA_btl_tcp_if_include / oob_tcp_if_include generated in rccl_lib.",
+            "mpi_oob_port": "eth0",
+            "ucx_tls": "rc,self,sm,tcp",
+            "_comment_ucx_tls": "When user requested UCX either leave this parameter value blank for auto assignment or assign values e.g. rc,self,sm,tcp..",
+            "net_dev_list": "",
+            "_comment_net_dev_list": "Leave empty for auto-detection from backend NICs, or set explicitly e.g. bnxt_re0:1,bnxt_re1:1,.."
+        },
+        "_comment_env_script": "RCCL/NCCL/HSA/plugin tuning only. MPI/PMIx/ORTE (OMPI_MCA_*, OPAL_PREFIX, PMIX_MCA_gds, ORTE tmpdir) are set by rccl_lib from mpi_params.",
+        "env_source_script": "/home/{user-id}/thor2_env_script.sh",
+        "rccl_test_params": {
+            "_comment_rccl_collective": "rccl-tests binary names in rccl_tests_dir; thresholds (results), report series and sub-test labels are keyed by these names. Optional: all_reduce_bias_perf (requires an RCCL build exporting ncclAllReduceWithBias; its JSON rows report the collective as AllReduce).",
+            "rccl_collective": [
+                "all_reduce_perf",
+                "all_gather_perf",
+                "scatter_perf",
+                "gather_perf",
+                "reduce_scatter_perf",
+                "sendrecv_perf",
+                "alltoall_perf",
+                "alltoallv_perf"
+            ],
+            "rccl_tests_dir": "/home/{user-id}/rccl-tests/build",
+            "start_msg_size": "8",
+            "end_msg_size": "16g",
+            "step_function": "2",
+            "threads_per_gpu": "1",
+            "warmup_iterations": "10",
+            "no_of_iterations": "20",
+            "no_of_cycles": "1",
+            "check_iteration_count": "1",
+            "_comment_rccl_test_flags": "Optional rccl-tests binary flags. rccl_timeout = rccl-tests internal timer passed as -T (seconds; omit to not set). output_algo_proto_channels = boolean toggle for rccl-tests' -A 1 algorithm/protocol/channels diagnostic output.",
+            "rccl_timeout": "1800",
+            "output_algo_proto_channels": false,
+            "data_types": [
+                "float"
+            ]
+        },
+        "_comment_cvs_params": "Perf writes per-collective files named from rccl_result_file's stem: <stem>_<collective>_<dtype>.json per data type, <stem>_<collective>.json (combined), <stem>_<collective>_aggregated.json and <stem>_<collective>_topology_check.json, so every collective in a suite run is kept. Regression writes <stem>_<collective>[_<case-hash>].json and its topology audit, so every collective and regression parameter combination is kept. Characters outside the unreserved filename set are percent-encoded in collective and data type names; configs with colliding derived perf paths fail before launch. Managed runs require writable shared storage; containers must bind-mount the result directory at the same path.",
+        "cvs_params": {
+            "dmesg_during_test": "False",
+            "_comment_dmesg_during_test": "When True, scan each node's dmesg between the Starting Test / End of Test markers written around each perf or regression test, instead of the clock window from the first node. A node whose start marker is gone falls back to the clock window. Requires passwordless sudo.",
+            "cluster_snapshot_debug": "False",
+            "report_ecc_delta": "False",
+            "_comment_report_ecc_delta": "Set True to capture amd-smi ECC_BLOCKS (UMC, SDMA, GFX, MMHUB, PCIE_BIF, HDP, XGMI_WAFL CE/UE/DE) and log a post-test INFO table. Warns (does not fail) if any counter increases. A GPU present in only one snapshot is warned as missing data and is not reported as a counter change. A node with no usable amd-smi output is reported as NO_DATA. Uses 'amd-smi metric -g all --json' with a 60s timeout. Raw amd-smi JSON is DEBUG-only. Requires passwordless sudo (same gate as dmesg).",
+            "report_ecc_blocks": [],
+            "_comment_report_ecc_blocks": "Optional list when report_ecc_delta is True. Only these ECC blocks are captured, compared, and reported (e.g. [\"UMC\", \"XGMI_WAFL\"]). Omit or leave empty for all blocks. An unknown name fails the test. Allowed: UMC, SDMA, GFX, MMHUB, PCIE_BIF, HDP, XGMI_WAFL.",
+            "_comment_nic_model": "Selects NIC-keyed results.<nic> thresholds (thor, ainic, connectx). The shipped flat results table is used when no matching NIC/rank key exists.",
+            "nic_model": "thor",
+            "_comment_verification": "Pinned to \"False\" by the acceptance profile: the guide's all_reduce bars are two-node figures, so the full-cluster sweep gates on run failures, corrupted results, log and dmesg errors, and bus bandwidth that does not rise with message size.",
+            "verify_bus_bw": "False",
+            "verify_bw_dip": "False",
+            "verify_lat_dip": "False",
+            "_comment_topology_check": "How CVS reacts when rccl-tests' reported nodes/ranks/ranksPerNode/gpusPerRank disagree with the topology CVS launched. 'warn' (default) logs and records the mismatch; 'strict' fails the test; 'off' disables only the requested-vs-reported comparison. Checks are skipped when all rows omit topology. Use 'strict' once your rccl-tests build reports per-node rank counts correctly (see AIMVT-334).",
+            "topology_check": "warn",
+            "_comment_cvs_exec_timeout": "Optional. CVS-side outer cap on the SSH-exec call wrapping mpirun (seconds, default 2400).",
+            "cvs_exec_timeout": "2400",
+            "rccl_result_file": "{run_dir}/rccl_result_file.json",
+            "fabric": "scale_out",
+            "_comment_fabric": "scale_out (default) uses results.<nic> then the flat table; scale_up uses only results.scale_up (see mi300x/mi350x_rccl_single_node_config.json)."
+        }
+    }
+}
