@@ -36,7 +36,7 @@ CVS ships cluster templates under |cvs-input|_. Copy them with ``cvs config copy
   cvs config copy cluster.json --output ~/cvs_workspace/cluster.json
   cvs config copy cluster_container.json --output ~/cvs_workspace/cluster_container.json
 
-Edit ``cluster.json`` and replace every ``<changeme>`` placeholder with your SSH user, private key path, head node address, and worker node addresses. CVS exits with an error if any placeholder remains unresolved.
+Edit ``cluster.json`` and replace every ``<changeme>`` placeholder with your head node address and node addresses, one ``node_dict`` entry per node. ``{user-id}`` in ``username`` and ``priv_key_file`` becomes the user running ``cvs``; replace it if you SSH as a different user or your key is elsewhere. CVS exits with an error if any ``<changeme>`` remains unresolved.
 
 Generate a cluster JSON file
 ============================

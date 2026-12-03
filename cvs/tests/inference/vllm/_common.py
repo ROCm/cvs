@@ -8,8 +8,8 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.conf_lib.loader import load_config
-from cvs.lib.conf_lib.schemas.vllm import VariantConfig
+from cvs.lib.inference.utils.vllm_config_loader import load_variant
+from cvs.parsers.schemas import container_ib_hcas
 from cvs.lib.inference.utils.vllm_metrics import (
     METRIC_REGISTRY,
     VLLM_RESULTS_COLUMNS,
@@ -27,6 +27,7 @@ from cvs.lib.utils.gpu import (
     stop_and_collect_gpu_poller,
 )
 from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
+from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
 
 
 log = globals.log
@@ -43,11 +44,11 @@ def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
     if not config_file:
         return
-    variant = load_config(VariantConfig, config_file, {}).config
+    variant = load_variant(config_file, {}, warn=False)
     runs = variant.resolved_runs()
     ids = [run.cell.key for run in runs]
     if "accuracy_task" in metafunc.fixturenames:
-        tasks = [task.id for task in variant.accuracy.tasks]
+        tasks = [task.id for task in variant.accuracy.lm_eval.tasks]
         metafunc.parametrize("accuracy_task", tasks, ids=tasks)
     elif "run" in metafunc.fixturenames and runs:
         metafunc.parametrize("run", runs, ids=ids)
@@ -81,6 +82,18 @@ def setup_sshd():
     pytest.skip("vLLM uses host-network NCCL/gloo rather than in-container sshd")
 
 
+def support_matrix_gate(orch, variant_config, lifecycle, request):
+    """Stop the run when vllm/<model> is unsupported on the detected GPU arch or
+    ROCm version. Inference passes no params; enforcement is controlled by
+    CVS_SUPPORT_MATRIX_GATE (see cvs/lib/support_matrix/README.md)."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    result = run_support_matrix_gate("inference", "vllm", served_model_name(variant_config), {}, orch)
+    if not result.passed:
+        lifecycle.failed = True
+        pytest.fail("support matrix gate blocked this run: " + "; ".join(result.violations))
+
+
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
@@ -96,7 +109,7 @@ def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
         lifecycle.failed = True
         lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
         pytest.fail(str(exc))
-    container_hcas = variant_config.container.nccl_ib_hcas
+    container_hcas = container_ib_hcas(variant_config.container)
     requested = container_hcas if container_hcas is not None else variant_config.ib_hca_devices
     if requested and requested != "auto":
         try:
@@ -206,7 +219,8 @@ def openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, reque
         num_prompts=1,
         ib_hcas=getattr(lifecycle, "ib_hcas", []),
     )
-    job.serve_args.setdefault("max_model_len", str(_SMOKE_MAX_MODEL_LEN))
+    if job.derive_max_model_len:
+        job.max_model_len = _SMOKE_MAX_MODEL_LEN
     started = time.monotonic()
     try:
         job.stop_server()

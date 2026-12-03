@@ -86,6 +86,24 @@ def strip_benign_scan_noise(text):
     return ''.join(kept)
 
 
+# libibverbs probes every provider listed in /etc/libibverbs.d; on virtualized nodes the
+# VMware paravirtual provider is listed but not installed and not used. Match only that exact
+# dlopen-missing line so any other provider failure or error text is still scanned.
+# The quoted driver name may be the config name (vmw_pvrdma), the shared object name
+# (libvmw_pvrdma-rdmav34.so) or a path to it. The optional line prefix is the Open MPI
+# [rank,job]<stderr>: tag or an `srun --label` "N: " tag.
+_UNSELECTED_PVRDMA_WARNING_RE = re.compile(
+    r"(?:\[\d+,\d+\]<std(?:err|out)>:|\d+: )?\s*"
+    r"libibverbs: Warning: couldn't load driver '(?:[^'/]*/)*(?:lib)?vmw_pvrdma[^'/]*': "
+    r"\S+: cannot open shared object file: No such file or directory\s*"
+)
+
+
+def is_unselected_pvrdma_warning(line):
+    """Return True if line is only the libibverbs warning that the unused libvmw_pvrdma provider is missing."""
+    return bool(line) and _UNSELECTED_PVRDMA_WARNING_RE.fullmatch(line) is not None
+
+
 def scan_test_results(out_dict):
     """
     Scan test outputs from multiple hosts for failure indicators and report context.
@@ -171,7 +189,8 @@ def convert_phdl_json_to_dict(dict_json):
 
     Behavior:
       - Iterates over each node key in dict_json.
-      - Attempts to parse the node's JSON payload using json_to_dict.
+      - Drops lines that start with 'WARNING:', such as the deprecation notice rocm-smi prints
+        since ROCm 10.1, then parses the rest using json_to_dict.
       - On parse error, prints/logs a failure message, calls fail_test, and assigns {} for that node.
 
     Assumptions:
@@ -186,7 +205,8 @@ def convert_phdl_json_to_dict(dict_json):
     for node in dict_json.keys():
         try:
             # Parse the JSON content for this node
-            out_dict[node] = json_to_dict(dict_json[node])
+            lines = dict_json[node].split('\n')
+            out_dict[node] = json_to_dict('\n'.join(line for line in lines if not line.lstrip().startswith('WARNING:')))
         except Exception:
             log.error(f'ERROR converting Json output to dict for node {node}')
             fail_test(f'ERROR converting Json output to dict for node {node}')
@@ -335,7 +355,8 @@ def _resolve_placeholders_in_dict(target_dict, replacements, context_name=""):
             error_msg = f"\n{'=' * 70}\n"
             error_msg += f"ERROR: Unresolved placeholder found in {context_name}!\n"
             error_msg += f"{'=' * 70}\n\n"
-            error_msg += f"  {path}: {value}\n\n"
+            # The value can be a credential, so only its field path is logged.
+            error_msg += f"  {path}: '<changeme>' not replaced\n\n"
             error_msg += f"{'=' * 70}\n"
             error_msg += "ACTION REQUIRED:\n"
             error_msg += "Please edit your configuration file and replace all the '<changeme>' placeholders\n"
@@ -409,7 +430,7 @@ def resolve_cluster_config_placeholders(cluster_dict):
         'user-id': username,
     }
 
-    resolved_cluster = _resolve_placeholders_in_dict(cluster_dict, replacements)
+    resolved_cluster = _resolve_placeholders_in_dict(cluster_dict, replacements, context_name="cluster file")
 
     return resolved_cluster
 
@@ -436,7 +457,8 @@ def config_placeholder_map(config_dict, cluster_dict):
     ``{'user-id': 'master'}`` for a cluster whose ``username`` is ``master``,
     covering {user-id}, {user}, {home}, {home-mount-dir}, {node-dir-name} and
     {run_dir}. {run_dir} is the empty string unless config_dict mentions it.
-    resolve_test_config_placeholders and load_config both expand exactly this set.
+    resolve_test_config_placeholders and substitute_placeholders(all_placeholders=True)
+    both expand exactly this set.
     """
     username = cluster_dict.get('username', os.getenv('USER', 'root'))
     home_mount_dir_name = cluster_dict.get('home_mount_dir_name', 'home')

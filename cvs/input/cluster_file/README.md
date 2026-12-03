@@ -27,9 +27,9 @@ does not change.
 cp cvs/input/cluster_file/cluster_container.json /tmp/my_cluster.json
 
 # Edit the placeholders:
-#   - {user-id}                  -> your SSH user
+#   - {user-id}                  -> resolves to the user running cvs; replace to pin another SSH user
 #   - /home/{user-id}/.ssh/...   -> path to your private key
-#   - {xx.xx.xx.xx|hostname-N}   -> real public IPs or hostnames
+#   - <changeme>-xx.xx.xx.xx|hostname-N -> real public IPs or hostnames, one node_dict entry per node
 #   - container.image            -> a pullable image with rvs preinstalled
 
 cvs run rvs_cvs \
@@ -59,6 +59,9 @@ List args (`volumes`, `devices`, `cap_add`, `security_opt`, `group_add`,
 otherwise inherit it. An empty `args: {}` already yields a working
 RDMA-ready container; the keys below are only needed to extend or override.
 
+To remove a default list entry instead of adding to it, use `exclude_default_caps`
+and `exclude_default_security_opts`.
+
 | Arg | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `network` | str | `"host"` | `--network` mode. `host` for clusters sharing the host net stack. |
@@ -67,9 +70,15 @@ RDMA-ready container; the keys below are only needed to extend or override.
 | `volumes` | list | `[]` (appended) | `host:container[:ro]` mounts. The container always also receives `/home/$user/.ssh:/host_ssh` injected by the orchestrator. |
 | `devices` | list | `["/dev/kfd","/dev/dri"]` (appended) | Device passthroughs. CVS also passes through each device node under `/dev/infiniband`, discovered on each host at launch; a host without `/dev/infiniband` gets none. Listed `/dev/infiniband` entries are left to that discovery. |
 | `cap_add` | list | `["SYS_PTRACE","IPC_LOCK","SYS_ADMIN"]` (appended) | Linux capabilities. |
+| `exclude_default_caps` | list | `[]` | Default `cap_add` entries to drop, for example `["SYS_ADMIN"]`, for sites whose container policy denies them. Entries you list in `cap_add` are not affected. |
 | `security_opt` | list | `["seccomp=unconfined","apparmor=unconfined"]` (appended) | Security profile relaxations needed for RDMA + ptrace. |
+| `exclude_default_security_opts` | list | `[]` | Default `security_opt` entries to drop, for example `["apparmor=unconfined"]`. Entries you list in `security_opt` are not affected. |
 | `group_add` | list | `["video"]` (appended) | Supplementary groups inside the container. |
 | `ulimit` | list | `["memlock=-1"]` (appended) | Per-process resource limits. `memlock=-1` is required for RDMA. |
+
+The two `exclude_default_*` keys only remove entries from CVS's defaults. A policy
+that rejects `--privileged` itself also needs `privileged: false`; excluding
+capabilities or security options does not change that.
 | `registry` | dict | none | Optional registry login before pulling a private image (e.g. `rocm/ufb-private`). Keys: `username` (str), `password_file` (str, path *on each remote host* to a file containing the password/token), `server` (str, optional; omit for Docker Hub). Runs `docker login` via `--password-stdin` so the credential never appears in a command line or log. Only applied when `image_tar` is not set (a tar load never needs a pull). |
 
 ## `lifetime` truth table (setup + teardown semantics)

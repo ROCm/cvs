@@ -47,7 +47,7 @@ Step 2: Edit the placeholders
 
 Replace every ``<changeme>`` placeholder in the copied file. A suite that loads the cluster file exits if any remain. Key fields to set:
 
-- ``username`` and ``priv_key_file``. ``{user-id}`` expands to the user running ``cvs run``. ``cvs exec`` and ``cvs scp`` leave that text literal, so use a real username in a file you pass to those commands.
+- ``username`` and ``priv_key_file``. ``{user-id}`` expands to the user running ``cvs``.
 - ``node_dict`` keys: real IPs or hostnames. The first key is the orchestrator head.
 - ``container.image``: required. If any host lacks the image, CVS loads ``image_tar`` (or logs in with ``runtime.args.registry``) and pulls ``image`` across all hosts.
 - ``container.name``: optional. The default is ``<user running cvs>_<image>``, with characters outside ``[A-Za-z0-9_]`` replaced by ``_``. Pin it for ``lifetime: persistent`` and when two runs share a host.
@@ -147,8 +147,6 @@ Common pitfalls
   honors that key causes the suite to run on the host instead of in a
   container. Suites that force ``container`` ignore the key and always start a
   container; see the scope table.
-- Passing ``{user-id}`` to ``cvs exec`` uses the literal string
-  ``{user-id}`` as the SSH username rather than substituting the current user.
 
 Related resources
 =================
