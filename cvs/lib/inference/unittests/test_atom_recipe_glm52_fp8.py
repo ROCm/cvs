@@ -12,7 +12,7 @@ from cvs.lib.inference.atom.unittests.shipped_configs import load_shipped
 
 class TestAtomRecipeGlm52Fp8(unittest.TestCase):
     def test_native_perf_omits_mtp(self):
-        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single.json")
+        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single_perf.json")
         self.assertEqual(variant.atom.driver, "atom")
         self.assertEqual(variant.model.id, "zai-org/GLM-5.2-FP8")
         self.assertEqual(variant.gpu_arch, "mi3xx")
@@ -24,7 +24,7 @@ class TestAtomRecipeGlm52Fp8(unittest.TestCase):
             self.assertIn(cell, variant.thresholds.cells)
 
     def test_native_mtp3_adds_three_speculative_tokens(self):
-        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single.json", profile="mtp3")
+        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single_mtp3.json")
         args = variant.atom.atom_args
         self.assertEqual(variant.model.id, "zai-org/GLM-5.2-FP8")
         self.assertEqual(args[args.index("--method") + 1], "mtp")

@@ -24,22 +24,13 @@ from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 log = globals.log
 
 
-def _resolve_config_profile(pytestconfig):
-    profile = pytestconfig.getoption("config_profile", default=None)
-    if not profile:
-        profile = os.environ.get("CVS_CONFIG_PROFILE")
-    return (profile or "").strip() or None
-
-
-def _log_variant_run_card(variant_config, config_profile=None):
+def _log_variant_run_card(variant_config):
     rc = variant_config.run_card
     parts = [
         f"gpu_arch={variant_config.gpu_arch}",
         f"driver={variant_config.atom.driver}",
         f"model={variant_config.model.id}",
     ]
-    if config_profile:
-        parts.append(f"profile={config_profile}")
     atom_args = variant_config.atom.atom_args
     if atom_args:
         parts.append(f"atom_args={len(atom_args)} tokens")
@@ -58,14 +49,9 @@ def _log_variant_run_card(variant_config, config_profile=None):
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _emit_variant_run_card(variant_config, config_profile):
+def _emit_variant_run_card(variant_config):
     """Log the variant run card once per module (not once per sweep cell)."""
-    _log_variant_run_card(variant_config, config_profile)
-
-
-@pytest.fixture(scope="module")
-def config_profile(pytestconfig):
-    return _resolve_config_profile(pytestconfig)
+    _log_variant_run_card(variant_config)
 
 
 LIFECYCLE_RANK = {
@@ -106,11 +92,11 @@ def cluster_dict(pytestconfig):
 
 
 @pytest.fixture(scope="module")
-def variant_config(pytestconfig, cluster_dict, config_profile):
+def variant_config(pytestconfig, cluster_dict):
     config_file = pytestconfig.getoption("config_file")
     if not config_file:
         pytest.fail("--config_file is required")
-    return load_inference_config(config_file, cluster_dict, profile=config_profile)
+    return load_inference_config(config_file, cluster_dict)
 
 
 @pytest.fixture(scope="module")
