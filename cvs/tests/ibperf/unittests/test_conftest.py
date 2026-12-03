@@ -5,6 +5,9 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -115,6 +118,48 @@ class TestOrchFixture(unittest.TestCase):
             conftest.launch_containers(orch, lifecycle)
         orch.exec_cmd_list(['a', 'b'])
         pssh.return_value.exec_cmd_list.assert_called_once_with(['a', 'b'], timeout=None, print_console=True)
+
+
+class TestConfigDictPathSurface(unittest.TestCase):
+    def _load(self, **overrides):
+        ibperf = {'install_dir': '/opt', 'rocm_dir': '/opt/rocm', 'msg_size_list': [2], 'qp_count_list': ['1']}
+        ibperf.update(overrides)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'ibperf.json')
+            with open(path, 'w') as fp:
+                json.dump({'ibperf': ibperf}, fp)
+            pytestconfig = SimpleNamespace(getoption=lambda name: path)
+            return conftest.config_dict.__wrapped__(pytestconfig, _cluster(['n1', 'n2']))
+
+    def test_config_without_path_keys_loads(self):
+        self.assertEqual(self._load()['msg_size_list'], [2])
+
+    def test_valid_path_surface_loads(self):
+        config = self._load(
+            path_type_list=['loopback'], nic_link_speed='400000', path_bars={'loopback': {'400000': '390'}}
+        )
+        self.assertEqual(config['path_type_list'], ['loopback'])
+
+    def test_invalid_path_type_fails_at_load(self):
+        with self.assertRaisesRegex(ValueError, 'unsupported path types'):
+            self._load(path_type_list=['bogus'])
+
+    def test_invalid_nic_link_speed_fails_at_load(self):
+        with self.assertRaisesRegex(ValueError, 'nic_link_speed'):
+            self._load(nic_link_speed='400G')
+
+    def test_invalid_sweep_mode_fails_at_load(self):
+        with self.assertRaisesRegex(ValueError, 'sweep_mode'):
+            self._load(sweep_mode='everything')
+
+    def test_invalid_path_bar_fails_at_load(self):
+        with self.assertRaisesRegex(ValueError, 'positive number of Gbps'):
+            self._load(path_bars={'loopback': {'400000': 'nan'}})
+
+    def test_bar_for_path_not_run_warns(self):
+        with self.assertLogs(conftest.log, level='WARNING') as logs:
+            self._load(path_type_list=['gpu_switch_gpu'], path_bars={'loopback': {'400000': '390'}})
+        self.assertTrue(any('path_bars.loopback' in line for line in logs.output))
 
 
 class TestRunDeckFixtures(unittest.TestCase):

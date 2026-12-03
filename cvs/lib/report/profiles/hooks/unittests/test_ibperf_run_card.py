@@ -36,6 +36,31 @@ class TestIbperfRunCard(unittest.TestCase):
         self.assertEqual(display["verify_bw"], "True")
         self.assertEqual(display["Pytest report"], "ibperf.html")
 
+    def test_path_rows_appear_only_when_the_run_has_path_settings(self):
+        base = {"node_count": 2, "hosts": ["a", "b"], "verify_bw": "True"}
+        plain = {label for label, _v, _l in ibperf_run_card_display(base, {})}
+        self.assertNotIn("Path types", plain)
+        rows = ibperf_run_card_display(
+            {
+                **base,
+                "path_type_list": ["loopback", "gpu_switch_gpu"],
+                "sweep_mode": "all",
+                "path_bars": {"loopback": {400000: 390.0}, "gpu_switch_gpu": {400000: 770.0}},
+            },
+            {},
+        )
+        display = {label: value for label, value, _l in rows}
+        self.assertEqual(display["Path types"], "loopback, gpu_switch_gpu")
+        self.assertEqual(display["Sweep mode"], "all")
+        self.assertEqual(
+            display["Path bars (ib_write_bw)"],
+            "loopback on 400G NICs: 390 Gbit/s; gpu_switch_gpu on 400G NICs: 770 Gbit/s",
+        )
+
+    def test_no_bars_configured(self):
+        rows = ibperf_run_card_display({"path_type_list": ["loopback"], "path_bars": {}}, {})
+        self.assertEqual({label: value for label, value, _l in rows}["Path bars (ib_write_bw)"], "none configured")
+
 
 if __name__ == "__main__":
     unittest.main()
