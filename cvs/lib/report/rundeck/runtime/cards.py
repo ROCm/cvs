@@ -8,6 +8,7 @@ Profile-driven card renderers for Run Deck static HTML.
 from __future__ import annotations
 
 import html
+import math
 from typing import Any
 
 from cvs.lib.report.formatting import fmt_num, link_or_text_html
@@ -67,10 +68,41 @@ def _threshold_note(metric, threshold):
     return note
 
 
-def _heat_style(value, threshold, direction, lo, hi):
+def graded_heat_class(value, threshold):
+    """Band a percentage-of-reference value onto the four-step quality ramp.
+
+    Used where a pass/fail split hides useful shape: the bands between the
+    threshold and the reference separate a marginal link from a healthy one.
+    Returns None when the value cannot be graded, so the caller falls back to
+    its own handling.
+
+    NaN is rejected rather than compared: every ``<`` against it is false, so
+    it would fall past all three bands and land on the healthy colour, which
+    is the most misleading answer available. The same holds for a NaN
+    threshold, and for the infinities.
+    """
+    if not math.isfinite(value) or not math.isfinite(threshold):
+        return None
+    span = 100.0 - threshold
+    if span <= 0:
+        return None
+    if value < threshold:
+        return "hm-g1"
+    if value < threshold + span / 3.0:
+        return "hm-g2"
+    if value < threshold + 2.0 * span / 3.0:
+        return "hm-g3"
+    return "hm-g4"
+
+
+def _heat_style(value, threshold, direction, lo, hi, scale=None):
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "hm-na", ""
     if threshold is not None and direction in ("higher", "lower"):
+        if scale == "graded" and direction == "higher":
+            graded = graded_heat_class(value, threshold)
+            if graded:
+                return graded, ""
         ok = value >= threshold if direction == "higher" else value <= threshold
         return ("hm-pass" if ok else "hm-fail"), ""
     span = (hi - lo) or 1.0
@@ -423,11 +455,11 @@ class DeckCardRenderer:
         status = html.escape(str(item.get("status", "na")))
         name = html.escape(str(item.get("name", "")))
         msg = item.get("message")
-        msg_html = (
-            f"<span class='sm-imsg'>{html.escape(str(msg))}</span> "
-            if str(item.get("status")) == "fail" and msg
-            else ""
-        )
+        # Hidden on a passing row, which needs no explanation, and shown on
+        # every other: a caller that attached a message to a skipped or
+        # excluded item wrote it for the reader, and dropping it leaves a
+        # bare name that explains nothing.
+        msg_html = f"<span class='sm-imsg'>{html.escape(str(msg))}</span> " if msg and status != "pass" else ""
         return (
             f"<div class='sm-item'><span class='sm-iname'>{name}</span>"
             f"<span class='sm-iright'>{msg_html}<span class='chip chip-{status}'>{status}</span></span></div>"
@@ -439,10 +471,13 @@ class DeckCardRenderer:
         summary = cell.get("items_summary") or ""
         items = cell.get("items") or []
 
-        if status == "na":
+        if status == "na" and not items:
+            # No per-item detail, so an expandable body would open on "No
+            # per-item detail captured". Stays the one-line chip it has
+            # always been, carrying the caller's reason when there is one.
             return (
                 "<td class='sm-cell sm-na'><span class='chip chip-na'>n/a</span>"
-                "<div class='sm-count'>group not on node</div></td>"
+                f"<div class='sm-count'>{html.escape(str(summary)) if summary else 'group not on node'}</div></td>"
             )
 
         # ``items`` holds only the real failures (build_node_record), so the cell
@@ -777,14 +812,24 @@ class DeckCardRenderer:
         except (TypeError, ValueError):
             threshold = None
         direction = str(heat.get("direction") or "")
-        header = "<th></th>" + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
+        # A square grid of NIC names says nothing about which axis sends and
+        # which receives, so a directional fault cannot be read off it. The
+        # corner cell names both axes when the data supplies them.
+        row_label = str(heat.get("row_label") or "")
+        col_label = str(heat.get("col_label") or "")
+        if row_label or col_label:
+            corner = html.escape(" \\ ".join(label for label in (row_label, col_label) if label))
+            corner_html = f"<th class='hm-corner'>{corner}</th>"
+        else:
+            corner_html = "<th></th>"
+        header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
         for index, row_name in enumerate(rows):
             row_values = values[index] if index < len(values) and isinstance(values[index], list) else []
             cells = []
             for col_index, _col in enumerate(cols):
                 value = row_values[col_index] if col_index < len(row_values) else None
-                css, style = _heat_style(value, threshold, direction, lo, hi)
+                css, style = _heat_style(value, threshold, direction, lo, hi, heat.get("scale"))
                 shown = "—" if value is None else fmt_num(value)
                 cells.append(f"<td class='hm-cell {css}' style='{style}'>{html.escape(shown)}</td>")
             body.append(f"<tr><th>{html.escape(str(row_name))}</th>{''.join(cells)}</tr>")
