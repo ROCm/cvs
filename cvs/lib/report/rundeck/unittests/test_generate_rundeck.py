@@ -127,6 +127,9 @@ class TestGenerateRundeck(unittest.TestCase):
             with self.subTest(suite=suite):
                 session, manager = self.make_session(suite)
                 variant = generic_variant()
+                if suite == "atom":
+                    variant.atom = SimpleNamespace(driver="atom")
+                    variant.server_params = SimpleNamespace(tp=8)
                 store = {"cvs_results_dict": two_cell_inf_res(), "variant_config": variant}
                 with patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store):
                     artifacts = generate_rundeck(session, manager)
