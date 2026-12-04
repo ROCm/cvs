@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The GPU metric poll records `gpu.max_used_vram`, the largest single-device used memory per poll (see `cvs/lib/utils/docs/gpu-metrics.md`), for suites that report per-GPU peak memory.
 - Container runs accept `runtime.args.exclude_default_caps` and `runtime.args.exclude_default_security_opts`, which drop entries from the built-in `cap_add` and `security_opt` defaults for hosts whose container policy denies them (for example `SYS_ADMIN`). Entries you list in `cap_add` and `security_opt` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects `--privileged` also needs `privileged: false`.
 - `install_mori` builds MoRI from `git_url` at `git_ref` into `mori_dir`, using the MORI config, before `mori_benchmark_test` runs. In container mode it needs `container.lifetime` `persistent` or `no_launch`. The MORI run card shows the built commit.
 - Training (jaxmaxtext, megatron, torchtitan) and inference (vLLM, SGLang, ATOM, xDiT) suites run a `test_support_matrix_gate` stage after the container launches that stops the run when the framework/model is unsupported on the detected GPU architecture or ROCm version (for example MXFP4 on MI300X/MI325X). Support is declared in `cvs/lib/support_matrix/{training,inference}_support_matrix.json`. Set `CVS_SUPPORT_MATRIX_GATE=OFF` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked. See `cvs/lib/support_matrix/README.md`.
@@ -19,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The training loss-curve renderer moved from `cvs/lib/training/jaxmaxtext/utils/loss_curve.py` to `cvs/lib/utils/loss_curve.py` so other training suites can share it; the jaxmaxtext suite imports it from there.
+- Report cells for `kind: info` thresholds no longer fail on a missing `value`; they show no bar or margin.
 - SGLang sample configs name `rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120` and `rocm/sgl-dev:v0.5.23-rocm10-mi35x-20261120` as the `_image_example`. The `mi3xx` disaggregated samples use the MoRI KV-transfer backend (`--disaggregation-transfer-backend mori` in `add_flags`) instead of SGLang's default Mooncake; remove that flag to go back to Mooncake. The disaggregated samples no longer add `--disable-custom-all-reduce` and `--disable-overlap-schedule`; configs copied from older samples keep their flags.
 
 - Platform `test_check_be_nic_link_speed` and preflight `test_interface_name_consistency` require an exact backend NIC count per node (`backend_nic_count` in the host config, `connectivity_check.rdma.expected_nic_count` in preflight) instead of comparing nodes with each other. Host-config auto-detect leaves out the management NIC. Configs with `nic_link_interfaces: []` must set `backend_nic_count`; a count that differs from the length of the interface list fails.
