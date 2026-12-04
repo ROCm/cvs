@@ -37,6 +37,11 @@ class TestKubectl(unittest.TestCase):
         self.assertEqual(run.call_args[0][0][2:], ["create", "--dry-run=server", "-o", "name", "-f", "-"])
         self.assertEqual(json.loads(run.call_args[1]["input"]), {"kind": "Pod"})
 
+    def test_stream_without_request_timeout(self, run):
+        run.return_value = _done()
+        Kubectl().run(["cp", "p:/a", "b"], request_timeout=None)
+        self.assertEqual(run.call_args[0][0], ["kubectl", "cp", "p:/a", "b"])
+
     def test_errors_are_classified(self, run):
         run.return_value = _done(stderr='Error from server (Forbidden): nodes is forbidden: User "u"', code=1)
         with self.assertRaises(KubectlError) as cm:

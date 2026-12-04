@@ -66,7 +66,7 @@ def outcome(state, failed_indexes, leader_code, reason=""):
     return f"Job Failed: the leader exited {leader_code}, and worker indexes {','.join(workers)} failed with it"
 
 
-def _pod_lines(pod):
+def pod_lines(pod):
     name, status = pod["metadata"]["name"], pod.get("status", {})
     lines = [f"{name}: {status.get('phase', 'Unknown')}"]
     for condition in status.get("conditions", []):
@@ -112,7 +112,7 @@ def _watch(kubectl, job, say, sleep):
             raise
         pods = kubectl.get("pods", namespace=namespace, selector=selector)
         for pod in sorted(pods, key=lambda p: p["metadata"]["name"]):
-            for line in _pod_lines(pod):
+            for line in pod_lines(pod):
                 if line not in seen:
                     seen.add(line)
                     say(line)
