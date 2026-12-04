@@ -24,6 +24,19 @@ class TestKubectl(unittest.TestCase):
         Kubectl().get("limitranges", namespace="cvs")
         self.assertEqual(run.call_args[0][0][2:], ["get", "limitranges", "-n", "cvs", "-o", "json"])
 
+    def test_all_namespaces_and_field_selector(self, run):
+        run.return_value = _done(json.dumps({"items": []}))
+        Kubectl().get("pods", all_namespaces=True, field_selector="status.phase!=Failed")
+        self.assertEqual(
+            run.call_args[0][0][2:], ["get", "pods", "-A", "--field-selector=status.phase!=Failed", "-o", "json"]
+        )
+
+    def test_dry_run_sends_the_object_on_stdin(self, run):
+        run.return_value = _done("pod/x\n")
+        Kubectl().dry_run_create({"kind": "Pod"})
+        self.assertEqual(run.call_args[0][0][2:], ["create", "--dry-run=server", "-o", "name", "-f", "-"])
+        self.assertEqual(json.loads(run.call_args[1]["input"]), {"kind": "Pod"})
+
     def test_errors_are_classified(self, run):
         run.return_value = _done(stderr='Error from server (Forbidden): nodes is forbidden: User "u"', code=1)
         with self.assertRaises(KubectlError) as cm:
