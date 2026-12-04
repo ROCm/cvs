@@ -72,7 +72,23 @@
         "_comment_ifoe_fw_version": "Expected IFoE/AFM device firmware version from 'afmctl show device'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
        "ifoe_kmod_version": "",
        "_example_ifoe_kmod_version": "1.0.0",
-        "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match."
+        "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
+       "host_readiness":
+       {
+           "_comment": "Host readiness checks (test_host_kernel_params). Remove a section or set enabled to false to skip that test. on_mismatch is fail (a gap fails the node) or warn (a gap is recorded as a warning). drift is warn, fail or off and sets how a difference from the other nodes in the cluster is reported.",
+           "kernel_params":
+           {
+               "enabled": true,
+               "on_mismatch": "fail",
+               "drift": "warn",
+               "required": ["pci=realloc=off", "pci=bfsort", "iommu=pt", "numa_balancing=disable", "modprobe.blacklist=amdgpu"],
+               "required_intel": ["intel_iommu=on"],
+               "required_amd": [],
+               "_comment_required_amd": "For example [\"amd_iommu=on\"]. Applied only on AMD CPUs.",
+               "forbidden": [],
+               "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
+           }
+       }
     }
 
 }
