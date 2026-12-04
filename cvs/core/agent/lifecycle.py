@@ -33,6 +33,7 @@ from cvs.core.schedulers.kubernetes import KubernetesBackend
 
 from . import messages
 from .http_agent import create_app, stop_processes
+from .http_client import ParallelHTTPClient
 
 AGENT_PORT_ENV = "CVS_AGENT_PORT"
 NODE_WAIT_ENV = "CVS_NODE_WAIT"
@@ -183,6 +184,16 @@ def _write_file(path, value, mode=0o644):
 
 def _read_file(path):
     return path.read_text(encoding="utf-8").strip()
+
+
+def _ask_agents(call, urls, token):
+    """Run ParallelHTTPClient's health or shutdown on these agents; return host -> whether it answered."""
+
+    async def ask():
+        async with ParallelHTTPClient(urls, token) as client:
+            return await getattr(client, call)()
+
+    return asyncio.run(ask())
 
 
 class ClusterFile:
@@ -502,16 +513,42 @@ class Rank0Runner:
         """True once stop() has begun."""
         return self._stopped
 
-    def stop(self):
-        """Stop the heartbeat, write rank0.done, and stop the HTTP server."""
+    def stop(self, ask_workers=True):
+        """Ask the workers to stop (unless ask_workers is False), write rank0.done, then stop the heartbeat and HTTP.
+
+        rank0.done comes before the heartbeat stops, so a worker that finds the heartbeat stale
+        and cannot reach rank 0 already finds rank0.done when it lists the folder.
+        """
         if self._stopped:
             return
         self._stopped = True
-        if self._heartbeat is not None:
-            self._heartbeat.stop()
-        self._mark_done()
-        if self._http_agent is not None:
-            self._http_agent.stop()
+        try:
+            if ask_workers:
+                self._shutdown_workers()
+        finally:
+            self._mark_done()
+            if self._heartbeat is not None:
+                self._heartbeat.stop()
+            if self._http_agent is not None:
+                self._http_agent.stop()
+
+    def _shutdown_workers(self):
+        """Post /v1/shutdown to every registered worker, best effort: a worker that misses it ends on rank0.done."""
+        if self._http_agent is None:
+            return
+        urls = {
+            agent.hostname: f"http://{agent.hostname}:{agent.port}"
+            for rank, agent in self._http_agent.registered_agents().items()
+            if rank
+        }
+        try:
+            token = _read_file(self._layout.agent_dir / messages.AUTH_TOKEN_FILENAME)
+        except OSError as e:
+            logger.warning("could not ask the workers to stop: %s", e)
+            return
+        missed = sorted(host for host, answered in _ask_agents("shutdown", urls, token).items() if not answered)
+        if missed:
+            logger.warning("workers did not answer the shutdown request: %s", ", ".join(missed))
 
     def clear(self):
         """Remove leftover rank-0 and stop marker files from a previous run or step."""
@@ -572,7 +609,8 @@ class WorkerRunner:
         """Rendezvous, start this rank's HTTP agent, register, then watch rank 0.
 
         Returns 0 if rank 0 finished, /v1/shutdown asked this agent to exit, or SIGTERM
-        stopped it (after writing this rank's stop marker); 1 if the heartbeat went stale.
+        stopped it (after writing this rank's stop marker); 1 if rank 0 stopped answering without
+        writing rank0.done.
         """
         try:
             return self._serve()
@@ -612,7 +650,7 @@ class WorkerRunner:
             raise RuntimeError(
                 f"rank 0 at {endpoint} refused the registration of node {self._host}: HTTP {e.response.status_code}"
             ) from e
-        return self._watch(heartbeat_interval)
+        return self._watch(heartbeat_interval, endpoint, token)
 
     def _report_failure(self, endpoint, token, error):
         """Tell rank 0 this rank's agent cannot start, so it ends the run instead of waiting for it."""
@@ -703,8 +741,13 @@ class WorkerRunner:
                 time.sleep(min(POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
         raise TimeoutError("could not register with rank-0 HTTP agent")
 
-    def _watch(self, heartbeat_interval):
-        """Block until rank0.done appears, /v1/shutdown is called, or rank0.alive stops updating."""
+    def _watch(self, heartbeat_interval, endpoint, token):
+        """Block until rank0.done appears, /v1/shutdown is called, or rank 0 stops answering.
+
+        A shared-filesystem client can cache rank0.alive's mtime and a missing rank0.done, so a stale
+        heartbeat is only the cue to ask rank 0; if it answers, keep watching. Ask before listing the
+        folder: a listing taken first can predate rank0.done while rank 0 has stopped answering since.
+        """
         agent_dir = self._layout.agent_dir
         last_progress = time.monotonic()
         last_mtime_ns = None
@@ -719,8 +762,17 @@ class WorkerRunner:
                 last_mtime_ns = mtime_ns
                 last_progress = time.monotonic()
             if time.monotonic() - last_progress >= 3 * heartbeat_interval:
-                return 1
+                if not _ask_agents("health", {"rank0": endpoint}, token)["rank0"]:
+                    return 0 if self._listing_shows_done() else 1
+                last_progress = time.monotonic()
             time.sleep(POLL_INTERVAL_SECONDS)
+
+    def _listing_shows_done(self):
+        """List the agent folder for rank0.done; an NFS client checks a listed folder with the server unless mounted nocto."""
+        try:
+            return RANK0_DONE_FILENAME in os.listdir(self._layout.agent_dir)
+        except OSError:
+            return False
 
 
 class AgentRunner:
@@ -778,7 +830,13 @@ class AgentRunner:
         return self._role.wait()
 
     def stop(self):
-        """Rank 0: stop heartbeat and HTTP; worker: no-op."""
+        """Rank 0: ask the workers to stop, write rank0.done, stop heartbeat and HTTP; worker: no-op.
+
+        After SIGTERM rank 0 does not ask: the scheduler signals every rank, so each worker is already
+        stopping, and waiting on their answers could outlast the scheduler's grace before SIGKILL.
+        """
+        if self.is_rank0:
+            return self._role.stop(ask_workers=not self.sigterm_received)
         return self._role.stop()
 
 
