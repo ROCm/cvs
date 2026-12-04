@@ -1796,7 +1796,6 @@ NiahEval = create_model(
     osl=(PositiveInt, 32),
     num_prompts=(PositiveInt, 8),
     seed=(int, 42),
-    # Unset leaves the request's chat template kwargs alone.
     enable_thinking=(Optional[StrictBool], None),
 )
 

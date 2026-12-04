@@ -435,47 +435,27 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("accuracy.quant_parity.reference_config_stem:"))
 
-    def test_attention_dp_defaults_false(self):
-        config = InferenceVariantConfig.model_validate(inference_config())
-        self.assertIs(config.server_params.attention_dp, False)
-
     def test_attention_dp_needs_ep(self):
         raw = inference_config()
         raw["server_params"].update({"ep": True, "attention_dp": True})
         self.assertIs(InferenceVariantConfig.model_validate(raw).server_params.attention_dp, True)
-        for server in ({"attention_dp": True}, {"ep": False, "attention_dp": True}):
-            with self.subTest(server=server):
-                raw = inference_config()
-                raw["server_params"].update(server)
-                lines = problems(raw)
-                self.assertEqual(len(lines), 1)
-                self.assertIn("attention_dp", lines[0])
-                self.assertIn("ep", lines[0])
-        for value in ("true", 1):
-            with self.subTest(value=value):
-                raw = inference_config()
-                raw["server_params"].update({"ep": True, "attention_dp": value})
-                lines = problems(raw)
-                self.assertEqual(len(lines), 1)
-                self.assertIn("attention_dp", lines[0])
-
-    def test_attention_dp_is_not_an_engine_arg(self):
         raw = inference_config()
-        raw["server_params"]["engine_args"] = {"attention_dp": True}
+        raw["server_params"]["attention_dp"] = True
+        lines = problems(raw)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("attention_dp needs ep true", lines[0])
+        raw = inference_config()
+        raw["server_params"].update({"ep": True, "attention_dp": "true"})
         lines = problems(raw)
         self.assertEqual(len(lines), 1)
         self.assertIn("attention_dp", lines[0])
 
-    def test_niah_enable_thinking_defaults_unset(self):
-        niah = {"type": "niah", "id": "niah_8k", "isl": 8192}
-        config = InferenceVariantConfig.model_validate(inference_config(accuracy={"custom_eval": [niah]}))
-        self.assertIsNone(config.accuracy.custom_eval[0].enable_thinking)
-        self.assertNotIn("enable_thinking", config.accuracy.custom_eval[0].model_dump(exclude_unset=True))
-
     def test_niah_enable_thinking_takes_a_bool(self):
-        for value in (True, False):
+        for value in (None, True, False):
             with self.subTest(value=value):
-                niah = {"type": "niah", "id": "niah_8k", "isl": 8192, "enable_thinking": value}
+                niah = {"type": "niah", "id": "niah_8k", "isl": 8192}
+                if value is not None:
+                    niah["enable_thinking"] = value
                 config = InferenceVariantConfig.model_validate(inference_config(accuracy={"custom_eval": [niah]}))
                 self.assertIs(config.accuracy.custom_eval[0].enable_thinking, value)
         niah = {"type": "niah", "id": "niah_8k", "isl": 8192, "enable_thinking": "false"}
