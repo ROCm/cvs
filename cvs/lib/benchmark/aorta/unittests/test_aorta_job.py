@@ -280,6 +280,8 @@ class TestAortaJob(unittest.TestCase):
         job.build_launch_cmd()
         self.assertEqual(job.master_port, 34567)
         self.assertEqual(self.orch.exec.call_args.kwargs["hosts"], ["node-a"])
+        job.build_launch_cmd()
+        self.orch.exec.assert_called_once()
 
     def test_script_mode_wrapper_exports_rendezvous_and_rank_count(self):
         root = Path(self.tmp.name)

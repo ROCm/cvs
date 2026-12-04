@@ -318,7 +318,7 @@ class AortaJob:
         return "bash -lc " + shlex.quote(" ".join(parts))
 
     def _resolve_master_port(self):
-        """Select a rendezvous port on the first cluster node when none is configured."""
+        """Probe once on the first node when no port is configured, then reuse it."""
         if not self.master_port:
             snippet = "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()"
             output = self._exec(f"python3 -c {shlex.quote(snippet)}", hosts=[self.head_node])
