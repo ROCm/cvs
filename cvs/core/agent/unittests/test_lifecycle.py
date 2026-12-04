@@ -27,6 +27,14 @@ def _unhandled_sigterm(_signum, _frame):
     raise AssertionError("SIGTERM reached the test process without the runner's handler")
 
 
+_path_exists = Path.exists
+
+
+def _misses_done(path):
+    """Path.exists as an NFS client with a cached "not found" answers it for rank0.done."""
+    return path.name != lifecycle.RANK0_DONE_FILENAME and _path_exists(path)
+
+
 # Only lifecycle's own sleeps deliver the signal; a process-wide time.sleep patch would reach other threads.
 SIGTERM_ON_SLEEP = SimpleNamespace(monotonic=time.monotonic, sleep=_send_sigterm)
 
@@ -196,15 +204,123 @@ class TestLifecycle(unittest.TestCase):
         mock_http_agent.assert_called_once_with(self.agent_dir, 1, 2, host="node02", run_id=layout.run_id, port=8470)
         mock_rendezvous.assert_called_once_with(lifecycle.BOOTSTRAP_TIMEOUT_SECONDS)
         mock_register.assert_called_once_with("http://rank0:9000", "token", 9001)
-        mock_watch.assert_called_once_with(10)
+        mock_watch.assert_called_once_with(10, "http://rank0:9000", "token")
         http_agent.stop.assert_called_once()
 
-    def test_worker_watcher_stops_for_done_or_stale_heartbeat(self):
+    @patch("cvs.core.agent.lifecycle.ParallelHTTPClient.health", autospec=True, return_value={"rank0": False})
+    def test_worker_watcher_stops_for_done_or_unreadable_folder(self, _health):
         runner = self._worker_runner()
         (self.agent_dir / lifecycle.RANK0_DONE_FILENAME).write_text("\n")
-        self.assertEqual(runner._watch(heartbeat_interval=1), 0)
+        self.assertEqual(runner._watch(1, "http://rank0:9000", "token"), 0)
         (self.agent_dir / lifecycle.RANK0_DONE_FILENAME).unlink()
-        self.assertEqual(runner._watch(heartbeat_interval=0), 1)
+        with patch("cvs.core.agent.lifecycle.os.listdir", side_effect=OSError("stale file handle")):
+            self.assertEqual(runner._watch(0, "http://rank0:9000", "token"), 1)
+
+    @patch("cvs.core.agent.lifecycle.ParallelHTTPClient.health", autospec=True)
+    def test_worker_keeps_watching_while_rank0_answers(self, mock_health):
+        mock_health.side_effect = [{"rank0": True}, {"rank0": False}]
+        self.assertEqual(self._worker_runner()._watch(0, "http://rank0:9000", "token"), 1)
+        self.assertEqual(mock_health.call_count, 2)
+        client = mock_health.call_args.args[0]
+        self.assertEqual((client._agent_urls, client._token), ({"rank0": "http://rank0:9000"}, "token"))
+
+    @patch("cvs.core.agent.lifecycle.ParallelHTTPClient.health", autospec=True)
+    def test_worker_asks_rank0_before_listing_the_folder(self, mock_health):
+        async def rank0_finishes_first(_client):
+            (self.agent_dir / lifecycle.RANK0_DONE_FILENAME).write_text("\n")
+            return {"rank0": False}
+
+        mock_health.side_effect = rank0_finishes_first
+        with patch.object(Path, "exists", _misses_done):
+            self.assertEqual(self._worker_runner()._watch(0, "http://rank0:9000", "token"), 0)
+
+    @patch("cvs.core.agent.lifecycle.Heartbeat")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    @patch("cvs.core.agent.lifecycle.ParallelHTTPClient.shutdown", autospec=True)
+    def test_rank0_stop_shuts_workers_down_before_rank0_done(self, mock_shutdown, mock_http_agent, mock_heartbeat):
+        seen = {}
+
+        done = self.agent_dir / lifecycle.RANK0_DONE_FILENAME
+
+        async def record(client):
+            seen["request"] = (client._agent_urls, client._token)
+            seen["done"] = done.exists()
+            seen["heartbeat stopped"] = mock_heartbeat.return_value.stop.called
+            return {"node02": True}
+
+        mock_shutdown.side_effect = record
+        mock_heartbeat.return_value.stop.side_effect = lambda: seen.update({"done at heartbeat stop": done.exists()})
+        http_agent = mock_http_agent.return_value
+        http_agent.stop.side_effect = lambda: seen.update({"done at HTTP stop": done.exists()})
+        http_agent.wait_until_ready.return_value = 9000
+        http_agent.registered_agents.return_value = {0: AgentInfo("node01", 9000), 1: AgentInfo("node02", 9001)}
+        runner = lifecycle.Rank0Runner(MagicMock(agent_dir=self.agent_dir), "node01", ["node01", "node02"])
+        runner.start()
+        token = lifecycle._read_file(self.agent_dir / messages.AUTH_TOKEN_FILENAME)
+        runner.stop()
+
+        self.assertEqual(
+            seen,
+            {
+                "request": ({"node02": "http://node02:9001"}, token),
+                "done": False,
+                "heartbeat stopped": False,
+                "done at heartbeat stop": True,
+                "done at HTTP stop": True,
+            },
+        )
+        mock_heartbeat.return_value.stop.assert_called_once()
+        http_agent.stop.assert_called_once()
+
+    @patch("cvs.core.agent.lifecycle.Heartbeat")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    @patch("cvs.core.agent.lifecycle.ParallelHTTPClient.shutdown", autospec=True, side_effect=KeyboardInterrupt)
+    def test_rank0_stop_writes_rank0_done_when_shutdown_request_is_cut_off(
+        self, _shutdown, mock_http_agent, mock_heartbeat
+    ):
+        http_agent = mock_http_agent.return_value
+        http_agent.wait_until_ready.return_value = 9000
+        http_agent.registered_agents.return_value = {0: AgentInfo("node01", 9000), 1: AgentInfo("node02", 9001)}
+        runner = lifecycle.Rank0Runner(MagicMock(agent_dir=self.agent_dir), "node01", ["node01", "node02"])
+        runner.start()
+        with self.assertRaises(KeyboardInterrupt):
+            runner.stop()
+        self.assertTrue((self.agent_dir / lifecycle.RANK0_DONE_FILENAME).exists())
+        mock_heartbeat.return_value.stop.assert_called_once()
+        http_agent.stop.assert_called_once()
+
+    @patch("cvs.core.agent.lifecycle.Rank0Runner._shutdown_workers")
+    @patch("cvs.core.agent.lifecycle.HttpAgentServer")
+    @patch("cvs.core.agent.lifecycle.scheduler_rank", return_value=(0, 2))
+    @patch("cvs.core.agent.lifecycle.scheduler_hosts", return_value=["node01", "node02"])
+    def test_rank0_asks_workers_to_stop_unless_sigterm_reached_them(
+        self, _hosts, _rank, _http_agent, mock_shutdown_workers
+    ):
+        for sigterm, asked in ((False, 1), (True, 0)):
+            with self.subTest(sigterm=sigterm):
+                mock_shutdown_workers.reset_mock()
+                runner = lifecycle.AgentRunner(MagicMock(agent_dir=self.agent_dir))
+                runner.sigterm_received = sigterm
+                runner.stop()
+                self.assertEqual(mock_shutdown_workers.call_count, asked)
+                self.assertTrue((self.agent_dir / lifecycle.RANK0_DONE_FILENAME).exists())
+
+    @patch("cvs.core.agent.lifecycle.HEARTBEAT_INTERVAL_SECONDS", 0.1)
+    def test_worker_exits_0_when_its_view_misses_rank0_done(self):
+        layout = MagicMock(agent_dir=self.agent_dir, run_id="job-1")
+        rank0 = lifecycle.Rank0Runner(layout, "127.0.0.1", ["127.0.0.1", "127.0.0.1"])
+        worker = lifecycle.WorkerRunner(layout, 1, 2, "127.0.0.1")
+        status = []
+        with patch.object(Path, "exists", _misses_done):
+            rank0.start()
+            self.addCleanup(rank0.stop)
+            thread = threading.Thread(target=lambda: status.append(worker.start()))
+            thread.start()
+            rank0._http_agent.wait_for_registrations(timeout=10)
+            rank0.stop()
+            thread.join(timeout=10)
+        self.assertEqual(status, [0])
+        self.assertTrue(worker._http_agent.stop_requested.is_set())
 
     @patch("cvs.core.agent.lifecycle.scheduler_rank", return_value=(1, 2))
     @patch("cvs.core.agent.lifecycle.scheduler_hosts", return_value=["node01", "node02"])
@@ -261,7 +377,7 @@ class TestLifecycle(unittest.TestCase):
         runner = lifecycle.WorkerRunner(MagicMock(agent_dir=self.agent_dir), 1, 2, "localhost")
         runner._http_agent = agent
 
-        self.assertEqual(runner._watch(heartbeat_interval=0), 0)
+        self.assertEqual(runner._watch(0, "http://rank0:9000", "token"), 0)
 
     def _start_worker_runner(self, layout):
         with (
