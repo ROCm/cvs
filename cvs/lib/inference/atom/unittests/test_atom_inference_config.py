@@ -12,6 +12,7 @@ from cvs.lib.inference.atom.atom_inference_config import (
     ConfigError,
     load_inference_config,
     resolve_old_atom_keys,
+    wait_schedule,
 )
 from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS
@@ -202,16 +203,11 @@ class TestOldKeys(unittest.TestCase):
         loaded, _ = _load(config)
         self.assertEqual(loaded.benchmark_params.client_args, {"dataset_name": "sharegpt"})
 
-    def test_wait_and_run_keys_land_on_the_atom_block_and_a_quoted_bool_reads_as_bool(self):
-        config = _old_config(server_warmup_wait_s="10", server_poll_wait_time="5")
-        config["benchmark_params"].update(
-            {"client_poll_count": "7", "client_poll_wait_time": "3", "reuse_server_across_sweep": "false"}
-        )
+    def test_reuse_server_lands_on_the_atom_block_and_a_quoted_bool_reads_as_bool(self):
+        config = _old_config()
+        config["benchmark_params"]["reuse_server_across_sweep"] = "false"
         loaded, _ = _load(config)
-        atom = loaded.atom
-        self.assertEqual((atom.server_warmup_wait_s, atom.server_poll_wait_s), (10, 5))
-        self.assertEqual((atom.client_poll_count, atom.client_poll_wait_s), (7, 3))
-        self.assertFalse(atom.reuse_server_across_sweep)
+        self.assertFalse(loaded.atom.reuse_server_across_sweep)
 
     def test_empty_runs_select_every_sweeps_key(self):
         config = _old_config()
@@ -408,6 +404,57 @@ class TestDeadKeys(unittest.TestCase):
                 self.assertIn("quant_parity.reference_config_stem (dropped)", message)
 
 
+class TestTimeouts(unittest.TestCase):
+    def test_server_waits_become_server_ready_s(self):
+        config = _old_config(
+            server_precheck_wait_s="20", server_warmup_wait_s="300", server_poll_count="120", server_poll_wait_time="30"
+        )
+        loaded, caught = _load(config)
+        self.assertEqual(loaded.timeouts.server_ready_s, 20 + 300 + 120 * 30)
+        for name in ("server_precheck_wait_s", "server_warmup_wait_s", "server_poll_count", "server_poll_wait_time"):
+            self.assertIn(f"server_params.{name} -> timeouts.server_ready_s", caught[0])
+
+    def test_server_waits_in_benchmark_params_count_when_server_params_lacks_them(self):
+        config = _old_config(server_poll_count="5")
+        config["benchmark_params"].update(server_poll_count="99", server_warmup_wait_s="100")
+        loaded, caught = _load(config)
+        self.assertEqual(loaded.timeouts.server_ready_s, 30 + 100 + 5 * 60)
+        self.assertIn("benchmark_params.server_warmup_wait_s -> timeouts.server_ready_s", caught[0])
+        self.assertIn("benchmark_params.server_poll_count (dropped)", caught[0])
+
+    def test_client_waits_become_client_s_with_each_layouts_default_count(self):
+        config = _old_config()
+        config["benchmark_params"]["client_poll_wait_time"] = "30"
+        loaded, _ = _load(config)
+        self.assertEqual(loaded.timeouts.client_s, 120 + 80 * 30)
+        loaded, _ = _load(_legacy_config(client_initial_wait_s="90"), {CELL: {}})
+        self.assertEqual(loaded.timeouts.client_s, 90 + 50 * 60)
+
+    def test_no_wait_keys_leave_the_timeouts_null(self):
+        loaded, caught = _load(_new_config())
+        self.assertEqual((loaded.timeouts.server_ready_s, loaded.timeouts.client_s, caught), (None, None, []))
+
+    def test_derived_waits_and_counts_equal_mains_for_the_shipped_values(self):
+        main_waits = {
+            "server_precheck_wait_s": 30,
+            "server_warmup_wait_s": 330,
+            "server_poll_wait_s": 60,
+            "client_initial_wait_s": 120,
+            "client_poll_wait_s": 60,
+        }
+        for server_polls, client_polls in ((60, 80), (120, 150), (60, 50)):
+            with self.subTest(server_polls=server_polls, client_polls=client_polls):
+                config = _old_config(server_poll_count=str(server_polls))
+                config["benchmark_params"]["client_poll_count"] = str(client_polls)
+                loaded, _ = _load(config)
+                expected = {**main_waits, "server_poll_count": server_polls, "client_poll_count": client_polls}
+                self.assertEqual(wait_schedule(loaded.timeouts), expected)
+        loaded, _ = _load(_new_config())
+        self.assertEqual(
+            wait_schedule(loaded.timeouts), {**main_waits, "server_poll_count": 60, "client_poll_count": 80}
+        )
+
+
 class TestAccuracyMoves(unittest.TestCase):
     def test_lm_eval_tasks_move_under_accuracy_lm_eval(self):
         config = _new_config(enforce_thresholds=False, accuracy={"tasks": [{"id": "gsm8k_flex", "task": "gsm8k"}]})
@@ -465,7 +512,7 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertEqual(loaded.server_params.max_model_length, 8192)
         self.assertEqual(loaded.benchmark_params.num_prompts, 1000)
         self.assertEqual(loaded.benchmark_params.random_range_ratio, 0.8)
-        self.assertEqual(loaded.atom.client_poll_count, 50)
+        self.assertEqual(loaded.timeouts.client_s, 120 + 50 * 60)
         self.assertFalse(loaded.atom.reuse_server_across_sweep)
         self.assertEqual(loaded.runs, [CELL])
 
@@ -513,27 +560,15 @@ class TestLegacyLayout(unittest.TestCase):
             ),
         )
         self.assertEqual((list(server.atom_args), dict(server.env)), (atom.atom_args, atom.env))
+        server_ready_s = (
+            int(p.server_precheck_wait_s)
+            + int(p.server_warmup_wait_s)
+            + int(p.server_poll_count) * int(p.server_poll_wait_time)
+        )
+        client_s = int(p.client_initial_wait_s) + int(p.client_poll_count) * int(p.client_poll_wait_time)
         self.assertEqual(
-            (
-                p.reuse_server_across_sweep == "true",
-                int(p.client_poll_count),
-                int(p.client_poll_wait_time),
-                int(p.client_initial_wait_s),
-                int(p.server_poll_count),
-                int(p.server_poll_wait_time),
-                int(p.server_precheck_wait_s),
-                int(p.server_warmup_wait_s),
-            ),
-            (
-                atom.reuse_server_across_sweep,
-                atom.client_poll_count,
-                atom.client_poll_wait_s,
-                atom.client_initial_wait_s,
-                atom.server_poll_count,
-                atom.server_poll_wait_s,
-                atom.server_precheck_wait_s,
-                atom.server_warmup_wait_s,
-            ),
+            (p.reuse_server_across_sweep == "true", server_ready_s, client_s),
+            (atom.reuse_server_across_sweep, new.timeouts.server_ready_s, new.timeouts.client_s),
         )
         self.assertEqual(legacy.expected_cells(), new.runs)
 
