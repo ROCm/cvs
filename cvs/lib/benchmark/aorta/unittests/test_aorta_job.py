@@ -343,6 +343,8 @@ class TestAortaJob(unittest.TestCase):
         wrapped = self.orch.exec_cmd_list.call_args_list[-2].args[0][0]
         script = shlex.split(shlex.split(wrapped)[2])[2]
         self.assertNotIn("export NPROC=", script)
+        self.assertNotIn("export MASTER_ADDR=", script)
+        self.assertNotIn("export MASTER_PORT=", script)
 
     def test_warn_on_rank_mismatch(self):
         self.orch.hosts = ["node-a"]
