@@ -64,13 +64,14 @@ def build_framework_parity_row(
     headline_metric: str,
     ratio_metric_key: str,
     ttft_metric_key: str = "compare.framework.mean_ttft_ms_ratio",
+    ttft_metric="client.mean_ttft_ms",
 ) -> dict:
     actuals = cell.get("actuals") or {}
     ref_actuals = (ref_cell or {}).get("actuals") or {}
     current_tput = actuals.get(headline_metric)
     ref_tput = ref_actuals.get(headline_metric)
-    current_ttft = actuals.get("client.mean_ttft_ms")
-    ref_ttft = ref_actuals.get("client.mean_ttft_ms")
+    current_ttft = actuals.get(ttft_metric)
+    ref_ttft = ref_actuals.get(ttft_metric)
 
     def _ratio(current, reference):
         if current is None or reference is None:

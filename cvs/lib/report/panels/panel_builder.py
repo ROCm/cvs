@@ -100,6 +100,7 @@ class ComparisonPanelBuilder:
                 Path(parity_path),
                 driver=str(driver),
                 headline_metric=self.config.headline_metric,
+                ttft_metric=self.config.sweep_ttft_metric,
             )
             if parity_panel:
                 panels["framework_parity"] = parity_panel

@@ -48,7 +48,7 @@ ATOM_SESSION_LIFECYCLE_LABELS = (
 
 _ATOM_CHART_SERIES = (
     *DEFAULT_PERF_CHART_SERIES,
-    ReportChartSeries("scaling.efficiency_pct", "Scaling efficiency", "%"),
+    ReportChartSeries("scaling_efficiency_pct", "Scaling efficiency", "%"),
 )
 
 
@@ -80,15 +80,18 @@ ATOM_REPORT_CONFIG = make_inference_report_config(
     metric_tier_order=METRIC_TIER_ORDER,
     tier_metric_specs=tier_metric_specs,
     metric_units={**CLIENT_METRIC_UNITS, **SCALING_METRIC_UNITS},
-    metric_prefix="client.",
+    metric_prefix="",
     threshold_metric_prefix="",
+    sweep_throughput_metric="output_throughput",
+    sweep_ttft_metric="mean_ttft_ms",
+    headline_metric="output_throughput",
     cell_highlights=(
         ("output_throughput", "Output tok/s"),
         ("mean_ttft_ms", "Mean TTFT (ms)"),
         ("mean_tpot_ms", "Mean TPOT (ms)"),
         ("p99_ttft_ms", "P99 TTFT (ms)"),
         ("p95_tpot_ms", "P95 TPOT (ms)"),
-        ("scaling.efficiency_pct", "Scaling eff. (%)"),
+        ("scaling_efficiency_pct", "Scaling eff. (%)"),
     ),
     chart_series=_ATOM_CHART_SERIES,
     inference_test_substring="test_atom_inference",

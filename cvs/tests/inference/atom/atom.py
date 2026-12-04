@@ -332,9 +332,9 @@ def test_atom_inference(
     if poll_gpu and poll_readings:
         gpu_results = gpu_results_from_poll(poll_readings, load_s=load_s, load_mb=load_mb)
         merge_gpu_into_results(results, gpu_results)
-        peak = gpu_results.get("gpu.peak_gpu_memory_mb")
+        peak = gpu_results.get("peak_gpu_memory_mb")
         if peak is not None:
-            lifecycle.record(request.node.nodeid, "gpu.peak_gpu_memory_mb", peak, "MB")
+            lifecycle.record(request.node.nodeid, "peak_gpu_memory_mb", peak, "MB")
 
     inf_res_dict[sweep_cell_result_key(variant_config, seq_combo, isl, osl, concurrency)] = results
     client_s = time.monotonic() - t_client
@@ -373,12 +373,10 @@ def test_cell_metrics(
 
     display = _tier_display_metric(metric_tier)
     if metric_tier == "scaling":
-        full = f"scaling.{display}"
         unit = SCALING_METRIC_UNITS.get(display, "%")
     else:
-        full = f"client.{display}"
         unit = _METRIC_UNITS.get(display, metric_tier)
-    value = actuals.get(full)
+    value = actuals.get(display)
     request.node.user_properties.append(("metric_value", value))
     request.node.user_properties.append(("metric_unit", unit))
 
@@ -390,7 +388,7 @@ def test_cell_metrics(
         pytest.fail(f"no threshold specs for tier {metric_tier!r} in cell {cell!r}")
     # ATOM benchmark_serving may omit some tail percentiles even when
     # metric_percentiles requests them; only gate metrics present in actuals.
-    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals, metric_tier=metric_tier)
+    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals)
     if not eval_specs:
         pytest.fail(
             f"no assertable threshold specs for tier {metric_tier!r} in cell {cell!r} "

@@ -301,6 +301,32 @@ class TestRequiredMetrics(unittest.TestCase):
         self.assertTrue(REQUIRED_METRICS <= set(loaded.thresholds.get(CELL)))
 
 
+class TestMetricNames(unittest.TestCase):
+    def test_old_atom_metric_names_convert_to_the_shared_names(self):
+        thresholds = {
+            CELL: {
+                "output_tput_per_gpu": {"kind": "min_tok_s", "value": 10},
+                "scaling.efficiency_pct": {"kind": "min", "value": 50},
+            }
+        }
+        loaded, caught = _load(_new_config(enforce_thresholds=False), thresholds)
+        cell = loaded.thresholds.get(CELL)
+        self.assertEqual(
+            (cell["output_throughput_per_gpu"]["kind"], cell["output_throughput_per_gpu"]["value"]), ("min", 10)
+        )
+        self.assertEqual(cell["scaling_efficiency_pct"]["value"], 50)
+        self.assertNotIn("output_tput_per_gpu", cell)
+        self.assertEqual(len(caught), 1)
+        self.assertIn("output_tput_per_gpu -> thresholds", caught[0])
+        self.assertIn("scaling.efficiency_pct -> thresholds", caught[0])
+
+    def test_a_cell_with_the_old_and_the_new_name_fails_naming_both(self):
+        spec = {"kind": "min", "value": 10}
+        thresholds = {CELL: {"output_tput_per_gpu": spec, "output_throughput_per_gpu": spec}}
+        with self.assertRaisesRegex(ValueError, "both output_tput_per_gpu and output_throughput_per_gpu"):
+            _load(_new_config(enforce_thresholds=False), thresholds)
+
+
 class TestDriverRules(unittest.TestCase):
     def test_atom_driver_needs_inline_server_args(self):
         with self.assertRaisesRegex(ConfigError, "atom.atom_args"):
@@ -346,11 +372,11 @@ class TestDriverRules(unittest.TestCase):
             "sweeps": {CELL_PP2: {}},
             "runs": [CELL_PP2],
         }
-        with self.assertRaisesRegex(ConfigError, "scaling.efficiency_pct"):
+        with self.assertRaisesRegex(ConfigError, "scaling_efficiency_pct"):
             _load(_new_config(enforce_thresholds=True, **base), {CELL_PP2: _required_cell()})
         _, caught = _load(_new_config(enforce_thresholds=False, **base), category=UserWarning)
-        self.assertTrue(any("scaling.efficiency_pct" in message for message in caught))
-        scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
+        self.assertTrue(any("scaling_efficiency_pct" in message for message in caught))
+        scaled = {CELL_PP2: {**_required_cell(), "scaling_efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
 

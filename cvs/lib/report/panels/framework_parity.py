@@ -32,6 +32,7 @@ def build_framework_parity_panel(
     *,
     driver: str = "atom",
     headline_metric: str = HEADLINE_THROUGHPUT_METRIC,
+    ttft_metric="client.mean_ttft_ms",
 ) -> Optional[dict]:
     if not reference_json_path.is_file():
         return None
@@ -53,6 +54,7 @@ def build_framework_parity_panel(
                 headline_metric=headline_metric,
                 ratio_metric_key=ratio_key,
                 ttft_metric_key=ttft_key,
+                ttft_metric=ttft_metric,
             )
         )
 
