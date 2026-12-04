@@ -8,6 +8,7 @@ from cvs.lib.ibperf_reporting import (
     UNAVAILABLE,
     record_bw_results,
     record_lat_results,
+    record_path_gate,
     record_test_failure,
 )
 from cvs.lib.report.profile import load_json_profile
@@ -64,8 +65,8 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(
             store["_ibperf"]["bw"],
             {
-                "ib_write_bw|8|65536": {"host-a": {"0": {"bw": 390.5}, "1": None}},
-                "ib_write_bw|8|2": {"host-a": {"0": None}},
+                "ib_write_bw|gpu_switch_gpu|8|65536": {"host-a": {"0": {"bw": 390.5}, "1": None}},
+                "ib_write_bw|gpu_switch_gpu|8|2": {"host-a": {"0": None}},
             },
         )
 
@@ -216,6 +217,131 @@ class TestDeck(unittest.TestCase):
             "does not affect validation gates",
         ):
             self.assertIn(text, document)
+
+
+def _paths_store(verify="False"):
+    store = {}
+    variant = {**VARIANT, "verify_bw": verify, "ib_bw_test_list": ["ib_write_bw"]}
+    for path in ("loopback", "gpu_switch_gpu"):
+        for size in (2, 8388608):
+            hosts = {"host-a": {0: {"bw": "300"}, 1: {"bw": "310"}}}
+            record_bw_results(store, "ib_write_bw", size, "8", hosts, variant, path)
+        record_lat_results(
+            store, "ib_write_lat", 2, {"host-a": {0: {"t_avg": "2", "t_typical": "2", "t_99_pct": "2"}}}, variant, path
+        )
+    return store
+
+
+class TestPathDeck(unittest.TestCase):
+    def test_raw_keys_carry_the_path(self):
+        store = _paths_store()
+        self.assertIn("ib_write_bw|loopback|8|2", store["_ibperf"]["bw"])
+        self.assertIn("ib_write_lat|gpu_switch_gpu|2", store["_ibperf"]["lat"])
+
+    def test_multiple_paths_get_separate_titled_groups(self):
+        groups = _paths_store()["groups"]
+        self.assertEqual(
+            [name for name in groups if name.startswith("ib_write_")],
+            [
+                "ib_write_bw · GPU to adjacent NIC, 1 node",
+                "ib_write_bw · GPU to switch to GPU, client → server, 0 node pairs",
+                "ib_write_lat · GPU to adjacent NIC, 1 node",
+                "ib_write_lat · GPU to switch to GPU, client ↔ server, 0 node pairs",
+            ],
+        )
+
+    def test_results_table_gains_a_path_column_only_with_non_default_paths(self):
+        table = _paths_store()["_meta"]["results_table"]
+        self.assertEqual(table["headers"][:3], ["Test", "Path", "QP"])
+        self.assertEqual(len(table["headers"]), len(table["units"]))
+        self.assertEqual(len(table["headers"]), len(table["align"]))
+        self.assertEqual(
+            [row[1] for row in table["rows"]][:4], ["loopback", "loopback", "gpu_switch_gpu", "gpu_switch_gpu"]
+        )
+        self.assertTrue(all(len(row) == len(table["headers"]) for row in table["rows"]))
+        default_only = _fleet()["_meta"]["results_table"]
+        self.assertNotIn("Path", default_only["headers"])
+
+    def test_one_heatmap_per_path_each_at_its_own_largest_size(self):
+        store = {}
+        record_bw_results(store, "ib_write_bw", 4096, "8", {"host-a": {0: {"bw": "1"}}}, VARIANT, "loopback")
+        record_bw_results(store, "ib_write_bw", 65536, "8", {"host-a": {0: {"bw": "1"}}}, VARIANT, "nic_switch_nic")
+        names = [heat["name"] for heat in store["_meta"]["nic_grid"]["heatmaps"]]
+        self.assertEqual(len(names), 2)
+        self.assertIn("4 KiB on GPU to adjacent NIC", names[0])
+        self.assertIn("64 KiB on NIC to switch to NIC", names[1])
+
+    def test_status_labels_include_the_path(self):
+        store = _paths_store(verify="True")
+        record_bw_results(
+            store,
+            "ib_write_bw",
+            8192,
+            "8",
+            {"host-a": {0: {"bw": "1"}}},
+            {**VARIANT, "ib_bw_test_list": ["ib_write_bw"]},
+            "loopback",
+        )
+        labels = list(store["groups"].get(RUN_STATUS_GROUP, {}).get("nodes", {}))
+        self.assertTrue(all("loopback" in label or "gpu_switch_gpu" in label for label in labels))
+
+    def test_missing_instances_are_filled_per_path_not_across_paths(self):
+        store = {}
+        record_bw_results(store, "ib_write_bw", 2, "8", {"host-a": {0: {"bw": "1"}}}, VARIANT, "loopback")
+        record_bw_results(
+            store, "ib_write_bw", 2, "8", {"host-b": {0: {"bw": "1"}, 1: {"bw": "1"}}}, VARIANT, "nic_switch_nic"
+        )
+        table = store["_meta"]["results_table"]
+        rows = {row[1]: dict(zip(table["headers"], row)) for row in table["rows"]}
+        self.assertEqual(rows["loopback"]["NICs"], 1)
+        self.assertEqual(rows["loopback"]["Status"], "—")
+
+
+class TestPathGate(unittest.TestCase):
+    VERDICT = {
+        "node": "host-a",
+        "instance": 0,
+        "speed": 400000,
+        "bar": 390.0,
+        "peak": 395.123,
+        "size": 8388608,
+        "ok": True,
+    }
+
+    def test_gate_adds_a_status_row_and_a_path_bars_table(self):
+        store = _paths_store(verify="True")
+        record_path_gate(store, "ib_write_bw", "loopback", "8", [self.VERDICT])
+        label = "ib_write_bw · loopback · QP 8 · peak vs bar"
+        self.assertEqual(store["groups"][RUN_STATUS_GROUP]["nodes"][label], {"status": "pass"})
+        table = store["_meta"]["path_gates"]
+        self.assertEqual(
+            table["rows"], [["ib_write_bw", "loopback", "8", "node00", 0, "400G", 395.12, "8M", "390", "pass"]]
+        )
+        self.assertEqual(len(table["headers"]), len(table["rows"][0]))
+
+    def test_a_failed_instance_fails_the_deck(self):
+        store = _paths_store(verify="True")
+        record_path_gate(
+            store, "ib_write_bw", "loopback", "8", [self.VERDICT, {**self.VERDICT, "instance": 1, "ok": False}]
+        )
+        label = "ib_write_bw · loopback · QP 8 · peak vs bar"
+        self.assertEqual(store["groups"][RUN_STATUS_GROUP]["nodes"][label], {"status": "fail"})
+        self.assertEqual(_payload(store)["overall_status"], "fail")
+
+    def test_no_verdicts_records_nothing(self):
+        store = _paths_store()
+        record_path_gate(store, "ib_write_bw", "loopback", "8", None)
+        self.assertNotIn("gates", store["_ibperf"])
+        self.assertEqual(store["_meta"]["path_gates"], {})
+
+    def test_deck_without_gates_has_no_path_bars_table(self):
+        self.assertEqual(_fleet()["_meta"]["path_gates"], {})
+
+    def test_profile_renders_the_path_bars_card(self):
+        store = _paths_store(verify="True")
+        record_path_gate(store, "ib_write_bw", "loopback", "8", [self.VERDICT])
+        html = render_rundeck_html(_payload(store))
+        self.assertIn("Path bars", html)
 
 
 if __name__ == "__main__":
