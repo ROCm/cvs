@@ -15,6 +15,9 @@ InfiniBand performance, RCCL collectives, and MORI RDMA benchmarks validate clus
    * - Suite
      - How to run
      - Config reference
+   * - Topology validation
+     - :doc:`/how-to/test-suites/network/topology`
+     - :doc:`/reference/configuration-files/network/topology`
    * - InfiniBand (IB Perf)
      - :doc:`/how-to/test-suites/network/ib-perf`
      - :doc:`/reference/configuration-files/network/ib`

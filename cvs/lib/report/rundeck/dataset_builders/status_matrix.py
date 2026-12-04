@@ -13,6 +13,7 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
 
     {
       "_meta":  {"cluster": "...", "version": "...", "suite": "...", "generated_at": "..."},
+      "tables": {"<name>": {"headers": ["..."], "rows": [["..."]]}},
       "groups": {
         "<group>": {
           "nodes": {
@@ -45,6 +46,7 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
       }
     }
 
+``tables`` is optional and passes valid headers and rows to profile table cards.
 ``metrics``, ``series``, and ``heatmaps`` are optional. Missing keys and
 malformed entries are dropped so verdict-only suites keep working.
 
@@ -472,6 +474,17 @@ def _results_table(grid, nodes, groups, count_columns=(), logs=False):
     return {"headers": headers, "rows": rows}
 
 
+def _tables(results):
+    raw = results.get("tables")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        name: {"headers": table["headers"], "rows": table["rows"]}
+        for name, table in raw.items()
+        if isinstance(table, dict) and isinstance(table.get("headers"), list) and isinstance(table.get("rows"), list)
+    }
+
+
 @register_dataset_builder("status_matrix")
 def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     results = _results(sources)
@@ -544,6 +557,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     pass_rate = (n_pass / evaluated) if evaluated else None
 
     return {
+        "tables": _tables(results),
         "nodes": node_labels,
         "groups": group_names,
         "grid": grid,
