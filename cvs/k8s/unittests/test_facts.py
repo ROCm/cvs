@@ -17,7 +17,10 @@ class TestClusterFacts(unittest.TestCase):
     def test_describe(self):
         facts = ClusterFacts()
         facts.set("queue", "team-a", "--queue")
-        self.assertEqual(facts.describe(), ["gpus_per_node: 8 (default)", "queue: team-a (--queue)"])
+        self.assertEqual(
+            facts.describe(),
+            ["gpus_per_node: 8 (default)", "privileged: True (default)", "queue: team-a (--queue)"],
+        )
 
 
 if __name__ == "__main__":

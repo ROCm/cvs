@@ -5,7 +5,7 @@ from importlib import metadata
 
 from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
-from cvs.k8s.facts import ClusterFacts
+from cvs.k8s.facts import PRIVILEGED, ClusterFacts
 from cvs.k8s.manifest import (
     CONFIG_MAP_WARN_BYTES,
     ManifestError,
@@ -72,6 +72,25 @@ class K8sJobPlugin(SubcommandPlugin):
         gen.add_argument(
             "--data", help="Volume for the config's paths.shared_fs: same form as --workspace, plus readonly"
         )
+        gen.add_argument(
+            "--host-paths",
+            help=f"Host paths that host-check suites mount read-only: some of {','.join(k8s_spec.HOST_PATHS)} "
+            "(default all), or none",
+        )
+        privilege = gen.add_mutually_exclusive_group()
+        privilege.add_argument(
+            "--privileged",
+            dest="privileged",
+            action="store_true",
+            default=None,
+            help="The namespace admits privileged pods",
+        )
+        privilege.add_argument(
+            "--no-privileged",
+            dest="privileged",
+            action="store_false",
+            help="The namespace refuses privileged pods; host-check suites cannot run",
+        )
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
         gen.add_argument("--node-selector", action="append", default=[], help="key=value; repeat for more labels")
@@ -113,6 +132,7 @@ Kubernetes Commands:
             namespace=args.namespace,
             workspace=args.workspace,
             data=args.data,
+            host_paths=args.host_paths,
             node_selector=k8s_spec.parse_node_selector(args.node_selector),
             tolerations=[k8s_spec.parse_toleration(t) for t in args.toleration],
             image_pull_secret=args.image_pull_secret,
@@ -126,6 +146,8 @@ Kubernetes Commands:
         cli_version = _cli_version()
         names = RunNames(run_spec.suite, run_spec.nodes)
         facts = ClusterFacts()
+        if args.privileged is not None:
+            facts.set(PRIVILEGED, args.privileged, "--privileged" if args.privileged else "--no-privileged")
         objects = build_manifest(run_spec, facts, names, cli_version)
         size = config_map_bytes(objects[0])
         if size > CONFIG_MAP_WARN_BYTES:

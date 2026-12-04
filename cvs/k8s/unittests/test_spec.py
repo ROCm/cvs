@@ -6,6 +6,7 @@ from unittest import mock
 from cvs.k8s.spec import (
     DEFAULT_DATA_TARGET,
     DEFAULT_WORKSPACE_TARGET,
+    HOST_PATHS,
     EnvScript,
     RunSpec,
     SpecError,
@@ -234,6 +235,16 @@ class TestRunSpec(unittest.TestCase):
         self.assertEqual(spec.config["paths"], {"shared_fs": DEFAULT_DATA_TARGET, "log_dir": "{shared_fs}/logs"})
         self.assertEqual(config["paths"]["shared_fs"], "<changeme>")
         self.assertEqual(self._spec(config={"rvs": {}}).config, {"rvs": {}})
+
+    def test_host_paths(self):
+        self.assertEqual(self._spec().host_paths, HOST_PATHS)
+        self.assertEqual(self._spec(host_paths="/opt/rocm/, /sys").host_paths, ("/sys", "/opt/rocm"))
+        self.assertEqual(self._spec(host_paths="none").host_paths, ())
+        for value in ("/etc/passwd", "", "/sys,/root"):
+            with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--host-paths"):
+                self._spec(host_paths=value)
+        with self.assertRaisesRegex(SpecError, "only to host-check suites"):
+            self._spec(suite="rccl_perf", config={}, host_paths="/sys")
 
     def test_nodelist_sets_the_count(self):
         spec = self._spec(nodes=None, nodelist="gpu-a, gpu-b,gpu-c")
