@@ -154,6 +154,7 @@ class TestVllmConfigModel(unittest.TestCase):
             },
             "server_params.dp": {"server_params": {"model": "m", "tp": 8, "dp": 2}},
             "server_params.ep": {"server_params": {"model": "m", "tp": 8, "ep": True}},
+            "server_params.attention_dp": {"server_params": {"model": "m", "tp": 8, "ep": True, "attention_dp": True}},
         }
         for path, overrides in cases.items():
             with self.subTest(path=path):
@@ -161,11 +162,6 @@ class TestVllmConfigModel(unittest.TestCase):
                 self.assertEqual(len(lines), 1)
                 self.assertIn("not implemented for vLLM", lines[0])
                 self.assertIn(path, lines[0])
-
-    def test_vllm_refuses_attention_dp(self):
-        lines = problems(new_config(server_params={"model": "m", "tp": 8, "ep": True, "attention_dp": True}))
-        self.assertEqual(len(lines), 1)
-        self.assertIn("not implemented for vLLM: server_params.ep, server_params.attention_dp", lines[0])
 
     def test_vllm_not_implemented_metrics(self):
         for metric in (

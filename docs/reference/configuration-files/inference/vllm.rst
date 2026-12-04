@@ -532,8 +532,7 @@ option goes in ``engine_args``, in snake case.
      - ``1``, ``false``, ``false``, null, empty
      - Shared keys vLLM does not run yet. ``ep`` true means expert parallel
        across the full ``tp`` × ``dp`` group, with the size derived.
-       ``attention_dp`` true, which needs ``ep`` true, runs attention
-       data-parallel across the ``tp`` ranks while experts shard across them. Any value
+       ``attention_dp`` true needs ``ep`` true. Any value
        other than the default fails at load with a not-implemented error
        naming vLLM and the field.
 
