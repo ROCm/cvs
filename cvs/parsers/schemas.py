@@ -1593,7 +1593,7 @@ ServingServerParams = create_model(
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
     dp=(PositiveInt, 1),
-    # Expert parallel across the full tp x dp group; its size is always derived.
+    # Expert parallel across all tp GPUs; dp > 1 splits them into dp attention ranks.
     ep=(StrictBool, False),
     port=(int, 8888),
     master_port=(int, 29501),
