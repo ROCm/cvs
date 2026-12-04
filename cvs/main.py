@@ -5,7 +5,7 @@ import os
 import importlib
 import pkgutil
 import importlib.metadata as metadata
-from cvs.cli_plugins.base import SubcommandPlugin
+from cvs.cli_plugins.base import SubcommandPlugin, preview_enabled
 from cvs.extension import ExtensionConfig
 
 PLUGIN_DIR = os.path.join(os.path.dirname(__file__), "cli_plugins")
@@ -60,12 +60,14 @@ def discover_plugins():
     each valid plugin class and returns a list of plugin instances.
 
     Only classes defined directly in the module (not imported) are considered to
-    avoid duplicates from relative imports.
+    avoid duplicates from relative imports. Plugins marked preview_only are left
+    out unless the CVS_PREVIEW environment variable turns them on.
 
     Returns:
         list: A list of instantiated plugin objects, sorted by order then alphabetically by name.
     """
     plugins = []
+    show_preview = preview_enabled()
     for _, name, ispkg in pkgutil.iter_modules([PLUGIN_DIR]):
         if not ispkg:
             try:
@@ -80,6 +82,7 @@ def discover_plugins():
                             and issubclass(obj, SubcommandPlugin)
                             and obj is not SubcommandPlugin
                             and obj.__module__ == mod.__name__
+                            and (show_preview or not obj.preview_only)
                         ):
                             plugins.append(obj())
                     except Exception:
@@ -129,6 +132,11 @@ def main(plugins=None):
 
     # Dispatch to plugin
     if hasattr(args, "_plugin"):
+        if args._plugin.preview_only:
+            print(
+                f"cvs {args._plugin.get_name()} is a preview command and may change in later releases.",
+                file=sys.stderr,
+            )
         args._plugin.run(args)
     else:
         parser.print_help()

@@ -1,5 +1,18 @@
+import os
+
+PREVIEW_ENV = "CVS_PREVIEW"
+
+
+def preview_enabled():
+    """True when CVS_PREVIEW is 1, ON or TRUE, which shows the preview-only commands."""
+    return os.environ.get(PREVIEW_ENV, "").strip().upper() in ("1", "ON", "TRUE")
+
+
 class SubcommandPlugin:
     """Base class for CLI subcommand plugins."""
+
+    # Hidden unless CVS_PREVIEW is set; drop it from a plugin when its feature ships.
+    preview_only = False
 
     PLUGIN_ORDERS = {
         "monitor": 999,
