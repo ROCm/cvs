@@ -29,8 +29,8 @@ class _Lifecycle:
         self.recorded.append((nodeid, label, unit))
 
 
-def _variant(ep=True, dp=16):
-    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, dp=dp))
+def _variant(ep=True, dp=16, backend="mori_high_throughput"):
+    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, dp=dp, engine_args={"all2all_backend": backend}))
 
 
 _REQUEST = SimpleNamespace(node=SimpleNamespace(nodeid="vllm_distributed.py::test_wide_ep_mori"))
@@ -42,6 +42,14 @@ class TestWideEpMoriStage(unittest.TestCase):
         with self.assertRaises(pytest.skip.Exception):
             _common.wide_ep_mori(orch, _variant(True, 1), _Lifecycle(), _REQUEST)
         self.assertEqual(orch.calls, [])
+
+    def test_skipped_when_all2all_backend_is_not_mori(self):
+        for backend in ("allgather_reducescatter", "deepep_high_throughput"):
+            with self.subTest(backend=backend):
+                orch = _Orch({"node-a": _BAD})
+                with self.assertRaises(pytest.skip.Exception):
+                    _common.wide_ep_mori(orch, _variant(backend=backend), _Lifecycle(), _REQUEST)
+                self.assertEqual(orch.calls, [])
 
     def test_skipped_after_a_prior_stage_failed(self):
         orch = _Orch({"node-a": _OK})
