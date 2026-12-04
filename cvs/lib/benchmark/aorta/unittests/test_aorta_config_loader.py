@@ -187,3 +187,20 @@ class TestAortaConfig(unittest.TestCase):
                 config = load_training_variant(target, {"username": "tester"})
                 self.assertEqual(config.gpus_per_node, 2)
                 self.assertEqual(config.container.runtime.args["shm_size"], "17G")
+
+    def test_shipped_variants_ship_socket_interface_placeholders(self):
+        root = Path(__file__).resolve().parents[4] / "input/config_file/benchmark/aorta"
+        for mode in ("single", "distributed"):
+            source = root / f"mi3xx_aorta_profile_overlap_2gpu_{mode}.json"
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                raw = json.loads(source.read_text())
+                env = raw["multi_node"]["extra_env"]
+                self.assertEqual(env["NCCL_SOCKET_IFNAME"], "<changeme>")
+                self.assertEqual(env["GLOO_SOCKET_IFNAME"], "<changeme>")
+                raw["paths"]["shared_fs"] = "/scratch/{user-id}"
+                raw["gpus_per_node"] = 2
+                raw["threshold_json"] = str(root / raw["threshold_json"])
+                target = Path(tmp) / "variant.json"
+                target.write_text(json.dumps(raw))
+                with self.assertRaisesRegex(ValueError, "Unresolved configuration placeholder"):
+                    load_training_variant(target, {"username": "tester"})

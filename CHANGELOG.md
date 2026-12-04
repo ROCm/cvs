@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Aorta `aorta_single` and `aorta_distributed`: relative `output_dir` now resolves against the `cvs run` working directory, fixing artifact download failures under `/aorta_results`. In `aorta_single` script mode, `multi_node.nproc_per_node` or `gpus_per_node` sets `NPROC`, `multi_node.master_addr` or the head `vpc_ip` sets `MASTER_ADDR`, and a shorter `HIP_VISIBLE_DEVICES` list fails before launch; set the sample `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` fields to the data-plane interface.
 - Container launch no longer fails on hosts whose `/dev/infiniband` holds directories such as `by-ibdev` and `by-path`. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
 - MORI `test_io_read` and `test_io_write` run on two nodes, `master_addr` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MoRI an IP address for each node; a cluster file that lists nodes by host name failed the I/O tests before.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
