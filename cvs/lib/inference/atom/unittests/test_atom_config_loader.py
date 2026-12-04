@@ -210,7 +210,7 @@ class TestShippedConfigs(unittest.TestCase):
         variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single_mtp3.json")
         self.assertIn("--method", variant.atom.atom_args)
         self.assertTrue(variant.accuracy.mtp_quality.enabled)
-        self.assertIn("mtp.acceptance_rate", variant.thresholds.accuracy.mtp_quality)
+        self.assertIn("spec_acceptance_rate", variant.thresholds.accuracy.mtp_quality)
         self.assertEqual(variant.server_params.max_model_length, 4096)
         self.assertEqual(len(variant.expected_cells()), 3)
 
