@@ -235,6 +235,37 @@ class TestRunSpec(unittest.TestCase):
         self.assertEqual(config["paths"]["shared_fs"], "<changeme>")
         self.assertEqual(self._spec(config={"rvs": {}}).config, {"rvs": {}})
 
+    def test_nodelist_sets_the_count(self):
+        spec = self._spec(nodes=None, nodelist="gpu-a, gpu-b,gpu-c")
+        self.assertEqual((spec.nodes, spec.nodelist), (3, ["gpu-a", "gpu-b", "gpu-c"]))
+        self.assertIsNone(self._spec().nodelist)
+        for value in ("gpu-a,,gpu-b", "", "gpu-a,gpu-a"):
+            with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--nodelist"):
+                self._spec(nodes=None, nodelist=value)
+
+    def test_nodes_and_nodelist_exclusive(self):
+        for nodes, nodelist in ((None, None), (2, "gpu-a,gpu-b")):
+            with self.subTest(nodes=nodes), self.assertRaisesRegex(SpecError, "exactly one"):
+                self._spec(nodes=nodes, nodelist=nodelist)
+
+    def test_config_node_count_must_match(self):
+        config = {"rccl": {"mpi_params": {"no_of_nodes": "3"}}}
+        with self.assertRaisesRegex(SpecError, "rccl.mpi_params.no_of_nodes to 3"):
+            self._spec(suite="rccl_perf", config=config)
+        self.assertEqual(self._spec(suite="rccl_perf", config=config, nodes=3).nodes, 3)
+        self.assertEqual(self._spec(suite="rccl_pairwise", config=config).nodes, 2)
+        self.assertEqual(self._spec(suite="rccl_perf", config={"rccl": {}}).config, {"rccl": {}})
+
+    def test_config_node_count_filled_in_when_missing_or_changeme(self):
+        for value in ({"no_of_nodes": "<changeme>"}, {}):
+            config = {"rccl": {"mpi_params": dict(value, timeout=5)}, "paths": {}}
+            with self.subTest(value=value):
+                spec = self._spec(suite="rccl_perf", config=config, nodes=4)
+                self.assertEqual(spec.config["rccl"]["mpi_params"], {"no_of_nodes": "4", "timeout": 5})
+                self.assertEqual(config["rccl"]["mpi_params"], dict(value, timeout=5))
+        spec = self._spec(suite="torchtitan_single", config={"container": {"env": {"NNODES": "{nodes}"}}})
+        self.assertEqual(spec.config["container"]["env"]["NNODES"], "{nodes}")
+
     def test_data_must_not_overlap_workspace(self):
         with self.assertRaisesRegex(SpecError, "overlaps the workspace"):
             self._spec(data="pvc=models,target=/cvs/workspace/data")

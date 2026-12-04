@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, ClusterFacts
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, ClusterFacts
 from cvs.k8s.manifest import CONFIG_MAP_MAX_BYTES, ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.k8s.spec import EnvScript, RunSpec
@@ -164,6 +164,43 @@ class TestPod(unittest.TestCase):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
         for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
             self.assertNotIn(key, pod)
+
+
+class TestLayouts(unittest.TestCase):
+    def test_scheduler_picks_nodes_by_default(self):
+        self.assertNotIn("nodeAffinity", _pod(_build())["affinity"])
+
+    def test_nodelist_pins_hostnames_next_to_selector(self):
+        pod = _pod(_build(_spec(nodes=None, nodelist="gpu-a,gpu-b")))
+        terms = pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
+        self.assertEqual(
+            terms,
+            [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["gpu-a", "gpu-b"]}]}],
+        )
+        self.assertEqual(pod["nodeSelector"], {"example.com/role": "gpu"})
+        self.assertIn("podAntiAffinity", pod["affinity"])
+
+    def test_single_node(self):
+        job = _build(_spec(nodes=None, nodelist="gpu-a"))[2]["spec"]
+        self.assertEqual((job["completions"], job["maxFailedIndexes"]), (1, 0))
+
+    def test_names_do_not_depend_on_layout(self):
+        pinned, counted = _spec(nodes=None, nodelist="gpu-b,gpu-a"), _spec()
+        self.assertEqual(_env(_build(pinned))["CVS_K8S_HOSTS"], _env(_build(counted))["CVS_K8S_HOSTS"])
+
+    def test_host_only_suite_with_nodes_needs_selector(self):
+        with self.assertRaisesRegex(ManifestError, "--node-selector"):
+            _build(_spec(suite="host_configs_cvs", node_selector=None))
+        _build(_spec(suite="host_configs_cvs", node_selector=None, nodes=None, nodelist="gpu-a,gpu-b"))
+
+    def test_nodelist_checked_against_node_labels(self):
+        facts = ClusterFacts()
+        facts.set(NODE_LABELS, {"gpu-a": {"example.com/role": "gpu"}, "cpu-a": {}}, "cluster")
+        _build(_spec(nodes=None, nodelist="gpu-a"), facts)
+        with self.assertRaisesRegex(ManifestError, "--nodelist cpu-a: .*example.com/role=gpu"):
+            _build(_spec(nodes=None, nodelist="gpu-a,cpu-a"), facts)
+        with self.assertRaisesRegex(ManifestError, "no such node"):
+            _build(_spec(nodes=None, nodelist="gpu-z"), facts)
 
 
 class TestRefusals(unittest.TestCase):
