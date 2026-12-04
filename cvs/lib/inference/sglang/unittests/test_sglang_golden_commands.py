@@ -15,7 +15,8 @@ which pins what the 0.3.x loader built for the same configs:
     server and router launches, readiness polls, each perf cell's client and
     completion polls, lm-eval, and NIAH where the config runs it.
   - perf_cells and acc_cells: the pytest IDs, keys and flattened threshold
-    values the collection hooks produce.
+    values the collection hooks produce, less the record-only ``info`` specs;
+    the test reads main's metric names as the shared ones.
   - served_model: what the support-matrix gate reads.
 
 The image probe for the CLI forms is left out: the 0.3.x loader read the forms
@@ -173,7 +174,22 @@ class _RecordingOrch:
 
 
 def _flat_values(specs):
-    return {metric: float(spec["value"]) for metric, spec in (specs or {}).items()}
+    return {metric: float(spec["value"]) for metric, spec in (specs or {}).items() if spec["kind"] != "info"}
+
+
+# Main's names for the metrics the shipped threshold files gate.
+MAIN_METRIC_NAMES = {
+    "output_throughput_per_sec": "output_throughput",
+    "mean_e2e_latency_ms": "mean_e2el_ms",
+    "goodput": "success_rate",
+}
+
+
+def _shared_names(case):
+    case = copy.deepcopy(case)
+    for cell in case["perf_cells"]:
+        cell["thresholds"] = {MAIN_METRIC_NAMES.get(name, name): value for name, value in cell["thresholds"].items()}
+    return case
 
 
 def _controller(mode, inference, bp_dict, orch):
@@ -282,7 +298,7 @@ class TestGoldenCommands(unittest.TestCase):
         self.assertEqual(sorted(golden), sorted(CASES))
         for name in CASES:
             with self.subTest(case=name):
-                self.assertEqual(record_case(name), golden[name])
+                self.assertEqual(record_case(name), _shared_names(golden[name]))
 
     def test_server_commands_trust_remote_code_and_clients_do_not(self):
         golden = json.loads(GOLDEN.read_text())

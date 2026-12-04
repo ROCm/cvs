@@ -971,7 +971,7 @@ def _is_sglang_higher_is_better_metric(metric_name: str) -> bool:
         token in name
         for token in (
             'throughput',
-            'goodput',
+            'success_rate',
             'mfu',
             'request_throughput',
         )
@@ -1136,8 +1136,8 @@ _BENCH_METRIC_PATTERNS: tuple[tuple[str, str], ...] = (
     (r'Benchmark duration\s+\(s\):\s+([0-9\.]+)', 'benchmark_duration'),
     (r'Total input tokens:\s+([0-9\.]+)', 'total_input_tokens'),
     (r'Total generated tokens:\s+([0-9\.]+)', 'total_generated_tokens'),
-    (r'Request throughput \(req/s\):\s+([0-9\.]+)', 'request_throughput_per_sec'),
-    (r'Output token throughput \(tok/s\):\s+([0-9\.]+)', 'output_throughput_per_sec'),
+    (r'Request throughput \(req/s\):\s+([0-9\.]+)', 'request_throughput'),
+    (r'Output token throughput \(tok/s\):\s+([0-9\.]+)', 'output_throughput'),
     (r'Mean TTFT \(ms\):\s+([0-9\.]+)', 'mean_ttft_ms'),
     (r'Median TTFT \(ms\):\s+([0-9\.]+)', 'median_ttft_ms'),
     (r'P99 TTFT \(ms\):\s+([0-9\.]+)', 'p99_ttft_ms'),
@@ -1153,9 +1153,9 @@ _ITL_METRIC_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 _E2E_METRIC_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r'Mean E2E Latency \(ms\):\s+([0-9\.]+)', 'mean_e2e_latency_ms'),
-    (r'Median E2E Latency \(ms\):\s+([0-9\.]+)', 'median_e2e_latency_ms'),
-    (r'P99 E2E Latency \(ms\):\s+([0-9\.]+)', 'p99_e2e_latency_ms'),
+    (r'Mean E2E Latency \(ms\):\s+([0-9\.]+)', 'mean_e2el_ms'),
+    (r'Median E2E Latency \(ms\):\s+([0-9\.]+)', 'median_e2el_ms'),
+    (r'P99 E2E Latency \(ms\):\s+([0-9\.]+)', 'p99_e2el_ms'),
 )
 
 
@@ -1191,7 +1191,7 @@ def parse_inference_bench_results(
                     text,
                 )
                 if val:
-                    inference_results_dict[node][f'p{percentile}_e2e_latency_ms'] = val
+                    inference_results_dict[node][f'p{percentile}_e2el_ms'] = val
 
         total_req = first_float(r'Total requests:\s+([0-9]+)', text)
         failed_req = first_float(r'Failed requests:\s+([0-9]+)', text)
@@ -1204,11 +1204,11 @@ def parse_inference_bench_results(
             inference_results_dict[node]['total_requests'] = str(int(bench_num_prompts))
         if succ and inference_results_dict[node].get('total_requests'):
             s, t = int(succ), int(inference_results_dict[node]['total_requests'])
-            inference_results_dict[node]['goodput'] = f'{(s / t):.6f}' if t else None
+            inference_results_dict[node]['success_rate'] = f'{(s / t):.6f}' if t else None
 
-        out_tps = inference_results_dict[node].get('output_throughput_per_sec')
+        out_tps = inference_results_dict[node].get('output_throughput')
         if out_tps and num_gpus_for_per_gpu_throughput and num_gpus_for_per_gpu_throughput > 0:
-            inference_results_dict[node]['output_throughput_per_gpu_per_sec'] = (
+            inference_results_dict[node]['output_throughput_per_gpu'] = (
                 f'{float(out_tps) / num_gpus_for_per_gpu_throughput:.6f}'
             )
 
@@ -1462,13 +1462,13 @@ LM_EVAL_SPECS = {
     'lm_eval_hellaswag': {
         'display': 'HellaSwag',
         'default_metric': 'acc_norm',
-        'default_metric_key': 'acc_norm,none',
+        'default_metric_key': 'hellaswag.acc_norm__none',
         'default_num_concurrent': '1',
     },
     'lm_eval_gsm8k': {
         'display': 'GSM8K',
         'default_metric': 'exact_match',
-        'default_metric_key': 'exact_match,flexible-extract',
+        'default_metric_key': 'gsm8k.exact_match__flexible-extract',
         'default_num_concurrent': '4',
     },
 }

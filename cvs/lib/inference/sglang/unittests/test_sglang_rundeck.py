@@ -1,6 +1,14 @@
+import json
 import unittest
 from types import SimpleNamespace
 
+from cvs.lib.inference.sglang.sglang_parsing import (
+    METRIC_TIERS,
+    SGLANG_CHART_SERIES,
+    SGLANG_METRIC_UNITS,
+    SGLANG_RESULTS_COLUMNS,
+)
+from cvs.lib.report.profile import profile_json_path
 from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
 
 
@@ -102,6 +110,22 @@ class TestSglangRunCard(unittest.TestCase):
         rows = {label: value for label, value, _ in sglang_run_card_display(variant, {})}
         self.assertEqual(rows["PP"], "2")
         self.assertNotIn("EP", rows)
+
+
+class TestSglangProfileNames(unittest.TestCase):
+    def test_profile_uses_shared_names(self):
+        profile = json.loads(profile_json_path("sglang").read_text(encoding="utf-8"))
+        sweep = profile["sweep"]
+        named = {sweep["throughput_metric"], sweep["ttft_metric"], sweep["headline_metric"]}
+        named |= {metric for _label, metric in sweep["results_table_columns"] if metric}
+        named |= {metric for metric, _label in sweep["cell_highlights"]}
+        named |= {series["metric_suffix"] for series in sweep["chart_series"]}
+        named |= {metric for key, metric in profile["viewer"]["interactivity"].items() if key.endswith("_metric")}
+        self.assertEqual(named - set(SGLANG_METRIC_UNITS), set())
+        self.assertEqual([tuple(column) for column in sweep["results_table_columns"]], list(SGLANG_RESULTS_COLUMNS))
+        tiered = {metric for names in METRIC_TIERS.values() for metric in names}
+        self.assertEqual(tiered - set(SGLANG_METRIC_UNITS), set())
+        self.assertEqual({series.metric_suffix for series in SGLANG_CHART_SERIES} - set(SGLANG_METRIC_UNITS), set())
 
 
 if __name__ == "__main__":

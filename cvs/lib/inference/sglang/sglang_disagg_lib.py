@@ -738,15 +738,15 @@ class SglangDisaggPD:
 
         log_path = f"{self.log_dir}/benchmark_node/benchmark_results.log"
         for node, m in (self.inference_results_dict or {}).items():
-            gp = m.get("goodput", "n/a")
-            tpg = m.get("output_throughput_per_gpu_per_sec", "n/a")
+            gp = m.get("success_rate", "n/a")
+            tpg = m.get("output_throughput_per_gpu", "n/a")
             tr = m.get("total_requests", "n/a")
             sr = m.get("successful_requests", "n/a")
             mfu = m.get("mfu", "n/a")
             append_inner = (
                 f"echo '' >> {log_path} && "
                 f"echo '============ Derived Benchmark Results ============' >> {log_path} && "
-                f"echo 'Goodput (successful / total): {sr} / {tr}  =>  {gp}' >> {log_path} && "
+                f"echo 'Success rate (successful / total): {sr} / {tr}  =>  {gp}' >> {log_path} && "
                 f"echo 'Output token throughput per GPU (tok/s/GPU): {tpg}' >> {log_path} && "
                 f"echo 'MFU (estimated): {mfu}' >> {log_path} && "
                 f"echo '=====================================================================' >> {log_path}"
