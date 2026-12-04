@@ -293,6 +293,19 @@ def print_summary(output_path, output, report):
         print('  WARNING: no --golden_node given; every node will be compared with this unvetted node.')
 
 
+def configure_logging(verbose):
+    """Errors only by default; with ``verbose``, every command sent to the node and the SSH diagnostics."""
+    if not verbose:
+        set_log_level(logging.ERROR)
+        return
+    # The commands are logged at debug level, and the CLI installs no handler of its
+    # own, so Python's fallback handler would show only warnings.
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter('%(levelname)s %(message)s'))
+    log.addHandler(handler)
+    set_log_level(logging.DEBUG)
+
+
 class DetectedConfigJsonGenerator(GeneratorPlugin):
     """Generator plugin that writes detected_config_inputs.json from a reference node."""
 
@@ -317,8 +330,7 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
         return parser
 
     def generate(self, args):
-        if not args.verbose:
-            set_log_level(logging.ERROR)
+        configure_logging(args.verbose)
         template_path = args.template or default_template_path()
         try:
             check_output_path(args.output, args.cluster_file, template_path)

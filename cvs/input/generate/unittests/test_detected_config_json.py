@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -293,6 +294,25 @@ class TestGeneratorCli(unittest.TestCase):
         raw = json.dumps(CLUSTER).encode()
         path = self._write('cluster.json', raw.decode())
         self.assertEqual(dcj.read_json_object(path, 'Cluster file'), (CLUSTER, raw))
+
+    def _configured_logger(self, verbose):
+        logger = logging.getLogger(f'{__name__}.{self.id()}')
+        self.addCleanup(logger.handlers.clear)
+        stderr = io.StringIO()
+        with patch.object(dcj, 'log', logger), patch.object(dcj, 'set_log_level', logger.setLevel):
+            with redirect_stderr(stderr):
+                dcj.configure_logging(verbose)
+            logger.debug('cmd = uname -r')
+        return logger, stderr.getvalue()
+
+    def test_verbose_shows_the_command_log(self):
+        logger, stderr = self._configured_logger(verbose=True)
+        self.assertEqual(logger.level, logging.DEBUG)
+        self.assertIn('DEBUG cmd = uname -r', stderr)
+
+    def test_quiet_by_default(self):
+        logger, stderr = self._configured_logger(verbose=False)
+        self.assertEqual((logger.level, logger.handlers, stderr), (logging.ERROR, [], ''))
 
     def test_writes_the_output_and_a_summary(self):
         out_path = os.path.join(self.tmp.name, 'facts.json')
