@@ -57,4 +57,4 @@ def run_niah_cell(
     if not ok:
         raise RuntimeError(err or f"NIAH cell {cell.id!r} failed")
     actual = float(summary["actual"])
-    return {f"accuracy.niah_pass_rate__{cell.id}": actual}
+    return {"pass_rate": actual}

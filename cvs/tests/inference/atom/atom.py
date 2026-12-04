@@ -408,7 +408,7 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
         pytest.skip(f"accuracy.custom_eval entry {long_context_acc_cell!r} not configured")
 
     cell_specs = _spec_dicts(variant_config.thresholds.accuracy.custom_eval.get(long_context_acc_cell))
-    metric_key = f"accuracy.niah_pass_rate__{cell.id}"
+    metric_key = "pass_rate"
     min_spec = cell_specs.get(metric_key)
     gate = variant_config.enforce_thresholds and isinstance(min_spec, dict) and min_spec.get("kind") == "min"
     expected = float(min_spec["value"]) if gate else 0.0
@@ -434,7 +434,7 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
         pytest.fail(str(e))
     lifecycle.record(request.node.nodeid, "long_context_accuracy", time.monotonic() - t)
     for key, value in actuals.items():
-        lifecycle.record(request.node.nodeid, key, value, "")
+        lifecycle.record(request.node.nodeid, f"{cell.id}.{key}", value, "")
 
     if not variant_config.enforce_thresholds or not cell_specs:
         return
@@ -474,7 +474,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     client_text = next(iter(client_out.values()), "") or ""
 
     actuals = parse_mtp_log_metrics(log_text + "\n" + client_text)
-    actuals["mtp.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
+    actuals["mtp_quality.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
 
     probe_body = json.dumps(
         {
@@ -490,10 +490,10 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     probe_out = orch.exec_on_head(curl_cmd, timeout=120)
     probe_text = next(iter(probe_out.values()), "") or ""
     completion = extract_completion_text(probe_text)
-    actuals["accuracy.chat_template_sha256"] = chat_template_sha256(completion)
+    actuals["mtp_quality.chat_template_sha256"] = chat_template_sha256(completion)
     ok = chat_template_ok(completion, mq.chat_template_expected_sha256)
     if ok is not None:
-        actuals["accuracy.chat_template_ok"] = ok
+        actuals["mtp_quality.chat_template_match"] = ok
 
     lifecycle.record(request.node.nodeid, "mtp_quality", time.monotonic() - t)
     for metric_key, value in actuals.items():
