@@ -25,7 +25,6 @@ from cvs.lib.inference.atom.atom_config_loader import (
 )
 from cvs.lib.inference.atom.atom_parsing import GATED_METRICS
 from cvs.lib.inference.utils.functional_config import FunctionalConfig
-from cvs.lib.inference.utils.long_context_accuracy_config import LongContextAccuracyConfig
 from cvs.lib.inference.utils.platform_config import PlatformConfig
 from cvs.lib.utils.config_loader import ConfigError  # noqa: F401 - re-exported for ATOM callers
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
@@ -214,7 +213,6 @@ AtomConfig = create_model(
     run_card=(AtomRunCard, Field(default_factory=AtomRunCard)),
     platform=(PlatformConfig, Field(default_factory=PlatformConfig)),
     functional=(FunctionalConfig, Field(default_factory=FunctionalConfig)),
-    long_context_accuracy=(LongContextAccuracyConfig, Field(default_factory=LongContextAccuracyConfig)),
 )
 
 
@@ -243,7 +241,10 @@ _OLD_KEYS = {
     "benchmark_params.client_poll_count": "atom.client_poll_count",
     "benchmark_params.client_poll_wait_time": "atom.client_poll_wait_s",
     "accuracy.tasks": "accuracy.lm_eval.tasks",
+    "mtp_quality": "accuracy.mtp_quality",
     "thresholds.quant_parity": "thresholds.accuracy.quant_parity",
+    "thresholds.mtp_quality": "thresholds.accuracy.mtp_quality",
+    "thresholds.long_context_accuracy": "thresholds.accuracy.custom_eval",
     # Main never read these, so every value ran the same and each drops at any value.
     "server_params.log_level": OLD_KEY_DROPPED,
     "server_params.max_concurrency": OLD_KEY_DROPPED,
@@ -326,6 +327,20 @@ def _client_rule(config):
     if benchmark["data_set_name"] == "random":
         return {"benchmark_params.data_set_name": OLD_KEY_DROPPED}
     return {"benchmark_params.data_set_name": OldKey("benchmark_params.client_args.dataset_name")}
+
+
+def _accuracy_rule(config):
+    """quant_parity moves under accuracy without its dropped key; long-context cells become niah evals."""
+    rows = {}
+    if isinstance(config.get("quant_parity"), dict):
+        kept = {k: v for k, v in config["quant_parity"].items() if k != "reference_config_stem"}
+        rows["quant_parity"] = OldKey("accuracy.quant_parity", value=kept)
+    cells = _section(config, "long_context_accuracy").get("cells")
+    if isinstance(cells, list) and all(isinstance(cell, dict) for cell in cells):
+        rows["long_context_accuracy.cells"] = OldKey(
+            "accuracy.custom_eval", value=[{"type": "niah", **cell} for cell in cells]
+        )
+    return rows
 
 
 def _fixed_value_row(value, expected):
@@ -546,6 +561,7 @@ def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
             _ports_rule,
             _flags_rule,
             _client_rule,
+            _accuracy_rule,
             _dead_default_rule,
             _gpu_arch_rule(file_gpu_arch),
             old_cell_kind_rule(_OLD_THRESHOLD_KINDS),
