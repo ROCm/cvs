@@ -86,7 +86,7 @@ class TestTerminateProcessGroup(unittest.IsolatedAsyncioTestCase):
 class HttpAgentTestBase(unittest.TestCase):
     AUTH_FIXTURE = "fixture-auth-123"
 
-    def _make_client(self, world_rank: int, world_size: int = 1, run_id=None) -> TestClient:
+    def _make_client(self, world_rank: int, world_size: int = 1) -> TestClient:
         tmp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(tmp_dir.cleanup)
         self.run_dir = Path(tmp_dir.name)
@@ -100,7 +100,6 @@ class HttpAgentTestBase(unittest.TestCase):
             world_size=world_size,
             own_hostname="rank0-host" if world_rank == 0 else None,
             own_port=9000 if world_rank == 0 else None,
-            run_id=run_id,
         )
         client = TestClient(app)
         client.__enter__()  # runs the app's lifespan startup so app.state.auth_token is populated
@@ -157,11 +156,6 @@ class TestAuth(HttpAgentTestBase):
         response = client.get(messages.HEALTH_PATH, headers=self._auth_headers())
         self.assertEqual(response.status_code, 200)
         self.assertTrue(messages.HealthResponse(**response.json()).ok)
-
-    def test_health_returns_run_id(self):
-        client = self._make_client(world_rank=0, run_id="job-42")
-        response = client.get(messages.HEALTH_PATH, headers=self._auth_headers())
-        self.assertEqual(response.json(), {"ok": True, "run_id": "job-42"})
 
     def test_only_probe_routes_skip_auth(self):
         client = self._make_client(world_rank=0)
