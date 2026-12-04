@@ -66,8 +66,8 @@ Replace cluster node IPs and trim ``node_dict`` to one host for single-node
 runs (two hosts for distributed PP). In the config, set at minimum:
 
 - ``container.image`` — your ATOM ROCm image.
-- ``container.runtime.args.volumes`` — replace ``<changeme-models-mount>`` with
-  the host models directory (for example ``/it-share-prj2-1/models``).
+- ``container.runtime.args.volumes`` — replace the ``<changeme>`` entry with
+  the host models directory mounted at ``/models``, as ``_volumes_example`` shows.
 - ``paths.shared_fs``, ``paths.log_dir``, ``paths.hf_token_file``.
 - ``model.id`` — model under test.
 
@@ -261,7 +261,7 @@ on the GPU node (shared home for ``~/input/`` and reports).
      - Yes
      - If NFS-mounted
      - If NFS-mounted
-   * - Models host mount (``<changeme-models-mount>`` → ``/models`` in container)
+   * - Models host mount (``<changeme>`` volume entry → ``/models`` in container)
      - No
      - Yes
      - Yes

@@ -23,11 +23,13 @@
         "ipc": "host",
         "privileged": true,
         "shm_size": "128G",
+        "_comment_models_mount": "Replace the models-mount <changeme> entry with the host directory that holds the weights, mounted read-only at /models, as _volumes_example shows.",
         "volumes": [
           "/home/{user-id}:/home/{user-id}",
-          "<changeme-models-mount>:/models:ro",
+          "<changeme>",
           "/dev/infiniband:/dev/infiniband"
         ],
+        "_volumes_example": ["/data/models:/models:ro"],
         "devices": [
           "/dev/dri",
           "/dev/kfd",

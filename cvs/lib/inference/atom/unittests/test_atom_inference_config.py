@@ -502,6 +502,29 @@ class TestAccuracyMoves(unittest.TestCase):
         self.assertIn("thresholds.mtp_quality -> thresholds.accuracy.mtp_quality", caught[0])
 
 
+class TestPlaceholders(unittest.TestCase):
+    def test_a_changeme_image_fails_naming_the_field(self):
+        config = _new_config()
+        config["container"]["image"] = "<changeme>"
+        with self.assertRaises(ConfigError) as caught:
+            _load(config)
+        message = str(caught.exception)
+        self.assertIn("container", message)
+        self.assertIn("image", message)
+        self.assertNotIn("rocm/atom", message)
+
+    def test_three_changeme_values_fail_once_listing_every_field(self):
+        config = _new_config()
+        config["container"]["image"] = "<changeme>"
+        config["paths"]["log_dir"] = "<changeme>"
+        config["model"]["id"] = "<changeme>"
+        with self.assertRaises(ConfigError) as caught:
+            _load(config)
+        message = str(caught.exception)
+        for field in ("image", "log_dir", "id"):
+            self.assertIn(field, message)
+
+
 class TestContainerEnvConversion(unittest.TestCase):
     MULTINODE = {"nnodes": "2", "pipeline_parallelism": "2"}
 

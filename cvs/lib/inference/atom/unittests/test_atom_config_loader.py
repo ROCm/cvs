@@ -7,7 +7,10 @@ Unit tests for cvs.lib.inference.atom.atom_config_loader and the shipped ATOM co
 
 import json
 import re
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from cvs.lib.inference.atom.atom_config_loader import (
@@ -18,6 +21,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     merge_mxfp4_triton_env,
     resolved_atom_image_pin,
 )
+from cvs.lib.inference.atom.atom_inference_config import ConfigError, load_inference_config
 from cvs.lib.inference.atom.unittests.shipped_configs import (
     ATOM_CONFIG_DIR,
     load_shipped,
@@ -124,6 +128,42 @@ class TestContainerBlock(unittest.TestCase):
                 f"/host/token-ro:{CONTAINER_HF_TOKEN_PATH}:ro",
             ],
         )
+
+
+def _string_values(node, path=""):
+    """Every string value under ``node`` with its path, skipping ``_`` comment and example keys."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if not str(key).startswith("_"):
+                yield from _string_values(value, f"{path}.{key}" if path else str(key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from _string_values(value, f"{path}[{index}]")
+    elif isinstance(node, str):
+        yield path, node
+
+
+class TestShippedPlaceholders(unittest.TestCase):
+    def test_every_value_to_fill_is_a_bare_changeme(self):
+        for path in shipped_config_paths():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            for field, value in _string_values(raw):
+                if "<changeme" in value.lower():
+                    with self.subTest(config=path.name, field=field):
+                        self.assertEqual(value, "<changeme>")
+
+    def test_an_unfilled_shipped_config_fails_naming_each_field_to_fill(self):
+        name = "mi355x_atom_vllm_qwen3.5-397b-a17b_fp8_distributed.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(ATOM_CONFIG_DIR / name, Path(tmp) / name)
+            threshold_name = json.loads((ATOM_CONFIG_DIR / name).read_text(encoding="utf-8"))["threshold_json"]
+            shutil.copy(ATOM_CONFIG_DIR / threshold_name, Path(tmp) / threshold_name)
+            with self.assertRaises(ConfigError) as caught:
+                load_inference_config(Path(tmp) / name, {"username": "u"}, warn=False)
+        message = str(caught.exception)
+        for field in ("image", "runtime.args.volumes[1]", "env.NCCL_IB_HCA", "env.NCCL_SOCKET_IFNAME"):
+            self.assertIn(field, message)
+        self.assertNotIn("ionic_0", message)
 
 
 class TestShippedConfigs(unittest.TestCase):
