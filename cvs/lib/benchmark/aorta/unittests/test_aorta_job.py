@@ -341,16 +341,23 @@ class TestAortaJob(unittest.TestCase):
         self.assertIn("NPROC=8", "\n".join(logs.output))
         self.assertEqual(job.launch_env["NPROC"], "2")
 
-    def test_script_mode_warns_when_visible_devices_are_fewer_than_ranks(self):
+    def test_script_mode_rejects_insufficient_visible_devices_before_remote_work(self):
         self.orch.hosts = ["node-a"]
-        self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
-        self.raw["multi_node"] = {"master_port": 29500}
         self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0"
-        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
-            job = self.job()
+        job = self.job()
+        with self.assertRaisesRegex(ValueError, r"HIP_VISIBLE_DEVICES has fewer entries \(1\).*ranks per node \(2\)"):
             job.build_launch_cmd()
-            job._start_phase(job.launch_commands, "benchmark", job.launch_env)
-        self.assertIn("HIP_VISIBLE_DEVICES", "\n".join(logs.output))
+        self.orch.exec.assert_not_called()
+        self.orch.exec_cmd_list.assert_not_called()
+        self.orch.download_file.assert_not_called()
+
+    def test_script_mode_rejects_extra_env_visible_device_override(self):
+        self.orch.hosts = ["node-a"]
+        self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0,1"
+        self.raw["multi_node"] = {"extra_env": {"HIP_VISIBLE_DEVICES": "0"}}
+        with self.assertRaisesRegex(ValueError, r"HIP_VISIBLE_DEVICES has fewer entries \(1\).*ranks per node \(2\)"):
+            self.job().build_launch_cmd()
+        self.orch.exec.assert_not_called()
 
     def test_script_mode_matching_rank_settings_do_not_warn(self):
         self.orch.hosts = ["node-a"]

@@ -84,7 +84,7 @@ Workload and launch
        crosses a non-mapping value fails the benchmark stage. The applied YAML is saved as
        ``effective_config.yaml`` in the run output directory.
    * - ``gpus_per_node``
-     - Required positive GPU count used per node. Sets the ranks launched per node unless ``multi_node.nproc_per_node`` is set: exported as ``NPROC`` to ``experiment_script`` (read by Aorta's ``launch_rocm.sh``) and passed as torchrun ``--nproc_per_node``. Also used to aggregate metrics. A configured ``NPROC`` is replaced, with a warning.
+     - Required positive GPU count used per node. Sets the ranks launched per node unless ``multi_node.nproc_per_node`` is set: exported as ``NPROC`` to ``experiment_script`` (read by Aorta's ``launch_rocm.sh``) and passed as torchrun ``--nproc_per_node``. Also used to aggregate metrics. A configured ``NPROC`` is replaced, with a warning. Script mode fails before launch when a non-empty ``HIP_VISIBLE_DEVICES`` list has fewer devices than ranks.
    * - ``timeout_seconds``
      - Positive bound for each build, benchmark or analysis phase; default 3600 seconds.
    * - ``multi_node.master_launch_mode``

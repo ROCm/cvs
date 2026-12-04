@@ -328,11 +328,23 @@ class AortaJob:
         return self.master_port
 
     def _launch_env(self):
-        """Export NPROC for Aorta's script launcher, which uses it as torchrun ranks per node."""
-        return {"NPROC": str(self.ranks_per_node)} if self.mode == "script" else {}
+        """Validate script GPU visibility and export its torchrun rank count as NPROC."""
+        if self.mode != "script":
+            return {}
+        env = {**self.config.container.env, **self.config.multi_node.extra_env}
+        visible = env.get("HIP_VISIBLE_DEVICES")
+        if visible:
+            devices = [device for device in str(visible).split(",") if device.strip()]
+            if len(devices) < self.ranks_per_node:
+                raise ValueError(
+                    f"Aorta HIP_VISIBLE_DEVICES has fewer entries ({len(devices)}) than "
+                    f"configured ranks per node ({self.ranks_per_node})"
+                )
+        return {"NPROC": str(self.ranks_per_node)}
 
     def build_launch_cmd(self):
         """Resolve rendezvous on the first cluster node for either mode and build every rank's command."""
+        self.launch_env = self._launch_env()
         self._resolve_master_port()
         log.info(
             "Aorta %s mode rendezvous %s:%s with %s ranks per node",
@@ -346,7 +358,6 @@ class AortaJob:
             # Launchers such as Aorta's launch_rocm.sh read only the YAML path and drop --override.
             if self.config.training_overrides:
                 config_path = self._write_effective_config()
-            self.launch_env = self._launch_env()
             self.launch_commands = [self._build_experiment_command(config_path)]
             return self.launch_commands
         self.launch_commands = [
@@ -366,9 +377,6 @@ class AortaJob:
                     ranks,
                     ranks,
                 )
-            visible = env.get("HIP_VISIBLE_DEVICES")
-            if visible and len([device for device in visible.split(",") if device.strip()]) < ranks:
-                log.warning("Aorta HIP_VISIBLE_DEVICES=%s lists fewer GPUs than the %s ranks per node", visible, ranks)
         env.update(launch_env or {})
         exports = [f"export {key}={shlex.quote(str(value))}" for key, value in env.items()]
         if "LD_LIBRARY_PATH" not in env:
