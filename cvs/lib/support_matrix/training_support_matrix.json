@@ -142,6 +142,86 @@
           "unsupported_params": {}
         }
       }
-    }
+    },
+      "pytorch_vision": {
+        "models": {
+          "resnet18": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "resnet50": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vit_b_16": {
+            "aliases": [
+              "google/vit-base-patch16-224"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vit_base_patch16_224": {
+            "aliases": [
+              "google/vit-base-patch16-224"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "detr_resnet50": {
+            "aliases": [
+              "facebook/detr-resnet-50"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "segformer_b0": {
+            "aliases": [
+              "nvidia/segformer-b0-finetuned-ade-512-512",
+              "nvidia/mit-b0"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vim_small": {
+            "aliases": [
+              "hustvl/Vim-small-midclstok"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen2_5_vl_7b": {
+            "aliases": [
+              "Qwen/Qwen2.5-VL-7B-Instruct"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen2_5_vl_72b": {
+            "aliases": [
+              "Qwen/Qwen2.5-VL-72B-Instruct"
+            ],
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          }
+        }
+      }
   }
 }
