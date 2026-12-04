@@ -202,7 +202,7 @@ class TestVllmConfigModel(unittest.TestCase):
         bad = (
             ({"ep": False}, "server_params.dp > 1 requires server_params.ep=true"),
             ({"pp": 2}, "requires server_params.pp=1 and vllm.distributed_executor_backend=mp"),
-            ({"tp": 24}, "requires server_params.tp to be a multiple of server_params.dp"),
+            ({"tp": 24}, "tp must be a multiple of dp"),
         )
         for params, message in bad:
             with self.subTest(params=params):
