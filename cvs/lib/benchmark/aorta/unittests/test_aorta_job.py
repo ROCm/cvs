@@ -255,7 +255,7 @@ class TestAortaJob(unittest.TestCase):
             job.build_launch_cmd()
         self.assertEqual(job.launch_commands, [])
 
-    def test_relative_output_dir_resolves_against_working_directory(self):
+    def test_relative_output_dir_is_anchored_at_working_directory(self):
         self.orch.hosts = ["node-a"]
         self.raw["output_dir"] = os.path.relpath(self.tmp.name)
         self.raw["multi_node"] = {"master_port": 29500}
@@ -269,10 +269,21 @@ class TestAortaJob(unittest.TestCase):
         self.orch.download_file.side_effect = fake_download
         job = self.job()
         job.build_launch_cmd()
-        self.assertEqual(job.output_dir, Path(self.tmp.name).resolve() / job.run_id)
+        self.assertEqual(os.path.normpath(job.output_dir), str(Path(self.tmp.name) / job.run_id))
         downloaded_path = Path(self.orch.download_file.call_args.args[1])
         self.assertTrue(downloaded_path.is_absolute())
-        self.assertTrue(downloaded_path.is_relative_to(job.output_dir))
+        self.assertTrue(Path(os.path.normpath(downloaded_path)).is_relative_to(Path(os.path.normpath(job.output_dir))))
+
+    def test_output_dir_preserves_configured_symlink(self):
+        target = Path(self.tmp.name) / "target"
+        target.mkdir()
+        link = Path(self.tmp.name) / "output-link"
+        link.symlink_to(target, target_is_directory=True)
+        self.raw["output_dir"] = str(link)
+        job = self.job()
+        self.assertEqual(job.output_dir, link / job.run_id)
+        job.output_dir.mkdir()
+        self.assertTrue((target / job.run_id).is_dir())
 
     def test_script_mode_rendezvous_uses_fabric_then_explicit_address(self):
         self.orch.hosts = ["node-a"]
