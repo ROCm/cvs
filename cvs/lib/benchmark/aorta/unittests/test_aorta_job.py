@@ -371,7 +371,7 @@ class TestAortaJob(unittest.TestCase):
         self.assertNotIn("export MASTER_ADDR=", script)
         self.assertNotIn("export MASTER_PORT=", script)
 
-    def test_warn_on_rank_mismatch(self):
+    def test_warn_on_rank_mismatch_script_mode(self):
         self.orch.hosts = ["node-a"]
         job = self.job()
         with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
@@ -379,11 +379,23 @@ class TestAortaJob(unittest.TestCase):
         with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
             self.assertIsNone(job.warn_on_rank_mismatch(8))
         self.assertIn("parsed 8 ranks", logs.output[0])
-        self.orch.hosts = ["node-a", "node-b"]
+
+    def test_warn_on_rank_mismatch_torchrun_combined(self):
         job = self.job()
-        self.assertIsNone(job.warn_on_rank_mismatch(4))
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            self.assertIsNone(job.warn_on_rank_mismatch(4))
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            job.warn_on_rank_mismatch(2)
+        self.assertIn("expected 4", "\n".join(logs.output))
+
+    def test_warn_on_rank_mismatch_torchrun_head_only(self):
         self.raw["multi_node"] = {"collect_traces": False}
-        self.assertIsNone(self.job().warn_on_rank_mismatch(2))
+        job = self.job()
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            self.assertIsNone(job.warn_on_rank_mismatch(2))
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            job.warn_on_rank_mismatch(4)
+        self.assertIn("expected 2", "\n".join(logs.output))
 
     def test_torchrun_mode_does_not_write_effective_config(self):
         self.raw["training_overrides"] = {"training.max_steps": 15, "profiling.active": 6}
