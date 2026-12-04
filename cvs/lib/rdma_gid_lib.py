@@ -171,12 +171,26 @@ def parse_gid_table_output(output):
     return tables
 
 
-def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEFAULT_GID_TYPE):
-    """Find the lowest GID index usable on every selected NIC.
+def usable_gid_indices(table, expected_gid_type=DEFAULT_GID_TYPE):
+    """Return the set of GID indices in one device's table that a verbs QP can use.
 
     On RoCE, a candidate must have the expected type and an IPv4-mapped address.
     On InfiniBand, where GID types and IPv4 addresses do not apply, every
-    populated index is a candidate, so index 0 (the port GID) normally wins.
+    populated index is a candidate.
+    """
+    return {
+        index
+        for index, entry in table.items()
+        if is_infiniband(entry.get('link_layer'))
+        or (gid_type_matches(entry['gid_type'], expected_gid_type) and gid_scope(entry['gid']) == 'ipv4-mapped')
+    }
+
+
+def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEFAULT_GID_TYPE):
+    """Find the lowest GID index usable on every selected NIC.
+
+    Candidates per NIC come from usable_gid_indices; on InfiniBand index 0 (the
+    port GID) normally wins.
     """
     common = None
     errors = []
@@ -184,12 +198,7 @@ def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEF
     for node, devices in node_dev_dict.items():
         for device in devices:
             table = tables_by_node.get(node, {}).get(device, {})
-            candidates = {
-                index
-                for index, entry in table.items()
-                if is_infiniband(entry.get('link_layer'))
-                or (gid_type_matches(entry['gid_type'], expected_gid_type) and gid_scope(entry['gid']) == 'ipv4-mapped')
-            }
+            candidates = usable_gid_indices(table, expected_gid_type)
             candidates_by_nic[f'{node}/{device}'] = candidates
             if not candidates:
                 summary = (
