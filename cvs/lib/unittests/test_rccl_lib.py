@@ -2340,6 +2340,30 @@ class TestRcclLib(unittest.TestCase):
             '/r/rccl_all_reduce_perf_a%20b.json',
         )
 
+    def test_detect_output_flag_new_binary(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': 'NEW\n'}
+        self.assertEqual(self._job(orch)._detect_output_flag('/opt/rccl tests/all_reduce_perf'), '-X')
+        command = orch.exec_on_head.call_args.args[0]
+        self.assertIn("strings '/opt/rccl tests/all_reduce_perf' | grep -Fq -e --rccl_output_file", command)
+
+    def test_detect_output_flag_ignores_merged_stderr(self):
+        for output in ('NEW\ngrep: warning: stray \\ before -', 'grep: warning: stray \\ before -\nNEW'):
+            with self.subTest(output=output):
+                orch = _FakeOrch()
+                orch.exec_on_head.return_value = {'head': output}
+                self.assertEqual(self._job(orch)._detect_output_flag('/b/all_reduce_perf'), '-X')
+
+    def test_detect_output_flag_legacy_binary(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': 'OLD'}
+        self.assertEqual(self._job(orch)._detect_output_flag('/b/all_reduce_perf'), '-x')
+
+    def test_detect_output_flag_falls_back_on_error(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.side_effect = RuntimeError('ssh down')
+        self.assertEqual(self._job(orch)._detect_output_flag('/b/all_reduce_perf'), '-x')
+
     def test_mpirun_hostfile_failure_records_launch_verdict(self):
         for method in ('run_perf', 'run_regression'):
             with self.subTest(method=method):
