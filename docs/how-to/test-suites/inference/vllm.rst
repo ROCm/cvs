@@ -405,10 +405,9 @@ CVS then bootstraps a Ray cluster before serving: ``ray start --head --port=<mas
 Using wide expert parallelism (wide-EP)
 ---------------------------------------
 
-Wide-EP serves a mixture-of-experts model as several data-parallel ranks,
-with the experts spread across every GPU. Wide-EP is on when ``server_params``
-sets ``ep`` to ``true`` and ``dp`` above 1. ``vllm_single`` accepts the same
-settings; see the MoRI note below for what it skips:
+Wide-EP serves a mixture-of-experts model across several data-parallel ranks.
+This is the layout of the packaged two-host config, with ``server_params``
+set as below:
 
 .. code:: json
 
@@ -424,30 +423,9 @@ settings; see the MoRI note below for what it skips:
       }
     }
 
-For wide-EP, ``tp`` is the total GPU count of the group (16 above), so each of
-the ``dp`` ranks runs ``tp`` ÷ ``dp`` GPUs, one GPU per rank above. ``tp`` must
-be a multiple of ``dp``. The cell keys in ``sweeps`` and ``runs`` use ``tp``
-(``TP=16`` above). Wide-EP needs ``pp`` 1 and the ``mp`` backend, and two or
-more hosts do not need pipeline parallelism on this path. Set ``dp`` to a
-multiple of the host count. The packaged
-``mi3xx_vllm_deepseek-v4-flash_base_distributed.json`` uses this layout on two
-eight-GPU hosts.
-
-Wide-EP needs MoRI in the container. After the container starts,
-``test_wide_ep_mori`` checks for the ``amd_mori`` package inside the container
-on every node. When a node has it, the stage passes without installing
-anything. When it is missing, the stage runs ``pip install`` for the pinned
-``amd_mori`` version and passes once ``import mori`` works. If the install
-fails, the stage fails, and the later stages are skipped instead of starting a
-server without MoRI. Only ``vllm_distributed`` runs this check. A one-host
-``vllm_single`` run with wide-EP on still runs the GPU check, but it does not
-check MoRI, so a run that uses the MoRI backend can fail when the server
-starts.
-
-The install lasts only as long as the container. With the default
-``container.lifetime`` of ``per_run``, it repeats on every run. To skip it, use
-an image that already includes ``amd_mori``. The nodes must reach a pip index
-that serves the pinned version.
+The meaning of each field, the rules CVS checks when the config loads, the
+flags it passes to ``vllm serve``, and the GPU and MoRI checks are in
+:ref:`vllm-wide-ep`.
 
 Troubleshooting
 ===============
