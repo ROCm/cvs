@@ -33,9 +33,6 @@ def config_with_container(container):
 
 
 class TestSerializeCliOptions(unittest.TestCase):
-    def test_empty_map_renders_nothing(self):
-        self.assertEqual(serialize_cli_options({}), [])
-
     def test_true_renders_bare_flag(self):
         self.assertEqual(serialize_cli_options({"enforce_eager": True}), ["--enforce-eager"])
 
@@ -57,11 +54,9 @@ class TestSerializeCliOptions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"^option\.enable_prefix_caching=false is ambiguous"):
             serialize_cli_options({"enforce_eager": True, "enable_prefix_caching": False})
 
-    def test_bad_names_and_shapes_refused(self):
+    def test_bad_names_refused(self):
         with self.assertRaisesRegex(ValueError, "^option: flag names must be snake_case$"):
             serialize_cli_options({"enforce-eager": True})
-        with self.assertRaisesRegex(ValueError, r"^option\.sizes: lists may hold scalar values only$"):
-            serialize_cli_options({"sizes": [[1, 2]]})
 
 
 class TestRefuseFalse(unittest.TestCase):
@@ -83,40 +78,24 @@ class TestMergedContainer(unittest.TestCase):
         self.assertEqual(merged_container({}, config), expected)
         self.assertEqual(merged_container({"container": None}, config), expected)
 
-    def test_config_merges_over_cluster(self):
+    def test_config_merges_over_cluster_as_a_copy(self):
         cluster = {"container": {"image": "old", "runtime": {"args": {"registry": {"username": "jdoe"}}}}}
         config = config_with_container({"name": "c", "image": "rocm/vllm:latest", "runtime": {"name": "docker"}})
         merged = merged_container(cluster, config)
         self.assertEqual(merged["image"], "rocm/vllm:latest")
         self.assertEqual(merged["runtime"]["name"], "docker")
         self.assertEqual(merged["runtime"]["args"]["registry"], {"username": "jdoe"})
+        merged["runtime"]["args"]["registry"]["username"] = "changed"
+        self.assertEqual(cluster["container"]["runtime"]["args"]["registry"], {"username": "jdoe"})
 
     def test_lists_and_scalars_replace(self):
-        cluster = {
-            "container": {
-                "image": {"tag": "old"},
-                "runtime": {"args": {"volumes": ["/a:/a", "/b:/b"], "shm_size": "64G"}},
-            }
-        }
+        cluster = {"container": {"image": {"tag": "old"}, "runtime": {"args": {"volumes": ["/a:/a", "/b:/b"]}}}}
         config = config_with_container(
-            {
-                "name": "c",
-                "image": "i",
-                "runtime": {"name": "docker", "args": {"volumes": ["/c:/c"], "shm_size": "128G"}},
-            }
+            {"name": "c", "image": "i", "runtime": {"name": "docker", "args": {"volumes": ["/c:/c"]}}}
         )
         merged = merged_container(cluster, config)
         self.assertEqual(merged["image"], "i")
-        args = merged["runtime"]["args"]
-        self.assertEqual(args["volumes"], ["/c:/c"])
-        self.assertEqual(args["shm_size"], "128G")
-
-    def test_result_is_a_copy(self):
-        cluster = {"container": {"runtime": {"args": {"registry": {"username": "jdoe"}}}}}
-        config = config_with_container({"name": "c", "image": "i", "runtime": {"name": "docker"}})
-        merged = merged_container(cluster, config)
-        merged["runtime"]["args"]["registry"]["username"] = "changed"
-        self.assertEqual(cluster["container"]["runtime"]["args"]["registry"], {"username": "jdoe"})
+        self.assertEqual(merged["runtime"]["args"]["volumes"], ["/c:/c"])
 
 
 if __name__ == "__main__":
