@@ -12,6 +12,7 @@ from cvs.lib.report.cell_build import (
     build_all_cells,
     build_cell_record,
     is_gated,
+    margin_text,
     metric_pass,
     resolve_pytest_nodeids_for_cell,
     tier_status,
@@ -205,6 +206,8 @@ class TestCellBuild(unittest.TestCase):
         self.assertEqual(bar_pct(1.0, {"kind": "within", "value": 1.0}), 100.0)
         self.assertEqual(bar_pct(1.0, {"kind": "unknown", "value": 1.0}), 50.0)
         self.assertEqual(bar_pct(1.0, {"kind": "min", "value": 0.0}), 0.0)
+        self.assertEqual(bar_pct(10.0, {"kind": "info"}), 0.0)
+        self.assertIsNone(margin_text(10.0, {"kind": "info"}))
 
     def test_default_evaluator_preserves_legacy_bar_coercion(self):
         variant = generic_variant()
