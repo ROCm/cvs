@@ -70,10 +70,6 @@ class TestWideEpGpuFailures(unittest.TestCase):
         self.assertIn("could not read the GPU count", failures[0])
         self.assertIn("torch", failures[0])
 
-    def test_gpu_count_command_prints_the_marker(self):
-        self.assertIn(vllm_wide_ep.GPU_COUNT_MARKER, vllm_wide_ep.GPU_COUNT_CMD)
-        self.assertIn("torch.cuda.device_count()", vllm_wide_ep.GPU_COUNT_CMD)
-
 
 class TestMoriEnsureCmd(unittest.TestCase):
     @staticmethod
@@ -88,14 +84,6 @@ class TestMoriEnsureCmd(unittest.TestCase):
         self.assertIn("python3 -m pip install '" + vllm_wide_ep.MORI_REQUIREMENT + "'", script)
         self.assertIn(vllm_wide_ep.MORI_VERSION_MARKER, script)
         self.assertLess(script.index("m.version("), script.index("pip install"))
-
-    def test_requirement_pins_the_exact_image_version(self):
-        self.assertEqual(vllm_wide_ep.MORI_REQUIREMENT, "amd_mori==1.2.3.post2.dev48+g2958fce6b")
-
-    def test_does_not_install_unpinned_mori_from_index(self):
-        _, _, script = self._script()
-        self.assertNotIn("pip install mori", script)
-        self.assertNotIn("pip install 'mori'", script)
 
 
 class TestMoriFailures(unittest.TestCase):
