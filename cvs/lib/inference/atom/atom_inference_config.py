@@ -500,6 +500,10 @@ _LEGACY_LAYOUT_MESSAGE = (
     "Deprecated ATOM config layout (params, roles, sweep, profiles). Use server_params, "
     "benchmark_params, atom and sweeps; the old layout will be removed in a future release."
 )
+_PROFILES_MESSAGE = (
+    " This run uses the default profile {profile!r}; split each profile into its own config file, "
+    "<stem>_<profile>.json, with one threshold file per profile."
+)
 # Each legacy params key goes to the serving-schema path the old-key table maps,
 # or to its current path where the serving schema has none.
 _LEGACY_PARAM_PATHS = {
@@ -563,16 +567,19 @@ def _is_legacy_layout(raw):
     return any(isinstance(raw.get(name), dict) for name in ("params", "roles", "profiles"))
 
 
-def _legacy_profile(raw, profile):
-    """The flat config and threshold cells the legacy loader picked for ``profile``."""
+def _legacy_profile(raw):
+    """The flat config and threshold cells the legacy loader picked with no profile option."""
     thresholds = raw.get("thresholds") or {}
     profiles = raw.get("profiles") if isinstance(raw.get("profiles"), dict) else None
     if profiles is None:
-        flat, threshold_name = dict(raw), (profile or "perf").strip()
+        flat, threshold_name = dict(raw), "perf"
     else:
-        selected = (profile or raw.get("default_profile") or "").strip()
+        selected = str(raw.get("default_profile") or "").strip()
         if selected not in profiles:
-            raise ValueError(f"unknown config profile {selected!r} (known: {', '.join(sorted(profiles))})")
+            raise ValueError(
+                f"default_profile {selected!r} is not one of the profiles ({', '.join(sorted(profiles))}); "
+                "split each profile into its own config file"
+            )
         body = dict(profiles[selected])
         threshold_name = str(body.pop("threshold_profile", None) or selected).strip()
         flat = {**{k: raw[k] for k in _LEGACY_SHARED_KEYS if k in raw}, **body}
@@ -622,9 +629,9 @@ def _legacy_cells(sweep, tp, pp):
     ]
 
 
-def _legacy_to_serving(raw, profile):
+def _legacy_to_serving(raw):
     """A legacy-layout config in the serving layout, which the ATOM old-key table then maps."""
-    flat, thresholds = _legacy_profile(raw, profile)
+    flat, thresholds = _legacy_profile(raw)
     params = {**_LEGACY_PARAM_DEFAULTS, **(flat.get("params") or {})}
     config = {k: v for k, v in flat.items() if k not in _LEGACY_LAYOUT_KEYS}
     config["server_params"] = {"model": (flat.get("model") or {}).get("id", "")}
@@ -656,19 +663,21 @@ def _legacy_to_serving(raw, profile):
     return config
 
 
-def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
+def resolve_old_atom_keys(raw, file_gpu_arch=None):
     """Map an old ATOM config, with its attached ``thresholds``, to the current names.
 
     A legacy-layout config (``params``, ``roles``, ``sweep``, ``profiles``) is
-    first laid out as a serving config for ``profile``, as the legacy loader
-    picked it. Returns the converted config and one warning message, or the
-    input and ``None`` when it holds no old key.
+    first laid out as a serving config, as the legacy loader picked it with no
+    profile option: a ``profiles`` config runs its ``default_profile``. Returns
+    the converted config and one warning message, or the input and ``None``
+    when it holds no old key.
     """
     layout = None
     if _is_legacy_layout(raw):
-        raw, layout = _legacy_to_serving(raw, profile), _LEGACY_LAYOUT_MESSAGE
-    elif profile:
-        raise ValueError("a config profile applies only to an ATOM config with profiles")
+        layout = _LEGACY_LAYOUT_MESSAGE
+        if isinstance(raw.get("profiles"), dict):
+            layout += _PROFILES_MESSAGE.format(profile=str(raw.get("default_profile") or "").strip())
+        raw = _legacy_to_serving(raw)
     converted, message = resolve_old_keys(
         raw,
         _OLD_KEYS,
@@ -692,14 +701,13 @@ def resolve_old_atom_keys(raw, profile=None, file_gpu_arch=None):
     return converted, " ".join(part for part in (layout, message) if part) or None
 
 
-def load_inference_config(config_path, cluster_dict, warn=True, profile=None):
+def load_inference_config(config_path, cluster_dict, warn=True):
     """Load and validate one ATOM config against its resolved cluster dict.
 
     Runs the shared inference load path with `AtomConfig` and ATOM's old-key
     tables: placeholders, the threshold file it names (none records every
     metric without gating), one warning naming each old key unless ``warn`` is
-    false, then validation. ``profile`` picks a legacy multi-profile config's
-    profile, else its ``default_profile``. ``gpu_arch`` comes from the
+    false, then validation. ``gpu_arch`` comes from the
     ``{gpu}_atom_*.json`` file name; a config's own ``gpu_arch`` must match it,
     and is kept only when the file name has no such prefix. A config that does
     not validate raises `ConfigError` naming each field, never a value.
@@ -707,7 +715,7 @@ def load_inference_config(config_path, cluster_dict, warn=True, profile=None):
     file_gpu_arch = _file_gpu_arch(config_path)
 
     def resolve_old(raw):
-        converted, message = resolve_old_atom_keys(raw, profile, file_gpu_arch)
+        converted, message = resolve_old_atom_keys(raw, file_gpu_arch)
         if not str(converted.get("gpu_arch") or "").strip():
             converted = {**converted, "gpu_arch": gpu_arch_from_config_path(config_path)}
         return converted, message

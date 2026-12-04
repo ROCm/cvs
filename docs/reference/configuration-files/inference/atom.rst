@@ -85,8 +85,8 @@ Config stems use ``mi3xx_*`` (gfx942) or ``mi355x_*`` (gfx950). ``mi3xx_*`` conf
 
 Two JSON shapes ship:
 
-- **Native profiles.** ``schema_version`` is ``2``. Job shapes live under ``profiles``. ``default_profile`` selects the shape when ``--config_profile`` (or ``CVS_CONFIG_PROFILE``) is omitted. The packaged DeepSeek-R1 and Qwen FP8 single-node stems use ``perf`` and ``mtp3``.
-- **Serving schema.** Top-level ``server_params``, ``benchmark_params``, ``sweeps``, and ``runs``. Used by ``*_atom_vllm_*`` and ``*_atom_sglang_*`` stems. ``--config_profile`` is rejected.
+- **Native layout.** One workload per file, under ``params``, ``roles`` and ``sweeps``. The packaged DeepSeek-R1, Qwen FP8 and GLM-5.2 single-node stems ship a ``_single_perf`` and a ``_single_mtp3`` file, each with its own threshold file.
+- **Serving schema.** Top-level ``server_params``, ``benchmark_params``, ``sweeps``, and ``runs``. Used by ``*_atom_vllm_*`` and ``*_atom_sglang_*`` stems.
 
 Top-level keys that start with ``_`` (for example ``_comment``) are ignored.
 
@@ -103,16 +103,16 @@ List the directory with ``cvs config list inference/atom``. Each config's ``thre
      - Files
      - Driver
    * - ``mi3xx_atom_deepseek-r1_fp8``
-     - ``_single`` (``perf``, ``mtp3``)
+     - ``_single_perf``, ``_single_mtp3``
      - ``atom``
    * - ``mi355x_atom_deepseek-r1_fp8``
-     - ``_single`` (``perf``, ``mtp3``)
+     - ``_single_perf``, ``_single_mtp3``
      - ``atom``
    * - ``mi3xx_atom_qwen3.5-397b-a17b_fp8``
-     - ``_single`` (``perf``, ``mtp3``)
+     - ``_single_perf``, ``_single_mtp3``
      - ``atom``
    * - ``mi355x_atom_qwen3.5-397b-a17b_fp8``
-     - ``_single`` (``perf``, ``mtp3``)
+     - ``_single_perf``, ``_single_mtp3``
      - ``atom``
    * - ``mi355x_atom_kimi-k27-code_mxfp4``
      - ``_single``
@@ -136,7 +136,7 @@ List the directory with ``cvs config list inference/atom``. Each config's ``thre
      - ``_single``
      - ``vllm_atom``
    * - ``mi3xx_atom_glm-5.2_fp8``
-     - ``_single`` (``perf``, ``mtp3``)
+     - ``_single_perf``, ``_single_mtp3``
      - ``atom`` (TP8)
    * - ``mi3xx_atom_vllm_glm-5.2_fp8``
      - ``_single``, ``_distributed``
@@ -163,28 +163,28 @@ List the directory with ``cvs config list inference/atom``. Each config's ``thre
      - ``_single``, ``_distributed``
      - ``sglang``
 
-Native Qwen threshold files omit ``_single`` in the filename: ``mi325x_atom_qwen3.5-397b-a17b_fp8_threshold.json`` and ``mi355x_atom_qwen3.5-397b-a17b_fp8_threshold.json``.
+Native Qwen threshold files omit ``_single`` in the filename, for example ``mi325x_atom_qwen3.5-397b-a17b_fp8_perf_threshold.json`` and ``mi325x_atom_qwen3.5-397b-a17b_fp8_mtp3_threshold.json``.
 
-Config profiles
-===============
+Performance and MTP files
+=========================
 
-On a ``schema_version`` ``2`` file, ``--config_profile NAME`` (or ``CVS_CONFIG_PROFILE``) selects one profile. The DeepSeek-R1 FP8 and Qwen FP8 single-node stems use the same names:
+The DeepSeek-R1 FP8, Qwen FP8 and GLM-5.2 single-node stems ship one file per workload. Pass the one you want to ``--config_file``:
 
 .. list-table::
    :widths: 2 2 4
    :header-rows: 1
 
-   * - ``--config_profile``
+   * - File
      - Driver
      - Use when
-   * - ``perf`` (default)
+   * - ``<stem>_single_perf.json``
      - ``atom``
-     - Serving sweep plus the accuracy tasks in that profile
-   * - ``mtp3``
+     - Serving sweep plus its accuracy tasks
+   * - ``<stem>_single_mtp3.json``
      - ``atom``
      - Speculative decode (``--method mtp``, ``--num-speculative-tokens 3``) plus MTP quality checks
 
-Serving-schema files raise ``serving-schema atom configs do not support --config_profile``. An unknown name raises ``unknown config profile``, and the message lists the names in the file.
+A config with ``profiles`` from an earlier release still loads and runs its ``default_profile``, with a deprecation warning. To run another profile, split each profile into its own file, ``<stem>_<profile>.json``, with its own threshold file.
 
 Fields you must customize
 =========================
@@ -236,21 +236,12 @@ Fields:
    * - Field
      - Required
      - Meaning
-   * - ``schema_version``
-     - on profile files
-     - ``2`` for multi-profile files. Serving-schema files omit it.
    * - ``framework``
      - no
      - ``atom`` when set.
-   * - ``default_profile``
-     - on profile files
-     - Profile used when ``--config_profile`` is omitted. Packaged stems use ``perf``.
-   * - ``profiles``
-     - on profile files
-     - Map of profile name to a workload body.
    * - ``enforce_thresholds``
      - no (default ``true``)
-     - Inside the profile on a ``schema_version`` ``2`` file, and at the top level on a serving-schema file. ``false`` records metrics and asserts no threshold spec. Packaged files set ``false``.
+     - ``false`` records metrics and asserts no threshold spec. Packaged files set ``false``.
    * - ``threshold_json``
      - yes
      - Sibling threshold filename.
@@ -276,7 +267,7 @@ Fields:
      - native ``atom``
      - ``atom_args`` (required for ``driver`` ``atom``), ``env``, and optional ``ib_hca_devices`` / ``ib_netdev``.
    * - ``params``
-     - native profiles
+     - native layout
      - Driver and client workload. See below.
    * - ``sweeps``
      - yes
@@ -306,7 +297,7 @@ Fields:
 ``params`` and ``server_params``
 --------------------------------
 
-Native profiles use ``params``. Serving-schema files use ``server_params`` for the server and ``benchmark_params`` for the client. The loader maps ``server_params.backend`` to the driver: ``atom`` stays ``atom``, ``vllm`` and ``vllm_atom`` become ``vllm_atom``, and ``sglang`` stays ``sglang``.
+Native-layout files use ``params``. Serving-schema files use ``server_params`` for the server and ``benchmark_params`` for the client. The loader maps ``server_params.backend`` to the driver: ``atom`` stays ``atom``, ``vllm`` and ``vllm_atom`` become ``vllm_atom``, and ``sglang`` stays ``sglang``.
 
 .. list-table::
    :widths: 3 5
@@ -388,7 +379,7 @@ Native ``atom`` with ``nnodes`` greater than 1 is data parallel. ``pipeline_para
 Threshold files
 ===============
 
-A native threshold file maps ``profiles.<name>`` to cell keys. A serving-schema threshold file maps cell keys at the top level. Each cell maps a bare metric name to ``{kind, value}``.
+A threshold file maps cell keys at the top level. Each cell maps a bare metric name to ``{kind, value}``.
 
 With ``enforce_thresholds`` true, every gated metric in a cell needs a spec. Metrics absent from the benchmark artifact are skipped. A tier whose gated metrics are all absent fails that ``test_cell_metrics`` row. The ``scaling`` tier skips when ``nnodes`` is 1.
 
@@ -467,10 +458,8 @@ Errors
 
    * - Message
      - What to change
-   * - ``serving-schema atom configs do not support --config_profile``
-     - Omit ``--config_profile`` on a vLLM or SGLang stem.
-   * - ``unknown config profile``
-     - Use a name listed in the error. Packaged profile stems define ``perf`` and ``mtp3``.
+   * - ``default_profile ... is not one of the profiles``
+     - Split each profile into its own config file, or set ``default_profile`` to a name listed in the error.
    * - ``threshold_json not found``
      - Copy the named sibling next to the config.
    * - ``multiple *threshold.json files next to config (ambiguous)``

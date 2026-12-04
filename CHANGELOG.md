@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The old vLLM config keys are deprecated in favor of the shared inference config names in the vLLM configuration reference. A 0.3.0 vLLM config and its threshold file still load with one warning naming each old key; its wait and poll settings become the two `timeouts` totals.
 
 - ATOM `quant_parity.reference_config_stem` is removed, and quant parity results no longer include its always-empty row. Delete it from ATOM configs; CVS drops it with a warning until then.
+- The `--config_profile` option and `CVS_CONFIG_PROFILE` are removed. The ATOM DeepSeek-R1, Qwen FP8 and GLM-5.2 single-node configs ship as `<stem>_single_perf.json` and `<stem>_single_mtp3.json`, each with its own threshold file; pass the one you want to `--config_file`. A config with `profiles` still runs its `default_profile`, with a warning.
 
 
 ## [0.3.0] - 2026-11-02

@@ -23,13 +23,7 @@ def shipped_config_paths():
     return sorted(path for path in ATOM_CONFIG_DIR.glob("*.json") if "threshold" not in path.name)
 
 
-def shipped_profiles(name):
-    """A shipped config's profile names, or ``[None]`` when it has none."""
-    raw = json.loads((ATOM_CONFIG_DIR / name).read_text(encoding="utf-8"))
-    return sorted(raw.get("profiles") or {}) or [None]
-
-
-def load_shipped(name, profile=None, warn=False):
+def load_shipped(name, warn=False):
     """Load ``name`` from the shipped ATOM configs against a fixed cluster dict."""
     source = ATOM_CONFIG_DIR / name
     config_text = _CHANGEME.sub("filled", source.read_text(encoding="utf-8"))
@@ -39,4 +33,4 @@ def load_shipped(name, profile=None, warn=False):
         target.write_text(config_text, encoding="utf-8")
         if threshold_name:
             shutil.copy(ATOM_CONFIG_DIR / threshold_name, Path(tmp) / threshold_name)
-        return load_inference_config(target, CLUSTER, warn=warn, profile=profile)
+        return load_inference_config(target, CLUSTER, warn=warn)

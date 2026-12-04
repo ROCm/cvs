@@ -60,12 +60,12 @@ def _write(tmp, config, thresholds, stem):
     return path
 
 
-def _load(config, thresholds=None, stem="mi355x_atom_test", category=FutureWarning, profile=None):
+def _load(config, thresholds=None, stem="mi355x_atom_test", category=FutureWarning):
     with tempfile.TemporaryDirectory() as tmp:
         path = _write(tmp, config, thresholds, stem)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            loaded = load_inference_config(path, {"username": "jdoe"}, profile=profile)
+            loaded = load_inference_config(path, {"username": "jdoe"})
     return loaded, [str(w.message) for w in caught if issubclass(w.category, category)]
 
 
@@ -622,7 +622,7 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertFalse(loaded.atom.reuse_server_across_sweep)
         self.assertEqual(loaded.runs, [CELL])
 
-    def test_a_profile_config_runs_the_default_or_named_profile_with_its_threshold_profile(self):
+    def _profiles_config(self, default="perf"):
         mtp = _legacy_body()
         mtp["roles"]["server"]["atom_args"] = ["-tp", "8", "--method", "mtp"]
         mtp["threshold_profile"] = "spec"
@@ -630,33 +630,39 @@ class TestLegacyLayout(unittest.TestCase):
             **{k: v for k, v in _legacy_config().items() if k in ("threshold_json", "paths", "model")},
             "schema_version": 2,
             "framework": "atom",
-            "default_profile": "perf",
             "profiles": {"perf": _legacy_body(), "mtp3": mtp},
         }
+        if default is not None:
+            config["default_profile"] = default
+        return config
+
+    def test_a_profile_config_runs_its_default_profile_and_says_to_split_the_file(self):
         thresholds = {
             "profiles": {
                 "perf": {CELL: {"failed": {"kind": "max", "value": 0}}},
                 "spec": {CELL: {"failed": {"kind": "max", "value": 5}}},
             }
         }
-        perf, caught = _load(config, thresholds)
+        perf, caught = _load(self._profiles_config(), thresholds)
         self.assertEqual(len(caught), 1)
+        self.assertIn("uses the default profile 'perf'", caught[0])
+        self.assertIn("<stem>_<profile>.json", caught[0])
         self.assertEqual(perf.atom.atom_args, ["-tp", "8"])
         self.assertEqual(perf.thresholds.get(CELL)["failed"]["value"], 0)
-        spec, _ = _load(config, thresholds, profile="mtp3")
+        spec, _ = _load(self._profiles_config(default="mtp3"), thresholds)
         self.assertEqual(spec.atom.atom_args[-2:], ["--method", "mtp"])
         self.assertEqual(spec.thresholds.get(CELL)["failed"]["value"], 5)
-        with self.assertRaisesRegex(ValueError, r"unknown config profile 'x' \(known: mtp3, perf\)"):
-            _load(config, thresholds, profile="x")
+
+    def test_a_profile_config_without_a_known_default_fails_naming_the_profiles(self):
+        for default in (None, "x"):
+            with self.subTest(default=default):
+                with self.assertRaisesRegex(ValueError, r"not one of the profiles \(mtp3, perf\)"):
+                    _load(self._profiles_config(default=default))
 
     def test_a_threshold_profile_file_selects_perf_for_a_flat_legacy_config(self):
         thresholds = {"profiles": {"perf": {CELL: {"failed": {"kind": "max", "value": 3}}}}}
         loaded, _ = _load(_legacy_config(), thresholds)
         self.assertEqual(loaded.thresholds.get(CELL)["failed"]["value"], 3)
-
-    def test_a_profile_for_a_config_without_the_legacy_layout_fails(self):
-        with self.assertRaisesRegex(ValueError, "applies only to an ATOM config with profiles"):
-            _load(_new_config(), profile="perf")
 
     def test_a_legacy_sweep_block_becomes_sweeps_and_runs(self):
         config = _legacy_config()

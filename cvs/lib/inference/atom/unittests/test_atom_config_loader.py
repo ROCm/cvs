@@ -26,7 +26,6 @@ from cvs.lib.inference.atom.unittests.shipped_configs import (
     ATOM_CONFIG_DIR,
     load_shipped,
     shipped_config_paths,
-    shipped_profiles,
 )
 from cvs.parsers.schemas import ServingContainerSpec
 
@@ -170,18 +169,17 @@ class TestShippedConfigs(unittest.TestCase):
     def test_every_shipped_config_loads_and_has_a_threshold_cell_for_each_run(self):
         loaded = 0
         for path in shipped_config_paths():
-            for profile in shipped_profiles(path.name):
-                with self.subTest(config=path.name, profile=profile):
-                    variant = load_shipped(path.name, profile=profile)
-                    loaded += 1
-                    if not variant.threshold_json:
-                        continue
-                    for cell in variant.expected_cells():
-                        self.assertIn(cell, variant.thresholds.cells, f"missing threshold cell {cell!r}")
+            with self.subTest(config=path.name):
+                variant = load_shipped(path.name)
+                loaded += 1
+                if not variant.threshold_json:
+                    continue
+                for cell in variant.expected_cells():
+                    self.assertIn(cell, variant.thresholds.cells, f"missing threshold cell {cell!r}")
         self.assertGreater(loaded, 0)
 
     def test_the_gpu_arch_comes_from_the_file_name(self):
-        self.assertEqual(load_shipped("mi3xx_atom_qwen3.5-397b-a17b_fp8_single.json").gpu_arch, "mi3xx")
+        self.assertEqual(load_shipped("mi3xx_atom_qwen3.5-397b-a17b_fp8_single_perf.json").gpu_arch, "mi3xx")
         self.assertEqual(load_shipped("mi355x_atom_kimi-k27-code_mxfp4_single.json").gpu_arch, "mi355x")
 
     def test_a_mi355x_mxfp4_config_gets_no_triton_env(self):
@@ -191,7 +189,7 @@ class TestShippedConfigs(unittest.TestCase):
 
     def test_the_drivers_come_from_the_file_dialect(self):
         cases = (
-            ("mi3xx_atom_deepseek-r1_fp8_single.json", "atom"),
+            ("mi3xx_atom_deepseek-r1_fp8_single_perf.json", "atom"),
             ("mi3xx_atom_vllm_deepseek-r1_fp8_single.json", "vllm_atom"),
             ("mi3xx_atom_sglang_deepseek-r1_fp8_single.json", "sglang"),
         )
@@ -209,7 +207,7 @@ class TestShippedConfigs(unittest.TestCase):
         self.assertIn("scaling.efficiency_pct", variant.thresholds.get("ISL=512,OSL=512,TP=8,PP=2,CONC=16"))
 
     def test_the_mtp3_profile_enables_mtp_quality(self):
-        variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single.json", profile="mtp3")
+        variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single_mtp3.json")
         self.assertIn("--method", variant.atom.atom_args)
         self.assertTrue(variant.accuracy.mtp_quality.enabled)
         self.assertIn("mtp.acceptance_rate", variant.thresholds.accuracy.mtp_quality)
@@ -217,7 +215,7 @@ class TestShippedConfigs(unittest.TestCase):
         self.assertEqual(len(variant.expected_cells()), 3)
 
     def test_the_accuracy_tasks_and_thresholds_load_under_lm_eval(self):
-        variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single.json")
+        variant = load_shipped("mi3xx_atom_deepseek-r1_fp8_single_perf.json")
         tasks = variant.lm_eval_tasks()
         self.assertEqual(len(tasks), 9)
         self.assertEqual(tasks[0].id, "gsm8k_flex")

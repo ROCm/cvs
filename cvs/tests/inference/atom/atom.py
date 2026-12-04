@@ -140,17 +140,13 @@ def _spec_dicts(cell):
 
 def _collection_variant(config, config_file):
     """The config as the ``variant_config`` fixture will load it, for collection-time parametrization."""
-    profile = config.getoption("config_profile", default=None)
-    if not profile:
-        profile = os.environ.get("CVS_CONFIG_PROFILE")
-    profile = (profile or "").strip() or None
     cluster = {}
     cluster_file = config.getoption("cluster_file", default=None)
     if cluster_file:
         with open(cluster_file) as fp:
             cluster = resolve_cluster_config_placeholders(json.load(fp))
     try:
-        return load_inference_config(config_file, cluster, warn=False, profile=profile)
+        return load_inference_config(config_file, cluster, warn=False)
     except ValueError as exc:
         raise pytest.UsageError(str(exc)) from None
 
