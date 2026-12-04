@@ -1,8 +1,11 @@
 # cvs/lib/unittests/test_utils_lib.py
+import json
 import os
 import shlex
 import tempfile
 import unittest
+
+import pytest
 from unittest.mock import patch
 
 import cvs.lib.utils_lib as utils_lib
@@ -418,6 +421,41 @@ class TestResolveRunDirPlaceholder(unittest.TestCase):
         self.assertEqual(resolved["log_path"], "/var/log/cvs")
         self.assertEqual(resolved["user"], "jdoe")
         self.assertIsNone(RunLayout._instance)
+
+
+class TestLoadConfigSection(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def write(self, text):
+        path = os.path.join(self.tmpdir.name, 'config.json')
+        with open(path, 'w') as f:
+            f.write(text)
+        return path
+
+    def test_returns_requested_section(self):
+        path = self.write(json.dumps({'transferbench': {'path': '/opt'}, 'other': {}}))
+        self.assertEqual(utils_lib.load_config_section(path, 'transferbench'), {'path': '/opt'})
+
+    def test_missing_section_names_sections_found(self):
+        path = self.write(json.dumps({'_comment': 'x', 'topology_validation': {}}))
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(path, 'transferbench')
+        message = str(ctx.exception)
+        self.assertIn("no 'transferbench' section", message)
+        self.assertIn('found: topology_validation', message)
+
+    def test_missing_file(self):
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(os.path.join(self.tmpdir.name, 'nope.json'), 'transferbench')
+        self.assertIn('not found', str(ctx.exception))
+
+    def test_invalid_json(self):
+        path = self.write('{not json')
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(path, 'transferbench')
+        self.assertIn('not valid JSON', str(ctx.exception))
 
 
 if __name__ == '__main__':

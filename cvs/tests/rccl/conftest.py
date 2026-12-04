@@ -21,7 +21,11 @@ from cvs.lib.report.benchmark_metric_registry import (
 from cvs.lib.report.profiles.hooks.rccl_session import variant_from_config
 from cvs.lib.report.render.perf_metric_table import is_benchmark_metrics_extra, render_benchmark_metrics_html
 from cvs.lib.report.subtest_reports import called_from_subtest_context, is_subtest_report
-from cvs.lib.utils_lib import resolve_cluster_config_placeholders, resolve_test_config_placeholders
+from cvs.lib.utils_lib import (
+    load_config_section,
+    resolve_cluster_config_placeholders,
+    resolve_test_config_placeholders,
+)
 from cvs.tests.rccl._case_report import RCCL_CASE_TESTS
 
 log = globals.log
@@ -115,9 +119,7 @@ def cluster_dict(cluster_file):
 
 @pytest.fixture(scope="module")
 def config_dict(config_file, cluster_dict):
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-    config_dict = resolve_test_config_placeholders(config_dict_t['rccl'], cluster_dict)
+    config_dict = resolve_test_config_placeholders(load_config_section(config_file, 'rccl'), cluster_dict)
     log.info("%s", config_dict)
     return config_dict
 
