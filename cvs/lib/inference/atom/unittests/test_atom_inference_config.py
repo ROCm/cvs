@@ -237,6 +237,11 @@ class TestNotImplemented(unittest.TestCase):
     FIELD_VALUES = {
         "server_params.dp": ("server_params", {"model": "m", "tp": 8, "dp": 2}),
         "server_params.ep": ("server_params", {"model": "m", "tp": 8, "ep": True}),
+        "server_params.prefill_nnodes": ("server_params", {"model": "m", "tp": 8, "prefill_nnodes": 1}),
+        "server_params.long_context": (
+            "server_params",
+            {"model": "m", "tp": 8, "long_context": {"max_prefill_tokens": 1}},
+        ),
     }
 
     def test_each_refused_field_fails_naming_it(self):
@@ -247,16 +252,33 @@ class TestNotImplemented(unittest.TestCase):
                 self.assertIn(f"not implemented for ATOM: {name}", str(caught.exception))
 
     def test_each_refused_field_at_its_default_loads(self):
-        loaded, _ = _load(_new_config(server_params={"model": "m", "tp": 8, "dp": 1, "ep": False}))
+        defaults = {"model": "m", "tp": 8, "dp": 1, "ep": False, "prefill_nnodes": None, "long_context": {}}
+        loaded, _ = _load(_new_config(server_params=defaults))
         self.assertEqual(loaded.server_params.dp, 1)
 
     def test_several_problems_give_one_error_naming_all_of_them(self):
-        config = _new_config(server_params={"model": "m", "tp": 8, "dp": 2, "ep": True})
+        config = _new_config(server_params={"model": "m", "tp": 8, "dp": 2, "ep": True, "prefill_nnodes": 1})
         with self.assertRaises(ConfigError) as caught:
             _load(config)
         self.assertEqual(len(caught.exception.problems), 1)
-        for name in ("server_params.dp", "server_params.ep"):
+        for name in ("server_params.dp", "server_params.ep", "server_params.prefill_nnodes"):
             self.assertIn(name, caught.exception.problems[0])
+
+    def test_queue_and_prefill_specs_fail_on_the_atom_and_sglang_drivers_only(self):
+        metrics = ["p50_queue_time_ms", "p95_prefill_time_ms"]
+        drivers = {"atom": {"driver": "atom", "atom_args": ["-tp", "8"]}, "sglang": {"driver": "sglang"}}
+        for driver, block in drivers.items():
+            for metric in metrics:
+                with self.subTest(driver=driver, metric=metric):
+                    config = _new_config(enforce_thresholds=False, atom=block)
+                    with self.assertRaises(ConfigError) as caught:
+                        _load(config, {CELL: {metric: {"kind": "info", "value": 0}}})
+                    self.assertIn(f"thresholds {CELL}.{metric}", str(caught.exception))
+        for metric in metrics:
+            with self.subTest(driver="vllm_atom", metric=metric):
+                thresholds = {CELL: {metric: {"kind": "info", "value": 0}}}
+                loaded, _ = _load(_new_config(enforce_thresholds=False), thresholds)
+                self.assertIn(metric, loaded.thresholds.get(CELL))
 
     def test_an_empty_cell_gains_no_info_specs(self):
         # Every shared gated metric is either required or one ATOM does not record.

@@ -55,11 +55,15 @@ _IB_HCA_NETDEV_RE = re.compile(r"^mlx5_\d+$", re.IGNORECASE)
 _NOT_IMPLEMENTED_FIELDS = (
     "server_params.dp",
     "server_params.ep",
+    "server_params.prefill_nnodes",
+    "server_params.long_context",
 )
 # ATOM records no queue or prefill timing under these names yet, on any driver.
 _QUEUE_PREFILL_METRICS = frozenset(
     {"p50_queue_time_ms", "p95_queue_time_ms", "p50_prefill_time_ms", "p95_prefill_time_ms"}
 )
+# A threshold spec on one fails on these drivers; the vllm_atom driver accepts it.
+_DRIVERS_WITHOUT_QUEUE_PREFILL = frozenset({"atom", "sglang"})
 # The GPU poll reports these as ``gpu.<name>`` when platform.gpu_metrics_poll is on,
 # so the shared unprefixed fill never applies to them.
 GPU_METRICS = frozenset(
@@ -131,7 +135,11 @@ def _fill_runs_from_sweeps(cls, data):
 
 
 def _check_atom(self):
-    check_not_implemented("ATOM", not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS))
+    refused_metrics = _QUEUE_PREFILL_METRICS if self.atom.driver in _DRIVERS_WITHOUT_QUEUE_PREFILL else frozenset()
+    check_not_implemented(
+        "ATOM",
+        not_implemented_names(self, fields=_NOT_IMPLEMENTED_FIELDS, metrics=refused_metrics),
+    )
     server = self.server_params
     atom = self.atom
     nnodes = server.nnodes or 1
