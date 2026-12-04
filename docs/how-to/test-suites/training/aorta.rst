@@ -101,8 +101,10 @@ Aorta adds these suite-specific requirements:
 - Keep the config file, its sibling threshold file and ``aorta_path`` on storage that
   every node sees at the same path. If compute nodes cannot reach ``aorta_clone_url``,
   clone Aorta from a login node and leave ``aorta_auto_clone`` false.
-- Set ``output_dir`` to a writable path on the machine running CVS. A relative ``output_dir``
-  resolves against the working directory of ``cvs run``.
+- Set ``output_dir`` to a writable path on the machine running CVS, which is the job's first
+  node under managed compute. Use shared storage if the results must remain accessible after
+  the allocation ends. A relative ``output_dir`` resolves against the working directory of
+  ``cvs run``.
 - CVS starts one torchrun process per node inside the Aorta containers.
 - Set the job time limit higher than ``timeout_seconds`` plus the time for container
   launch and the RCCL build.
