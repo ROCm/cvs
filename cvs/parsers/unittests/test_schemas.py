@@ -435,21 +435,6 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("accuracy.quant_parity.reference_config_stem:"))
 
-    def test_attention_dp_needs_ep(self):
-        raw = inference_config()
-        raw["server_params"].update({"ep": True, "attention_dp": True})
-        self.assertIs(InferenceVariantConfig.model_validate(raw).server_params.attention_dp, True)
-        raw = inference_config()
-        raw["server_params"]["attention_dp"] = True
-        lines = problems(raw)
-        self.assertEqual(len(lines), 1)
-        self.assertIn("attention_dp needs ep true", lines[0])
-        raw = inference_config()
-        raw["server_params"].update({"ep": True, "attention_dp": "true"})
-        lines = problems(raw)
-        self.assertEqual(len(lines), 1)
-        self.assertIn("attention_dp", lines[0])
-
     def test_niah_enable_thinking_takes_a_bool(self):
         for value in (None, True, False):
             with self.subTest(value=value):
@@ -632,7 +617,6 @@ class TestNotImplemented(unittest.TestCase):
         every_field = (
             "server_params.dp",
             "server_params.ep",
-            "server_params.attention_dp",
             "server_params.prefill_nnodes",
             "server_params.long_context",
             "benchmark_params.scaling_baseline_output_throughput",
@@ -650,20 +634,17 @@ class TestNotImplemented(unittest.TestCase):
         raw = inference_config(
             accuracy={"custom_eval": [{"id": "niah", "type": "niah", "isl": 1024}], "mtp_quality": {"enabled": True}}
         )
-        raw["server_params"].update(
-            {"ep": True, "attention_dp": True, "prefill_nnodes": 2, "long_context": {"max_prefill_tokens": 8}}
-        )
+        raw["server_params"].update({"ep": True, "prefill_nnodes": 2, "long_context": {"max_prefill_tokens": 8}})
         config = InferenceVariantConfig.model_validate(raw)
         fields = (
             "server_params.ep",
-            "server_params.attention_dp",
             "server_params.prefill_nnodes",
             "server_params.long_context",
             "accuracy.custom_eval",
             "accuracy.mtp_quality",
             "server_params.engine_args.speculative_config",
         )
-        self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:6]))
+        self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:5]))
 
     def test_threshold_accuracy_sections(self):
         accuracy = {"custom_eval": {"niah": {"pass_rate": {"kind": "min", "value": 0.8}}}}
