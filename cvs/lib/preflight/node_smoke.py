@@ -135,6 +135,21 @@ def _resolve_dump_path(cfg: dict) -> str:
     return configured_s if configured_s else default_dump
 
 
+def missing_socket_ifname_warning(section, tier_label):
+    """Return the pre-launch warning for an empty ``<section>.nccl_socket_ifname``.
+
+    RCCL and Gloo pick the bootstrap interface themselves when it is unset, and on
+    multi-homed nodes they can pick one that does not work, so the run times out.
+    """
+    return (
+        f"{section}.nccl_socket_ifname is empty, so {tier_label} lets RCCL and Gloo choose the "
+        "socket interface. On nodes with more than one IP interface they can choose one that does "
+        "not work and the run times out. Set "
+        f"{section}.nccl_socket_ifname to the interface that carries the node's cluster-file address "
+        "(ignore this if the cluster file env_vars already set NCCL_SOCKET_IFNAME)."
+    )
+
+
 def build_node_smoke_flags(
     *,
     dump_path: str = "output/preflight",
@@ -358,7 +373,7 @@ class NodeSmokeCheck(PreflightCheck):
 
         self.nccl_socket_ifname = get_preflight_nested(cfg, tier1, legacy, "nccl_socket_ifname", "") or None
         self.gloo_socket_ifname = (
-            get_preflight_nested(cfg, tier1, legacy, "gloo_socket_ifname", self.nccl_socket_ifname) or None
+            get_preflight_nested(cfg, tier1, legacy, "gloo_socket_ifname", "") or self.nccl_socket_ifname
         )
 
         rdma_allowlist = get_preflight_nested(cfg, tier1, legacy, "rdma_nic_allowlist", None)
@@ -482,6 +497,11 @@ class NodeSmokeCheck(PreflightCheck):
         hosts_set = set(hosts)
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
 
+        socket_warning = None
+        if self.tier2_perf and not self.nccl_socket_ifname:
+            socket_warning = missing_socket_ifname_warning(NODE_SMOKE_TIER1_SECTION, NODE_SMOKE_TIER2_LABEL)
+            self.log_warning(socket_warning)
+
         tier2_note = (
             f", tier2_perf=ON (gemm>={self.gemm_tflops_min} TFLOPS, "
             f"hbm>={self.hbm_gbs_min} GB/s, rccl>={self.rccl_gbs_min} GB/s)"
@@ -551,6 +571,8 @@ class NodeSmokeCheck(PreflightCheck):
             "primus_dir": self.primus_dir,
             "gpus_per_node": self.gpus_per_node,
             "tier2_perf": self.tier2_perf,
+            "nccl_socket_ifname": self.nccl_socket_ifname,
+            "socket_ifname_warning": socket_warning,
             "tier2_thresholds": {
                 "gemm_tflops_min": self.gemm_tflops_min,
                 "hbm_gbs_min": self.hbm_gbs_min,
