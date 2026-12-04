@@ -34,26 +34,12 @@ class _RecordingSubtests:
 
 
 class TestAortaStages(unittest.TestCase):
-    def test_parse_results_fills_deck_results_in_place(self):
-        holder = self.lifecycle.deck_results
-        _common.parse_results(self.job, self.lifecycle)
-        _common.generate_report(self.job, self.lifecycle)
-        report = json.loads(self.job.get_artifact("report").read_text())
-        self.assertIs(self.lifecycle.deck_results, holder)
-        self.assertIn("test", holder)
-        self.assertEqual(holder["test"]["avg_iteration_time_ms"][0], report["performance"]["avg_iteration_time_ms"])
-
-    def test_parse_results_aggregates_with_ranks_per_node(self):
-        self.job.config.multi_node.nproc_per_node = 1
-        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
-            _common.parse_results(self.job, self.lifecycle)
-        self.assertEqual(self.lifecycle.benchmark_result.gpus_per_node, 1)
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         raw = variant_dict()
         raw["output_dir"] = self.tmp.name
+        raw["gpus_per_node"] = 1
         orch = MagicMock()
         orch.hosts = ["node-a"]
         self.job = AortaJob(orch, AortaVariantConfig.model_validate(raw))
@@ -80,6 +66,29 @@ class TestAortaStages(unittest.TestCase):
     def _request(self, test_name):
         node = SimpleNamespace(nodeid=f"{self.id()}::{test_name}", stash={}, user_properties=[])
         return SimpleNamespace(node=node)
+
+    def test_parse_results_fills_deck_results_in_place(self):
+        holder = self.lifecycle.deck_results
+        _common.parse_results(self.job, self.lifecycle)
+        _common.generate_report(self.job, self.lifecycle)
+        report = json.loads(self.job.get_artifact("report").read_text())
+        self.assertIs(self.lifecycle.deck_results, holder)
+        self.assertIn("test", holder)
+        self.assertEqual(holder["test"]["avg_iteration_time_ms"][0], report["performance"]["avg_iteration_time_ms"])
+
+    def test_parse_results_aggregates_with_ranks_per_node(self):
+        self.job.config.gpus_per_node = 2
+        self.job.config.multi_node.nproc_per_node = 1
+        with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
+            _common.parse_results(self.job, self.lifecycle)
+        self.assertEqual(self.lifecycle.benchmark_result.gpus_per_node, 1)
+
+    def test_parse_results_warns_on_rank_mismatch(self):
+        self.job.config.multi_node.nproc_per_node = 2
+        with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
+            _common.parse_results(self.job, self.lifecycle)
+        self.assertIn("parsed 1 ranks but expected 2", "\n".join(logs.output))
+        self.assertEqual(self.lifecycle.benchmark_result.gpus_per_node, 2)
 
     def test_real_parsers_accept_job_and_report_preserves_metrics(self):
         request = self._request("test_validate_thresholds")
