@@ -31,6 +31,7 @@ from cvs.lib.mori_lib import (
     deps_check_cmd,
     env_mori_check_cmd,
     io_initiator,
+    io_target,
     parse_missing,
     parse_pretty_tables_multi_rank,
     storage_layout,
@@ -182,6 +183,19 @@ class TestIoInitiator(unittest.TestCase):
         bench = MoriBenchmark(orch, _mori_dict(master_addr='n1'))
         self.assertEqual(bench.master_addr, 'n1')
         self.assertEqual(bench.io_rank_hosts(), ['n1', 'n0'])
+
+
+class TestIoTarget(unittest.TestCase):
+    def test_io_target_is_the_host_after_the_initiator(self):
+        hosts = ['n0', 'n1', 'n2', 'n3']
+        for initiator, target in (('n0', 'n1'), ('n1', 'n2'), ('n3', 'n0')):
+            with self.subTest(initiator=initiator):
+                self.assertEqual(io_target(hosts, initiator), target)
+
+    def test_io_target_is_none_without_a_pair(self):
+        for hosts, initiator in ((['n0', 'n1'], 'other'), (['n0'], 'n0'), ([], 'n0')):
+            with self.subTest(hosts=hosts, initiator=initiator):
+                self.assertIsNone(io_target(hosts, initiator))
 
 
 class TestEnvPrefix(unittest.TestCase):

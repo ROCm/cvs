@@ -308,6 +308,17 @@ def io_initiator(mori_dict, orch):
     return mori_dict.get('master_addr') or orch.head_node
 
 
+def io_target(hosts, initiator):
+    """The other host of the I/O pair: the one after ``initiator`` in ``hosts``, wrapping to the first.
+
+    None when ``initiator`` is not in ``hosts`` or there are fewer than two hosts.
+    """
+    hosts = list(hosts)
+    if len(hosts) < 2 or initiator not in hosts:
+        return None
+    return hosts[(hosts.index(initiator) + 1) % len(hosts)]
+
+
 def io_host_address(host):
     """IPv4 address for benchmark.py ``--host``, which takes an address, not a host name.
 
@@ -581,9 +592,8 @@ class MoriBenchmark:
     def io_rank_hosts(self):
         """The two hosts of the I/O run in torchrun node-rank order: ``master_addr`` as node rank 0,
         which hosts the rendezvous store and, as the MORI-IO initiator, prints the result tables,
-        then the host after it in cluster-file order, wrapping to the first."""
-        idx = self.host_list.index(self.master_addr)
-        return [self.master_addr, self.host_list[(idx + 1) % len(self.host_list)]]
+        then ``io_target``."""
+        return [self.master_addr, io_target(self.host_list, self.master_addr)]
 
     def build_io_launch_cmds(self, case_name, cmd_opts):
         """Return ``(cmd_list, log_paths)`` for one torchrun per host in ``io_rank_hosts``.
