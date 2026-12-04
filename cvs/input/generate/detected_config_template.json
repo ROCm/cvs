@@ -1,0 +1,90 @@
+{
+  "_comment": "Template for 'cvs generate detected_config_json'. It lists every placeholder key that the shipped configs under cvs/input/config_file carry, and says what to do with each one. It is platform-independent: MI3xx, MI35x and MI4xx differ in the detected values, not in the keys. A unit test keeps this file in step with the config tree.",
+
+  "_comment_values": "Each key's value is a directive. '<detect>' = read it from the reference node; when it cannot be read, the key is left out of the output and listed under _unavailable. '<detect-ambiguous>' = read it; a single answer is written as is, several are written as '<ambiguous a|b|c>' and none as '<ambiguous no-value-measured>', for a human to answer. A concrete value = written as is, without probing (pin a value by replacing the directive). A deleted key = not probed, so matching config placeholders stay for a human.",
+
+  "_comment_matching": "A key with no dots names a config field by its leaf name, wherever it appears. A key with dots is an exact path, used where a leaf name means different things in different configs: 'image' is a container image under container.image but a per-prompt count under server_params.limit_mm_per_prompt.image, and 'path' names three different tools' install directories.",
+
+  "os_version":            "<detect>",
+  "kernel_version":        "<detect>",
+  "rocm_version":          "<detect>",
+  "bios_version":          "<detect>",
+  "online_memory":         "<detect>",
+
+  "gpu_name":              "<detect>",
+  "gpu_count":             "<detect>",
+  "gpu_pcie_speed":        "<detect>",
+  "gpu_pcie_width":        "<detect>",
+
+  "_comment_nic_pcie": "Delete both keys on UALink parts such as MI450, where the NIC is not PCIe-attached; see _comment_nic_pcie_speed in platform/host_config.json.",
+  "nic_pcie_speed":        "<detect>",
+  "nic_pcie_width":        "<detect>",
+
+  "_comment_measured_only": "Expected-value fields: they state what every node must have, not a fact about one node, so a reading is recorded under _measured_only in the output and never written into a suite config. Writing them would let the reference node set the bar: a node missing one of its eight backend NICs would make seven the requirement. nic_link_speed ships at the AMD Instinct acceptance requirement; expected_rocm_version is preflight's required ROCm version; backend_nic_count and expected_nic_count are the backend NIC count every node must show; the two ifoe_* fields ship blank, which the shipped config documents as record only.",
+  "_measured_only": {
+    "nic_link_speed":        "<detect>",
+    "expected_rocm_version": "<detect>",
+    "backend_nic_count":     "<detect>",
+    "expected_nic_count":    "<detect>",
+    "ifoe_fw_version":       "<detect>",
+    "ifoe_kmod_version":     "<detect>"
+  },
+
+  "rocm_dir":              "<detect>",
+  "rocm_path":             "<detect>",
+
+  "_comment_tool_paths": "An exact path, because a bare 'path' key would also match agfhc.path and transferbench.path, which ship concrete site choices. rvs.path ships '<changeme>/bin', so the detected ROCm directory is spliced in front of '/bin'.",
+  "rvs.path":              "<detect>",
+
+  "_comment_fw_dict": "fw_dict is a block because its keys are amd-smi firmware ids: it fills the fw_dict block of a config (host.fw_dict in platform/host_config.json). The whole block comes from one 'amd-smi firmware' read; an id whose version differs between the node's GPUs is written as ambiguous, and an id some GPU does not report is left out.",
+  "fw_dict": {
+    "CP_MEC1":                  "<detect>",
+    "CP_MEC2":                  "<detect>",
+    "RLC":                      "<detect>",
+    "SDMA0":                    "<detect>",
+    "SDMA1":                    "<detect>",
+    "VCN":                      "<detect>",
+    "RLC_RESTORE_LIST_GPM_MEM": "<detect>",
+    "RLC_RESTORE_LIST_SRM_MEM": "<detect>",
+    "RLC_RESTORE_LIST_CNTL":    "<detect>",
+    "PSP_SOSDRV":               "<detect>",
+    "TA_RAS":                   "<detect>",
+    "TA_XGMI":                  "<detect>",
+    "PM":                       "<detect>",
+    "PLDM_BUNDLE":              "<detect>"
+  },
+
+  "_comment_ambiguous": "The keys below can have more than one defensible answer on a healthy node, so detection proposes candidates and a human picks when it finds more than one. Backend NICs are the largest group of RDMA netdevs of one NIC model, leaving out the netdevs that carry the default route or the SSH session; a tie between two models is ambiguous.",
+
+  "nic_link_interfaces":   "<detect-ambiguous>",
+  "preflight.connectivity_check.rdma.interfaces": "<detect-ambiguous>",
+  "pci_realloc":           "<detect-ambiguous>",
+
+  "NCCL_IB_HCA":           "<detect-ambiguous>",
+  "MORI_RDMA_DEVICES":     "<detect-ambiguous>",
+  "NCCL_SOCKET_IFNAME":    "<detect-ambiguous>",
+  "GLOO_SOCKET_IFNAME":    "<detect-ambiguous>",
+  "GLOO_TCP_IFNAME":       "<detect-ambiguous>",
+  "TP_SOCKET_IFNAME":      "<detect-ambiguous>",
+  "NCCL_IB_GID_INDEX":     "<detect-ambiguous>",
+  "MC_GID_INDEX":          "<detect-ambiguous>",
+  "gid_index":             "<detect-ambiguous>",
+
+  "_comment_master_addr": "Taken from the cluster file rather than read from a node, from its first node_dict entry. MASTER_ADDR, used inside training and inference containers, is that node's vpc_ip when the cluster file sets one; master_addr (MORI) must be one of the cluster hosts, so it is the node_dict key itself.",
+  "MASTER_ADDR":           "<detect>",
+  "master_addr":           "<detect>",
+
+  "_comment_not_detected": "The remaining placeholder keys are not node facts: no node can answer them, so they are answered in the acceptance manifest's overrides. They are listed so this template accounts for every placeholder a shipped config carries.",
+  "_not_detected": {
+    "_site_paths":   ["shared_fs", "env_source_script", "install_dir", "ompi_install_dir",
+                      "rccl_tests_dir", "rccl_tests_install_dir",
+                      "checkpoint_dir", "cluster_key_private_path", "cluster_key_public_path",
+                      "models_dir"],
+    "_containers":   ["image", "volumes"],
+    "_test_design":  ["model", "training_iterations", "gpus_per_node", "benchmark_serv_node", "server_node_list",
+                      "NCCL_DEBUG", "NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS"],
+    "_build_inputs": ["rccl_git_tag", "rccl_tests_git_tag", "arc_release_url", "rack_config"],
+    "_mpi":          ["mpi_dir", "mpi_oob_port"],
+    "_thresholds":   ["threshold_json"]
+  }
+}

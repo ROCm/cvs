@@ -382,8 +382,13 @@ def get_management_netdev_dict(phdl):
     return {node: parse_management_netdevs(out) for node, out in phdl.exec(MANAGEMENT_NETDEV_CMD).items()}
 
 
-def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
-    """Return the largest same-description RDMA netdev group, preferring the first on ties."""
+def backend_nic_groups(lshw_node, rdma_netdevs, excluded=()):
+    """Return ``[(description, netdevs), ...]`` for the largest same-description RDMA netdev groups.
+
+    More than one entry means a tie: several NIC models have the same, largest count,
+    so which of them is the backend fabric cannot be told from the node alone.
+    Groups keep the order in which their first netdev was seen.
+    """
     groups = {}
     for name in rdma_netdevs:
         if name in lshw_node and name not in excluded:
@@ -391,13 +396,20 @@ def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
     if not groups:
         return []
     largest = max(map(len, groups.values()))
-    tied = [description for description, names in groups.items() if len(names) == largest]
+    return [(description, names) for description, names in groups.items() if len(names) == largest]
+
+
+def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
+    """Return the largest same-description RDMA netdev group, preferring the first on ties."""
+    tied = backend_nic_groups(lshw_node, rdma_netdevs, excluded)
+    if not tied:
+        return []
     if len(tied) > 1:
         log.warning(
-            f'Tied backend NIC descriptions ({largest} NICs each): {tied}; '
-            f'keeping the first seen, {tied[0]!r}: {groups[tied[0]]}'
+            f'Tied backend NIC descriptions ({len(tied[0][1])} NICs each): {[d for d, _ in tied]}; '
+            f'keeping the first seen, {tied[0][0]!r}: {tied[0][1]}'
         )
-    return groups[tied[0]]
+    return tied[0][1]
 
 
 def get_backend_nic_dict(phdl, use_sudo=True, exclude_management=False):

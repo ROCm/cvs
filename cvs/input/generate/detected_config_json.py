@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+cvs generate detected_config_json: read host and hardware facts from a reference node.
+
+The template (``detected_config_template.json``) names every fact and its directive.
+The output, ``detected_config_inputs.json``, is keyed by fact name and is the input
+that fills the placeholders of the shipped suite configs.
+'''
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+from importlib import resources
+
+from cvs.cli_plugins.generate_plugin import GeneratorPlugin
+from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
+from cvs.lib import host_facts
+from cvs.lib.globals import log, set_log_level
+
+DETECT = '<detect>'
+DETECT_AMBIGUOUS = '<detect-ambiguous>'
+NO_VALUE_MEASURED = '<ambiguous no-value-measured>'
+MEASURED_ONLY = '_measured_only'
+DEFAULT_OUTPUT = 'detected_config_inputs.json'
+_REACHABLE_MARK = 'CVS_DETECT_REACHABLE'
+
+
+class DetectionError(Exception):
+    """A problem with the inputs or the reference node that stops detection."""
+
+
+def default_template_path():
+    return str(resources.files('cvs.input.generate').joinpath('detected_config_template.json'))
+
+
+def read_json_object(path, what):
+    """Return ``(object, raw_bytes)`` for a JSON file whose root must be an object."""
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except FileNotFoundError as exc:
+        raise DetectionError(f'{what} not found: {path}') from exc
+    except OSError as exc:
+        raise DetectionError(f'{what} cannot be read: {path}: {exc.strerror}') from exc
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise DetectionError(f'{what} is not valid JSON: {path}: {exc}') from exc
+    if not isinstance(data, dict):
+        raise DetectionError(f'{what} must hold a JSON object: {path}')
+    return data, raw
+
+
+def check_output_path(output, *inputs):
+    """Refuse an output path that would overwrite one of the inputs."""
+    target = os.path.realpath(output)
+    for path in inputs:
+        if not path:
+            continue
+        same = os.path.realpath(path) == target
+        if not same and os.path.exists(output) and os.path.exists(path):
+            same = os.path.samefile(output, path)
+        if same:
+            raise DetectionError(f'-o {output} would overwrite the input file {path}')
+
+
+def node_address(cluster, node):
+    """The address other nodes reach ``node`` by: its ``vpc_ip`` when set, else its node_dict key."""
+    entry = cluster.get('node_dict', {}).get(node) or {}
+    vpc_ip = str(entry.get('vpc_ip') or '').strip() if isinstance(entry, dict) else ''
+    return vpc_ip if vpc_ip and vpc_ip.upper() != 'NA' else node
+
+
+def reference_node(cluster, golden_node=None):
+    """Return ``(node, source, verified)`` for the node facts are read from.
+
+    A golden node is one the operator vouches for. Without one the first node in
+    node_dict is used, which nothing vouches for, so it is recorded as unverified.
+    """
+    node_dict = cluster.get('node_dict')
+    if not isinstance(node_dict, dict) or not node_dict:
+        raise DetectionError('the cluster file has no nodes in node_dict')
+    nodes = list(node_dict)
+    if golden_node:
+        if golden_node not in nodes:
+            raise DetectionError(f'--golden_node {golden_node} is not a node in the cluster file')
+        return golden_node, 'golden_node', True
+    return nodes[0], 'head_node', False
+
+
+def head_address(cluster):
+    """MASTER_ADDR candidates: the address other nodes reach the first node_dict entry by."""
+    nodes = list(cluster.get('node_dict') or {})
+    return [node_address(cluster, nodes[0])] if nodes else []
+
+
+def head_host(cluster):
+    """master_addr candidates: the first node_dict key, because MORI requires one of the cluster hosts."""
+    return list(cluster.get('node_dict') or {})[:1]
+
+
+# Facts the cluster file answers; they need no node probe.
+CLUSTER_FACTS = {'MASTER_ADDR': head_address, 'master_addr': head_host}
+
+
+def ambiguous_marker(candidates):
+    """``<ambiguous a|b>``, with a list-valued candidate written as ``x,y``."""
+    texts = [','.join(map(str, c)) if isinstance(c, list) else str(c) for c in candidates]
+    return f'<ambiguous {"|".join(texts)}>'
+
+
+def resolve(directive, candidates):
+    """Return ``(value, status)`` for a directive and its candidates.
+
+    status is ``detected``, ``ambiguous`` or ``unavailable``; value is None when
+    unavailable. A ``<detect>`` key with several readings is ambiguous too, because
+    choosing one would hide a difference on the node.
+    """
+    if len(candidates) == 1:
+        return candidates[0], 'detected'
+    if candidates:
+        return ambiguous_marker(candidates), 'ambiguous'
+    if directive == DETECT_AMBIGUOUS:
+        return NO_VALUE_MEASURED, 'ambiguous'
+    return None, 'unavailable'
+
+
+class Report:
+    """What happened to each template key, for the console summary, ``_unavailable`` and ``_read_errors``."""
+
+    def __init__(self):
+        self.detected = []
+        self.pinned = []
+        self.ambiguous = {}
+        self.unavailable = {}
+        self.errors = {}
+
+
+def _walk_template(template, prefix=''):
+    """Yield ``(path, name, key, value)`` for every directive or pinned entry.
+
+    ``path`` is the nesting in the output, ``name`` the entry's own name there and
+    ``key`` the fact it is read as: ``fw_dict.CP_MEC1`` for a firmware id, the plain
+    name inside ``_measured_only``. Other ``_`` keys are comments and are skipped.
+    """
+    for name, value in template.items():
+        if name.startswith('_') and name != MEASURED_ONLY:
+            continue
+        if isinstance(value, dict):
+            nested_prefix = '' if name == MEASURED_ONLY else f'{prefix}{name}.'
+            for path, inner_name, key, inner_value in _walk_template(value, nested_prefix):
+                yield [name] + path, inner_name, key, inner_value
+            continue
+        yield [], name, f'{prefix}{name}', value
+
+
+def _place(output, path, name, value):
+    target = output
+    for part in path:
+        target = target.setdefault(part, {})
+    target[name] = value
+
+
+def build_detected_config(template, lookup):
+    """Apply the template's directives, reading candidates with ``lookup(key)``.
+
+    Returns ``(output, report)``. ``lookup`` returns a candidate list and may raise;
+    a raising key is resolved as if it had no candidates, with the error kept in
+    ``_read_errors``, so one failed probe never stops the others.
+    """
+    output = {}
+    report = Report()
+    for path, name, key, directive in _walk_template(template):
+        if directive not in (DETECT, DETECT_AMBIGUOUS):
+            _place(output, path, name, directive)
+            report.pinned.append(key)
+            continue
+        try:
+            candidates = lookup(key)
+        except Exception as exc:
+            candidates = []
+            report.errors[key] = f'{type(exc).__name__}: {exc}'
+        value, status = resolve(directive, candidates)
+        if status == 'unavailable':
+            report.unavailable[key] = report.errors.get(key, 'not measured on the reference node')
+            continue
+        _place(output, path, name, value)
+        if status == 'ambiguous':
+            report.ambiguous[key] = value
+        else:
+            report.detected.append(key)
+    if report.unavailable:
+        output['_unavailable'] = dict(report.unavailable)
+    if report.errors:
+        output['_read_errors'] = dict(report.errors)
+    return output, report
+
+
+def provenance(node, source, verified, cluster_bytes):
+    return {
+        'source_node': node,
+        'source': source,
+        'verified': verified,
+        'cluster_file_sha256': hashlib.sha256(cluster_bytes).hexdigest(),
+        'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
+
+
+def node_lookup(reader, cluster):
+    """A ``lookup`` for build_detected_config that reads one node through ``reader``."""
+
+    def lookup(key):
+        if key in CLUSTER_FACTS:
+            return CLUSTER_FACTS[key](cluster)
+        if not host_facts.has_probe(key):
+            raise KeyError(f'no probe reads {key}')
+        return host_facts.detect(reader, key)
+
+    return lookup
+
+
+def connect(cluster, node):
+    """Return a baremetal orchestrator that reaches only ``node``.
+
+    Facts are read on the host itself, never inside a container, so a cluster file
+    that selects the container orchestrator is still read over plain SSH here.
+    """
+    overrides = {'orchestrator': 'baremetal', 'container': {}, 'node_dict': {node: cluster['node_dict'][node]}}
+    try:
+        config = OrchestratorConfig.from_configs(cluster, overrides=overrides)
+    except ValueError as exc:
+        raise DetectionError(f'the cluster file cannot be used to reach {node}: {exc}') from exc
+    return OrchestratorFactory.create_orchestrator(log, config)
+
+
+def check_reachable(orch, node):
+    out = orch.all.exec(f'echo {_REACHABLE_MARK}', timeout=host_facts.READ_TIMEOUT, print_console=False)
+    if _REACHABLE_MARK not in str(out.get(node, '')):
+        raise DetectionError(f'reference node {node} did not answer over SSH: {str(out.get(node, "")).strip()}')
+
+
+def detect_from_cluster(cluster, cluster_bytes, template, golden_node=None):
+    """Read the reference node and return ``(output, report)``; output starts with ``_provenance``."""
+    node, source, verified = reference_node(cluster, golden_node)
+    orch = connect(cluster, node)
+    try:
+        check_reachable(orch, node)
+        reader = host_facts.FactReader(orch.all, node, node_address=node_address(cluster, node))
+        detected, report = build_detected_config(template, node_lookup(reader, cluster))
+    finally:
+        orch.close()
+    return {'_provenance': provenance(node, source, verified, cluster_bytes), **detected}, report
+
+
+def write_output(path, output):
+    try:
+        with open(path, 'w') as f:
+            json.dump(output, f, indent=2)
+            f.write('\n')
+    except OSError as exc:
+        raise DetectionError(f'cannot write {path}: {exc.strerror}') from exc
+
+
+def print_summary(output_path, output, report):
+    prov = output['_provenance']
+    kind = 'golden node' if prov['verified'] else 'head node fallback, unverified'
+    print(f'Wrote {output_path} from {prov["source_node"]} ({kind})')
+    print(
+        f'  detected: {len(report.detected)}  ambiguous: {len(report.ambiguous)}  '
+        f'not measured: {len(report.unavailable)}  pinned: {len(report.pinned)}'
+    )
+    if report.ambiguous:
+        print('  Ambiguous - answer these in the acceptance manifest overrides:')
+        for key, marker in report.ambiguous.items():
+            print(f'    {key}: {marker}')
+    if report.unavailable:
+        print('  Not measured - the matching config placeholders stay for a human:')
+        for key, reason in report.unavailable.items():
+            print(f'    {key}: {reason}')
+    for key, error in report.errors.items():
+        if key not in report.unavailable:
+            print(f'  Read error for {key}: {error}')
+    if not prov['verified']:
+        print('  WARNING: no --golden_node given; every node will be compared with this unvetted node.')
+
+
+class DetectedConfigJsonGenerator(GeneratorPlugin):
+    """Generator plugin that writes detected_config_inputs.json from a reference node."""
+
+    def get_name(self):
+        return 'detected_config_json'
+
+    def get_description(self):
+        return 'Detect host and hardware facts from a reference node into detected_config_inputs.json'
+
+    def get_parser(self):
+        parser = argparse.ArgumentParser(description=self.get_description())
+        parser.add_argument('--cluster_file', required=True, help='Cluster file naming the nodes and SSH credentials')
+        parser.add_argument(
+            '--golden_node',
+            help='Node to read facts from, vetted as correct (default: the first node in node_dict, recorded unverified)',
+        )
+        parser.add_argument(
+            '--template', default=None, help='Detection template (default: the template shipped with CVS)'
+        )
+        parser.add_argument('-o', '--output', default=DEFAULT_OUTPUT, help=f'Output file (default: ./{DEFAULT_OUTPUT})')
+        parser.add_argument('--verbose', '-v', action='store_true', help='Show SSH and command logging')
+        return parser
+
+    def generate(self, args):
+        if not args.verbose:
+            set_log_level(logging.ERROR)
+        template_path = args.template or default_template_path()
+        try:
+            check_output_path(args.output, args.cluster_file, template_path)
+            template, _ = read_json_object(template_path, 'Template')
+            cluster, cluster_bytes = read_json_object(args.cluster_file, 'Cluster file')
+            output, report = detect_from_cluster(cluster, cluster_bytes, template, args.golden_node)
+            write_output(args.output, output)
+        except DetectionError as exc:
+            print(f'ERROR: {exc}', file=sys.stderr)
+            sys.exit(1)
+        print_summary(args.output, output, report)
+
+
+def main():
+    generator = DetectedConfigJsonGenerator()
+    generator.generate(generator.get_parser().parse_args())
+
+
+if __name__ == '__main__':
+    main()

@@ -418,6 +418,24 @@ class TestSelectBackendNics(unittest.TestCase):
         warning.assert_called_once()
 
 
+class TestBackendNicGroups(unittest.TestCase):
+    def test_largest_group_only(self):
+        lshw = {'eth0': {'description': 'A'}, 'eth1': {'description': 'B'}, 'eth2': {'description': 'B'}}
+        self.assertEqual(linux_utils.backend_nic_groups(lshw, ['eth0', 'eth1', 'eth2']), [('B', ['eth1', 'eth2'])])
+
+    def test_tie_returns_every_group_in_first_seen_order(self):
+        lshw = {'eth0': {'description': 'B'}, 'eth1': {'description': 'A'}, 'eth2': {'description': 'C'}}
+        lshw['eth3'] = {'description': 'C'}
+        self.assertEqual(
+            linux_utils.backend_nic_groups(lshw, ['eth0', 'eth1', 'eth2', 'eth3'], excluded=['eth3']),
+            [('B', ['eth0']), ('A', ['eth1']), ('C', ['eth2'])],
+        )
+
+    def test_nothing_usable(self):
+        self.assertEqual(linux_utils.backend_nic_groups({}, ['eth0']), [])
+        self.assertEqual(linux_utils.backend_nic_groups({'eth0': {'description': 'A'}}, ['eth0'], ['eth0']), [])
+
+
 class TestParseManagementNetdevs(unittest.TestCase):
     def test_deduplicates_and_strips_veth_suffix(self):
         output = 'mgmt eth0\nmgmt eth1\nmgmt bond0\nmgmt eth0.100@eth0\nmgmt eth0\nnoise\nmgmt bond0\n'
