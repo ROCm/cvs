@@ -19,7 +19,12 @@ class TestClusterFacts(unittest.TestCase):
         facts.set("queue", "team-a", "--queue")
         self.assertEqual(
             facts.describe(),
-            ["gpus_per_node: 8 (default)", "privileged: True (default)", "queue: team-a (--queue)"],
+            [
+                "gpus_per_node: 8 (default)",
+                "network_policy: True (default)",
+                "privileged: True (default)",
+                "queue: team-a (--queue)",
+            ],
         )
 
 
