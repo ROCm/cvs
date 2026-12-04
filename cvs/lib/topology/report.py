@@ -35,7 +35,9 @@ def pairing_table(pairing):
     }
 
 
-def build_topology_json(settings, inventory, pairing, reachability, rails=None, nic_ipv4=None, links=None):
+def build_topology_json(
+    settings, inventory, pairing, reachability, rails=None, nic_ipv4=None, links=None, nic_bandwidth=None
+):
     """Return the stable topology report document."""
     nodes = {}
     for node, data in (inventory or {}).get('nodes', {}).items():
@@ -98,6 +100,7 @@ def build_topology_json(settings, inventory, pairing, reachability, rails=None, 
         'nodes': nodes,
         'gpu_nic_pairing': pairing_doc,
         'rail_validation': rail_doc,
+        'nic_bandwidth': nic_bandwidth,
         'nic_ipv4': nic_ipv4 or {},
         'scaleup_admission': SCALEUP_NOTE,
     }

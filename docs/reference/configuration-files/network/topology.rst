@@ -6,7 +6,7 @@
 Topology validation configuration reference
 *******************************************
 
-The shipped file is ``topology/topology_config.json``. All fields are under ``topology_validation``. It runs as shipped; later topology checks use some fields that do not affect GPU-NIC pairing yet.
+The shipped file is ``topology/topology_config.json``. All fields are under ``topology_validation``. It runs as shipped.
 
 Rail validation has no configuration fields; CVS infers rails from LLDP neighbours.
 
@@ -16,23 +16,23 @@ Rail validation has no configuration fields; CVS infers rails from LLDP neighbou
    * - Field
      - Meaning
    * - ``coverage``
-     - Coverage mode for later checks.
+     - ``full``, ``quick`` or ``auto`` for the NIC bandwidth measurement. ``auto`` measures every cross-node pair up to 64 nodes and from two reference nodes above that.
    * - ``flag_below_pct_of_median``
-     - Percentage threshold for later bandwidth comparisons.
+     - A NIC pair, NIC or node pair measuring below this percentage of the cluster median is flagged and fails the run.
    * - ``traceroute``
      - Enable tracing in a later rail check.
    * - ``traffic_class``
-     - ``auto`` or an integer from 0 to 255 for later traffic tests.
+     - ``auto`` or an integer from 0 to 255, passed to TransferBench as ``NIC_TRAFFIC_CLASS``. ``auto`` follows the cluster file's ``NCCL_IB_TC`` when set, so the measurement runs on the class the workload uses.
    * - ``advanced.message_size``
-     - Transfer size for a later bandwidth check. An integer byte count or a number with a ``K``, ``M`` or ``G`` suffix (powers of 1024), as TransferBench reads it. It must be greater than 0 and a multiple of 4 bytes.
+     - Transfer size for the NIC bandwidth measurement. An integer byte count or a number with a ``K``, ``M`` or ``G`` suffix (powers of 1024), as TransferBench reads it. It must be greater than 0 and a multiple of 4 bytes.
    * - ``advanced.queue_pairs``
-     - Queue pair count for a later bandwidth check.
+     - Queue pairs per transfer in the NIC bandwidth measurement.
    * - ``advanced.iterations``
-     - Measurement iterations for a later bandwidth check.
+     - Measurement iterations per NIC pair.
    * - ``advanced.warmup_iterations``
-     - Warmup iterations for a later bandwidth check.
+     - Warmup iterations per NIC pair, excluded from the result.
    * - ``advanced.timeout``
-     - TransferBench timeout for later checks.
+     - Seconds to allow a TransferBench run. Leave it unset and CVS derives one from the number of pairs; a value that cannot cover the work is reported before the run starts.
    * - ``advanced.transferbench_env``
      - User-owned TransferBench environment values.
 
