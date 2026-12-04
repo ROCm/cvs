@@ -11,6 +11,7 @@ current ATOM serving dialect still loads, with one warning.
 '''
 
 import re
+import shlex
 import warnings
 from typing import Dict, List, Literal, Optional, Union
 
@@ -306,13 +307,186 @@ def _client_rule(config):
     return {"benchmark_params.data_set_name": OldKey("benchmark_params.client_args.dataset_name")}
 
 
-def resolve_old_atom_keys(raw):
+# ---------- legacy ATOM layout (params, roles, sweep, profiles) ----------
+
+_LEGACY_SHARED_KEYS = frozenset({"schema_version", "framework", "gpu_arch", "paths", "model", "threshold_json"})
+_LEGACY_LAYOUT_KEYS = frozenset(
+    {"schema_version", "framework", "default_profile", "profiles", "params", "roles", "sweep"}
+)
+_LEGACY_LAYOUT_MESSAGE = (
+    "Deprecated ATOM config layout (params, roles, sweep, profiles). Use server_params, "
+    "benchmark_params, atom and sweeps; the old layout will be removed in a future release."
+)
+# Each legacy params key goes to the serving-schema path the old-key table maps,
+# or to its current path where the serving schema has none.
+_LEGACY_PARAM_PATHS = {
+    "driver": "server_params.backend",
+    "tensor_parallelism": "server_params.tensor_parallelism",
+    "pipeline_parallel_size": "server_params.pipeline_parallelism",
+    "nnodes": "server_params.nnodes",
+    "port_no": "server_params.port_no",
+    "master_addr": "server_params.master_addr",
+    "master_port": "server_params.master_port",
+    "server_precheck_wait_s": "server_params.server_precheck_wait_s",
+    "server_warmup_wait_s": "server_params.server_warmup_wait_s",
+    "server_poll_count": "server_params.server_poll_count",
+    "server_poll_wait_time": "server_params.server_poll_wait_time",
+    "max_model_length": "benchmark_params.max_model_length",
+    "dataset_name": "benchmark_params.data_set_name",
+    "num_prompts": "benchmark_params.num_prompts",
+    "random_range_ratio": "benchmark_params.random_range_ratio",
+    "metric_percentiles": "benchmark_params.metric_percentiles",
+    "client_poll_count": "benchmark_params.client_poll_count",
+    "client_poll_wait_time": "benchmark_params.client_poll_wait_time",
+    "reuse_server_across_sweep": "benchmark_params.reuse_server_across_sweep",
+    "scaling_baseline_output_throughput": "benchmark_params.scaling_baseline_output_throughput",
+    "seed": "benchmark_params.seed",
+    "request_rate": "benchmark_params.request_rate",
+    "burstiness": "benchmark_params.burstiness",
+    "random_prefix_len": "benchmark_params.random_prefix_len",
+    "tokenizer_mode": "benchmark_params.tokenizer_mode",
+    "client_initial_wait_s": "atom.client_initial_wait_s",
+}
+# Legacy defaults that differ from the current ones. A legacy file that omits
+# one of these ran with the legacy value, so it is written in.
+_LEGACY_PARAM_DEFAULTS = {
+    "driver": "vllm",
+    "tensor_parallelism": "8",
+    "num_prompts": "1000",
+    "random_range_ratio": "0.8",
+    "max_model_length": "8192",
+    "client_poll_count": "50",
+    "reuse_server_across_sweep": "false",
+}
+# Legacy params with no current field; every run used these values.
+_LEGACY_FIXED_PARAMS = {
+    "backend": "vllm",
+    "base_url": "http://0.0.0.0",
+    "percentile_metrics": "ttft,tpot,itl,e2el",
+    "bench_max_failed_requests": "0",
+    "result_filename": "results",
+}
+_LEGACY_ROLE_PATHS = {
+    "env": "server_params.env",
+    "serve_args": "server_params.serve_args",
+    "ib_hca_devices": "server_params.ib_hca_devices",
+    "ib_netdev": "server_params.ib_netdev",
+    "atom_args": "atom.atom_args",
+    "sglang_args": "atom.sglang_args",
+}
+
+
+def _is_legacy_layout(raw):
+    return any(isinstance(raw.get(name), dict) for name in ("params", "roles", "profiles"))
+
+
+def _legacy_profile(raw, profile):
+    """The flat config and threshold cells the legacy loader picked for ``profile``."""
+    thresholds = raw.get("thresholds") or {}
+    profiles = raw.get("profiles") if isinstance(raw.get("profiles"), dict) else None
+    if profiles is None:
+        flat, threshold_name = dict(raw), (profile or "perf").strip()
+    else:
+        selected = (profile or raw.get("default_profile") or "").strip()
+        if selected not in profiles:
+            raise ValueError(f"unknown config profile {selected!r} (known: {', '.join(sorted(profiles))})")
+        body = dict(profiles[selected])
+        threshold_name = str(body.pop("threshold_profile", None) or selected).strip()
+        flat = {**{k: raw[k] for k in _LEGACY_SHARED_KEYS if k in raw}, **body}
+    threshold_profiles = thresholds.get("profiles")
+    if isinstance(threshold_profiles, dict):
+        if threshold_name not in threshold_profiles:
+            known = ", ".join(sorted(threshold_profiles))
+            raise ValueError(f"threshold file has no profile {threshold_name!r} (known: {known})")
+        thresholds = dict(threshold_profiles[threshold_name])
+    return flat, thresholds
+
+
+def _set_path(config, path, value):
+    section, _, name = path.partition(".")
+    config.setdefault(section, {})[name] = value
+
+
+def _legacy_client_args(extra):
+    """``params.bench_extra_args`` as client flags; the client appended the same tokens."""
+    flags = {}
+    tokens = shlex.split(extra)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if not token.startswith("--"):
+            raise ValueError(f"params.bench_extra_args: {token!r} is not a --flag; use benchmark_params.client_args")
+        name, has_equals, value = token[2:].partition("=")
+        if not has_equals:
+            if index + 1 < len(tokens) and not tokens[index + 1].startswith("--"):
+                index += 1
+                value = tokens[index]
+            else:
+                value = True
+        name = name.replace("-", "_")
+        if name in flags:
+            raise ValueError(f"params.bench_extra_args: --{name} given twice")
+        flags[name] = value
+        index += 1
+    return flags
+
+
+def _legacy_cells(sweep, tp, pp):
+    by_name = {combo["name"]: combo for combo in sweep.get("sequence_combinations") or []}
+    return [
+        f"ISL={by_name[run['combo']]['isl']},OSL={by_name[run['combo']]['osl']},TP={tp},PP={pp},CONC={run['concurrency']}"
+        for run in sweep.get("runs") or []
+    ]
+
+
+def _legacy_to_serving(raw, profile):
+    """A legacy-layout config in the serving layout, which the ATOM old-key table then maps."""
+    flat, thresholds = _legacy_profile(raw, profile)
+    params = {**_LEGACY_PARAM_DEFAULTS, **(flat.get("params") or {})}
+    config = {k: v for k, v in flat.items() if k not in _LEGACY_LAYOUT_KEYS}
+    config["server_params"] = {"model": (flat.get("model") or {}).get("id", "")}
+    config["benchmark_params"] = {}
+    for name, value in params.items():
+        if name in _LEGACY_FIXED_PARAMS:
+            if str(value).strip() != _LEGACY_FIXED_PARAMS[name]:
+                raise ValueError(f"params.{name}: no current field; only {_LEGACY_FIXED_PARAMS[name]!r} is supported")
+        elif name == "bench_extra_args":
+            if str(value).strip():
+                config["benchmark_params"]["client_args"] = _legacy_client_args(str(value))
+        elif name not in _LEGACY_PARAM_PATHS:
+            raise ValueError(f"params.{name}: not an ATOM params key")
+        elif not (name == "scaling_baseline_output_throughput" and not str(value).strip()):
+            _set_path(config, _LEGACY_PARAM_PATHS[name], value)
+    for name, value in ((flat.get("roles") or {}).get("server") or {}).items():
+        if name not in _LEGACY_ROLE_PATHS:
+            raise ValueError(f"roles.server.{name}: not an ATOM roles.server key")
+        if value or name in ("atom_args", "env"):
+            _set_path(config, _LEGACY_ROLE_PATHS[name], value)
+
+    if isinstance(flat.get("sweep"), dict) and "sweeps" not in flat:
+        cells = _legacy_cells(flat["sweep"], params["tensor_parallelism"], params.get("pipeline_parallel_size", "1"))
+        config["sweeps"], config["runs"] = {cell: {} for cell in cells}, cells
+    else:
+        config["runs"] = [run if isinstance(run, str) else str(run["combo"]) for run in config.get("runs") or []]
+    kept = set(config["runs"] or config.get("sweeps") or ())
+    config["thresholds"] = {k: v for k, v in thresholds.items() if not (str(k).startswith("ISL=") and k not in kept)}
+    return config
+
+
+def resolve_old_atom_keys(raw, profile=None):
     """Map an old ATOM config, with its attached ``thresholds``, to the current names.
 
-    Returns the converted config and one warning message, or the input and
-    ``None`` when it holds no old key.
+    A legacy-layout config (``params``, ``roles``, ``sweep``, ``profiles``) is
+    first laid out as a serving config for ``profile``, as the legacy loader
+    picked it. Returns the converted config and one warning message, or the
+    input and ``None`` when it holds no old key.
     """
-    return resolve_old_keys(
+    layout = None
+    if _is_legacy_layout(raw):
+        raw, layout = _legacy_to_serving(raw, profile), _LEGACY_LAYOUT_MESSAGE
+    elif profile:
+        raise ValueError("a config profile applies only to an ATOM config with profiles")
+    converted, message = resolve_old_keys(
         raw,
         _OLD_KEYS,
         rules=(
@@ -326,21 +500,23 @@ def resolve_old_atom_keys(raw):
         message="Deprecated ATOM config keys: {keys}. Use the new names; old keys will be removed in a future release.",
         label="ATOM config",
     )
+    return converted, " ".join(part for part in (layout, message) if part) or None
 
 
-def load_inference_config(config_path, cluster_dict, warn=True):
+def load_inference_config(config_path, cluster_dict, warn=True, profile=None):
     """Load and validate one ATOM config against its resolved cluster dict.
 
     Runs the shared inference load path with `AtomConfig` and ATOM's old-key
     tables: placeholders, the threshold file it names (none records every
     metric without gating), one warning naming each old key unless ``warn`` is
-    false, then validation. ``gpu_arch`` comes from the ``{gpu}_atom_*.json``
-    file name when the config omits it. A config that does not validate raises
-    `ConfigError` naming each field, never a value.
+    false, then validation. ``profile`` picks a legacy multi-profile config's
+    profile, else its ``default_profile``. ``gpu_arch`` comes from the
+    ``{gpu}_atom_*.json`` file name when the config omits it. A config that does
+    not validate raises `ConfigError` naming each field, never a value.
     """
 
     def resolve_old(raw):
-        converted, message = resolve_old_atom_keys(raw)
+        converted, message = resolve_old_atom_keys(raw, profile)
         if not str(converted.get("gpu_arch") or "").strip():
             converted = {**converted, "gpu_arch": gpu_arch_from_config_path(config_path)}
         return converted, message

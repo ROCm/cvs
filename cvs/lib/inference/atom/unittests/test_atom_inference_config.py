@@ -48,18 +48,43 @@ def _old_config(**server):
     }
 
 
-def _load(config, thresholds=None, stem="mi355x_atom_test", category=FutureWarning):
+def _write(tmp, config, thresholds, stem):
+    config = dict(config)
+    if thresholds is not None:
+        config["threshold_json"] = "t_threshold.json"
+        (Path(tmp) / "t_threshold.json").write_text(json.dumps(thresholds))
+    path = Path(tmp) / f"{stem}.json"
+    path.write_text(json.dumps(config))
+    return path
+
+
+def _load(config, thresholds=None, stem="mi355x_atom_test", category=FutureWarning, profile=None):
     with tempfile.TemporaryDirectory() as tmp:
-        config = dict(config)
-        if thresholds is not None:
-            config["threshold_json"] = "t_threshold.json"
-            (Path(tmp) / "t_threshold.json").write_text(json.dumps(thresholds))
-        path = Path(tmp) / f"{stem}.json"
-        path.write_text(json.dumps(config))
+        path = _write(tmp, config, thresholds, stem)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            loaded = load_inference_config(path, {"username": "jdoe"})
+            loaded = load_inference_config(path, {"username": "jdoe"}, profile=profile)
     return loaded, [str(w.message) for w in caught if issubclass(w.category, category)]
+
+
+def _legacy_body(**params):
+    return {
+        "enforce_thresholds": False,
+        "container": {"name": "c", "image": "rocm/atom:latest", "runtime": {"name": "docker"}},
+        "roles": {"server": {"atom_args": ["-tp", "8"], "env": {"AITER_FLAG": "1"}}},
+        "params": {"driver": "atom", **params},
+        "sweeps": {CELL: {}},
+        "runs": [],
+    }
+
+
+def _legacy_config(**params):
+    return {
+        "threshold_json": "",
+        "paths": {"shared_fs": "/home/{user-id}", "models_dir": "/models", "log_dir": "/l", "hf_token_file": "/t"},
+        "model": {"id": "m", "remote": 0, "precision": "fp8"},
+        **_legacy_body(**params),
+    }
 
 
 def _required_cell():
@@ -319,6 +344,155 @@ class TestDriverRules(unittest.TestCase):
         scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
+
+
+class TestLegacyLayout(unittest.TestCase):
+    def test_a_flat_legacy_config_loads_with_one_warning_and_the_legacy_defaults(self):
+        loaded, caught = _load(_legacy_config(), {CELL: {}})
+        self.assertEqual(len(caught), 1)
+        self.assertIn("Deprecated ATOM config layout", caught[0])
+        self.assertEqual(loaded.atom.driver, "atom")
+        self.assertEqual(loaded.atom.atom_args, ["-tp", "8"])
+        self.assertEqual(loaded.atom.env, {"AITER_FLAG": "1"})
+        self.assertEqual(loaded.server_params.tp, 8)
+        self.assertEqual(loaded.server_params.max_model_length, 8192)
+        self.assertEqual(loaded.benchmark_params.num_prompts, 1000)
+        self.assertEqual(loaded.benchmark_params.random_range_ratio, 0.8)
+        self.assertEqual(loaded.atom.client_poll_count, 50)
+        self.assertFalse(loaded.atom.reuse_server_across_sweep)
+        self.assertEqual(loaded.runs, [CELL])
+
+    def test_a_legacy_config_matches_the_legacy_loader(self):
+        from cvs.lib.inference.atom.atom_config_loader import load_variant as legacy_load_variant
+
+        config = _legacy_config(
+            tensor_parallelism="8",
+            port_no="8123",
+            seed="7",
+            num_prompts="64",
+            max_model_length="16384",
+            reuse_server_across_sweep="true",
+            client_poll_count="80",
+            client_poll_wait_time="30",
+            server_poll_count="5",
+            client_initial_wait_s="90",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, config, {CELL: {}}, "mi355x_atom_test")
+            legacy = legacy_load_variant(path, {"username": "jdoe"})
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                new = load_inference_config(path, {"username": "jdoe"})
+        p, server, atom = legacy.params, legacy.roles.server, new.atom
+        self.assertEqual(
+            (p.driver, int(p.tensor_parallelism), int(p.pipeline_parallel_size), int(p.nnodes), int(p.port_no)),
+            (
+                atom.driver,
+                new.server_params.tp,
+                new.server_params.pp,
+                new.server_params.nnodes or 1,
+                new.server_params.port,
+            ),
+        )
+        self.assertEqual(int(p.max_model_length), new.server_params.max_model_length)
+        self.assertEqual(
+            (int(p.num_prompts), float(p.random_range_ratio), int(p.seed), p.request_rate, float(p.burstiness)),
+            (
+                new.benchmark_params.num_prompts,
+                new.benchmark_params.random_range_ratio,
+                new.benchmark_params.seed,
+                str(new.benchmark_params.request_rate),
+                new.benchmark_params.burstiness,
+            ),
+        )
+        self.assertEqual((list(server.atom_args), dict(server.env)), (atom.atom_args, atom.env))
+        self.assertEqual(
+            (
+                p.reuse_server_across_sweep == "true",
+                int(p.client_poll_count),
+                int(p.client_poll_wait_time),
+                int(p.client_initial_wait_s),
+                int(p.server_poll_count),
+                int(p.server_poll_wait_time),
+                int(p.server_precheck_wait_s),
+                int(p.server_warmup_wait_s),
+            ),
+            (
+                atom.reuse_server_across_sweep,
+                atom.client_poll_count,
+                atom.client_poll_wait_s,
+                atom.client_initial_wait_s,
+                atom.server_poll_count,
+                atom.server_poll_wait_s,
+                atom.server_precheck_wait_s,
+                atom.server_warmup_wait_s,
+            ),
+        )
+        self.assertEqual(legacy.expected_cells(), new.runs)
+
+    def test_a_profile_config_runs_the_default_or_named_profile_with_its_threshold_profile(self):
+        mtp = _legacy_body()
+        mtp["roles"]["server"]["atom_args"] = ["-tp", "8", "--method", "mtp"]
+        mtp["threshold_profile"] = "spec"
+        config = {
+            **{k: v for k, v in _legacy_config().items() if k in ("threshold_json", "paths", "model")},
+            "schema_version": 2,
+            "framework": "atom",
+            "default_profile": "perf",
+            "profiles": {"perf": _legacy_body(), "mtp3": mtp},
+        }
+        thresholds = {
+            "profiles": {
+                "perf": {CELL: {"failed": {"kind": "max", "value": 0}}},
+                "spec": {CELL: {"failed": {"kind": "max", "value": 5}}},
+            }
+        }
+        perf, caught = _load(config, thresholds)
+        self.assertEqual(len(caught), 1)
+        self.assertEqual(perf.atom.atom_args, ["-tp", "8"])
+        self.assertEqual(perf.thresholds.get(CELL)["failed"]["value"], 0)
+        spec, _ = _load(config, thresholds, profile="mtp3")
+        self.assertEqual(spec.atom.atom_args[-2:], ["--method", "mtp"])
+        self.assertEqual(spec.thresholds.get(CELL)["failed"]["value"], 5)
+        with self.assertRaisesRegex(ValueError, r"unknown config profile 'x' \(known: mtp3, perf\)"):
+            _load(config, thresholds, profile="x")
+
+    def test_a_threshold_profile_file_selects_perf_for_a_flat_legacy_config(self):
+        thresholds = {"profiles": {"perf": {CELL: {"failed": {"kind": "max", "value": 3}}}}}
+        loaded, _ = _load(_legacy_config(), thresholds)
+        self.assertEqual(loaded.thresholds.get(CELL)["failed"]["value"], 3)
+
+    def test_a_profile_for_a_config_without_the_legacy_layout_fails(self):
+        with self.assertRaisesRegex(ValueError, "applies only to an ATOM config with profiles"):
+            _load(_new_config(), profile="perf")
+
+    def test_a_legacy_sweep_block_becomes_sweeps_and_runs(self):
+        config = _legacy_config()
+        del config["sweeps"], config["runs"]
+        config["sweep"] = {
+            "sequence_combinations": [{"name": "short", "isl": 128, "osl": 32}],
+            "runs": [{"combo": "short", "concurrency": 1}],
+        }
+        loaded, _ = _load(config, {CELL: {}})
+        self.assertEqual(loaded.runs, [CELL])
+
+    def test_the_legacy_vllm_driver_converts_with_todays_mapping(self):
+        loaded, _ = _load(_legacy_config(driver="vllm"), {CELL: {}})
+        self.assertEqual(loaded.atom.driver, "vllm_atom")
+
+    def test_bench_extra_args_become_client_flags(self):
+        loaded, _ = _load(_legacy_config(bench_extra_args="--use-chat-template --max-tokens 9"), {CELL: {}})
+        self.assertEqual(loaded.benchmark_params.client_args, {"use_chat_template": True, "max_tokens": "9"})
+        with self.assertRaisesRegex(ValueError, "params.bench_extra_args"):
+            _load(_legacy_config(bench_extra_args="positional"), {CELL: {}})
+
+    def test_a_legacy_only_param_loads_only_at_the_value_every_run_used(self):
+        loaded, _ = _load(_legacy_config(base_url="http://0.0.0.0", result_filename="results"), {CELL: {}})
+        self.assertEqual(loaded.atom.driver, "atom")
+        for name, value in (("base_url", "http://10.0.0.1"), ("percentile_metrics", "ttft"), ("bogus", "1")):
+            with self.subTest(param=name):
+                with self.assertRaisesRegex(ValueError, f"params.{name}"):
+                    _load(_legacy_config(**{name: value}), {CELL: {}})
 
 
 if __name__ == "__main__":
