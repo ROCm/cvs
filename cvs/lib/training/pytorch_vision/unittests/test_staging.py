@@ -1,6 +1,6 @@
 import json
 import shutil
-import subprocess
+import subprocess  # nosec B404 # fixed argv, no untrusted input
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,16 +108,16 @@ class TestStagedContainer(unittest.TestCase):
                 "args": {"volumes": ["/home/u:/home/u", "/weka/imagenet/:/datasets/imagenet-1k:ro"]},
             }
         }
-        staged = staged_container(container, _staging("/weka/imagenet", "/dev/shm/cvs-imagenet"))
+        staged = staged_container(container, _staging("/weka/imagenet", "/dev/shm/cvs-imagenet"))  # nosec B108 # path on the target host or a fixture string, not a local temp file
         self.assertEqual(
             staged["runtime"]["args"]["volumes"],
-            ["/home/u:/home/u", "/dev/shm/cvs-imagenet:/datasets/imagenet-1k:ro"],
+            ["/home/u:/home/u", "/dev/shm/cvs-imagenet:/datasets/imagenet-1k:ro"],  # nosec B108 # path on the target host or a fixture string, not a local temp file
         )
         self.assertEqual(container["runtime"]["args"]["volumes"][1], "/weka/imagenet/:/datasets/imagenet-1k:ro")
 
     def test_disabled_staging_keeps_the_container_spec(self):
         container = {"runtime": {"args": {"volumes": ["/weka/imagenet:/datasets/imagenet-1k:ro"]}}}
-        self.assertIs(staged_container(container, _staging("/weka/imagenet", "/dev/shm/x", enabled=False)), container)
+        self.assertIs(staged_container(container, _staging("/weka/imagenet", "/dev/shm/x", enabled=False)), container)  # nosec B108 # path on the target host or a fixture string, not a local temp file
 
 
 class TestStagingConfig(unittest.TestCase):
@@ -133,13 +133,13 @@ class TestStagingConfig(unittest.TestCase):
         return load_vision_variant(root / "w1_config.json", {"username": "tester"})
 
     def test_accepts_a_source_that_is_a_volume(self):
-        variant = self._load({"enabled": True, "source": "/weka/imagenet/", "destination": "/dev/shm/cvs-imagenet"})
+        variant = self._load({"enabled": True, "source": "/weka/imagenet/", "destination": "/dev/shm/cvs-imagenet"})  # nosec B108 # path on the target host or a fixture string, not a local temp file
         self.assertEqual(variant.training.dataset_staging.parallel_copies, 48)
         self.assertFalse(variant.training.dataset_staging.remove_after_run)
 
     def test_rejects_a_source_that_no_volume_mounts(self):
         with self.assertRaisesRegex(ValueError, "host side of a container volume"):
-            self._load({"enabled": True, "source": "/other", "destination": "/dev/shm/cvs-imagenet"})
+            self._load({"enabled": True, "source": "/other", "destination": "/dev/shm/cvs-imagenet"})  # nosec B108 # path on the target host or a fixture string, not a local temp file
 
     def test_rejects_nested_or_top_level_destinations(self):
         for destination, message in (

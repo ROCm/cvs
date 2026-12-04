@@ -113,7 +113,7 @@ class PyTorchVisionJob:
             self.benchmark_path = variant.training.image_script
             self.tasks_path = ""
         else:
-            self.benchmark_path = f"/tmp/cvs_pytorch_vision_{variant.training.workload.lower()}.py"
+            self.benchmark_path = f"/tmp/cvs_pytorch_vision_{variant.training.workload.lower()}.py"  # nosec B108 # path on the target host or a fixture string, not a local temp file
             self.tasks_path = self.benchmark_path.removesuffix(".py") + "_tasks.py"
         # One log per node: output_dir is usually on the shared filesystem, and
         # nodes teeing into one file truncate and overwrite each other's lines.

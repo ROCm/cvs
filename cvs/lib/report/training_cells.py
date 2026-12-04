@@ -5,6 +5,7 @@ All rights reserved.
 Normalize Megatron ``train_res_dict`` into Run Deck cell records.
 '''
 
+import logging
 from dataclasses import replace
 
 from cvs.lib.report.cell_build import CellRecordBuilder, metric_pass, bar_pct, margin_text
@@ -12,6 +13,8 @@ from cvs.lib.training.megatron.utils.training_config_loader import (
     DEFAULT_SWEEP_NAME,
     parse_sweep_cell_key,
 )
+
+log = logging.getLogger(__name__)
 
 _HOST = "cluster"
 _SCALING_SUFFIX = "scaling_efficiency_pct"
@@ -240,8 +243,8 @@ def _cell_id(variant_config, sweep_name):
     if callable(cell_key):
         try:
             return cell_key(sweep_name)
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - fall back to the plain sweep name
+            log.debug("cell_key(%r) failed; using the sweep name", sweep_name, exc_info=True)
     return sweep_name
 
 

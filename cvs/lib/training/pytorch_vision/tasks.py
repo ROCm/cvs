@@ -12,6 +12,7 @@ Trainer loop). This module adds what that loop cannot express:
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import functools
 import io
@@ -166,7 +167,10 @@ def build_vim(name, num_classes, image_size, checkpoint=""):
         raise ValueError(f"unknown Vision Mamba model {name!r}; known {sorted(_VIM_SIZES)}")
     model = VisionMamba(num_classes=num_classes, image_size=image_size, **_VIM_SIZES[name])
     if checkpoint:
-        state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        # Official Vim checkpoints are DeiT-style: the weights ride next to the training args as an
+        # argparse.Namespace. weights_only still refuses every other pickled object.
+        with torch.serialization.safe_globals([argparse.Namespace]):
+            state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         state = state.get("model", state)
         if num_classes != state["head.weight"].shape[0]:
             state = {k: v for k, v in state.items() if not k.startswith("head.")}
@@ -181,7 +185,7 @@ def resolve_hf_file(model_id, filename):
     """Absolute path of ``filename`` in a cached HF repo, without network."""
     from huggingface_hub import hf_hub_download
 
-    return hf_hub_download(model_id, filename, local_files_only=True)
+    return hf_hub_download(model_id, filename, local_files_only=True)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +369,7 @@ class _CocoDetection(torch.utils.data.Dataset):
         info = self.coco.loadImgs(image_id)[0]
         image = Image.open(self.root / info["file_name"]).convert("RGB")
         anns = [a for a in self.coco.loadAnns(self.coco.getAnnIds(imgIds=image_id)) if not a.get("iscrowd", 0)]
-        if self.train and random.random() < 0.5:
+        if self.train and random.random() < 0.5:  # nosec B311 # sampling and shuffling, not security
             image = image.transpose(Image.FLIP_LEFT_RIGHT)
             width = info["width"]
             anns = [dict(a, bbox=[width - a["bbox"][0] - a["bbox"][2], *a["bbox"][1:]]) for a in anns]
@@ -386,13 +390,13 @@ class DetectionTask(_Task):
     def build(self):
         from transformers import DetrForObjectDetection, DetrImageProcessor
 
-        self.processor = DetrImageProcessor.from_pretrained(self.args.model_id)
+        self.processor = DetrImageProcessor.from_pretrained(self.args.model_id)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
         root = self.args.dataset_path
         self.train_set = _CocoDetection(root, "train2017", self.processor, train=True)
         self.eval_set = _CocoDetection(root, "val2017", self.processor, limit=self.args.eval_sample_count)
         # The DETR checkpoint already carries its backbone weights; without
         # use_pretrained_backbone=False timm tries to fetch ImageNet weights.
-        model = DetrForObjectDetection.from_pretrained(self.args.model_id, use_pretrained_backbone=False)
+        model = DetrForObjectDetection.from_pretrained(self.args.model_id, use_pretrained_backbone=False)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
         return self._wrap(model)
 
     def collate(self, items):
@@ -530,14 +534,14 @@ class _Ade20k(torch.utils.data.Dataset):
 
         image, label = self._pair(index)
         if self.train:
-            scale = random.uniform(0.5, 2.0)
+            scale = random.uniform(0.5, 2.0)  # nosec B311 # sampling and shuffling, not security
             short = int(self.crop * scale)
             width, height = image.size
             ratio = short / min(width, height)
             size = (max(1, int(width * ratio)), max(1, int(height * ratio)))
             image = image.resize(size, Image.BILINEAR)
             label = np.array(Image.fromarray(label.astype(np.uint8)).resize(size, Image.NEAREST), dtype=np.int64)
-            if random.random() < 0.5:
+            if random.random() < 0.5:  # nosec B311 # sampling and shuffling, not security
                 image = image.transpose(Image.FLIP_LEFT_RIGHT)
                 label = label[:, ::-1]
             pixels = torch.from_numpy(np.array(image, dtype=np.float32)).permute(2, 0, 1) / 255.0
@@ -547,8 +551,8 @@ class _Ade20k(torch.utils.data.Dataset):
             if pad_h or pad_w:
                 pixels = F.pad(pixels, (0, pad_w, 0, pad_h))
                 target = F.pad(target, (0, pad_w, 0, pad_h), value=255)
-            top = random.randint(0, pixels.shape[1] - self.crop)
-            left = random.randint(0, pixels.shape[2] - self.crop)
+            top = random.randint(0, pixels.shape[1] - self.crop)  # nosec B311 # sampling and shuffling, not security
+            left = random.randint(0, pixels.shape[2] - self.crop)  # nosec B311 # sampling and shuffling, not security
             pixels = pixels[:, top : top + self.crop, left : left + self.crop]
             target = target[top : top + self.crop, left : left + self.crop]
         else:
@@ -566,7 +570,7 @@ class SegmentationTask(_Task):
         self.num_classes = self.args.num_classes
         self.train_set = _Ade20k(self.args.dataset_path, "train", crop, True)
         self.eval_set = _Ade20k(self.args.dataset_path, "val", crop, False, limit=self.args.eval_sample_count)
-        model = SegformerForSemanticSegmentation.from_pretrained(
+        model = SegformerForSemanticSegmentation.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
             self.args.model_id, num_labels=self.num_classes, ignore_mismatched_sizes=True
         )
         return self._wrap(model)
@@ -694,7 +698,7 @@ class VLMTask(_Task):
             Qwen2_5_VLVisionBlock,
         )
 
-        self.processor = AutoProcessor.from_pretrained(
+        self.processor = AutoProcessor.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
             self.args.model_id,
             min_pixels=self.opts.get("min_pixels", 128 * 28 * 28),
             max_pixels=self.opts.get("max_pixels", 512 * 28 * 28),
@@ -716,14 +720,14 @@ class VLMTask(_Task):
         # 72B checkpoint loaded on all eight ranks of a node would need over a
         # terabyte of host memory per node.
         if self.rank == 0:
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
                 self.args.model_id, torch_dtype=torch.bfloat16, attn_implementation="sdpa"
             )
         else:
             from accelerate import init_empty_weights
             from transformers import AutoConfig
 
-            config = AutoConfig.from_pretrained(self.args.model_id)
+            config = AutoConfig.from_pretrained(self.args.model_id)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
             config._attn_implementation = "sdpa"
             with init_empty_weights(include_buffers=False):
                 model = Qwen2_5_VLForConditionalGeneration._from_config(config, torch_dtype=torch.bfloat16)
@@ -904,7 +908,7 @@ def _checkpoint_roundtrip(model, args, device, rank, bench):
                 os.fsync(stream.fileno())
             timings[0] = time.perf_counter() - start
             start = time.perf_counter()
-            loaded = torch.load(path, map_location="cpu", weights_only=False)["model"]
+            loaded = torch.load(path, map_location="cpu", weights_only=True)["model"]
             raw.load_state_dict(loaded, strict=True)
             torch.cuda.synchronize(device)
             timings[1] = time.perf_counter() - start

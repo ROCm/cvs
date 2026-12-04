@@ -12,7 +12,7 @@ import math
 import os
 import select
 import statistics
-import subprocess
+import subprocess  # nosec B404 # fixed argv, no untrusted input
 import sys
 import threading
 import time
@@ -208,12 +208,12 @@ def _build_model(args, device):
         from transformers import AutoConfig, AutoModelForImageClassification
 
         if args.pretrained:
-            inner = AutoModelForImageClassification.from_pretrained(
+            inner = AutoModelForImageClassification.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
                 args.model_id, num_labels=args.num_classes, ignore_mismatched_sizes=True
             )
         else:
             inner = AutoModelForImageClassification.from_config(
-                AutoConfig.from_pretrained(args.model_id, num_labels=args.num_classes)
+                AutoConfig.from_pretrained(args.model_id, num_labels=args.num_classes)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
             )
         model = _LogitsOnly(inner)
     else:
@@ -804,7 +804,7 @@ def _start_codecarbon(args, rank, local_gpu_count):
             }
             if args.codecarbon_country_iso_code:
                 kwargs["country_iso_code"] = args.codecarbon_country_iso_code
-            tracker = subprocess.Popen(
+            tracker = subprocess.Popen(  # nosec B603 # fixed argv, no untrusted input
                 [sys.executable, "-c", _CODECARBON_WORKER, json.dumps(kwargs)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -900,7 +900,7 @@ def _checkpoint_roundtrip(model, optimizer, scheduler, loss_fn, image_batches, l
             restored_optimizer = _build_optimizer(restored_model, args)
             restored_scheduler = _build_lr_scheduler(restored_optimizer, args, args.steps_per_epoch)
             load_start = time.perf_counter()
-            loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+            loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
             restored_model.load_state_dict(loaded["model"], strict=True)
             restored_optimizer.load_state_dict(loaded["optimizer"])
             restored_scheduler.load_state_dict(loaded["scheduler"])
@@ -1215,7 +1215,7 @@ def _hf_checkpoint_roundtrip(trainer, args, device, rank):
         timings[0] = time.perf_counter() - start
 
         start = time.perf_counter()
-        restored = torch.load(path, map_location="cpu", weights_only=False)["model"]
+        restored = torch.load(path, map_location="cpu", weights_only=True)["model"]
         timings[1] = time.perf_counter() - start
 
         verdict[0] = 1.0 if _nested_equal(original, restored) else 0.0
@@ -1263,13 +1263,13 @@ def _run_hf_trainer(args, rank, world_size, device, local_rank):
     # they also mean the loss curve starts converged, so the loss-milestone and
     # convergence rows only carry information on a from-scratch run.
     if args.pretrained:
-        model = ViTForImageClassification.from_pretrained(
+        model = ViTForImageClassification.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
             args.model_id,
             num_labels=args.num_classes,
             ignore_mismatched_sizes=True,
         )
     else:
-        config = ViTConfig.from_pretrained(args.model_id, num_labels=args.num_classes)
+        config = ViTConfig.from_pretrained(args.model_id, num_labels=args.num_classes)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
         model = ViTForImageClassification(config)
     model.to(device)
 

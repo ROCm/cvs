@@ -23,7 +23,7 @@ def _config():
             "shared_fs": "/home/{user-id}",
             "models_dir": "{shared_fs}/models",
             "log_dir": "{shared_fs}/LOGS",
-            "hf_token_file": "{shared_fs}/.hf_token",
+            "hf_token_file": "{shared_fs}/.hf_token",  # nosec B105 # path or label, not a credential
         },
         "model": {"id": "torchvision/resnet50", "remote": 0},
         "container": {

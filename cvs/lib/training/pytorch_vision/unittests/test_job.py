@@ -110,7 +110,7 @@ def _variant():
         sweep=lambda _name: sweep,
         scaling_baseline_for=lambda _name: getattr(sweep, "scaling_baseline", None) or training.scaling_baseline,
         training=training,
-        paths=SimpleNamespace(log_dir="/tmp/logs"),
+        paths=SimpleNamespace(log_dir="/tmp/logs"),  # nosec B108 # path on the target host or a fixture string, not a local temp file
         gpu_arch="MI325X",
     )
 
@@ -612,8 +612,8 @@ class TestWorkloadIsolation(unittest.TestCase):
         job1 = PyTorchVisionJob(FakeOrchestrator(), w1, "w1")
         job3 = PyTorchVisionJob(FakeOrchestrator(), w3, "w1")
 
-        self.assertEqual(job1.benchmark_path, "/tmp/cvs_pytorch_vision_w1.py")
-        self.assertEqual(job3.benchmark_path, "/tmp/cvs_pytorch_vision_w3.py")
+        self.assertEqual(job1.benchmark_path, "/tmp/cvs_pytorch_vision_w1.py")  # nosec B108 # path on the target host or a fixture string, not a local temp file
+        self.assertEqual(job3.benchmark_path, "/tmp/cvs_pytorch_vision_w3.py")  # nosec B108 # path on the target host or a fixture string, not a local temp file
 
     def test_workload_id_is_passed_to_the_launcher(self):
         variant = _variant()

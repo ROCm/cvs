@@ -310,7 +310,7 @@ def _execute_sweeps_with_repeats(orch, variant_config, training_results, loss_se
     training = variant_config.training
     failures = lifecycle.sweep_failures
     names = [sweep.name for sweep in training.enabled_sweeps()]
-    rng = random.Random(training.sweep_order_seed)
+    rng = random.Random(training.sweep_order_seed)  # nosec B311 # sampling and shuffling, not security
     collected = {name: [] for name in names}
     last_loss = {}
     last_grad_norm = {}
@@ -555,7 +555,7 @@ def convergence(sweep_name, variant_config, training_results):
         pytest.fail("configured convergence target was not reached")
 
 
-_STATUS_COLORS = {"PASS": "#137333", "FAIL": "#c5221f", "RECORD": "#5f6368"}
+_STATUS_COLORS = {"PASS": "#137333", "FAIL": "#c5221f", "RECORD": "#5f6368"}  # nosec B105 # path or label, not a credential
 
 
 def _format_expected(spec):
@@ -570,7 +570,7 @@ def _format_expected(spec):
     return f"{symbol} {value}"
 
 
-_PANEL_STATUS = {"PASS": "pass", "FAIL": "fail", "RECORD": "record"}
+_PANEL_STATUS = {"PASS": "pass", "FAIL": "fail", "RECORD": "record"}  # nosec B105 # path or label, not a credential
 
 
 def _record_metric_row(metric_rows, sweep_label, name, spec, value, unit, status, request=None):

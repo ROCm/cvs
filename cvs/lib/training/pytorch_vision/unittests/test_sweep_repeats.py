@@ -161,7 +161,7 @@ class TestRoundOrdering(unittest.TestCase):
 
     def test_shuffling_gives_sweeps_different_positions(self):
         names = ["a", "b", "c", "d", "e"]
-        rng = random.Random(2026)
+        rng = random.Random(2026)  # nosec B311 # sampling and shuffling, not security
         positions = {name: set() for name in names}
         for _round in range(8):
             order = list(names)
@@ -173,7 +173,7 @@ class TestRoundOrdering(unittest.TestCase):
 
     def test_the_seed_makes_the_schedule_reproducible(self):
         def schedule(seed):
-            rng = random.Random(seed)
+            rng = random.Random(seed)  # nosec B311 # sampling and shuffling, not security
             out = []
             for _round in range(4):
                 order = ["a", "b", "c"]
