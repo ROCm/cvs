@@ -243,11 +243,8 @@ class TestAortaJob(unittest.TestCase):
         self.assertEqual(job.launch_commands, [])
 
     def test_relative_output_dir_resolves_against_working_directory(self):
-        original_cwd = os.getcwd()
-        self.addCleanup(os.chdir, original_cwd)
-        os.chdir(self.tmp.name)
         self.orch.hosts = ["node-a"]
-        self.raw["output_dir"] = "aorta_results"
+        self.raw["output_dir"] = os.path.relpath(self.tmp.name)
         self.raw["multi_node"] = {"master_port": 29500}
         self.raw["training_overrides"] = {"training.max_steps": 15}
         self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
@@ -259,7 +256,7 @@ class TestAortaJob(unittest.TestCase):
         self.orch.download_file.side_effect = fake_download
         job = self.job()
         job.build_launch_cmd()
-        self.assertEqual(job.output_dir, Path(self.tmp.name).resolve() / "aorta_results" / job.run_id)
+        self.assertEqual(job.output_dir, Path(self.tmp.name).resolve() / job.run_id)
         downloaded_path = Path(self.orch.download_file.call_args.args[1])
         self.assertTrue(downloaded_path.is_absolute())
         self.assertTrue(downloaded_path.is_relative_to(job.output_dir))
