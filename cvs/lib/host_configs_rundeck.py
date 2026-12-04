@@ -20,7 +20,7 @@ import re
 import shlex
 
 from cvs.lib import dmesg_noise
-from cvs.lib.preflight.ifoe_l2_connectivity import parse_afmctl_firmware_by_bdf
+from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command, parse_afmctl_firmware_by_bdf
 
 _STATUSES = ('pass', 'fail', 'na')
 
@@ -89,6 +89,72 @@ _IFOE_KMOD_RE = re.compile(r'^version:\s*(\S+)', re.I | re.M)
 _IFOE_FW_FORMAT_RE = re.compile(r'^\d+(?:\.\d+)+$')
 # A well-formed kmod version token: alphanumerics with dots/dashes/underscores, no spaces.
 _IFOE_KMOD_FORMAT_RE = re.compile(r'^[0-9A-Za-z][0-9A-Za-z._-]*$')
+
+
+def _resolve_tool(var, tool, fallbacks):
+    '''Resolve ``tool`` to an absolute path in ``var``, trying ``fallbacks`` in order.
+
+    A non-login SSH PATH may omit a tool's directory (for example ``modinfo`` in
+    /usr/sbin), so the path is captured from ``command -v`` (which prints the resolved
+    location, not the tool's output) and each known install path in ``fallbacks`` is
+    probed with ``-x`` when that misses. This runs only after the module-presence gate,
+    so an unresolved tool on a loaded-module node is a read failure
+    (``CVS_IFOE_READER_MISSING``), not the absent-module sentinel.
+    '''
+    candidates = ' '.join(fallbacks)
+    return (
+        f'{var}="$(command -v {tool} 2>/dev/null)"; '
+        f'[ -n "${var}" ] || for _cvs_c in {candidates}; do '
+        f'[ -x "$_cvs_c" ] && {{ {var}="$_cvs_c"; break; }}; done; '
+        f'case "${var}" in /*) ;; *) echo {CVS_IFOE_READER_MISSING}; exit 0 ;; esac; '
+    )
+
+
+# The ifoe kernel module loaded is the single "IFoE present on this node" signal for
+# both reads. When it is absent the node is not an IFoE compute tray, so the outer
+# branch emits CVS_IFOE_ABSENT and the evals record NA. When it is loaded, the shared
+# build_afmctl_command resolves afmctl around sudo's secure_path (the same mechanism
+# ibperf uses for AFM discovery) and reads ``show device --json``. The denied_marker
+# checks the actual afmctl read, so a refused sudo for afmctl itself emits
+# CVS_CMD_DENIED (recorded as a denial); an unresolved binary emits
+# CVS_IFOE_READER_MISSING, so the check fails as unreadable rather than recording NA.
+IFOE_FW_CMD = (
+    'if [ -d /sys/module/ifoe ]; then '
+    + build_afmctl_command(
+        'show device --json',
+        'afmctl',
+        fallbacks=('/usr/sbin/afmctl', '/opt/amd/afm/bin/afmctl'),
+        denied_marker='CVS_CMD_DENIED',
+        missing_marker=CVS_IFOE_READER_MISSING,
+    )
+    + f'; else echo {CVS_IFOE_ABSENT}; fi'
+)
+# modinfo reports the on-disk .ko metadata whether or not the module is loaded, so
+# gate on the loaded state first. A loaded module with no version line yields empty
+# output (a recorded "could not be read"), not NA.
+IFOE_KMOD_CMD = (
+    'if [ -d /sys/module/ifoe ]; then '
+    + _resolve_tool('_mi', 'modinfo', ['/usr/sbin/modinfo', '/sbin/modinfo'])
+    + '"$_mi" ifoe 2>/dev/null | grep -E \'^(version|srcversion):\' || true; '
+    f'else echo {CVS_IFOE_ABSENT}; fi'
+)
+
+
+def parse_rocm_version(text):
+    '''Return the ``ROCm version:`` token from ``amd-smi version`` output, or None.'''
+    match = _ROCM_ACTUAL_RE.search(text or '')
+    return match.group(1) if match else None
+
+
+def parse_online_memory(text):
+    '''Return the ``Total online memory`` value from ``lsmem`` output (for example ``1.5T``), or None.'''
+    match = _MEMORY_ACTUAL_RE.search(text or '')
+    return match.group(1) if match else None
+
+
+def count_accelerators(text):
+    '''Return how many AMD accelerators ``lspci`` output lists.'''
+    return len(_ACCEL_RE.findall(text or ''))
 
 
 def make_meta(cluster_dict, suite_name, version=None):
@@ -325,7 +391,7 @@ def _na_record(summary='not applicable'):
     return build_node_record('na', [], summary)
 
 
-def _extract_ifoe_firmware(text):
+def extract_ifoe_firmware(text):
     '''Return (firmware_versions, device_count) from ``afmctl show device --json``.
 
     ``device_count`` is the number of AFM device BDFs the tool reports, counted
@@ -339,7 +405,7 @@ def _extract_ifoe_firmware(text):
     return versions, len(firmware_by_bdf)
 
 
-def _extract_ifoe_kmod(text):
+def extract_ifoe_kmod(text):
     '''Return (kmod_versions, device_count) from ``modinfo ifoe`` output.
 
     The kernel module is not per-device, so ``device_count`` matches the number of
@@ -422,14 +488,14 @@ def _eval_ifoe_version(out_dict, expected, extract, format_re, item_name, label)
 def eval_ifoe_firmware(out_dict, expected):
     '''Return (node_records, fail_messages) for the IFoE/AFM device firmware version.'''
     return _eval_ifoe_version(
-        out_dict, expected, _extract_ifoe_firmware, _IFOE_FW_FORMAT_RE, 'ifoe_fw_version', 'IFoE firmware version'
+        out_dict, expected, extract_ifoe_firmware, _IFOE_FW_FORMAT_RE, 'ifoe_fw_version', 'IFoE firmware version'
     )
 
 
 def eval_ifoe_kmod(out_dict, expected):
     '''Return (node_records, fail_messages) for the ifoe kernel module version.'''
     return _eval_ifoe_version(
-        out_dict, expected, _extract_ifoe_kmod, _IFOE_KMOD_FORMAT_RE, 'ifoe_kmod_version', 'IFoE kmod version'
+        out_dict, expected, extract_ifoe_kmod, _IFOE_KMOD_FORMAT_RE, 'ifoe_kmod_version', 'IFoE kmod version'
     )
 
 
