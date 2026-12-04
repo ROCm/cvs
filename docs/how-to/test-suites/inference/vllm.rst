@@ -6,7 +6,7 @@
 Run vLLM LLM inference tests with Cluster Validation Suite (CVS)
 ****************************************************************
 
-The vLLM suites measure LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise an error: the run becomes a single-node serve, and the multi-host flags are left off. Packaged distributed recipes are laid out for two hosts (tensor parallel 8, pipeline parallel 2). Their threshold numbers are zeros, not measured pass/fail limits.
+The vLLM suites measure LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise an error: the run becomes a single-node serve, and the multi-host flags are left off. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disaggregated`). Packaged distributed recipes are laid out for two hosts (tensor parallel 8, pipeline parallel 2). Their threshold numbers are zeros, not measured pass/fail limits.
 
 For a mapping-style ``node_dict``, "first cluster host" is the first JSON key
 in insertion order. ``vllm_single`` rewrites ``head_node_dict.mgmt_ip`` to that
@@ -312,6 +312,54 @@ A cell also stops when failed requests exceed 1% of completed plus failed
 requests. The error starts with ``client failed:`` and includes
 ``Failed requests: <n>/<total> (<percent>)``. At or below 1%, the cell
 continues and logs a warning.
+
+.. _vllm-disaggregated:
+
+Disaggregated prefill and decode
+================================
+
+``vllm_disagg_distributed`` serves prefill and decode on separate hosts. The first
+``server_params.prefill_nnodes`` cluster hosts run one prefill instance and the rest run
+one decode instance. When ``prefill_nnodes`` is ``null``, the hosts split in half,
+which needs an even host count. Each instance is configured like a ``vllm_distributed``
+service, so a role with more than one host needs ``server_params.pp`` greater than 1
+(or data parallelism) and ``container.env.NCCL_SOCKET_IFNAME``, as in
+:ref:`vllm-multinode-requirements`.
+
+A proxy on the first prefill host listens on ``server_params.port``. It runs each
+request on the prefill instance and sends it on to the decode instance together with
+the KV-cache transfer parameters the prefill instance returned. The benchmark client and
+the accuracy tasks talk to the proxy. The instances move the KV cache with the
+``NixlConnector``, so the container image must provide NIXL for vLLM.
+
+Copy the DeepSeek-V4-Flash pair and replace the placeholders as for the distributed
+file. This file also needs ``container.env.UCX_NET_DEVICES``, the UCX devices for NIXL
+transfers between the roles:
+
+.. code:: bash
+
+  cvs config copy inference/vllm/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json \
+    --output /tmp/cvs/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
+  cvs config copy inference/vllm/mi325x_vllm_deepseek-v4-flash_base_disaggregated_threshold.json \
+    --output /tmp/cvs/mi325x_vllm_deepseek-v4-flash_base_disaggregated_threshold.json
+
+  cvs run vllm_disagg_distributed \
+    --cluster_file /tmp/cvs/cluster.json \
+    --config_file /tmp/cvs/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
+
+``server_params.engine_args`` applies to both instances and must set
+``kv_transfer_config`` with ``kv_connector`` ``NixlConnector``. The ``disaggregation``
+block gives each role its own ``port`` and ``engine_args``, for example a larger
+``max_num_seqs`` on decode, and sets the NIXL ``side_channel_port``. Its field meanings
+are in :doc:`/reference/configuration-files/inference/vllm`. The shipped file is
+a starting point whose engine arguments were not validated on hardware; tune them for your
+image and fabric. The threshold file holds zeros, like the other shipped vLLM files.
+
+The report has the same rows as ``vllm_distributed``. Server logs are under
+``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``, and the proxy log is under
+``<log_dir>/vllm/proxy``. Throughput per GPU divides by the GPUs of both instances.
+
+.. _vllm-multinode-requirements:
 
 Going multinode
 ===============

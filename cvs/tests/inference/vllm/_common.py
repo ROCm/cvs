@@ -19,6 +19,7 @@ from cvs.lib.inference.utils.vllm_metrics import (
 )
 from cvs.lib.inference.utils.vllm_server_metrics import to_prom_metrics
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
+from cvs.lib.inference.vllm_disagg_job import VllmDisaggJob, is_disaggregated
 from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
 from cvs.lib.inference.vllm_wide_ep import (
     GPU_COUNT_CMD,
@@ -125,6 +126,13 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
         pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
 
 
+def _new_job(orch, variant_config, **kwargs):
+    """The job for the suite the variant is bound to: one disaggregated job, or one plain server job."""
+    if is_disaggregated(variant_config):
+        return VllmDisaggJob(orch=orch, variant=variant_config, **kwargs)
+    return VllmJob(orch=orch, variant=variant_config, **kwargs)
+
+
 def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
     started = time.monotonic()
     out = orch.exec(GPU_COUNT_CMD, timeout=GPU_COUNT_TIMEOUT_SEC)
@@ -135,12 +143,31 @@ def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
         pytest.fail("wide-EP GPU count check failed:\n" + "\n".join(failures))
 
 
+def _check_disagg_gpus(orch, variant_config, vllm_targets, lifecycle, request):
+    """Each role's hosts must show the GPUs its instance spreads over them."""
+    params = variant_config.server_params
+    started = time.monotonic()
+    failures = []
+    for role, hosts in zip(("prefill", "decode"), vllm_targets):
+        out = orch.exec(GPU_COUNT_CMD, hosts=list(hosts), timeout=GPU_COUNT_TIMEOUT_SEC)
+        failures += [
+            f"{role}: {line}" for line in wide_ep_gpu_failures(out, tp=params.tp * params.pp, nnodes=len(hosts))
+        ]
+    lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("disaggregated GPU count check failed:\n" + "\n".join(failures))
+
+
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if wide_ep_enabled(variant_config):
+    disaggregated = is_disaggregated(variant_config)
+    if disaggregated:
+        _check_disagg_gpus(orch, variant_config, vllm_targets, lifecycle, request)
+    elif wide_ep_enabled(variant_config):
         _check_wide_ep_gpus(orch, variant_config, len(vllm_targets[0]), lifecycle, request)
-    if len(vllm_targets[0]) == 1:
+    if not disaggregated and len(vllm_targets[0]) == 1:
         lifecycle.ib_hcas = []
         return
     from cvs.lib.utils.ib_discovery import discover_ib_hca_names, validate_ib_hca_preflight
@@ -253,9 +280,9 @@ def _record_junit_metrics(node, actuals_by_host):
 def openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    job = VllmJob(
-        orch=orch,
-        variant=variant_config,
+    job = _new_job(
+        orch,
+        variant_config,
         isl=_SMOKE_ISL,
         osl=_SMOKE_OSL,
         concurrency=1,
@@ -291,9 +318,9 @@ def vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecy
     load_mb = None
     poll_readings = []
     try:
-        job = VllmJob(
-            orch=orch,
-            variant=variant_config,
+        job = _new_job(
+            orch,
+            variant_config,
             isl=isl,
             osl=osl,
             concurrency=run.cell.concurrency,
