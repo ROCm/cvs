@@ -57,7 +57,7 @@ class TestRcclAcceptanceSweep(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.clock = _Clock()
 
-    def _run(self, config, run_s=100.0, rows=None, expect_fail=False, env=None):
+    def _run(self, config, run_s=100.0, rows=None, expect_fail=False, env=None, sudo_status=None):
         """Run the sweep with a fake clock: every collective takes ``run_s`` seconds."""
         rows_by_collective = rows or {}
         jobs = []
@@ -82,7 +82,11 @@ class TestRcclAcceptanceSweep(unittest.TestCase):
         with (
             patch('time.monotonic', self.clock),
             patch.dict('os.environ', env or {}, clear=False),
-            patch.object(rccl_acceptance, 'get_passwordless_sudo_status', return_value={'n0': False}),
+            patch.object(
+                rccl_acceptance,
+                'get_passwordless_sudo_status',
+                return_value={'n0': False} if sudo_status is None else sudo_status,
+            ),
             patch.object(rccl_acceptance, 'rccl_res_dict', res_dict),
             patch.object(rccl_acceptance, 'rccl_verdicts', verdicts),
             patch.object(rccl_acceptance.rccl_lib.RcclJob, 'from_config', side_effect=from_config),
@@ -145,6 +149,13 @@ class TestRcclAcceptanceSweep(unittest.TestCase):
         self.assertEqual(len(jobs), 2)
         self.assertEqual(summary['target_duration_s'], 150)
         self.assertTrue(summary['duration_overridden'])
+
+    def test_sudo_warning_does_not_log_remote_node_identifiers(self):
+        with patch.object(rccl_acceptance.log, 'warning') as warning:
+            self._run(_config(50), run_s=100.0, sudo_status={'node with confidential connection details': False})
+        warning.assert_called_once()
+        self.assertIn('passwordless sudo is unavailable', warning.call_args.args[0])
+        self.assertNotIn('confidential connection details', str(warning.call_args))
 
 
 class TestAcceptanceConfigFixture(unittest.TestCase):

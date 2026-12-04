@@ -84,9 +84,8 @@ def test_rccl_acceptance_sweep(orch, node_list, vpc_node_list, acceptance_config
     can_use_sudo = all(sudo_status.values())
     if not can_use_sudo:
         log.warning(
-            'Skipping %s because passwordless sudo is unavailable on nodes: %s',
+            'Skipping %s because passwordless sudo is unavailable on at least one node',
             skipped_sudo_work(acceptance_config),
-            [node for node, ok in sudo_status.items() if not ok],
         )
 
     reporter = RcclCaseReporter(request, subtests)
