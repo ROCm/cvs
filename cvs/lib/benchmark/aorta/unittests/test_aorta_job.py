@@ -320,22 +320,30 @@ class TestAortaJob(unittest.TestCase):
 
     def test_script_mode_warns_on_conflicting_rank_settings(self):
         self.orch.hosts = ["node-a"]
+        self.orch.exec_cmd_list.return_value = {"node-a": "CVS_AORTA_COMMAND_OK\n"}
         self.raw["multi_node"] = {"master_port": 29500}
         self.raw["container"]["env"]["NPROC"] = "8"
         with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
             job = self.job()
             job.build_launch_cmd()
+            with patch.object(job, "_build_base_env", wraps=job._build_base_env) as build_env:
+                job._start_phase(job.launch_commands, "benchmark", job.launch_env)
+        build_env.assert_called_once()
         self.assertIn("NPROC=8", logs.output[0])
         self.assertEqual(job.launch_env["NPROC"], "2")
         del self.raw["container"]["env"]["NPROC"]
         self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0"
         with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
-            self.job().build_launch_cmd()
+            job = self.job()
+            job.build_launch_cmd()
+            job._start_phase(job.launch_commands, "benchmark", job.launch_env)
         self.assertIn("HIP_VISIBLE_DEVICES", logs.output[0])
         self.raw["container"]["env"]["NPROC"] = "2"
         self.raw["container"]["env"]["HIP_VISIBLE_DEVICES"] = "0,1"
         with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
-            self.job().build_launch_cmd()
+            job = self.job()
+            job.build_launch_cmd()
+            job._start_phase(job.launch_commands, "benchmark", job.launch_env)
 
     def test_rccl_build_phase_does_not_export_nproc(self):
         job = self.job()

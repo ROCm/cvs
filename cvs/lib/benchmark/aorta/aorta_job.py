@@ -329,21 +329,7 @@ class AortaJob:
 
     def _launch_env(self):
         """Export NPROC for Aorta's script launcher, which uses it as torchrun ranks per node."""
-        if self.mode != "script":
-            return {}
-        ranks = self.ranks_per_node
-        env = self._build_base_env()
-        if "NPROC" in env and str(env["NPROC"]) != str(ranks):
-            log.warning(
-                "Aorta config sets NPROC=%s but %s ranks per node are configured; launching %s",
-                env["NPROC"],
-                ranks,
-                ranks,
-            )
-        visible = env.get("HIP_VISIBLE_DEVICES")
-        if visible and len([device for device in visible.split(",") if device.strip()]) < ranks:
-            log.warning("Aorta HIP_VISIBLE_DEVICES=%s lists fewer GPUs than the %s ranks per node", visible, ranks)
-        return {"NPROC": str(ranks)}
+        return {"NPROC": str(self.ranks_per_node)} if self.mode == "script" else {}
 
     def build_launch_cmd(self):
         """Resolve rendezvous on the first cluster node for either mode and build every rank's command."""
@@ -370,7 +356,20 @@ class AortaJob:
 
     def _start_phase(self, commands, label, launch_env=None):
         self._prepare_work_dirs()
-        env = {**self._build_base_env(), **(launch_env or {})}
+        env = self._build_base_env()
+        if launch_env and "NPROC" in launch_env:
+            ranks = self.ranks_per_node
+            if "NPROC" in env and str(env["NPROC"]) != str(ranks):
+                log.warning(
+                    "Aorta config sets NPROC=%s but %s ranks per node are configured; launching %s",
+                    env["NPROC"],
+                    ranks,
+                    ranks,
+                )
+            visible = env.get("HIP_VISIBLE_DEVICES")
+            if visible and len([device for device in visible.split(",") if device.strip()]) < ranks:
+                log.warning("Aorta HIP_VISIBLE_DEVICES=%s lists fewer GPUs than the %s ranks per node", visible, ranks)
+        env.update(launch_env or {})
         exports = [f"export {key}={shlex.quote(str(value))}" for key, value in env.items()]
         if "LD_LIBRARY_PATH" not in env:
             prefix = (
