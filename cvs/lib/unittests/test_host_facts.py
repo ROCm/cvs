@@ -38,7 +38,7 @@ RDMA_LINK = (
 )
 NIC_LINKS = '/sys/class/net/tw-eth0/device|32.0 GT/s PCIe|16\n/sys/class/net/tw-eth1/device|32.0 GT/s PCIe|16\n'
 NIC_SPEEDS = 'tw-eth0 speed=400000 operstate=up flags=0x1003\ntw-eth1 speed=400000 operstate=up flags=0x1003\n'
-IPV4_GID = '0000:0000:0000:0000:0000:ffff:0a20:5001'
+IPV4_GID = '0000:0000:0000:0000:0000:ffff:c000:0201'
 GID_TABLE = (
     'GIDENT|rdma0|1|fe80:0000:0000:0000:0000:0000:0000:0001|RoCE v2|Ethernet\n'
     f'GIDENT|rdma0|3|{IPV4_GID}|RoCE v2|Ethernet\n'
@@ -229,9 +229,26 @@ class TestHostProbes(unittest.TestCase):
         self.assertEqual(host_facts.detect(reader, 'fw_dict.CP_MEC1'), ['32945'])
         self.assertEqual(host_facts.detect(reader, 'fw_dict.PSP_SOSDRV'), [])
 
-    def test_firmware_read_failure(self):
+    def test_firmware_read_failure_is_an_error_not_a_missing_id(self):
         reader, _ = reader_for(replaced('firmware --json', 'amd-smi: error: unable to open device\n'))
-        self.assertEqual(host_facts.detect(reader, 'fw_dict.CP_MEC1'), [])
+        with self.assertRaisesRegex(RuntimeError, 'amd-smi firmware gave no GPU entries'):
+            host_facts.detect(reader, 'fw_dict.CP_MEC1')
+
+    def test_no_gpu_reading_counts_as_complete_when_lspci_lists_none(self):
+        reader, _ = reader_for(replaced('accelerators', ''))
+        for key in ('gpu_name', 'gpu_pcie_speed', 'fw_dict.CP_MEC1'):
+            with self.subTest(key=key):
+                self.assertEqual(host_facts.detect(reader, key), [])
+
+    def test_a_missing_pcie_row_gives_no_value(self):
+        for needle, key in (
+            ('/sys/bus/pci/devices/', 'gpu_pcie_speed'),
+            ('/sys/class/net/tw-eth0/device', 'nic_pcie_speed'),
+        ):
+            with self.subTest(key=key):
+                one_row = dict(HEALTHY_NODE)[needle].splitlines()[0] + '\n'
+                reader, _ = reader_for(replaced(needle, one_row))
+                self.assertEqual(host_facts.detect(reader, key), [])
 
     def test_gpu_missing_from_amd_smi_gives_no_value(self):
         lspci = LSPCI + '25:00.0 Processing accelerators: Advanced Micro Devices, Inc. [AMD/ATI] Device 74a5\n'
@@ -339,12 +356,32 @@ class TestNetworkProbes(unittest.TestCase):
         reader, _ = reader_for(outputs)
         self.assertEqual(host_facts.detect(reader, 'NCCL_IB_GID_INDEX'), ['3', '5'])
 
-    def test_backend_nic_without_an_rdma_device_drops_the_list(self):
+    def test_backend_nic_without_an_rdma_device_is_an_error(self):
         rdma_link = RDMA_LINK.replace('link rdma1/1 state ACTIVE physical_state LINK_UP netdev tw-eth1\n', '')
         reader, _ = reader_for(replaced('command -v rdma', rdma_link))
         self.assertEqual(host_facts.detect(reader, 'nic_link_interfaces'), [['tw-eth0', 'tw-eth1']])
-        self.assertEqual(host_facts.detect(reader, 'NCCL_IB_HCA'), [])
-        self.assertEqual(host_facts.detect(reader, 'expected_nic_count'), [])
+        for key in ('NCCL_IB_HCA', 'expected_nic_count', 'NCCL_IB_GID_INDEX'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'tw-eth1 to no RDMA device'):
+                host_facts.detect(reader, key)
+
+    def test_a_tie_is_not_settled_by_a_missing_mapping(self):
+        tied_lshw = (
+            'pci@0000:21:00.0  tw-eth0    network    BCM57608 400G RDMA Ethernet Controller\n'
+            'pci@0000:31:00.0  tw-eth1    network    CX7 400G RDMA Ethernet Controller\n'
+        )
+        rdma_link = RDMA_LINK.replace('link rdma1/1 state ACTIVE physical_state LINK_UP netdev tw-eth1\n', '')
+        outputs = [
+            (n, tied_lshw if n == 'lshw' else rdma_link if n == 'command -v rdma' else o) for n, o in HEALTHY_NODE
+        ]
+        reader, _ = reader_for(outputs)
+        with self.assertRaisesRegex(ValueError, 'tw-eth1'):
+            host_facts.detect(reader, 'NCCL_IB_HCA')
+
+    def test_rdma_netdev_that_lshw_does_not_list_is_an_error(self):
+        reader, _ = reader_for(replaced('lshw', LSHW.replace(LSHW.splitlines()[-1] + '\n', '')))
+        for key in ('nic_link_interfaces', 'NCCL_IB_HCA', 'nic_link_speed'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'lshw does not list RDMA netdevs tw-eth1'):
+                host_facts.detect(reader, key)
 
     def test_one_unreadable_nic_speed_gives_no_value(self):
         speeds = 'tw-eth0 speed=400000 operstate=up flags=0x1003\ntw-eth1 speed=-1 operstate=down flags=0x1002\n'

@@ -136,7 +136,7 @@ def write_new_template(path):
     fields stay for a human.
     """
     template, unclassified = built_template()
-    write_output(path, template)
+    write_output(path, template, new_file=True)
     entries = list(_walk_template(template))
     ambiguous = sum(1 for *_, value in entries if value == DETECT_AMBIGUOUS)
     measured = sum(1 for p, *_ in entries if p[:1] == [MEASURED_ONLY])
@@ -280,18 +280,22 @@ def node_lookup(reader, cluster):
     return lookup
 
 
-def connect(cluster, node):
-    """Return a baremetal orchestrator that reaches only ``node``.
+def orchestrator_config(cluster, node):
+    """The orchestrator config for reaching only ``node``; raises when the cluster file cannot reach it.
 
     Facts are read on the host itself, never inside a container, so a cluster file
     that selects the container orchestrator is still read over plain SSH here.
     """
     overrides = {'orchestrator': 'baremetal', 'container': {}, 'node_dict': {node: cluster['node_dict'][node]}}
     try:
-        config = OrchestratorConfig.from_configs(cluster, overrides=overrides)
+        return OrchestratorConfig.from_configs(cluster, overrides=overrides)
     except ValueError as exc:
         raise DetectionError(f'the cluster file cannot be used to reach {node}: {exc}') from exc
-    return OrchestratorFactory.create_orchestrator(log, config)
+
+
+def connect(cluster, node):
+    """Return a baremetal orchestrator that reaches only ``node``."""
+    return OrchestratorFactory.create_orchestrator(log, orchestrator_config(cluster, node))
 
 
 def check_reachable(orch, node):
@@ -313,11 +317,14 @@ def detect_from_cluster(cluster, cluster_bytes, template, golden_node=None):
     return {'_provenance': provenance(node, source, verified, cluster_bytes), **detected}, report
 
 
-def write_output(path, output):
+def write_output(path, output, new_file=False):
+    """Write ``output`` as JSON; with ``new_file``, refuse a file that already exists, even one that just appeared."""
+    text = json.dumps(output, indent=2) + '\n'
     try:
-        with open(path, 'w') as f:
-            json.dump(output, f, indent=2)
-            f.write('\n')
+        with open(path, 'x' if new_file else 'w') as f:
+            f.write(text)
+    except FileExistsError as exc:
+        raise DetectionError(f'{path} already exists; pass it with --template to reuse it') from exc
     except OSError as exc:
         raise DetectionError(f'cannot write {path}: {exc.strerror}') from exc
 
@@ -399,6 +406,8 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
                 return
             check_output_path(args.output, args.cluster_file, args.template)
             cluster, cluster_bytes = read_json_object(args.cluster_file, 'Cluster file')
+            node, _, _ = reference_node(cluster, args.golden_node)
+            orchestrator_config(cluster, node)
             template = load_or_create_template(args.template)
             output, report = detect_from_cluster(cluster, cluster_bytes, template, args.golden_node)
             write_output(args.output, output)
