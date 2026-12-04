@@ -16,11 +16,12 @@ import shlex
 from cvs.lib.preflight.host_readiness_base import HostReadinessCheck, first_marker, new_found, parse_markers
 from cvs.parsers.schemas import HOST_KERNEL_DRIFT_IGNORE_DEFAULT, HOST_KERNEL_REQUIRED_DEFAULT
 
-# Parameters whose value is a comma list of options; each option counts on its own, and
-# the options of separate occurrences add up because every occurrence is parsed in turn.
+# The kernel accumulates the options of these keys across separate arguments, so they are
+# merged here instead of letting the last occurrence win.
 COMMA_KEYS = ('pci', 'modprobe.blacklist', 'module_blacklist', 'intel_iommu', 'amd_iommu')
 
-# The numa_balancing command line values and the matching state of /proc/sys/kernel/numa_balancing.
+# The command line accepts words or digits, while /proc/sys/kernel/numa_balancing holds a digit;
+# this maps both spellings to on or off so they can be compared.
 NUMA_BALANCING_STATES = {'disable': False, '0': False, 'enable': True, '1': True}
 
 PRODUCT_NAME_PROBE = 'echo "PRODUCT_NAME=$(cat /sys/class/dmi/id/product_name 2>/dev/null)"'

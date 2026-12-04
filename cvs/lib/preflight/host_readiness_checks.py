@@ -26,7 +26,6 @@ def _kernel_params(orch, settings, config_dict):
     )
 
 
-# check id -> (config section, builder)
 HOST_READINESS_CHECKS = {
     host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', _kernel_params),
 }
