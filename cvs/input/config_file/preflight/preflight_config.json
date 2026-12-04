@@ -211,7 +211,7 @@
       "_comment_require_tools": "Comma-separated tools that must exist in PATH for PASS (amd-smi, rocm-smi, lsof). Empty = warn only.",
 
       "nccl_socket_ifname": "",
-      "_comment_nccl_socket_ifname": "Optional NCCL_SOCKET_IFNAME / GLOO_SOCKET_IFNAME override for node_smoke.",
+      "_comment_nccl_socket_ifname": "NCCL_SOCKET_IFNAME (and GLOO_SOCKET_IFNAME when gloo_socket_ifname is empty) for Node Smoke Tier 2 local RCCL. Required on nodes with more than one IP interface: set it to the interface that carries the node's cluster-file address, for example \"eno0\". When empty and tier2_perf is true, CVS logs a warning before launch and RCCL chooses the interface itself.",
 
       "gloo_socket_ifname": "",
       "_comment_gloo_socket_ifname": "Optional GLOO_SOCKET_IFNAME override (defaults to nccl_socket_ifname when empty).",
@@ -226,7 +226,7 @@
       "_comment_ssh_timeout": "SSH timeout in seconds for each node's node_smoke invocation (~30s Tier 1; use 600+ with tier2_perf).",
 
       "tier2_perf": true,
-      "_comment_tier2_perf": "Enable Tier 2 perf sanity (--tier2-perf): 8192³ GEMM TFLOPS, HBM D2D copy bandwidth, local multi-GPU RCCL all-reduce. Requires NCCL_IB_HCA / NCCL_SOCKET_IFNAME (see launch_nodesmoke_ssh.sh).",
+      "_comment_tier2_perf": "Enable Tier 2 perf sanity (--tier2-perf): 8192³ GEMM TFLOPS, HBM D2D copy bandwidth, local multi-GPU RCCL all-reduce. Set nccl_socket_ifname on nodes with more than one IP interface.",
 
       "gemm_tflops_min": 600,
       "_comment_gemm_tflops_min": "Tier 2 FAIL below this large GEMM TFLOPS (--gemm-tflops-min). MI300X healthy nodes typically exceed 600.",
@@ -281,10 +281,10 @@
       "_comment_save_pdf": "When true, Primus also emits a PDF report.",
 
       "nccl_socket_ifname": "",
-      "_comment_nccl_socket_ifname": "Optional NCCL_SOCKET_IFNAME override.",
+      "_comment_nccl_socket_ifname": "NCCL_SOCKET_IFNAME for Tier 3. Required on nodes with more than one IP interface; not inherited from node_smoke. When empty, CVS logs a warning before launch.",
 
       "gloo_socket_ifname": "",
-      "_comment_gloo_socket_ifname": "Optional GLOO_SOCKET_IFNAME override.",
+      "_comment_gloo_socket_ifname": "Optional GLOO_SOCKET_IFNAME override (defaults to nccl_socket_ifname when empty).",
 
       "nccl_ib_hca": "",
       "_comment_nccl_ib_hca": "Optional NCCL_IB_HCA override. Defaults to comma-joined connectivity_check.rdma.interfaces when empty.",
