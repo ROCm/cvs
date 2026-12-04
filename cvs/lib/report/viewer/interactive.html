@@ -1378,6 +1378,13 @@ function inputPerGpuThroughput(cell, totalPg, outputPg) {
   return null;
 }
 
+// Wide-EP vLLM runs use data-parallel attention and no pipeline stages, so their
+// run card reports EP in the slot PP would otherwise take.
+function parallelismRows(rc, pp) {
+  if (rc.EP) return [['Expert Parallelism', String(rc.EP)]];
+  return [['Pipeline Parallelism', String(pp)], ['Expert Parallelism', '1']];
+}
+
 function buildInteractivityTooltipMeta(cell, interactivity, totalPg) {
   const rc = runCardMap();
   const prov = reportData.provenance || {};
@@ -1399,7 +1406,7 @@ function buildInteractivityTooltipMeta(cell, interactivity, totalPg) {
       ['Output Token Throughput per GPU', fmtTooltipNum(outputPg, 3)],
       ['Total GPUs', totalGpus != null ? String(totalGpus) : '—'],
       ['Tensor Parallelism', tp != null ? String(tp) : '—'],
-      ...(rc.EP ? [['Expert Parallelism', String(rc.EP)]] : [['Pipeline Parallelism', String(pp)], ['Expert Parallelism', '1']]),
+      ...parallelismRows(rc, pp),
       ['DP Attention', dpAttentionLabel()],
       ['Concurrency', String(cell.concurrency)],
       ['Precision', precisionLabel(cell)],
