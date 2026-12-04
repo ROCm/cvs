@@ -55,7 +55,7 @@ Root `cvs/conftest.py` binds fixtures from profile `sources` via `pytest_hooks.p
 | `sweep` | Cell-keyed dict → metric fields (ISL/OSL/concurrency sweeps) |
 | `series` | Nested dict: collective → message size → metrics |
 | `matrix` | Current results + golden reference for compare rows |
-| `status_matrix` | Node × group pass/fail/na with per-item drill-down. Optional per-node `metrics`, `series`, and `heatmaps` roll up into `overview` and `metric_charts`. Contract: `dataset_builders/status_matrix.py`. Example: `profiles/anc_base.json` |
+| `status_matrix` | Node × group pass/fail/na with per-item drill-down. Optional top-level `tables` pass through to table cards; per-node `metrics`, `series`, and `heatmaps` roll up into `overview` and `metric_charts`. Contract: `dataset_builders/status_matrix.py`. Example: `profiles/anc_base.json` |
 | `training_sweep` | String combo keys → metric lists (`train_res_dict`); optional per-combo `_metric_charts` with `metrics`, `series`, and `heatmaps` in the `status_matrix` item shape appear as `datasets.training_sweep.metric_charts` |
 
 Use `testing/fixtures.generic_sweep_profile()` as a template when authoring a
