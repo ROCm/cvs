@@ -16,6 +16,7 @@ from cvs.lib import globals
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status
 from cvs.lib.utils.verdict import ThresholdViolation, _check_one, evaluate_all
+from cvs.parsers.schemas import poll_schedule
 
 log = globals.log
 
@@ -26,6 +27,9 @@ DEFAULT_SGLANG_PREFILL_SERV_PORT = "30001"
 DEFAULT_SGLANG_DECODE_SERV_PORT = "30002"
 DEFAULT_SGLANG_PREFILL_COORD_PORT = "40001"
 DEFAULT_SGLANG_DECODE_COORD_PORT = "40002"
+SERVER_READY_FIRST_WAIT_S = 120
+SERVER_READY_POLL_INTERVAL_S = 120
+SERVER_READY_ITERATIONS = 16
 # A bare `amd-smi metric` reads every section, including --xgmi-err, and on MI200
 # and older GPUs that read resets the xGMI error counters.
 AMD_SMI_METRIC_CMD = "amd-smi metric --mem-usage --json"
@@ -373,6 +377,19 @@ def random_length_flags(cli):
     if cli["benchmark_serving_module"]:
         return "--random-input-len", "--random-output-len"
     return "--random-input", "--random-output"
+
+
+def server_ready_schedule(inf_dict):
+    """The wait before the first readiness poll and the iteration count for ``poll_for_server_ready``.
+
+    ``server_ready_s`` unset keeps 120 s and 16 iterations. The poll loop runs one
+    fewer poll than its iteration count, every 120 s.
+    """
+    total = inf_dict.get("server_ready_s")
+    if total in (None, ""):
+        return SERVER_READY_FIRST_WAIT_S, SERVER_READY_ITERATIONS
+    first, polls = poll_schedule(int(total), SERVER_READY_FIRST_WAIT_S, SERVER_READY_POLL_INTERVAL_S)
+    return first, polls + 1
 
 
 def textwrap_for_yml(msg_string: str) -> str:

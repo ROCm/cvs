@@ -26,6 +26,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     hf_token_export_line,
     random_length_flags,
     resolve_sglang_cli,
+    server_ready_schedule,
     require_hf_token_on_nodes,
     hsa_force_fine_grain_pcie,
     as_node_list,
@@ -325,9 +326,10 @@ class SglangDistributed:
         )
 
     def poll_and_check_server_ready(self) -> None:
-        log.info('Waiting 120 secs after launching distributed server')
-        time.sleep(120)
-        self.poll_for_server_ready()
+        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        log.info('Waiting %s secs after launching distributed server', first_wait)
+        time.sleep(first_wait)
+        self.poll_for_server_ready(iterations)
 
     def install_container_packages(self) -> None:
         self._container_exec(

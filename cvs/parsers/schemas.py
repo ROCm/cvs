@@ -1592,8 +1592,9 @@ ServingServerParams = create_model(
     model=(str, ...),
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
+    # Attention data-parallel ranks inside the tp group, each with tp // dp GPUs.
     dp=(PositiveInt, 1),
-    # Expert parallel across the full tp x dp group; its size is always derived.
+    # Expert parallel across the full tp group; its size is always derived.
     ep=(StrictBool, False),
     port=(int, 8888),
     master_port=(int, 29501),
