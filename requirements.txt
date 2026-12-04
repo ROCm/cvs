@@ -30,4 +30,6 @@ matplotlib
 fastapi>=0.115.0
 httpx >= 0.28.1  # required by fastapi.testclient.TestClient, used in cvs/core/agent/unittests/test_http_agent.py
 uvicorn[standard]>=0.30.0
+# fastapi 0.165.1 passes opentelemetry._logs.get_logger its version and provider positionally, which 1.46 made keyword-only, so every request fails.
+opentelemetry-api<1.46
 
