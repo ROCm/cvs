@@ -56,9 +56,7 @@ def cluster_dict(cluster_file):
 
 @pytest.fixture(scope="module")
 def config_dict(config_file, cluster_dict):
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-    config_dict = config_dict_t['rvs']
+    config_dict = load_config_section(config_file, 'rvs')
 
     # Resolve path placeholders like {user-id}, {home-mount-dir}, etc.
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)
