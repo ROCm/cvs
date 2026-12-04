@@ -5,15 +5,11 @@ All rights reserved.
 vLLM run-card hook: shows TP and EP for wide-EP runs, TP and PP otherwise.
 '''
 
-from __future__ import annotations
-
-from typing import Any, List, Tuple
-
 from cvs.lib.inference.vllm_wide_ep import wide_ep_enabled
 from cvs.lib.report.rundeck.config_builder import provenance_link_rows, thresholds_run_card_row
 
 
-def vllm_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str, bool]]:
+def vllm_run_card_display(variant, provenance):
     """Run card rows for a vLLM run.
 
     Wide-EP runs spread experts over every GPU and use data-parallel attention
@@ -21,7 +17,7 @@ def vllm_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str
     count) and no ``PP``. Other runs show ``PP``.
     """
     params = variant.server_params
-    rows: List[Tuple[str, str, bool]] = [
+    rows = [
         ("Model", params.model or "\u2014", False),
         ("GPU", getattr(variant, "gpu_arch", "\u2014"), False),
         thresholds_run_card_row(variant),
