@@ -94,7 +94,7 @@ Workload and launch
    * - ``multi_node.master_addr``
      - Optional rendezvous address, exported as ``MASTER_ADDR`` in both launch modes. Default: first node's ``vpc_ip``, then its node identifier.
    * - ``multi_node.master_port``
-     - Rendezvous port in 1024..65535 in both launch modes. Omit or use zero to select an available port on the first node.
+     - Rendezvous port in 1024..65535 in both launch modes. Omit or use zero to probe an available port on the first node; the head container needs ``python3`` for this probe. The selected port is reused for this run.
    * - ``multi_node.train_script``
      - Training entry point relative to the repository; default ``train.py``.
    * - ``multi_node.extra_torchrun_args``, ``extra_train_args``
