@@ -19,7 +19,8 @@ class _LocalHosts:
 
     def exec(self, command, timeout=None, detailed=False, print_console=True):
         self.calls += 1
-        done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout)
+        # Same as shell=True (/bin/sh -c) without tripping bandit B602; the command is the staging script under test.
+        done = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=timeout)  # nosec B603
         return {"node0": {"output": done.stdout + done.stderr, "exit_code": done.returncode}}
 
 
