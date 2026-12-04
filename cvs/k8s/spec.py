@@ -5,10 +5,17 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import posixpath
 import re
+import shlex
+import subprocess
 from collections import namedtuple
 
+CONFIG_DIR = "/etc/cvs"
+ENV_DIR = f"{CONFIG_DIR}/env"
+SCRATCH_DIR = "/var/lib/cvs"
 DEFAULT_WORKSPACE_TARGET = "/cvs/workspace"
+DEFAULT_DATA_TARGET = "/cvs/data"
 DEFAULT_AGENT_PORT = 8470
 DEFAULT_NODE_WAIT = "30m"
 DEFAULT_TTL = "60s"
@@ -17,9 +24,19 @@ INFINITY = "infinity"
 _DURATION_UNITS = (("d", 86400), ("h", 3600), ("m", 60), ("s", 1))
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 _WORKSPACE_KINDS = ("pvc", "nfs", "hostpath")
+_VOLUME_OPTIONS = ("export", "subpath", "target")
+_RESERVED_TARGETS = (CONFIG_DIR, SCRATCH_DIR)
 _TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
+_ENV_SCRIPT_KEY = "env_source_script"
+_FILE_NAME_RE = re.compile(r"^[-._a-zA-Z0-9]+$")
 
-Workspace = namedtuple("Workspace", ["kind", "value", "export", "target"])
+Workspace = namedtuple(
+    "Workspace",
+    ["kind", "value", "export", "target", "subpath", "readonly"],
+    defaults=(DEFAULT_WORKSPACE_TARGET, None, False),
+)
+EnvScript = namedtuple("EnvScript", ["name", "content"])
+EnvScript.__doc__ = "A local env_source_script shipped in the ConfigMap and mounted at ENV_DIR/<name>."
 
 
 class SpecError(ValueError):
@@ -55,26 +72,113 @@ def format_duration(seconds):
             return f"{seconds // size}{unit}"
 
 
-def parse_workspace(text):
-    """Parse --workspace: pvc=<claim>, nfs=<server>,export=<path>, or hostpath=<path>."""
+def _within(path, parent):
+    return path == parent or path.startswith(parent.rstrip("/") + "/")
+
+
+def nfs_mount_source(path, flag):
+    """Resolve a local NFS mount path to (server, export) with findmnt on the machine that runs generate."""
+    hint = "give nfs=<server>,export=<path>"
+    try:
+        result = subprocess.run(
+            ["findmnt", "-nP", "-o", "FSTYPE,SOURCE,TARGET", "-T", path], capture_output=True, text=True, check=False
+        )
+    except OSError as exc:
+        raise SpecError(f"{flag} nfs={path}: cannot run findmnt ({exc.strerror}); {hint}") from None
+    lines = result.stdout.splitlines()
+    fields = dict(item.partition("=")[::2] for item in shlex.split(lines[0])) if lines else {}
+    server, _, export = fields.get("SOURCE", "").partition(":/")
+    if result.returncode != 0 or not fields.get("FSTYPE", "").startswith("nfs") or not server:
+        raise SpecError(f"{flag} nfs={path}: not an NFS mount on this machine; {hint}")
+    below = posixpath.relpath(path, fields["TARGET"])
+    return server, posixpath.normpath(posixpath.join("/" + export, below))
+
+
+def parse_volume(text, flag, default_target, allow_readonly=False):
+    """Parse <type>=<value>[,export=<path>][,subpath=<dir>][,target=<path>], plus readonly when allowed.
+
+    The type is pvc=<claim>, nfs=<server> with export=, nfs=<local NFS mount path>, or hostpath=<path>.
+    """
     head, _, rest = str(text).partition(",")
     kind, sep, value = head.partition("=")
     if not sep or kind not in _WORKSPACE_KINDS or not value:
-        raise SpecError(f"--workspace {text!r}: expected pvc=<claim>, nfs=<server>,export=<path> or hostpath=<path>")
-    options = {}
+        raise SpecError(
+            f"{flag} {text!r}: expected pvc=<claim>, nfs=<server>,export=<path>, nfs=<mount path> or hostpath=<path>"
+        )
+    options, readonly = {}, False
     for item in filter(None, rest.split(",")):
+        if allow_readonly and item == "readonly":
+            readonly = True
+            continue
         key, sep, option = item.partition("=")
-        if not sep or not option or key != "export":
-            raise SpecError(f"--workspace {text!r}: unknown option {item!r}")
+        if not sep or not option or key not in _VOLUME_OPTIONS:
+            raise SpecError(f"{flag} {text!r}: unknown option {item!r}")
         options[key] = option
     export = options.get("export")
-    if kind == "nfs" and not export:
-        raise SpecError(f"--workspace {text!r}: nfs needs export=<path>")
     if kind != "nfs" and export:
-        raise SpecError(f"--workspace {text!r}: export= applies only to nfs")
+        raise SpecError(f"{flag} {text!r}: export= applies only to nfs")
+    if kind == "nfs" and not export:
+        if not value.startswith("/"):
+            raise SpecError(f"{flag} {text!r}: nfs needs export=<path>, or the path of an NFS mount on this machine")
+        value, export = nfs_mount_source(posixpath.normpath(value), flag)
     if kind in ("hostpath", "nfs") and not (export or value).startswith("/"):
-        raise SpecError(f"--workspace {text!r}: the path must be absolute")
-    return Workspace(kind, value, export, DEFAULT_WORKSPACE_TARGET)
+        raise SpecError(f"{flag} {text!r}: the path must be absolute")
+    subpath = options.get("subpath")
+    if subpath and (subpath.startswith("/") or ".." in subpath.split("/")):
+        raise SpecError(f"{flag} {text!r}: subpath must be a relative path without '..'")
+    target = posixpath.normpath(options.get("target", default_target))
+    if not target.startswith("/") or target == "/":
+        raise SpecError(f"{flag} {text!r}: target must be an absolute path below /")
+    if any(_within(target, r) or _within(r, target) for r in _RESERVED_TARGETS):
+        raise SpecError(f"{flag} {text!r}: target {target} overlaps {' or '.join(_RESERVED_TARGETS)}, which CVS uses")
+    return Workspace(kind, value, export, target, subpath, readonly)
+
+
+def parse_workspace(text):
+    return parse_volume(text, "--workspace", DEFAULT_WORKSPACE_TARGET)
+
+
+def parse_data(text):
+    return parse_volume(text, "--data", DEFAULT_DATA_TARGET, allow_readonly=True)
+
+
+def with_shared_fs(config, path):
+    """The config with paths.shared_fs set to path, so {shared_fs} is the same mount in every pod."""
+    paths = config.get("paths")
+    if not isinstance(paths, dict) or "shared_fs" not in paths:
+        return config
+    return dict(config, paths=dict(paths, shared_fs=path))
+
+
+def ship_env_scripts(config):
+    """Read every env_source_script on this machine; return (config pointing at ENV_DIR, [EnvScript])."""
+    scripts = {}
+
+    def ship(path):
+        if path not in scripts:
+            name = posixpath.basename(path)
+            if not _FILE_NAME_RE.match(name) or any(s.name == name for s in scripts.values()):
+                raise SpecError(f"{_ENV_SCRIPT_KEY} {path}: needs a unique file name of letters, digits, '-', '_', '.'")
+            try:
+                with open(path) as handle:
+                    scripts[path] = EnvScript(name, handle.read())
+            except OSError as exc:
+                raise SpecError(
+                    f"{_ENV_SCRIPT_KEY} {path}: {exc.strerror}; generate reads it on this machine"
+                ) from None
+        return f"{ENV_DIR}/{scripts[path].name}"
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {
+                k: ship(v) if k == _ENV_SCRIPT_KEY and isinstance(v, str) and v else walk(v) for k, v in node.items()
+            }
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    shipped = walk(config)
+    return shipped, list(scripts.values())
 
 
 def parse_node_selector(items):
@@ -131,6 +235,7 @@ class RunSpec:
         image,
         namespace,
         workspace,
+        data=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -150,15 +255,25 @@ class RunSpec:
             raise SpecError(f"--nodes {nodes!r}: expected a whole number") from None
         if count < 1:
             raise SpecError(f"--nodes {count}: expected 1 or more")
+        self.workspace = parse_workspace(workspace)
+        self.data = parse_data(data) if data else None
+        if self.data and (
+            _within(self.data.target, self.workspace.target) or _within(self.workspace.target, self.data.target)
+        ):
+            raise SpecError(f"--data target {self.data.target} overlaps the workspace at {self.workspace.target}")
         self.suite = suite
-        self.config = config
+        self.config = with_shared_fs(config, (self.data or self.workspace).target)
+        self.env_scripts = []
         self.nodes = count
         self.image = image
         self.namespace = namespace
-        self.workspace = parse_workspace(workspace)
         self.node_selector = dict(node_selector or {})
         self.tolerations = list(tolerations or [])
         self.image_pull_secret = image_pull_secret
         self.ttl_seconds = parse_duration(ttl, "--ttl", allow_infinity=True)
         self.agent_port = parse_port(agent_port, "--agent-port")
         self.node_wait_seconds = parse_duration(node_wait, "--node-wait")
+
+    def ship_env_scripts(self):
+        """Copy the config's env_source_script files into the run. Reads local files, so call it after validation."""
+        self.config, self.env_scripts = ship_env_scripts(self.config)
