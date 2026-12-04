@@ -12,6 +12,7 @@ from cvs.lib.utils_lib import *
 from cvs.lib.topology import inventory as topo_inventory
 from cvs.lib.topology import pairing as topo_pairing
 from cvs.lib.topology import report as topo_report
+from cvs.lib.topology import rails as topo_rails
 from cvs.lib.topology import settings as topo_settings
 
 log = globals.log
@@ -83,6 +84,13 @@ def topology_inventory(orch, config_dict, env_overrides, topology_state, lifecyc
     return inventory
 
 
+@pytest.fixture(scope='module')
+def topology_links(orch, topology_state, lifecycle):
+    links = topo_rails.collect_links(orch, lifecycle)
+    topology_state['links'] = links
+    return links
+
+
 def test_node_reachability(orch, topology_state, lifecycle):
     globals.error_list = []
     with timed_stage(lifecycle, 'node_reachability'):
@@ -127,6 +135,31 @@ def test_gpu_nic_pairing(topology_inventory, env_overrides, topology_state, life
     update_test_result()
 
 
+def test_rail_validation(topology_inventory, topology_links, topology_state, lifecycle):
+    globals.error_list = []
+    with timed_stage(lifecycle, 'rail_validation'):
+        topology_state['nic_ipv4'] = topo_inventory.build_nic_ipv4_map(
+            topology_inventory, {node: link['ip_brief'] for node, link in topology_links.items()}
+        )
+        reason = topo_rails.skip_reason(topology_inventory, topology_links)
+        if reason:
+            topology_state['rails'] = topo_rails.skipped_result(topology_inventory, reason)
+            pytest.skip(reason)
+        rails = topo_rails.evaluate_rails(topology_inventory, topology_links)
+        topology_state['rails'] = rails
+        log.info('Rail mode %s: %s', rails['mode'], ', '.join(rail['label'] for rail in rails['rails']))
+        for node, record in rails['nodes'].items():
+            if record['status'] == 'na':
+                log.warning('Rail validation skipped on %s: %s', node, record['reason'])
+                continue
+            for finding in record['findings']:
+                if finding['severity'] == topo_rails.FAIL:
+                    fail_test(finding['message'])
+                else:
+                    log.warning('%s', finding['message'])
+    update_test_result()
+
+
 def test_generate_topology_report(request, config_dict, env_overrides, topology_state, lifecycle):
     with timed_stage(lifecycle, 'report'):
         settings = topo_settings.resolve_settings(config_dict, env_overrides, topology_state.get('inventory'))
@@ -135,7 +168,13 @@ def test_generate_topology_report(request, config_dict, env_overrides, topology_
         for row in settings.rows():
             log.info('%-28s %-40s %-8s %s', row['name'], row['value'], row['source'], row['override'])
         doc = topo_report.build_topology_json(
-            settings, topology_state.get('inventory'), topology_state.get('pairing'), topology_state.get('reachability')
+            settings,
+            topology_state.get('inventory'),
+            topology_state.get('pairing'),
+            topology_state.get('reachability'),
+            rails=topology_state.get('rails'),
+            nic_ipv4=topology_state.get('nic_ipv4'),
+            links=topology_state.get('links'),
         )
         path = os.path.join(tempfile.mkdtemp(prefix='cvs_topology_'), 'topology.json')
         topo_report.write_topology_json(doc, path)

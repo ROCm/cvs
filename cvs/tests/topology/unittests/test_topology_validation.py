@@ -11,10 +11,54 @@ import pytest
 
 from cvs.lib.topology import settings
 from cvs.lib.topology.unittests.test_pairing import inventory
+from cvs.lib.topology.unittests.test_rails import rail_inventory, rail_links
 from cvs.tests.topology import topology_validation as suite
 
 
 class TestTopologySuite(unittest.TestCase):
+    def test_rail_validation_skip_fail_and_advisory(self):
+        state = {}
+        with self.assertRaisesRegex(pytest.skip.Exception, 'test_gpu_nic_pairing'):
+            suite.test_rail_validation({'nodes': {'nodeA': {'backend_nics': []}}}, {}, state, None)
+        data = rail_inventory(['nodeA', 'nodeB'])
+        links = rail_links(['nodeA', 'nodeB'])
+        for link in links.values():
+            link['lldpcli'] = False
+        with self.assertRaisesRegex(pytest.skip.Exception, 'lldpcli not found'):
+            suite.test_rail_validation(data, links, state, None)
+        self.assertIn('lldpcli not found', state['rails']['skipped'])
+        self.assertIn('ionic_0', state['nic_ipv4']['nodeA'])
+        links = rail_links(['nodeA', 'nodeB', 'nodeC'], multi=True)
+        data = rail_inventory(['nodeA', 'nodeB', 'nodeC'])
+        links['nodeC']['neighbors']['benic1']['sysname'] = 'leaf-0'
+        links['nodeC']['neighbors']['benic1']['chassis_id'] = 'aa:bb:cc:00'
+        with self.assertRaisesRegex(pytest.fail.Exception, 'Node nodeC: GPU 2'):
+            suite.test_rail_validation(data, links, state, None)
+        with self.assertLogs(suite.log, level='WARNING') as messages:
+            suite.test_rail_validation(rail_inventory(['nodeA', 'nodeB']), rail_links(['nodeA', 'nodeB']), state, None)
+        self.assertTrue(any('Advisory' in message for message in messages.output))
+
+    def test_links_fixture_stores_state(self):
+        orch = MagicMock()
+        orch.sudo_prefix.return_value = 'sudo -n '
+        orch.exec_on_host.return_value = {'nodeA': 'CVS_LLDPCLI_MISSING'}
+        state = {}
+        self.assertEqual(suite.topology_links.__wrapped__(orch, state, None), state['links'])
+
+    def test_report_includes_rails(self):
+        config = settings.load_topology_config({})
+        manager = MagicMock()
+        request = SimpleNamespace(config=SimpleNamespace(_html_report_manager=manager))
+        inv = rail_inventory(['nodeA'])
+        links = rail_links(['nodeA'])
+        suite.test_rail_validation(inv, links, state := {'inventory': inv}, None)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(suite.tempfile, 'mkdtemp', return_value=directory):
+                suite.test_generate_topology_report(request, config, {}, state, None)
+                doc = json.loads((Path(directory) / 'topology.json').read_text())
+        self.assertIn('rail_validation', doc)
+        self.assertIn('ionic_0', doc['nic_ipv4']['nodeA'])
+
     def test_reachability_prunes_and_fails(self):
         orch = MagicMock()
         orch.all.exec.return_value = {'a': 'SSH_OK', 'b': 'ABORT: Host Unreachable Error'}

@@ -1,6 +1,7 @@
 """Collect TransferBench topology and classify backend RDMA NICs."""
 
 import re
+import shlex
 
 from cvs.lib import globals, linux_utils
 from cvs.lib.report.health_lifecycle import timed_stage
@@ -9,10 +10,37 @@ from cvs.lib.transferbench import tool
 
 log = globals.log
 
+NIC_NET_TAG = 'NICNET'
+
 
 def natural_key(name):
     """Sort RDMA names with numeric suffixes numerically."""
     return [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', name)]
+
+
+def build_nic_net_cmd(devices):
+    """Probe the first netdev of each RDMA device so LLDP neighbours can be matched to NICs."""
+    targets = ' '.join(shlex.quote(f'/sys/class/infiniband/{device}') for device in devices)
+    return f'''
+for dev in {targets}; do
+    [ -d "$dev" ] || continue
+    rdma=$(basename "$dev")
+    for net in "$dev"/device/net/*; do
+        [ -e "$net" ] || continue
+        printf '{NIC_NET_TAG}|%s|%s\\n' "$rdma" "$(basename "$net")"
+    done
+done
+'''
+
+
+def parse_nic_net_output(output):
+    """Parse tagged netdev probe records, keeping the first netdev per RDMA device."""
+    result = {}
+    for line in (output or '').splitlines():
+        parts = line.strip().split('|')
+        if len(parts) == 3 and parts[0] == NIC_NET_TAG and parts[1] and parts[2]:
+            result.setdefault(parts[1], {'netdev': parts[2]})
+    return result
 
 
 def select_pairing_nics(node, tb_nics, lshw_backend_devs, override=None):
@@ -76,7 +104,8 @@ def excluded_gpu_map(topology, pairing_nics, excluded):
     return result
 
 
-def _text(value):
+def output_text(value):
+    """Extract stdout from an orchestrator result."""
     if isinstance(value, dict):
         return value.get('output', '')
     return str(value or '')
@@ -117,9 +146,10 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None, username=None
             'excluded_nics': [],
             'errors': [],
             'excluded_gpus': {},
+            'nic_net': {},
         }
         nodes[node] = data
-        text = _text(output)
+        text = output_text(output)
         if 'ABORT: Host Unreachable Error' in text:
             data['unreachable'] = True
             data['topology_error'] = f'Node {node}: unreachable during TransferBench discovery; restore connectivity'
@@ -150,7 +180,7 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None, username=None
             )
             output_by_node = orch.exec(cmd, hosts=hosts, timeout=120) or {}
             for node in hosts:
-                text = _text(output_by_node.get(node))
+                text = output_text(output_by_node.get(node))
                 if 'ABORT: Host Unreachable Error' in text:
                     nodes[node]['unreachable'] = True
                     nodes[node]['topology_error'] = (
@@ -183,4 +213,37 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None, username=None
             data['pairing_nics'] = selected['pairing']
             data['backend_nics'] = selected['backend']
             data['excluded_gpus'] = excluded_gpu_map(data['topology'], selected['pairing'], selected['excluded'])
+        devices = sorted({nic['name'] for data in nodes.values() for nic in data['pairing_nics']}, key=natural_key)
+        if devices:
+            probed = orch.exec(build_nic_net_cmd(devices), timeout=60, print_console=False) or {}
+            for node, data in nodes.items():
+                data['nic_net'] = parse_nic_net_output(output_text(probed.get(node)))
     return {'rocm_path': rocm_path, 'num_cpu_devices': str(num_cpu) if num_cpu else None, 'nodes': nodes}
+
+
+def parse_ip_brief(text):
+    """Map netdevs to ordered IPv4 CIDR addresses from ip brief output."""
+    result = {}
+    for line in (text or '').splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        cidrs = [part for part in parts[2:] if '/' in part]
+        if cidrs:
+            result[parts[0].split('@')[0]] = cidrs
+    return result
+
+
+def build_nic_ipv4_map(inventory, ip_brief_by_node):
+    """Map each RDMA NIC to its netdev and first IPv4 address."""
+    result = {}
+    for node, data in (inventory or {}).get('nodes', {}).items():
+        result[node] = {}
+        for nic, net in data.get('nic_net', {}).items():
+            netdev = net.get('netdev')
+            if not netdev:
+                continue
+            cidrs = ip_brief_by_node.get(node, {}).get(netdev, [])
+            cidr = cidrs[0] if cidrs else ''
+            result[node][nic] = {'netdev': netdev, 'ipv4': cidr.split('/')[0], 'cidr': cidr}
+    return result

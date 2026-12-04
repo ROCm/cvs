@@ -12,6 +12,24 @@ class TestInventory(unittest.TestCase):
     def setUp(self):
         self.nics = parse_topology_table(MI455_DPX_TOPOLOGY)['nics']
 
+    def test_ip_brief_and_nic_ipv4_map(self):
+        text = 'lo UNKNOWN 127.0.0.1/8\nbenic0 UP 10.1.2.3/24 10.1.2.4/24\nvlan0@eth0 UP 192.0.2.1/24\nbenic1 DOWN\n'
+        parsed = inventory.parse_ip_brief(text)
+        self.assertEqual(parsed['benic0'], ['10.1.2.3/24', '10.1.2.4/24'])
+        self.assertEqual(parsed['vlan0'], ['192.0.2.1/24'])
+        self.assertNotIn('benic1', parsed)
+        data = {'nodes': {'nodeA': {'nic_net': {'ionic_0': {'netdev': 'benic0'}, 'ionic_1': {'netdev': 'benic1'}}}}}
+        result = inventory.build_nic_ipv4_map(data, {'nodeA': parsed})['nodeA']
+        self.assertEqual(result['ionic_0'], {'netdev': 'benic0', 'ipv4': '10.1.2.3', 'cidr': '10.1.2.3/24'})
+        self.assertEqual(result['ionic_1'], {'netdev': 'benic1', 'ipv4': '', 'cidr': ''})
+        self.assertEqual(inventory.output_text({'output': 'hello'}), 'hello')
+
+    def test_nic_net_probe_and_parse(self):
+        cmd = inventory.build_nic_net_cmd(['ionic_0'])
+        self.assertIn('/sys/class/infiniband/ionic_0', cmd)
+        parsed = inventory.parse_nic_net_output('NICNET|ionic_0|eth0\nNICNET|ionic_0|eth1\nnoise')
+        self.assertEqual(parsed, {'ionic_0': {'netdev': 'eth0'}})
+
     def test_backend_selection(self):
         backends = {f'ionic_{i}' for i in range(4)}
         selected = inventory.select_pairing_nics('a', self.nics, backends)
@@ -37,6 +55,8 @@ class TestInventory(unittest.TestCase):
             calls.append((cmd, kwargs))
             if 'CVS_TB_BIN' in cmd:
                 return {'a': 'CVS_TB_BIN /tb/a/TransferBench', 'b': 'CVS_TB_BIN /tb/b/TransferBench'}
+            if 'NICNET' in cmd:
+                return {node: 'NICNET|ionic_0|benic0\nNICNET|ionic_1|benic1' for node in ('a', 'b')}
             return {host: MI455_DPX_TOPOLOGY for host in kwargs['hosts']}
 
         orch.exec.side_effect = execute
@@ -50,6 +70,7 @@ class TestInventory(unittest.TestCase):
         self.assertEqual(set(result['nodes']), {'a', 'b'})
         self.assertEqual(result['nodes']['a']['backend_nics'], ['ionic_0', 'ionic_1', 'ionic_2', 'ionic_3'])
         self.assertIn('bng_re0', [entry['name'] for entry in result['nodes']['a']['excluded_nics']])
+        self.assertEqual(result['nodes']['b']['nic_net']['ionic_1'], {'netdev': 'benic1'})
         runs = [kwargs['hosts'] for cmd, kwargs in calls if 'TransferBench' in cmd and 'CVS_TB_BIN' not in cmd]
         self.assertEqual(runs, [['a'], ['b']])
 
@@ -86,7 +107,7 @@ class TestInventory(unittest.TestCase):
     def test_override_avoids_lshw(self):
         orch = MagicMock()
         orch.orchestrator_type = 'container'
-        orch.exec.side_effect = [{'a': 'CVS_TB_BIN /tb'}, {'a': MI455_DPX_TOPOLOGY}]
+        orch.exec.side_effect = [{'a': 'CVS_TB_BIN /tb'}, {'a': MI455_DPX_TOPOLOGY}, {'a': 'NICNET|ionic_0|benic0'}]
         with (
             patch('cvs.lib.topology.inventory.tool.detect_rocm_path', return_value='/opt/rocm'),
             patch('cvs.lib.topology.inventory.tool.detect_num_cpu_devices', return_value=None),
@@ -95,6 +116,7 @@ class TestInventory(unittest.TestCase):
             result = inventory.collect_inventory(orch, settings.load_topology_config({}), {'NICS': ['ionic_0']})
         lshw.assert_not_called()
         self.assertEqual(result['nodes']['a']['backend_nics'], ['ionic_0'])
+        self.assertEqual(result['nodes']['a']['nic_net'], {'ionic_0': {'netdev': 'benic0'}})
 
 
 class TestExcludedGpus(unittest.TestCase):
@@ -129,7 +151,7 @@ class TestExcludedGpus(unittest.TestCase):
     def test_override_deselecting_nics_names_the_override(self):
         orch = MagicMock()
         orch.orchestrator_type = 'container'
-        orch.exec.side_effect = [{'a': 'CVS_TB_BIN /tb'}, {'a': MI455_DPX_TOPOLOGY}]
+        orch.exec.side_effect = [{'a': 'CVS_TB_BIN /tb'}, {'a': MI455_DPX_TOPOLOGY}, {'a': 'NICNET|ionic_0|benic0'}]
         with (
             patch('cvs.lib.topology.inventory.tool.detect_rocm_path', return_value='/opt/rocm'),
             patch('cvs.lib.topology.inventory.tool.detect_num_cpu_devices', return_value=None),
