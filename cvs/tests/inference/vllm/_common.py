@@ -28,6 +28,7 @@ from cvs.lib.inference.vllm_wide_ep import (
     mori_failures,
     wide_ep_enabled,
     wide_ep_gpu_failures,
+    wide_ep_uses_mori,
 )
 from cvs.lib.utils.gpu import (
     agg_readings,
@@ -104,11 +105,13 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def wide_ep_mori(orch, variant_config, lifecycle, request):
-    """Wide-EP only: make sure every node's container can import mori, installing it when missing."""
+    """Wide-EP with a MoRI all-to-all backend: make sure every node's container can import mori."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
     if not wide_ep_enabled(variant_config):
         pytest.skip("wide-EP is not enabled (needs server_params.ep and server_params.dp > 1)")
+    if not wide_ep_uses_mori(variant_config):
+        pytest.skip("engine_args.all2all_backend is not a mori backend")
     started = time.monotonic()
     out = orch.exec(MORI_ENSURE_CMD, timeout=MORI_INSTALL_TIMEOUT_SEC, detailed=True)
     lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)

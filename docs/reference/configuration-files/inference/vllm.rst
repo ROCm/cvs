@@ -303,7 +303,7 @@ With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the co
 2. Otherwise runs ``pip install`` for ``amd_mori`` at the version pinned in CVS.
 3. Imports ``mori`` and reports the installed ``amd_mori`` version.
 
-The stage fails when a node still cannot import ``mori``, and the later stages are skipped. The check runs whatever ``all2all_backend`` the config selects. The install lives in the container's writable layer, so under ``per_run`` it repeats on every run. Use an image that ships ``amd_mori`` to skip it.
+The stage fails when a node still cannot import ``mori``, and the later stages are skipped. The check runs only when ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``; other backends skip it. The install lives in the container's writable layer, so under ``per_run`` it repeats on every run. Use an image that ships ``amd_mori`` to skip it.
 
 ``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
 

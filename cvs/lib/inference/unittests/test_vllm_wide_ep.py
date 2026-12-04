@@ -21,6 +21,26 @@ class TestWideEpEnabled(unittest.TestCase):
         self.assertFalse(vllm_wide_ep.wide_ep_enabled(_variant(False, 8)))
 
 
+def _backend_variant(backend):
+    return SimpleNamespace(server_params=SimpleNamespace(engine_args={"all2all_backend": backend}))
+
+
+class TestWideEpUsesMori(unittest.TestCase):
+    def test_mori_backends_are_recognised(self):
+        self.assertTrue(vllm_wide_ep.wide_ep_uses_mori(_backend_variant("mori")))
+        self.assertTrue(vllm_wide_ep.wide_ep_uses_mori(_backend_variant("mori_high_throughput")))
+        self.assertTrue(vllm_wide_ep.wide_ep_uses_mori(_backend_variant("MORI_LOW_LATENCY")))
+
+    def test_other_backends_are_not_mori(self):
+        for backend in ("allgather_reducescatter", "deepep_high_throughput", "moriarty"):
+            with self.subTest(backend=backend):
+                self.assertFalse(vllm_wide_ep.wide_ep_uses_mori(_backend_variant(backend)))
+
+    def test_missing_backend_is_not_mori(self):
+        self.assertFalse(vllm_wide_ep.wide_ep_uses_mori(_backend_variant(None)))
+        self.assertFalse(vllm_wide_ep.wide_ep_uses_mori(SimpleNamespace(server_params=SimpleNamespace(engine_args={}))))
+
+
 class TestWideEpGpuFailures(unittest.TestCase):
     def test_passes_when_each_node_has_its_share_of_gpus(self):
         out = {"node-a": "VLLM_GPUS=8\n", "node-b": "VLLM_GPUS=8\n"}
