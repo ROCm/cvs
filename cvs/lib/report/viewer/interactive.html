@@ -1320,7 +1320,7 @@ function dpAttentionLabel() {
   const launch = String((reportData.provenance || {}).launch_summary || '');
   const server = String((reportData.panels || {}).launch?.server_cmd || '');
   const blob = (launch + ' ' + server).toLowerCase();
-  if (/(-dp\b|dp_attention|atom_dp_size|--enable-dp)/.test(blob)) return 'True';
+  if (/(-dp\b|dp_attention|atom_dp_size|--enable-dp|--data-parallel-size)/.test(blob)) return 'True';
   return 'False';
 }
 
