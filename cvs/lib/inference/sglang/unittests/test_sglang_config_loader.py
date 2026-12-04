@@ -713,6 +713,15 @@ class TestChecksAndModes(_Case):
             self.load(_new_config(), mode="single", thresholds=niah_thresholds)
         self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
 
+    def test_mfu_inputs_in_sweeps_fail_at_load(self):
+        new = _new_config()
+        new["sweeps"][CELL] = {"peak_gpu_tflops": 9999}
+        with self.assertRaisesRegex(ConfigError, rf"sweeps\.{CELL} sets peak_gpu_tflops; set it in the sglang block"):
+            self.load(new, thresholds=NEW_THRESHOLDS)
+        old = self.old(sweeps={CELL: {"model_num_params": 1}, CELL_8K: {}})
+        with self.assertRaisesRegex(ConfigError, rf"sweeps\.{CELL} sets model_num_params; set it in the sglang block"):
+            self.load(old)
+
     def test_mode_from_module_node_counts(self):
         for mode, hosts in (("single", ["n0"]), ("distributed", ["n0", "n1"]), ("disaggregated", ["n0", "n1"])):
             with self.subTest(mode=mode):

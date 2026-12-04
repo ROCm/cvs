@@ -106,6 +106,10 @@ SglangBlock = create_model(
 
 def _check_sglang(self):
     refuse_false(self.server_params.engine_args, "server_params.engine_args")
+    for key, overrides in self.sweeps.items():
+        for name in SglangBlock.model_fields:
+            if name in overrides:
+                raise ValueError(f"sweeps.{key} sets {name}; set it in the sglang block")
     if self.threshold_json:
         missing = [key for key in self.runs if key not in self.thresholds.cells]
         if missing:
