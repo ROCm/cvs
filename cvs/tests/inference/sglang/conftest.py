@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -35,10 +34,10 @@ from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFacto
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir
 from cvs.lib.inference.sglang.sglang_config_loader import (
-    SglangSingleVariantConfig,
+    acc_cells_for_variant,
     flat_expected_from_specs,
     load_variant,
-    orchestrator_container_from_variant,
+    orchestrator_container,
     perf_cells_for_variant,
 )
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
@@ -81,22 +80,17 @@ def _sglang_suite_stem(module_name):
 
 def _use_sglang_single(request):
     """``sglang_single.py`` uses unified single-node ``SglangSingle``."""
-    return _sglang_suite_stem(getattr(request.module, "__name__", "")) == "sglang_single"
+    return _sglang_mode(request.module) == "single"
 
 
 def _use_sglang_distributed(request):
     """``sglang_distributed.py`` uses unified multi-node ``SglangDistributed``."""
-    return _sglang_suite_stem(getattr(request.module, "__name__", "")) == "sglang_distributed"
+    return _sglang_mode(request.module) == "distributed"
 
 
-def _deep_merge(base, override):
-    """Recursively merge ``override`` onto ``base`` (dicts merged key-wise; scalars/lists replaced)."""
-    if not (isinstance(base, dict) and isinstance(override, dict)):
-        return override
-    out = dict(base)
-    for k, v in override.items():
-        out[k] = _deep_merge(base[k], v) if k in base else v
-    return out
+def _sglang_mode(module):
+    """The mode the test module runs: ``single``, ``distributed`` or ``disaggregated``."""
+    return module.SGLANG_MODE
 
 
 def _execution_hosts_from_variant(inference, min_hosts=1):
@@ -126,43 +120,15 @@ def _cluster_dict_for_disagg_roles(
     return scoped
 
 
-def _create_container_orchestrator(cluster_dict: Mapping[str, Any], variant_config: SglangSingleVariantConfig):
+def _create_container_orchestrator(cluster_dict, variant_config):
     """Build a ``ContainerOrchestrator`` for single-node or disagg SGLang suites."""
-    container_block = _deep_merge(
-        cluster_dict.get("container", {}),
-        orchestrator_container_from_variant(variant_config),
-    )
+    container_block = orchestrator_container(cluster_dict, variant_config)
     testsuite_config = {
         "orchestrator": "container",
         "container": container_block,
     }
     cfg = OrchestratorConfig.from_configs(cluster_dict, testsuite_config)
     return OrchestratorFactory.create_orchestrator(log, cfg)
-
-
-# ---------- accuracy-cell helpers (disagg long-context parametrization) ----------
-
-_ACC_CELL_RE = re.compile(r"^ACC_ISL=(?P<isl>\d+),OSL=(?P<osl>\d+)$")
-
-
-def acc_cells_from_thresholds(thresholds: Mapping[str, Any]) -> list[dict[str, Any]]:
-    cells = []
-    for cell_key, specs in thresholds.items():
-        if str(cell_key).startswith("_"):
-            continue
-        m = _ACC_CELL_RE.match(str(cell_key))
-        if not m:
-            continue
-        cells.append(
-            {
-                "cell_key": cell_key,
-                "isl": m.group("isl"),
-                "osl": m.group("osl"),
-                "specs": specs,
-            }
-        )
-    cells.sort(key=lambda c: int(c["isl"]))
-    return cells
 
 
 def _cluster_dict_for_collection(metafunc) -> dict[str, Any]:
@@ -173,34 +139,24 @@ def _cluster_dict_for_collection(metafunc) -> dict[str, Any]:
         return resolve_cluster_config_placeholders(json.load(fp))
 
 
-def load_acc_cells_for_collection(
-    config_file: str,
-    cluster_dict: Mapping[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    variant = load_variant(config_file, cluster_dict or {})
-    cells = acc_cells_from_thresholds(variant.thresholds)
-    if not cells:
-        pytest.fail(f"No ACC_ISL=... accuracy cells in thresholds for {config_file!r}")
-    return cells
-
-
 def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
     if not config_file or not os.path.isfile(config_file):
         return
 
-    cluster_dict = _cluster_dict_for_collection(metafunc)
+    if "perf_cell" not in metafunc.fixturenames and "acc_cell" not in metafunc.fixturenames:
+        return
+    variant = load_variant(
+        config_file, _cluster_dict_for_collection(metafunc), _sglang_mode(metafunc.module), warn=False
+    )
 
     if "perf_cell" in metafunc.fixturenames:
-        variant = load_variant(config_file, cluster_dict)
         cells = perf_cells_for_variant(variant)
-        if not cells:
-            pytest.fail(f"No selected ISL=... performance cells for {config_file!r}")
         ids = [f"isl{c['isl']}-osl{c['osl']}-c{c['conc']}" for c in cells]
         metafunc.parametrize("perf_cell", cells, ids=ids)
 
     if "acc_cell" in metafunc.fixturenames:
-        cells = load_acc_cells_for_collection(config_file, cluster_dict)
+        cells = acc_cells_for_variant(variant)
         ids = [f"acc-isl{c['isl']}-osl{c['osl']}" for c in cells]
         metafunc.parametrize("acc_cell", cells, ids=ids)
 
@@ -249,11 +205,11 @@ def cluster_dict(pytestconfig):
 
 
 @pytest.fixture(scope="module")
-def variant_config(pytestconfig, cluster_dict) -> SglangSingleVariantConfig:
+def variant_config(request, pytestconfig, cluster_dict):
     config_file = pytestconfig.getoption("config_file")
     if not config_file:
         pytest.fail("--config_file is required")
-    return load_variant(config_file, cluster_dict)
+    return load_variant(config_file, cluster_dict, _sglang_mode(request.module))
 
 
 # After a failed ready-poll or a completions hang the benchmark never starts.
@@ -285,8 +241,8 @@ def lifecycle():
 
 
 @pytest.fixture(scope="module")
-def inference_config_file(variant_config):
-    return variant_config.config_path
+def inference_config_file(pytestconfig):
+    return pytestconfig.getoption("config_file")
 
 
 @pytest.fixture(scope="module")
@@ -309,18 +265,8 @@ def inference_dict(variant_config):
 
 
 @pytest.fixture(scope="module")
-def benchmark_params_dict(variant_config):
-    return {variant_config.variant_key: variant_config.benchmark_params}
-
-
-@pytest.fixture(scope="module")
-def benchmark_variant(variant_config):
-    return variant_config.variant_key
-
-
-@pytest.fixture(scope="module")
 def benchmark_params(variant_config):
-    return variant_config.benchmark_params
+    return variant_config.bp_dict
 
 
 @pytest.fixture(scope="module")
@@ -388,7 +334,9 @@ def gpu_type(request, orch, variant_config):
         probe_node = prefill_nodes[0] if isinstance(prefill_nodes, list) else prefill_nodes
         smi_out_dict = orch.all.exec("rocm-smi -a | head -30")
         smi_out = smi_out_dict.get(probe_node) or next(iter(smi_out_dict.values()))
-    return get_model_from_rocm_smi_output(smi_out)
+    detected = get_model_from_rocm_smi_output(smi_out)
+    variant_config.bind_gpu_type(detected)
+    return detected
 
 
 @pytest.fixture(scope="module")
@@ -414,13 +362,13 @@ def im_obj(
     # earlier stage failed (e.g. the support-matrix gate) stops the rest of the
     # run -- the same lifecycle.failed guard the other suites use per stage.
     lifecycle.skip_if_prior_failure()
-    model_name = variant_config.benchmark_params["model"]
+    model_name = variant_config.bp_dict["model"]
 
     if _use_sglang_single(request):
         return SglangSingle(
             model_name,
             variant_config.inference,
-            variant_config.benchmark_params,
+            variant_config.bp_dict,
             orch=orch,
             gpu_type=gpu_type,
         )
@@ -429,14 +377,14 @@ def im_obj(
         return controller(
             model_name,
             variant_config.inference,
-            variant_config.benchmark_params,
+            variant_config.bp_dict,
             orch=orch,
             gpu_type=gpu_type,
         )
     return SglangDisaggPD(
         model_name,
         variant_config.inference,
-        variant_config.benchmark_params,
+        variant_config.bp_dict,
         orch=orch,
         gpu_type=gpu_type,
     )
@@ -445,7 +393,20 @@ def im_obj(
 # ---------- pytest hooks ----------
 
 
-def pytest_collection_modifyitems(items):
+def _niah_without_cells(item):
+    """The long-context test's placeholder item that pytest collects for an empty ``acc_cell`` list."""
+    if (item.originalname or item.name) != "test_run_long_context_accuracy":
+        return False
+    callspec = getattr(item, "callspec", None)
+    return not (callspec and isinstance(callspec.params.get("acc_cell"), dict))
+
+
+def pytest_collection_modifyitems(config, items):
+    no_niah = [item for item in items if _niah_without_cells(item)]
+    if no_niah:
+        config.hook.pytest_deselected(items=no_niah)
+        items[:] = [item for item in items if item not in no_niah]
+
     def rank_for(item):
         stem = _sglang_suite_stem(getattr(item.module, "__name__", ""))
         if stem == "sglang_single":

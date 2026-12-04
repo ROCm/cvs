@@ -42,6 +42,9 @@ from cvs.tests.inference.sglang._shared import (
 
 log = globals.log
 
+# The mode the conftest loads the config for.
+SGLANG_MODE = "distributed"
+
 
 def test_launch_container(orch, variant_config, lifecycle, request):
     """Stage 1: launch containers and reset log directory on all server nodes."""

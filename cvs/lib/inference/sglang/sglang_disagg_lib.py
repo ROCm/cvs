@@ -29,6 +29,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     hf_token_export_line,
     random_length_flags,
     resolve_sglang_cli,
+    server_ready_schedule,
     require_hf_token_on_nodes,
     hsa_force_fine_grain_pcie,
     collect_sglang_gpu_topology,
@@ -603,10 +604,11 @@ class SglangDisaggPD:
         This method enforces a startup delay and then actively polls each server
         to confirm readiness before inference traffic is sent.
         """
-        log.info('Waiting 120 secs after launching decode script')
-        time.sleep(120)
-        self.poll_for_server_ready(0, 'prefill')
-        self.poll_for_server_ready(0, 'decode')
+        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        log.info('Waiting %s secs after launching decode script', first_wait)
+        time.sleep(first_wait)
+        self.poll_for_server_ready(0, 'prefill', iterations)
+        self.poll_for_server_ready(0, 'decode', iterations)
 
     def launch_proxy_router(
         self,
