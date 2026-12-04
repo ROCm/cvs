@@ -5,6 +5,7 @@ from cvs.k8s.spec import (
     RunSpec,
     SpecError,
     Workspace,
+    format_duration,
     parse_duration,
     parse_port,
     parse_workspace,
@@ -30,6 +31,16 @@ class TestDuration(unittest.TestCase):
         for value in ("30", "1.5h", "-1m", "m", "", "30 m"):
             with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--ttl"):
                 parse_duration(value, "--ttl", allow_infinity=True)
+
+    def test_format_picks_largest_unit(self):
+        self.assertEqual(format_duration(1800), "30m")
+        self.assertEqual(format_duration(90), "90s")
+        self.assertEqual(format_duration(7200), "2h")
+        self.assertEqual(format_duration(0), "0")
+
+    def test_format_round_trips(self):
+        for text in ("45s", "30m", "1h", "3d"):
+            self.assertEqual(format_duration(parse_duration(text, "--x")), text)
 
 
 class TestWorkspace(unittest.TestCase):

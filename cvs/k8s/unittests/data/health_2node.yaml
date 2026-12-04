@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cvs-rvs-cvs-7f3a0b1c-config
+  namespace: cvs
+  labels:
+    cvs.amd.com/run: 7f3a0b1c
+  annotations:
+    cvs.amd.com/cli-version: 0.4.0
+data:
+  config.json: |-
+    {
+      "rvs": {
+        "path": "/opt/rocm/bin"
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvs-rvs-cvs-7f3a0b1c
+  namespace: cvs
+  labels:
+    cvs.amd.com/run: 7f3a0b1c
+  annotations:
+    cvs.amd.com/cli-version: 0.4.0
+spec:
+  clusterIP: None
+  selector:
+    cvs.amd.com/run: 7f3a0b1c
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cvs-rvs-cvs-7f3a0b1c
+  namespace: cvs
+  labels:
+    cvs.amd.com/run: 7f3a0b1c
+  annotations:
+    cvs.amd.com/cli-version: 0.4.0
+spec:
+  completionMode: Indexed
+  completions: 2
+  parallelism: 2
+  backoffLimitPerIndex: 0
+  maxFailedIndexes: 1
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        cvs.amd.com/run: 7f3a0b1c
+    spec:
+      subdomain: cvs-rvs-cvs-7f3a0b1c
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                cvs.amd.com/run: 7f3a0b1c
+      containers:
+      - name: cvs
+        image: registry.example.com/cvs:0.4.0
+        args:
+        - run
+        - rvs_cvs
+        - --config_file
+        - /etc/cvs/config.json
+        env:
+        - name: CVS_SCHEDULER
+          value: kubernetes
+        - name: CVS_WORLD_SIZE
+          value: '2'
+        - name: CVS_AGENT_PORT
+          value: '8470'
+        - name: CVS_WORKSPACE
+          value: /cvs/workspace
+        - name: CVS_NODE_WAIT
+          value: 30m
+        - name: CVS_K8S_HOSTS
+          value: cvs-rvs-cvs-7f3a0b1c-0.cvs-rvs-cvs-7f3a0b1c,cvs-rvs-cvs-7f3a0b1c-1.cvs-rvs-cvs-7f3a0b1c
+        - name: CVS_K8S_JOB_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['cvs.amd.com/run']
+        - name: CVS_K8S_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: CVS_K8S_NODE_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        - name: CVS_K8S_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: CVS_K8S_POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        resources:
+          requests:
+            cpu: '1'
+            memory: 2Gi
+          limits:
+            amd.com/gpu: 8
+        volumeMounts:
+        - name: config
+          mountPath: /etc/cvs
+          readOnly: true
+        - name: workspace
+          mountPath: /cvs/workspace
+        - name: scratch
+          mountPath: /var/lib/cvs
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8470
+          periodSeconds: 30
+          failureThreshold: 10
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: 8470
+          periodSeconds: 3
+          failureThreshold: 600
+      volumes:
+      - name: config
+        configMap:
+          name: cvs-rvs-cvs-7f3a0b1c-config
+      - name: workspace
+        nfs:
+          server: nfs.example.com
+          path: /export/shared
+      - name: scratch
+        emptyDir: {}
+      nodeSelector:
+        example.com/role: gpu
+      tolerations:
+      - key: amd.com/gpu
+        operator: Equal
+        value: present
+        effect: NoSchedule
+      imagePullSecrets:
+      - name: regcred
