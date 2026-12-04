@@ -143,7 +143,7 @@ The MORI config's ``container`` object is deep-merged over the cluster file's ``
      - Lets ``install_mori`` apt-install missing build packages inside the container, or on bare metal with passwordless sudo. Never in a Slurm or SPUR job step. Default ``true``. The string forms ``"True"`` and ``"False"`` are accepted.
    * - ``master_addr``
      - ``<changeme>``
-     - Torchrun node rank 0 and the I/O initiator. It must be one of the cluster hosts. Omitted, the cluster head node is used.
+     - Torchrun node rank 0 and the I/O initiator. It must be one of the cluster hosts. Omitted, the cluster head node is used. The I/O tests run on this host and the host after it in the cluster file, wrapping to the first.
    * - ``master_port``
      - ``1234``
      - Torchrun rendezvous port. Required.
