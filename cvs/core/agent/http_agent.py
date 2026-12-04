@@ -359,7 +359,7 @@ def create_app(
             await app.state.registry.register(world_rank, own_hostname, own_port)
         yield
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(lifespan=lifespan, openapi_url=None)
     authenticated = [Depends(verify_auth)]
     app.state.world_rank = world_rank
     app.state.run_id = run_id
@@ -372,9 +372,9 @@ def create_app(
     # RunLayout nests agent_dir directly under run_dir, the parent of the client's FILE-mode exec_output dir.
     app.state.work_root = os.path.realpath(agent_dir.parent)
 
-    @app.get(messages.HEALTHZ_PATH)
-    @app.get(messages.READYZ_PATH)
-    async def get_probe_status() -> messages.ProbeResponse:
+    @app.get(messages.HEALTHZ_PATH, response_model=messages.ProbeResponse)
+    @app.get(messages.READYZ_PATH, response_model=messages.ProbeResponse)
+    async def get_probe_status():
         '''Answer scheduler startup and readiness probes'''
         return messages.ProbeResponse(ok=True)
 
@@ -422,8 +422,7 @@ def create_app(
     @app.post(messages.SHUTDOWN_PATH, dependencies=authenticated)
     async def run_shutdown(http_request: Request) -> messages.ShutdownResponse:
         '''Terminate every process this agent has spawned, then ask its runner to exit'''
-        # Never self-signal: uvicorn runs off the main thread and installs no signal handlers,
-        # so a SIGTERM would kill this process outright.
+        # Never self-signal: the runner's SIGTERM handler would record a scheduler stop.
         await stop_processes(http_request.app.state.process_registry)
         http_request.app.state.stop_requested.set()
         return messages.ShutdownResponse(ok=True)

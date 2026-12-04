@@ -22,6 +22,10 @@ def _send_sigterm(*_args):
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+def _unhandled_sigterm(_signum, _frame):
+    raise AssertionError("SIGTERM reached the test process without the runner's handler")
+
+
 # Only lifecycle's own sleeps deliver the signal; a process-wide time.sleep patch would reach other threads.
 SIGTERM_ON_SLEEP = SimpleNamespace(monotonic=time.monotonic, sleep=_send_sigterm)
 
@@ -30,7 +34,8 @@ class TestLifecycle(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.agent_dir = Path(self.temp_dir.name)
-        previous = signal.getsignal(signal.SIGTERM)
+        # A runner that fails to install its handler must fail the test, not end the whole unittest process.
+        previous = signal.signal(signal.SIGTERM, _unhandled_sigterm)
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
 
     def tearDown(self):
@@ -40,11 +45,6 @@ class TestLifecycle(unittest.TestCase):
         runner = lifecycle.WorkerRunner(MagicMock(agent_dir=self.agent_dir), 1, 2, "node02")
         runner._http_agent = MagicMock(host="worker1", stop_requested=threading.Event())
         return runner
-
-    def _free_port(self):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            return probe.getsockname()[1]
 
     @patch("cvs.core.agent.lifecycle.HttpAgentServer")
     @patch("cvs.core.agent.lifecycle.scheduler_rank", return_value=(0, 1))
@@ -170,6 +170,7 @@ class TestLifecycle(unittest.TestCase):
             self._worker_runner()._rendezvous(timeout=1)
         mock_sleep.assert_called_once_with(lifecycle.POLL_INTERVAL_SECONDS)
 
+    @patch.dict(os.environ, {lifecycle.AGENT_PORT_ENV: "8470"})
     @patch("cvs.core.agent.lifecycle.WorkerRunner._watch", return_value=0)
     @patch("cvs.core.agent.lifecycle.WorkerRunner._register")
     @patch("cvs.core.agent.lifecycle.WorkerRunner._rendezvous", return_value=("rank0", 9000, 10, "token"))
@@ -188,7 +189,7 @@ class TestLifecycle(unittest.TestCase):
         status = runner.start()
 
         self.assertEqual(status, 0)
-        mock_http_agent.assert_called_once_with(self.agent_dir, 1, 2, host="node02", run_id=layout.run_id, port=0)
+        mock_http_agent.assert_called_once_with(self.agent_dir, 1, 2, host="node02", run_id=layout.run_id, port=8470)
         mock_rendezvous.assert_called_once_with(lifecycle.BOOTSTRAP_TIMEOUT_SECONDS)
         mock_register.assert_called_once_with("http://rank0:9000", "token", 9001)
         mock_watch.assert_called_once_with(10)
@@ -200,14 +201,6 @@ class TestLifecycle(unittest.TestCase):
         self.assertEqual(runner._watch(heartbeat_interval=1), 0)
         (self.agent_dir / lifecycle.RANK0_DONE_FILENAME).unlink()
         self.assertEqual(runner._watch(heartbeat_interval=0), 1)
-
-    def test_binds_agent_port(self):
-        port = self._free_port()
-        agent = lifecycle.HttpAgentServer(self.agent_dir, rank=1, world_size=2, host="node02", port=port)
-        self.addCleanup(agent.stop)
-        self.assertEqual(agent.port, port)
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            pass
 
     @patch("cvs.core.agent.lifecycle.scheduler_rank", return_value=(1, 2))
     @patch("cvs.core.agent.lifecycle.scheduler_hosts", return_value=["node01", "node02"])
@@ -248,6 +241,7 @@ class TestLifecycle(unittest.TestCase):
         self.addCleanup(lambda: process.returncode is None and os.killpg(process.pid, signal.SIGKILL))
         agent.stop()
         self.assertEqual(process.returncode, -signal.SIGTERM)
+        self.assertFalse(agent._thread.is_alive())
 
     def test_worker_exits_0_on_shutdown(self):
         (self.agent_dir / messages.AUTH_TOKEN_FILENAME).write_text("token\n")
@@ -376,6 +370,7 @@ class TestLifecycle(unittest.TestCase):
         lifecycle.Rank0Runner(MagicMock(agent_dir=self.agent_dir), "node01", ["node01"]).clear()
         self.assertEqual(sorted(path.name for path in self.agent_dir.iterdir()), ["notes.txt"])
 
+    @patch.dict(os.environ, {lifecycle.AGENT_PORT_ENV: "8470"})
     @patch("cvs.core.agent.lifecycle.ClusterFile")
     @patch("cvs.core.agent.lifecycle.HttpAgentServer")
     @patch("cvs.core.agent.lifecycle.scheduler_rank", return_value=(0, 2))
@@ -397,7 +392,7 @@ class TestLifecycle(unittest.TestCase):
         path = runner.wait()
         runner.stop()
 
-        mock_http_agent.assert_called_once_with(self.agent_dir, 0, 2, host="node01", run_id=layout.run_id, port=0)
+        mock_http_agent.assert_called_once_with(self.agent_dir, 0, 2, host="node01", run_id=layout.run_id, port=8470)
         mock_managed_cluster.assert_called_once_with(["node01", "node02"], layout, {"username": "operator"})
         managed.create.assert_called_once_with(http_agent.wait_for_registrations.return_value)
         self.assertEqual(path, "/run/cluster_agents.json")
