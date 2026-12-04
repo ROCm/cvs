@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The SGLang suites can run `deepseek-ai/DeepSeek-V4-Flash-Base` on one node or disaggregated across two, on MI300X/MI325X (`mi3xx_sglang_deepseek_v4_flash_{single,disaggregated}.json`) and MI350X/MI355X (`mi35x_sglang_deepseek_v4_flash_{single,disaggregated}.json`). The TP=8 thresholds are starting values and are not enforced.
 - The `sglang_distributed` suite runs wide expert parallelism when `server_params.enable_wideEP` is `true`, with a `test_wide_ep_preflight` stage before launch. New `mi{3xx,35x}_sglang_deepseek_v4_flash_distributed.json` configs use it; see the SGLang configuration reference.
 - vLLM configs carry an optional top-level `hf_id`, the Hugging Face repo ID of the model, for the hardware support matrix. Set it whenever your config names a model.
+- New `rccl_acceptance` suite runs the AMD Instinct System Acceptance guide's multi-node RCCL test: the guide's collectives on every cluster node, in cycles, for the guide's duration. It needs a config with `"profile": "acceptance"` (`rccl/rccl_acceptance_config.json`), which fixes the guide's values and fails on a config that changes them.
 
 ### Changed
 
