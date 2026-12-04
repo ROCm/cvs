@@ -335,10 +335,7 @@ class TestLifecycle(unittest.TestCase):
             _send_sigterm()
         self.assertTrue(runner.sigterm_received)
         self.assertFalse((self.agent_dir / lifecycle.RANK0_DONE_FILENAME).exists())
-        try:
-            runner.stop()
-        except lifecycle.SigtermInterrupt:
-            self.fail("SIGTERM escaped runner.stop()")
+        runner.stop()
         self.assertTrue((self.agent_dir / lifecycle.RANK0_DONE_FILENAME).exists())
         mock_http_agent.return_value.stop.assert_called_once()
 
