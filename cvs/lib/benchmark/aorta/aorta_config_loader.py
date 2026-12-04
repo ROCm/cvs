@@ -65,6 +65,8 @@ _KNOWN_DOCKER_RUNTIME_ARGS = {
     "shm_size",
     "ulimit",
     "privileged",
+    "exclude_default_caps",
+    "exclude_default_security_opts",
     "registry",
 }
 _OPAQUE_FIELDS = {

@@ -181,7 +181,9 @@ def _norm_model(name):
 # and inference configs use different spellings. Try all of them, at the top level
 # and inside the common sub-blocks, so the model is found wherever it lives.
 # ``model_repo`` is intentionally excluded: it is a filesystem path, not a model id.
-# (Unifying these keys in the configs is a separate follow-up.)
+# (Unifying these keys in the configs is a separate follow-up.) A top-level ``hf_id``
+# is read before all of these and is not one of them: it must never be taken from
+# a sub-block such as ``server_params``.
 _MODEL_KEYS = ("model_id", "hf_model_id", "model_name", "hf_model_name", "model")
 _MODEL_CONTAINERS = ("model", "server_params", "model_params", "train_params", "inference")
 
@@ -218,7 +220,14 @@ def served_model_name(variant_config):
     ``model_params`` / ``train_params`` / ``inference``. This tries each key in each
     place and returns the first match; "" when none is found (the gate then treats
     the workload as not-in-matrix, i.e. unchecked).
+
+    A top-level ``hf_id`` (the Hugging Face repo ID), when set, is returned first,
+    even if it matches no matrix entry, because the other keys may hold a local
+    weights path.
     '''
+    hf_id = _field(variant_config, "hf_id")
+    if isinstance(hf_id, str) and hf_id.strip():
+        return hf_id.strip()
     for key in _MODEL_KEYS:
         found = _as_model_string(_field(variant_config, key))
         if found:

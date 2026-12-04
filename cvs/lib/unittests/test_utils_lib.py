@@ -252,6 +252,7 @@ class TestUnresolvedPlaceholderError(unittest.TestCase):
 
     def test_cluster_config_error_names_the_field_not_the_value(self):
         message = self._logged_error(lambda: utils_lib.resolve_cluster_config_placeholders(self.RAW))
+        self.assertIn("Unresolved placeholder found in cluster file", message)
         self.assertIn("auth.token", message)
         self.assertNotIn("hf_FAKE123", message)
 

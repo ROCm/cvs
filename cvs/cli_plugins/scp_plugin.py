@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .base import SubcommandPlugin
 from cvs.lib.parallel_ssh_lib import Pssh
+from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 
 
 class ScpPlugin(SubcommandPlugin):
@@ -69,6 +70,7 @@ SCP Commands:
         except json.JSONDecodeError as e:
             print(f"Error: Invalid JSON in cluster file: {e}")
             sys.exit(1)
+        cluster = resolve_cluster_config_placeholders(cluster)
 
         username = cluster.get('username')
         if not username:
@@ -78,6 +80,9 @@ SCP Commands:
         pkey = cluster.get('priv_key_file')
         if not pkey:
             print("Error: 'priv_key_file' not found in cluster file.")
+            sys.exit(1)
+        if not os.path.isfile(pkey):
+            print(f"Error: priv_key_file '{pkey}' does not exist. Set it to your SSH private key in the cluster file.")
             sys.exit(1)
 
         node_dict = cluster.get('node_dict', {})

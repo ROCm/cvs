@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from cvs.lib.support_matrix import support_matrix_lib as sm
+from cvs.parsers.schemas import InferenceVariantConfig
 
 
 def _handle(arch_text, rocm_text, hosts=("node0",)):
@@ -225,6 +226,61 @@ class ServedModelNameTests(unittest.TestCase):
 
     def test_none_found(self):
         vc = MagicMock(spec=[])
+        self.assertEqual(sm.served_model_name(vc), "")
+
+
+MXFP4_ID = "amd/DeepSeek-R1-0528-MXFP4"
+WEIGHTS_PATH = "/models/DeepSeek-R1-0528"
+
+
+CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16"
+
+
+def _inference_variant(model, hf_id=None):
+    raw = {
+        "enforce_thresholds": True,
+        "threshold_json": "threshold.json",
+        "paths": {"shared_fs": "/home/u", "models_dir": "/models", "log_dir": "/home/u/LOGS", "hf_token_file": "/t"},
+        "container": {
+            "name": "vllm_test",
+            "image": "rocm/vllm:latest",
+            "env": {},
+            "runtime": {"name": "docker", "args": {"volumes": ["/data:/models:ro"]}},
+        },
+        "server_params": {"model": model, "tp": 8},
+        "benchmark_params": {"num_prompts": 320},
+        "sweeps": {CELL: {}},
+        "runs": [CELL],
+        "thresholds": {CELL: {"output_throughput": {"kind": "min", "value": 100}}},
+    }
+    if hf_id is not None:
+        raw["hf_id"] = hf_id
+    return InferenceVariantConfig.model_validate(raw)
+
+
+class ServedModelNameHfIdTests(unittest.TestCase):
+    def setUp(self):
+        self.matrix = sm.load_matrix("inference")
+
+    def test_hf_id_wins_over_weights_path(self):
+        name = sm.served_model_name(_inference_variant(WEIGHTS_PATH, hf_id=MXFP4_ID))
+        self.assertEqual(name, MXFP4_ID)
+        entry = sm.find_model_entry(self.matrix, "vllm", name)
+        self.assertIs(entry, self.matrix["frameworks"]["vllm"]["models"]["deepseek-r1-0528-mxfp4"])
+
+    def test_unset_hf_id_keeps_todays_lookup(self):
+        self.assertEqual(sm.served_model_name(_inference_variant(WEIGHTS_PATH)), WEIGHTS_PATH)
+
+    def test_unmatched_hf_id_does_not_fall_back(self):
+        # The served model matches an entry; an hf_id that matches none must still win.
+        self.assertIsNotNone(sm.find_model_entry(self.matrix, "vllm", MXFP4_ID))
+        name = sm.served_model_name(_inference_variant(MXFP4_ID, hf_id="acme/not-a-real-model"))
+        self.assertEqual(name, "acme/not-a-real-model")
+        self.assertIsNone(sm.find_model_entry(self.matrix, "vllm", name))
+
+    def test_nested_hf_id_is_ignored(self):
+        vc = MagicMock(spec=["server_params"])
+        vc.server_params = {"hf_id": MXFP4_ID}
         self.assertEqual(sm.served_model_name(vc), "")
 
 

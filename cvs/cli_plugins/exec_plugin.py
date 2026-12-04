@@ -7,6 +7,7 @@ import warnings
 from .base import SubcommandPlugin
 from cvs.lib.parallel_ssh_lib import Pssh
 from cvs.lib.globals import set_log_level
+from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 
 
 def _collect_switch_hosts(cluster):
@@ -199,6 +200,7 @@ Exec Commands:
         except json.JSONDecodeError as e:
             self._emit_error(f"Error: Invalid JSON in cluster file: {e}", json_mode)
             sys.exit(1)
+        cluster = resolve_cluster_config_placeholders(cluster)
 
         username = cluster.get('username')
         if not username:
@@ -216,6 +218,12 @@ Exec Commands:
             if not pkey:
                 self._emit_error(
                     "Error: 'priv_key_file' not found in cluster file (required for compute targets).",
+                    json_mode,
+                )
+                sys.exit(1)
+            if not os.path.isfile(pkey):
+                self._emit_error(
+                    f"Error: priv_key_file '{pkey}' does not exist. Set it to your SSH private key in the cluster file.",
                     json_mode,
                 )
                 sys.exit(1)
