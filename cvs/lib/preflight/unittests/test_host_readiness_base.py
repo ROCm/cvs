@@ -7,6 +7,7 @@ from cvs.lib.preflight.host_readiness_base import (
     HostReadinessCheck,
     count_summary,
     first_marker,
+    is_timed_out,
     is_unreachable,
     new_found,
     node_result,
@@ -25,6 +26,11 @@ class TestMarkers(unittest.TestCase):
         markers = parse_markers('A=1\n')
         self.assertEqual(first_marker(markers, 'A'), '1')
         self.assertEqual(first_marker(markers, 'B', 'x'), 'x')
+
+    def test_timeout_detection(self):
+        self.assertTrue(is_timed_out('x=1\nABORT: Timeout Error in Host: n1'))
+        self.assertFalse(is_timed_out('fine'))
+        self.assertFalse(is_timed_out(None))
 
     def test_unreachable_detection(self):
         self.assertTrue(is_unreachable('x\nABORT: Host Unreachable Error'))
@@ -73,6 +79,19 @@ class TestSectionSettings(unittest.TestCase):
         settings, reason = section_settings({}, 'kernel_params')
         self.assertIsNone(settings)
         self.assertEqual(reason, 'host_readiness is not configured')
+
+    def test_null_host_readiness_is_a_config_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            section_settings({'host_readiness': None}, 'kernel_params')
+        self.assertEqual(str(ctx.exception), 'host_readiness must be an object')
+
+    def test_null_section_is_a_config_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            section_settings({'host_readiness': {'kernel_params': None}}, 'kernel_params')
+        self.assertEqual(str(ctx.exception), 'host_readiness.kernel_params must be an object')
+
+    def test_none_config_skips(self):
+        self.assertEqual(section_settings(None, 'kernel_params'), (None, 'host_readiness is not configured'))
 
     def test_missing_section_skips(self):
         config = {'host_readiness': {}}
@@ -160,6 +179,17 @@ class TestRun(unittest.TestCase):
         self.assertEqual(results['n2']['status'], 'FAIL')
         self.assertEqual(results['n2']['errors'], ['Node n2 is unreachable'])
         self.assertEqual(results['n1']['status'], 'PASS')
+
+    def test_timed_out_node_fails_even_when_its_partial_output_would_pass(self):
+        partial = 'ok\nABORT: Timeout Error in Host: n2'
+        results = _EchoCheck(self._orch({'n1': 'ok', 'n2': partial})).run()
+        self.assertEqual(results['n2']['status'], 'FAIL')
+        self.assertEqual(results['n2']['errors'], ['Node n2 probe timed out after 120s; its output is incomplete'])
+        self.assertEqual(results['n1']['status'], 'PASS')
+
+    def test_timed_out_node_fails_in_warn_mode(self):
+        results = _EchoCheck(self._orch({'n1': 'ok\nABORT: Timeout Error in Host: n1'}), on_mismatch='warn').run()
+        self.assertEqual(results['n1']['status'], 'FAIL')
 
     def test_node_missing_from_the_output_gets_no_row(self):
         results = _EchoCheck(self._orch({'n1': 'ok'})).run()

@@ -36,10 +36,19 @@ class TestParseCmdline(unittest.TestCase):
     def test_repeating_the_same_scalar_is_not_a_duplicate(self):
         self.assertEqual(parse_cmdline('iommu=pt iommu=pt')[1], {})
 
-    def test_comma_list_keys_are_never_duplicates(self):
+    def test_comma_list_keys_merge_their_options_and_are_never_duplicates(self):
         params, duplicates = parse_cmdline('pci=realloc=off pci=bfsort')
-        self.assertEqual(params['pci'], 'bfsort')
+        self.assertEqual(params['pci'], 'realloc=off,bfsort')
         self.assertEqual(duplicates, {})
+
+    def test_merged_options_keep_first_seen_order_without_repeats(self):
+        params, _ = parse_cmdline('pci=realloc=off,bfsort modprobe.blacklist=a modprobe.blacklist=b,a pci=bfsort')
+        self.assertEqual(params['pci'], 'realloc=off,bfsort')
+        self.assertEqual(params['modprobe.blacklist'], 'a,b')
+
+    def test_comma_key_without_a_value_stays_bare_until_another_occurrence_has_options(self):
+        self.assertIsNone(parse_cmdline('pci')[0]['pci'])
+        self.assertEqual(parse_cmdline('pci pci=bfsort')[0]['pci'], 'bfsort')
 
     def test_quoted_values_stay_together(self):
         params, _ = parse_cmdline('console=ttyS0 foo="a b"')
@@ -78,9 +87,11 @@ class TestTokenPresent(unittest.TestCase):
         self.assertTrue(token_present(params, 'nomodeset'))
         self.assertFalse(token_present(params, 'quiet'))
 
-    def test_last_occurrence_wins_for_a_comma_key(self):
+    def test_separate_occurrences_of_a_comma_key_each_count(self):
         params, _ = parse_cmdline('pci=realloc=off pci=bfsort')
-        self.assertFalse(token_present(params, 'pci=realloc=off'))
+        self.assertTrue(token_present(params, 'pci=realloc=off'))
+        self.assertTrue(token_present(params, 'pci=bfsort'))
+        self.assertFalse(token_present(params, 'pci=nomsi'))
 
 
 class TestEvaluate(unittest.TestCase):
@@ -120,11 +131,34 @@ class TestEvaluate(unittest.TestCase):
         found = _evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'), required_amd=['amd_iommu=on'])
         self.assertEqual(found['mismatches'], ['Kernel parameter amd_iommu=on is not set (found: absent)'])
 
-    def test_unknown_vendor_warns_when_vendor_lists_are_set(self):
+    def test_pci_options_on_separate_arguments_pass(self):
+        cmdline = TUNED_CMDLINE.replace('pci=realloc=off,bfsort', 'pci=realloc=off pci=bfsort')
+        found = _evaluate(_probe(cmdline=cmdline))
+        self.assertEqual((found['mismatches'], found['errors'], found['warnings']), ([], [], []))
+
+    def test_unreadable_vendor_is_an_error_when_vendor_lists_are_set(self):
         found = _evaluate(_probe(vendor=''))
-        self.assertEqual(
-            found['warnings'], ['CPU vendor is not recognized; required_intel and required_amd were not applied']
-        )
+        self.assertEqual(len(found['errors']), 1)
+        self.assertIn('found: nothing', found['errors'][0])
+        self.assertEqual(found['warnings'], [])
+
+    def test_unrecognized_vendor_is_an_error_and_names_the_vendor(self):
+        found = _evaluate(_probe(vendor='HygonGenuine'))
+        self.assertEqual(len(found['errors']), 1)
+        self.assertIn('found: "HygonGenuine"', found['errors'][0])
+
+    def test_unknown_vendor_error_survives_warn_mode(self):
+        check = KernelParamsCheck(MagicMock(), on_mismatch='warn')
+        check.orch.all.exec.return_value = {'n1': _probe(vendor='')}
+        self.assertEqual(check.run()['n1']['status'], 'FAIL')
+
+    def test_unknown_vendor_is_fine_when_both_vendor_lists_are_empty(self):
+        found = _evaluate(_probe(vendor=''), required_intel=[], required_amd=[])
+        self.assertEqual((found['mismatches'], found['errors'], found['warnings']), ([], [], []))
+
+    def test_unknown_vendor_is_an_error_when_only_the_other_vendor_list_is_set(self):
+        found = _evaluate(_probe(vendor=''), required_intel=[], required_amd=['amd_iommu=on'])
+        self.assertEqual(len(found['errors']), 1)
 
     def test_forbidden_token(self):
         found = _evaluate(_probe(cmdline=TUNED_CMDLINE + ' nomodeset'), forbidden=['nomodeset'])
@@ -139,6 +173,49 @@ class TestEvaluate(unittest.TestCase):
     def test_numa_balancing_is_not_read_when_not_required(self):
         found = _evaluate(_probe(numa='1'), required=['iommu=pt'])
         self.assertEqual(found['mismatches'], [])
+
+    def test_numa_balancing_required_by_the_applicable_vendor_list_is_read(self):
+        cmdline = TUNED_CMDLINE.replace('numa_balancing=disable ', '') + ' numa_balancing=disable'
+        found = _evaluate(
+            _probe(cmdline=cmdline, numa='1'), required=['iommu=pt'], required_intel=['numa_balancing=disable']
+        )
+        self.assertEqual(
+            found['mismatches'], ['NUMA balancing is on (/proc/sys/kernel/numa_balancing is 1), expected 0']
+        )
+
+    def test_numa_balancing_in_the_other_vendor_list_is_not_read(self):
+        found = _evaluate(_probe(numa='1'), required=['iommu=pt'], required_amd=['numa_balancing=disable'])
+        self.assertEqual(found['mismatches'], [])
+
+    def test_numa_balancing_enable_is_checked_against_a_runtime_value_of_1(self):
+        cmdline = TUNED_CMDLINE.replace('numa_balancing=disable', 'numa_balancing=enable')
+        ok = _evaluate(_probe(cmdline=cmdline, numa='1'), required=['numa_balancing=enable'])
+        self.assertEqual(ok['mismatches'], [])
+        bad = _evaluate(_probe(cmdline=cmdline, numa='0'), required=['numa_balancing=enable'])
+        self.assertEqual(
+            bad['mismatches'], ['NUMA balancing is off (/proc/sys/kernel/numa_balancing is 0), expected 1']
+        )
+
+    def test_forbidden_numa_balancing_enable_fails_a_node_that_has_it_on(self):
+        found = _evaluate(_probe(numa='1'), required=['iommu=pt'], forbidden=['numa_balancing=enable'])
+        self.assertEqual(
+            found['mismatches'],
+            ['NUMA balancing is on (/proc/sys/kernel/numa_balancing is 1) but numa_balancing=enable is forbidden'],
+        )
+        self.assertEqual(
+            _evaluate(_probe(numa='0'), required=['iommu=pt'], forbidden=['numa_balancing=enable'])['mismatches'], []
+        )
+
+    def test_forbidden_numa_balancing_disable_fails_a_node_that_has_it_off(self):
+        found = _evaluate(_probe(numa='0'), required=['iommu=pt'], forbidden=['numa_balancing=disable'])
+        self.assertIn(
+            'NUMA balancing is off (/proc/sys/kernel/numa_balancing is 0) but numa_balancing=disable is forbidden',
+            found['mismatches'],
+        )
+
+    def test_numa_balancing_listed_twice_is_reported_once(self):
+        found = _evaluate(_probe(numa='1'), required_intel=['numa_balancing=disable'])
+        self.assertEqual(len(found['mismatches']), 1)
 
     def test_unreadable_numa_balancing_is_an_error(self):
         found = _evaluate(_probe(numa=''))

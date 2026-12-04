@@ -13,7 +13,7 @@ Every check sends one probe per node through ``orch.all.exec``. The probe prints
 - a mismatch: a setting differs from the config. ``on_mismatch`` decides whether it
   fails the node or is recorded as a warning.
 - an error: the node could not be read (missing tool, refused ``sudo -n``,
-  unreachable). It fails the node in either mode.
+  unreachable, probe timed out). It fails the node in either mode.
 - a warning: informational.
 '''
 
@@ -31,6 +31,7 @@ ON_MISMATCH_WARN = 'warn'
 STATUS_PASS = 'PASS'
 STATUS_FAIL = 'FAIL'
 UNREACHABLE_TOKENS = ('ABORT: Host Unreachable', 'Host Unreachable Error')
+TIMEOUT_TOKENS = ('ABORT: Timeout Error',)
 
 _MARKER_RE = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
 
@@ -53,6 +54,12 @@ def first_marker(markers, key, default=None):
 def is_unreachable(output):
     text = str(output or '')
     return any(token in text for token in UNREACHABLE_TOKENS)
+
+
+def is_timed_out(output):
+    '''True when the orchestrator cut the probe short; any output it returned is partial.'''
+    text = str(output or '')
+    return any(token in text for token in TIMEOUT_TOKENS)
 
 
 def new_found():
@@ -83,16 +90,19 @@ def section_settings(config_dict, section):
     '''Validate ``host_readiness.<section>`` and return ``(settings, skip_reason)``.
 
     A missing ``host_readiness`` key, a missing section, or ``enabled: false`` gives
-    ``(None, reason)``. A malformed section raises ``ValueError`` naming the bad key.
+    ``(None, reason)``. A key that is present but not an object, ``null`` included, and a
+    malformed section raise ``ValueError`` naming the bad key, so a config mistake is
+    never mistaken for a section left out on purpose.
     '''
-    readiness = (config_dict or {}).get('host_readiness')
-    if readiness is None:
+    config_dict = config_dict or {}
+    if 'host_readiness' not in config_dict:
         return None, 'host_readiness is not configured'
+    readiness = config_dict['host_readiness']
     if not isinstance(readiness, dict):
         raise ValueError('host_readiness must be an object')
-    raw = readiness.get(section)
-    if raw is None:
+    if section not in readiness:
         return None, f'host_readiness.{section} is not configured'
+    raw = readiness[section]
     if not isinstance(raw, dict):
         raise ValueError(f'host_readiness.{section} must be an object')
     try:
@@ -156,6 +166,11 @@ class HostReadinessCheck(PreflightCheck):
         found['errors'].append(f'Node {node} is unreachable')
         return found
 
+    def timed_out(self, node):
+        found = new_found()
+        found['errors'].append(f'Node {node} probe timed out after {self.probe_timeout}s; its output is incomplete')
+        return found
+
     def drift_findings(self, founds):
         '''Return ``{node: [message, ...]}``, and put a note on nodes whose group was too small to compare.'''
         groups = {}
@@ -180,6 +195,8 @@ class HostReadinessCheck(PreflightCheck):
         for node, output in outputs.items():
             if is_unreachable(output):
                 founds[node] = self.unreachable(node)
+            elif is_timed_out(output):
+                founds[node] = self.timed_out(node)
             else:
                 founds[node] = self.evaluate_node(node, output)
         drift_messages = self.drift_findings(founds) if self.drift != DRIFT_OFF else {}

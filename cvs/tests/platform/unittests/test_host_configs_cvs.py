@@ -299,6 +299,16 @@ class TestHostReadinessTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), 'host_readiness.kernel_params is disabled')
         orch.all.exec.assert_not_called()
 
+    def test_null_section_fails_instead_of_skipping(self):
+        orch = _orch({'n1': '', 'n2': ''})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, {'host_readiness': {'kernel_params': None}}, host_res_dict, {}, None)
+        self.assertIn('host_readiness.kernel_params must be an object', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+
     def test_malformed_section_fails_and_names_the_key(self):
         config = {'host_readiness': {'kernel_params': {'requird': []}}}
         orch = _orch({'n1': '', 'n2': ''})
@@ -377,6 +387,16 @@ class TestHostReadinessTests(unittest.TestCase):
         nodes = host_res_dict['groups']['host_kernel_params']['nodes']
         self.assertEqual((nodes['n1']['status'], nodes['n2']['status']), ('pass', 'fail'))
         self.assertEqual(nodes['n2']['items_summary'], 'Node n2 is unreachable')
+
+    def test_timed_out_node_fails_and_the_rest_finish(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': _kernel_probe() + 'ABORT: Timeout Error in Host: n2\n'})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), host_res_dict, {}, None)
+        self.assertIn('Check failed on 1 node(s): n2', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual((nodes['n1']['status'], nodes['n2']['status']), ('pass', 'fail'))
+        self.assertIn('probe timed out', nodes['n2']['items_summary'])
 
     def test_no_output_from_any_node_fails(self):
         orch = _orch({})

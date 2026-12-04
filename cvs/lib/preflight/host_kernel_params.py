@@ -6,8 +6,9 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 Kernel command line check (test_host_kernel_params).
 
-Match is per parameter, so ``amd_iommu=pt`` does not satisfy ``iommu=pt``. The last
-occurrence of a key wins.
+Match is per parameter, so ``amd_iommu=pt`` does not satisfy ``iommu=pt``. The kernel
+adds up the options of a comma-list key given several times (``pci=realloc=off pci=bfsort``),
+so those options are merged. For any other key the last occurrence wins.
 '''
 
 import shlex
@@ -15,17 +16,34 @@ import shlex
 from cvs.lib.preflight.host_readiness_base import HostReadinessCheck, first_marker, new_found, parse_markers
 from cvs.parsers.schemas import HOST_KERNEL_DRIFT_IGNORE_DEFAULT, HOST_KERNEL_REQUIRED_DEFAULT
 
-# Parameters whose value is a comma list of options; each option counts on its own.
+# Parameters whose value is a comma list of options; each option counts on its own, and
+# the options of separate occurrences add up because every occurrence is parsed in turn.
 COMMA_KEYS = ('pci', 'modprobe.blacklist', 'module_blacklist', 'intel_iommu', 'amd_iommu')
 
+# The numa_balancing command line values and the matching state of /proc/sys/kernel/numa_balancing.
+NUMA_BALANCING_STATES = {'disable': False, '0': False, 'enable': True, '1': True}
+
 PRODUCT_NAME_PROBE = 'echo "PRODUCT_NAME=$(cat /sys/class/dmi/id/product_name 2>/dev/null)"'
+
+
+def merge_options(values):
+    '''Join the values of a comma-list key given several times, keeping first-seen order.'''
+    if all(value is None for value in values):
+        return None
+    options = []
+    for value in values:
+        for option in (value or '').split(','):
+            if option and option not in options:
+                options.append(option)
+    return ','.join(options)
 
 
 def parse_cmdline(text):
     '''Return ``(params, duplicates)`` for a kernel command line.
 
-    ``params`` maps a key to its last value, or None for a bare key. ``duplicates`` maps a
-    scalar key given more than once with different values to those values.
+    ``params`` maps a key to its last value, or None for a bare key; a comma-list key maps to
+    the merged options of all its occurrences. ``duplicates`` maps a scalar key given more
+    than once with different values to those values.
     '''
     try:
         tokens = shlex.split(text)
@@ -35,7 +53,7 @@ def parse_cmdline(text):
     for token in tokens:
         key, separator, value = token.partition('=')
         seen.setdefault(key, []).append(value if separator else None)
-    params = {key: values[-1] for key, values in seen.items()}
+    params = {key: merge_options(values) if key in COMMA_KEYS else values[-1] for key, values in seen.items()}
     duplicates = {key: values for key, values in seen.items() if key not in COMMA_KEYS and len(set(values)) > 1}
     return params, duplicates
 
@@ -44,6 +62,16 @@ def options_of(params, key):
     '''The comma options of ``key``, or an empty set when it is absent or has no value.'''
     value = params.get(key)
     return set(value.split(',')) if value else set()
+
+
+def numa_states(tokens):
+    '''``[(token, enabled)]`` for the numa_balancing tokens whose value names a runtime state.'''
+    states = []
+    for token in tokens:
+        key, _, value = token.partition('=')
+        if key == 'numa_balancing' and value in NUMA_BALANCING_STATES:
+            states.append((token, NUMA_BALANCING_STATES[value]))
+    return states
 
 
 def token_present(params, token):
@@ -121,7 +149,11 @@ class KernelParamsCheck(HostReadinessCheck):
         if 'amd' in lowered:
             return self.required_amd
         if self.required_intel or self.required_amd:
-            found['warnings'].append('CPU vendor is not recognized; required_intel and required_amd were not applied')
+            seen = f'"{vendor}"' if vendor else 'nothing'
+            found['errors'].append(
+                f'Cannot tell the CPU vendor from /proc/cpuinfo (found: {seen}), so required_intel and '
+                'required_amd cannot be checked; set both to [] to skip them'
+            )
         return []
 
     def _signature(self, params):
@@ -136,6 +168,24 @@ class KernelParamsCheck(HostReadinessCheck):
             signature[f'Kernel parameter {key}'] = shown
         return signature
 
+    def _check_numa_balancing(self, markers, required, found):
+        wanted = numa_states(required)
+        banned = numa_states(self.forbidden)
+        if not wanted and not banned:
+            return
+        numa = first_marker(markers, 'NUMA_BALANCING', '').strip()
+        if not numa:
+            found['errors'].append('Cannot read /proc/sys/kernel/numa_balancing')
+            return
+        enabled = numa != '0'
+        shown = f'NUMA balancing is {"on" if enabled else "off"} (/proc/sys/kernel/numa_balancing is {numa})'
+        for _, state in wanted:
+            if state != enabled:
+                found['mismatches'].append(f'{shown}, expected {int(state)}')
+        for token, state in banned:
+            if state == enabled:
+                found['mismatches'].append(f'{shown} but {token} is forbidden')
+
     def evaluate_node(self, node, output):
         markers = parse_markers(output)
         found = new_found()
@@ -148,7 +198,7 @@ class KernelParamsCheck(HostReadinessCheck):
             return found
         params, duplicates = parse_cmdline(cmdline)
         vendor = first_marker(markers, 'CPU_VENDOR', '').strip()
-        required = self.required + self._vendor_tokens(vendor, found)
+        required = list(dict.fromkeys(self.required + self._vendor_tokens(vendor, found)))
         found['details']['cmdline'] = cmdline
         found['details']['cpu_vendor'] = vendor
 
@@ -157,14 +207,7 @@ class KernelParamsCheck(HostReadinessCheck):
             shown = ', '.join('' if value is None else value for value in values)
             found['warnings'].append(f'Kernel parameter {key} is given more than once ({shown}); the last one applies')
 
-        if any(token.partition('=')[0] == 'numa_balancing' for token in required):
-            numa = first_marker(markers, 'NUMA_BALANCING', '').strip()
-            if not numa:
-                found['errors'].append('Cannot read /proc/sys/kernel/numa_balancing')
-            elif numa != '0':
-                found['mismatches'].append(
-                    f'NUMA balancing is on (/proc/sys/kernel/numa_balancing is {numa}), expected 0'
-                )
+        self._check_numa_balancing(markers, required, found)
 
         blacklisted = options_of(params, 'modprobe.blacklist') | options_of(params, 'module_blacklist')
         if 'amdgpu' in blacklisted:

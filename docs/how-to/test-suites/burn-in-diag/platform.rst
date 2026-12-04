@@ -106,13 +106,13 @@ The host readiness tests check that each node is configured for a GPU workload. 
    * - ``test_host_kernel_params``
      - The kernel command line has the required parameters, such as ``iommu=pt``, and none of the forbidden ones.
 
-A test is skipped, and its Run Deck cells show n/a with the reason, when ``host_readiness`` or its section is missing or ``enabled`` is ``false``. A malformed section fails only its own test and names the field.
+A test is skipped, and its Run Deck cells show n/a with the reason, when ``host_readiness`` or its section is missing or ``enabled`` is ``false``. A malformed section, or one set to ``null``, fails only its own test and names the field.
 
 How a result is decided
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 - **Mismatch**: the node differs from the configured value. ``on_mismatch`` decides whether it fails the node (``fail``) or is recorded as a warning (``warn``).
-- **Error**: the node cannot be read or is unreachable. An error always fails the node.
+- **Error**: the node cannot be read, is unreachable, or its probe timed out. An error always fails the node.
 - **Drift**: the node differs from the other nodes in the cluster. ``drift`` is ``warn`` (default), ``fail`` or ``off``. A cluster of one node is not compared.
 
 A warning does not fail a test. The Run Deck cell stays green and shows the first warning.
