@@ -382,6 +382,12 @@ class AortaJob:
         self.log_paths = [str(path / f"{label}.log") for path in self.work_dirs]
         self.phase_logs[label] = list(self.log_paths)
         self.pid_paths = [str(path / f"{label}.pid") for path in self.work_dirs]
+        rendezvous_exports = []
+        if label == "benchmark":
+            rendezvous_exports = [
+                f"export MASTER_ADDR={shlex.quote(self.master_addr)}",
+                f"export MASTER_PORT={self.master_port}",
+            ]
         for rank, (path, command) in enumerate(zip(self.work_dirs, commands)):
             script = "\n".join(
                 [
@@ -391,8 +397,7 @@ class AortaJob:
                     f"cd {shlex.quote(str(self.mount))}",
                     *exports,
                     f"export NODE_RANK={rank}",
-                    f"export MASTER_ADDR={shlex.quote(self.master_addr)}",
-                    f"export MASTER_PORT={self.master_port}",
+                    *rendezvous_exports,
                     command,
                 ]
             )
