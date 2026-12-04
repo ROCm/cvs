@@ -528,11 +528,10 @@ option goes in ``engine_args``, in snake case.
        ``node_rank``, ``headless``, ``tensor_parallel_size``,
        ``pipeline_parallel_size``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``dp``, ``ep``, ``attention_dp``, ``prefill_nnodes``, ``long_context``
-     - ``1``, ``false``, ``false``, null, empty
+   * - ``dp``, ``ep``, ``prefill_nnodes``, ``long_context``
+     - ``1``, ``false``, null, empty
      - Shared keys vLLM does not run yet. ``ep`` true means expert parallel
-       across the full ``tp`` × ``dp`` group, with the size derived.
-       ``attention_dp`` true needs ``ep`` true. Any value
+       across the full ``tp`` × ``dp`` group, with the size derived. Any value
        other than the default fails at load with a not-implemented error
        naming vLLM and the field.
 

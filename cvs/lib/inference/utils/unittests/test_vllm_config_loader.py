@@ -154,7 +154,6 @@ class TestVllmConfigModel(unittest.TestCase):
             },
             "server_params.dp": {"server_params": {"model": "m", "tp": 8, "dp": 2}},
             "server_params.ep": {"server_params": {"model": "m", "tp": 8, "ep": True}},
-            "server_params.attention_dp": {"server_params": {"model": "m", "tp": 8, "ep": True, "attention_dp": True}},
         }
         for path, overrides in cases.items():
             with self.subTest(path=path):
