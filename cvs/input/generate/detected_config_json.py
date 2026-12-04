@@ -7,9 +7,12 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 cvs generate detected_config_json: read host and hardware facts from a reference node.
 
-The template (``detected_config_template.json``) names every fact and its directive.
-The output, ``detected_config_inputs.json``, is keyed by fact name and is the input
-that fills the placeholders of the shipped suite configs.
+The template names every fact and its directive. --template names an existing one (CVS
+ships ``detected_config_template.json``), or a path with no file, where a new template
+built from the placeholders in the installed configs (cvs/lib/detected_config_template.py)
+is written. Without --cluster_file the run stops there. The output,
+``detected_config_inputs.json``, is keyed by fact name and is the input that fills the
+placeholders of the shipped suite configs.
 '''
 
 import argparse
@@ -21,16 +24,16 @@ import sys
 from datetime import datetime, timezone
 from importlib import resources
 
+from cvs.cli_plugins.config_files import filter_roots, find_config_roots
 from cvs.cli_plugins.generate_plugin import GeneratorPlugin
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
-from cvs.lib import host_facts
+from cvs.lib import detected_config_template, host_facts
+from cvs.lib.detected_config_template import DETECT, DETECT_AMBIGUOUS, MEASURED_ONLY
 from cvs.lib.globals import log, set_log_level
 
-DETECT = '<detect>'
-DETECT_AMBIGUOUS = '<detect-ambiguous>'
 NO_VALUE_MEASURED = '<ambiguous no-value-measured>'
-MEASURED_ONLY = '_measured_only'
 DEFAULT_OUTPUT = 'detected_config_inputs.json'
+DEFAULT_TEMPLATE = 'detected_config_template.json'
 _REACHABLE_MARK = 'CVS_DETECT_REACHABLE'
 
 
@@ -39,7 +42,7 @@ class DetectionError(Exception):
 
 
 def default_template_path():
-    return str(resources.files('cvs.input.generate').joinpath('detected_config_template.json'))
+    return str(resources.files('cvs.input.generate').joinpath(DEFAULT_TEMPLATE))
 
 
 def read_json_object(path, what):
@@ -60,17 +63,17 @@ def read_json_object(path, what):
     return data, raw
 
 
-def check_output_path(output, *inputs):
-    """Refuse an output path that would overwrite one of the inputs."""
+def check_output_path(output, *others):
+    """Refuse an output path that is also the cluster file or the template."""
     target = os.path.realpath(output)
-    for path in inputs:
+    for path in others:
         if not path:
             continue
         same = os.path.realpath(path) == target
         if not same and os.path.exists(output) and os.path.exists(path):
             same = os.path.samefile(output, path)
         if same:
-            raise DetectionError(f'-o {output} would overwrite the input file {path}')
+            raise DetectionError(f'-o {output} would overwrite {path}')
 
 
 def node_address(cluster, node):
@@ -110,6 +113,55 @@ def head_host(cluster):
 
 # Facts the cluster file answers; they need no node probe.
 CLUSTER_FACTS = {'MASTER_ADDR': head_address, 'master_addr': head_host}
+
+
+def fact_keys():
+    """Every key a reader exists for, in the order a built template lists them."""
+    return list(host_facts.PROBES) + list(CLUSTER_FACTS)
+
+
+def built_template():
+    """Return ``(template, unclassified)`` built from the installed configs (CVS and extensions)."""
+    roots = filter_roots(find_config_roots(), 'config_file')
+    try:
+        return detected_config_template.build_template(roots, fact_keys())
+    except detected_config_template.TemplateError as exc:
+        raise DetectionError(str(exc)) from exc
+
+
+def write_new_template(path):
+    """Build a template from the installed configs, write it to ``path``, say what it holds, and return it.
+
+    Unclassified placeholders do not stop detection: they are listed, and their config
+    fields stay for a human.
+    """
+    template, unclassified = built_template()
+    write_output(path, template)
+    entries = list(_walk_template(template))
+    ambiguous = sum(1 for *_, value in entries if value == DETECT_AMBIGUOUS)
+    measured = sum(1 for p, *_ in entries if p[:1] == [MEASURED_ONLY])
+    not_detected = sum(len(keys) for keys in template.get(detected_config_template.NOT_DETECTED, {}).values())
+    print(f'Wrote a new template {path}, built from the installed configs')
+    print(
+        f'  detect: {len(entries) - ambiguous - measured}  detect-ambiguous: {ambiguous}  '
+        f'measured only: {measured}  not detected: {not_detected}'
+    )
+    if unclassified:
+        print(f'  Unclassified placeholders, listed under {detected_config_template.UNCLASSIFIED} and not detected:')
+        for field, configs in unclassified.items():
+            print(f'    {field}: {", ".join(configs)}')
+    return template
+
+
+def load_or_create_template(path):
+    """The template at ``path``; when there is no file there, a new one is built and written there.
+
+    An existing file is never replaced, because it may hold pinned values.
+    """
+    if os.path.lexists(path):
+        template, _ = read_json_object(path, 'Template')
+        return template
+    return write_new_template(path)
 
 
 def ambiguous_marker(candidates):
@@ -317,13 +369,23 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
 
     def get_parser(self):
         parser = argparse.ArgumentParser(description=self.get_description())
-        parser.add_argument('--cluster_file', required=True, help='Cluster file naming the nodes and SSH credentials')
+        parser.add_argument(
+            '--cluster_file',
+            help='Cluster file naming the nodes and SSH credentials; without it, only a new template is written',
+        )
         parser.add_argument(
             '--golden_node',
             help='Node to read facts from, vetted as correct (default: the first node in node_dict, recorded unverified)',
         )
         parser.add_argument(
-            '--template', default=None, help='Detection template (default: the template shipped with CVS)'
+            '--template',
+            required=True,
+            nargs='?',
+            const=DEFAULT_TEMPLATE,
+            metavar='PATH',
+            help='Detection template. An existing file is followed (CVS ships one at '
+            f'{default_template_path()}); at a path with no file, a new template built from the placeholders '
+            f'in the installed configs is written and followed. PATH defaults to ./{DEFAULT_TEMPLATE}',
         )
         parser.add_argument('-o', '--output', default=DEFAULT_OUTPUT, help=f'Output file (default: ./{DEFAULT_OUTPUT})')
         parser.add_argument('--verbose', '-v', action='store_true', help='Show SSH and command logging')
@@ -331,17 +393,30 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
 
     def generate(self, args):
         configure_logging(args.verbose)
-        template_path = args.template or default_template_path()
         try:
-            check_output_path(args.output, args.cluster_file, template_path)
-            template, _ = read_json_object(template_path, 'Template')
+            if not args.cluster_file:
+                self.write_template_only(args)
+                return
+            check_output_path(args.output, args.cluster_file, args.template)
             cluster, cluster_bytes = read_json_object(args.cluster_file, 'Cluster file')
+            template = load_or_create_template(args.template)
             output, report = detect_from_cluster(cluster, cluster_bytes, template, args.golden_node)
             write_output(args.output, output)
         except DetectionError as exc:
             print(f'ERROR: {exc}', file=sys.stderr)
             sys.exit(1)
         print_summary(args.output, output, report)
+
+    @staticmethod
+    def write_template_only(args):
+        if args.golden_node:
+            raise DetectionError('--golden_node needs --cluster_file, which says how to reach the node')
+        if os.path.lexists(args.template):
+            raise DetectionError(
+                f'{args.template} already exists; pass --cluster_file to detect with it, '
+                'or give --template a new path to write a new template'
+            )
+        write_new_template(args.template)
 
 
 def main():
