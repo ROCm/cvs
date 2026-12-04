@@ -174,3 +174,21 @@ class TestCommonIndexInfiniBand(unittest.TestCase):
         index, errors = gid.select_common_gid_index(self.tables, self.nodes)
         self.assertIsNone(index)
         self.assertIn('Node B NIC mlx5_1', errors[0])
+
+
+class TestUsableGidIndices(unittest.TestCase):
+    def test_roce_needs_type_and_ipv4_mapped_address(self):
+        table = {
+            0: {'gid': LINK_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'},
+            1: {'gid': IPV4_GID, 'gid_type': 'IB/RoCE v1', 'link_layer': 'Ethernet'},
+            3: {'gid': IPV4_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'},
+        }
+        self.assertEqual(gid.usable_gid_indices(table), {3})
+        self.assertEqual(gid.usable_gid_indices(table, gid.GID_TYPE_ANY), {1, 3})
+
+    def test_infiniband_accepts_every_populated_index(self):
+        table = {0: {'gid': IB_PORT_GID, 'gid_type': '', 'link_layer': 'InfiniBand'}}
+        self.assertEqual(gid.usable_gid_indices(table), {0})
+
+    def test_empty_table(self):
+        self.assertEqual(gid.usable_gid_indices({}), set())
