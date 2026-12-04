@@ -67,6 +67,17 @@ class TestVllmTopology(unittest.TestCase):
         self.assertEqual(targets, (("node0", "node1"),))
         self.assertEqual(pp, 1)
 
+    def test_data_parallel_size_must_be_a_multiple_of_the_host_count(self):
+        variant = _variant(env={"NCCL_SOCKET_IFNAME": "eno0"}, dp=16)
+        with self.assertRaisesRegex(ValueError, r"server_params.dp \(16\).*hosts \(3\)"):
+            build_vllm_targets("distributed", variant, ["node0", "node1", "node2"])
+
+    def test_host_count_does_not_constrain_a_run_without_data_parallelism(self):
+        variant = _variant(pp="3", env={"NCCL_SOCKET_IFNAME": "eno0"})
+        targets, pp = build_vllm_targets("distributed", variant, ["node0", "node1", "node2"])
+        self.assertEqual(targets, (("node0", "node1", "node2"),))
+        self.assertEqual(pp, 3)
+
     def test_multi_host_ray_requires_network_interface(self):
         with self.assertRaisesRegex(ValueError, "NCCL_SOCKET_IFNAME"):
             build_vllm_targets("distributed", _variant(ray=True), ["node0", "node1"])

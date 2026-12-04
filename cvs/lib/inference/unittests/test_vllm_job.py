@@ -182,6 +182,10 @@ class TestDataParallelDivisibility(unittest.TestCase):
         job = self._job_with(tp=16, dp=8)
         self.assertEqual(job.rank_tp, "2")
 
+    def test_dp_that_does_not_split_evenly_across_nodes_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "data_parallel_size 8 must be a multiple of the 3 nodes"):
+            _job(hosts=(HEAD, WORKER, "10.0.0.3"), wide_ep=WIDE_EP)
+
 
 @mock.patch("cvs.lib.inference.vllm_job.time.sleep")
 class TestStartServer(unittest.TestCase):
