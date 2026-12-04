@@ -126,7 +126,7 @@ class AortaJob:
         # shared relative path here would let one host's writes (scripts,
         # logs, pid files, trace archives) collide with another's.
         self.work_dirs = [self.mount / self.relative_work / f"node_{i}" for i in range(len(self.hosts))]
-        self.output_dir = Path(self.config.output_dir).expanduser().resolve() / self.run_id
+        self.output_dir = Path(self.config.output_dir).expanduser().absolute() / self.run_id
         self.artifacts = {}
         self.collection_errors = {}
         self.trace_trees = {}
