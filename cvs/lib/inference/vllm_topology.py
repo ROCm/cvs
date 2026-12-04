@@ -67,6 +67,11 @@ def resolve_vllm_topology(mode, variant, hosts) -> EffectiveVllmTopology:
     if len(hosts) == 1:
         return EffectiveVllmTopology("single", hosts, variant.server_params.pp)
 
+    dp = variant.server_params.dp
+    if dp > 1 and dp % len(hosts):
+        raise ValueError(
+            f"vllm_distributed requires server_params.dp ({dp}) to be a multiple of the number of hosts ({len(hosts)})"
+        )
     is_ray = variant.vllm.distributed_executor_backend == "ray"
     effective_pp = variant.server_params.pp
     if effective_pp == 1 and not is_ray and variant.server_params.dp == 1:
