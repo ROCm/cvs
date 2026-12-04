@@ -6,7 +6,7 @@
 vLLM inference benchmark configuration file for Cluster Validation Suite (CVS)
 ******************************************************************************
 
-The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass/fail limits.
+The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disagg-reference`). Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass/fail limits.
 
 For a mapping-style ``node_dict``, "first cluster host" means the first JSON key
 in insertion order. ``vllm_single`` scopes execution to that host and rewrites
@@ -44,7 +44,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - Always skipped for vLLM (see note below).
    * - 3
      - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check ``amd_mori`` in the container on every node and install the pinned version when it is missing. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
+     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check ``amd_mori`` in the container on every node and install the pinned version when it is missing. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
@@ -589,9 +589,13 @@ option goes in ``engine_args``, in snake case.
        ``pipeline_parallel_size``, ``data_parallel_size``,
        ``enable_expert_parallel``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``prefill_nnodes``, ``long_context``
-     - null, empty
-     - Shared keys vLLM does not run yet. Any value other than the default
+   * - ``prefill_nnodes``
+     - null
+     - Prefill host count for ``vllm_disagg_distributed``. See
+       :ref:`vllm-disagg-reference`.
+   * - ``long_context``
+     - empty
+     - A shared key vLLM does not run yet. Any value other than the default
        fails at load with a not-implemented error naming vLLM and the field.
 
 ``server_params.nnodes`` is refused, as CVS derives the node count from the
@@ -630,6 +634,48 @@ benchmark cell from its effective parameters after sweep overrides:
 An explicit non-null ``server_params.max_model_length`` takes precedence and
 emits exactly one ``--max-model-len`` flag. An explicit null value is an
 intentional opt-out: CVS emits no flag, so vLLM uses the model or image default.
+
+.. _vllm-disagg-reference:
+
+Disaggregated prefill and decode
+--------------------------------
+
+``vllm_disagg_distributed`` runs one prefill instance and one decode instance on
+separate host groups, behind a proxy on ``server_params.port``. Each instance takes
+the shared ``server_params`` (``tp``, ``pp``, ``dp``, ``ep`` and ``engine_args``)
+and then the ``disaggregation`` block for its role.
+
+.. list-table::
+   :widths: 3 2 5
+   :header-rows: 1
+
+   * - Key
+     - Default
+     - Description
+   * - ``server_params.prefill_nnodes``
+     - null
+     - Hosts in the prefill group, taken from the front of the host list. Null splits
+       the hosts in half and needs an even host count. It must leave at least one host
+       for each role. Other suites reject it.
+   * - ``disaggregation.prefill.port``, ``disaggregation.decode.port``
+     - ``8100``, ``8200``
+     - ``vllm serve`` port of each instance. The two ports and ``server_params.port``
+       must differ.
+   * - ``disaggregation.prefill.engine_args``, ``disaggregation.decode.engine_args``
+     - ``{}``
+     - Role-specific ``vllm serve`` options, merged over ``server_params.engine_args``
+       and flattened the same way. They cannot name a shared field or a flag CVS sets
+       itself.
+   * - ``disaggregation.side_channel_port``
+     - ``5600``
+     - NIXL side-channel port (``VLLM_NIXL_SIDE_CHANNEL_PORT``) of each instance. Each
+       instance's ``VLLM_NIXL_SIDE_CHANNEL_HOST`` is set to its first host.
+
+``server_params.engine_args`` or the role ``engine_args`` must set ``kv_transfer_config``
+with ``kv_connector`` ``NixlConnector``. The suite checks this before it starts a
+container. A role with more than one host follows the multi-host rules in
+:ref:`vllm-backends`, and ``test_discover_topology`` checks the GPU count of every host. Cells run through the proxy, so the cell key
+describes one instance and throughput per GPU divides by the GPUs of both.
 
 Environment variables: two mechanisms
 -------------------------------------

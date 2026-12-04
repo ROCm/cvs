@@ -31,6 +31,11 @@ from cvs.tests.inference.vllm._shared import validate_vllm_execution_mode
 
 log = globals.log
 VLLM_INFERENCE_TEST = 'test_vllm_inference'
+_SUITE_MODES = {
+    "vllm_single": "single",
+    "vllm_distributed": "distributed",
+    "vllm_disagg_distributed": "disaggregated",
+}
 # Any test missing here sorts after test_teardown and runs against a torn-down container.
 STAGE_RANK = {
     "test_launch_container": 0,
@@ -160,17 +165,17 @@ def orch(cluster_dict, variant_config, lifecycle, vllm_mode):
 @pytest.fixture(scope="module")
 def vllm_mode(request):
     stem = request.module.__name__.rsplit(".", 1)[-1]
-    if stem == "vllm_single":
-        return "single"
-    if stem == "vllm_distributed":
-        return "distributed"
-    pytest.fail(f"vLLM suite must be vllm_single or vllm_distributed, got {stem!r}")
+    if stem not in _SUITE_MODES:
+        pytest.fail(f"vLLM suite must be one of {', '.join(_SUITE_MODES)}, got {stem!r}")
+    return _SUITE_MODES[stem]
 
 
 @pytest.fixture(scope="module")
 def vllm_targets(orch, variant_config, vllm_mode):
     try:
         topology = resolve_vllm_topology(vllm_mode, variant_config, orch.hosts)
+        if vllm_mode == "disaggregated":
+            variant_config.check_disaggregation_connector()
     except ValueError as exc:
         pytest.fail(str(exc))
 

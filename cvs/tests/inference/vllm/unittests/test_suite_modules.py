@@ -3,7 +3,7 @@
 import inspect
 import unittest
 
-from cvs.tests.inference.vllm import _common, _shared, vllm_distributed, vllm_single
+from cvs.tests.inference.vllm import _common, _shared, vllm_disagg_distributed, vllm_distributed, vllm_single
 from cvs.tests.inference.vllm.conftest import STAGE_RANK
 
 EXPECTED_TESTS = [
@@ -34,6 +34,7 @@ class TestVllmSuiteModules(unittest.TestCase):
         for module, expected in (
             (vllm_single, EXPECTED_TESTS),
             (vllm_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS),
+            (vllm_disagg_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS),
         ):
             with self.subTest(module=module.__name__):
                 self.assertEqual(sorted(_test_functions(module)), sorted(expected))
@@ -45,7 +46,7 @@ class TestVllmSuiteModules(unittest.TestCase):
                 self.assertEqual(imported, [])
 
     def test_every_suite_test_has_a_stage_rank(self):
-        for module in (vllm_single, vllm_distributed):
+        for module in (vllm_single, vllm_distributed, vllm_disagg_distributed):
             with self.subTest(module=module.__name__):
                 self.assertEqual([name for name in _test_functions(module) if name not in STAGE_RANK], [])
 
