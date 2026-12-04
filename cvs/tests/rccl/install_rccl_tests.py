@@ -95,10 +95,7 @@ def config_dict(config_file, cluster_dict):
         }
     }
     """
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-
-    rccl_install_cfg = config_dict_t['rccl_install']
+    rccl_install_cfg = load_config_section(config_file, 'rccl_install')
 
     rccl_install_cfg = resolve_test_config_placeholders(rccl_install_cfg, cluster_dict)
     if not rccl_install_cfg.get("rccl_tests_repository"):

@@ -9,7 +9,6 @@ import functools
 import inspect
 
 import pytest
-import json
 
 # Import new modular preflight classes
 from cvs.lib.preflight.gid_consistency import GidConsistencyCheck
@@ -510,13 +509,7 @@ def config_dict(config_file, cluster_dict):
     Returns:
       dict: Validated test configuration dictionary.
     """
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-
-    if 'preflight' not in config_dict_t:
-        raise ValueError("Configuration file must contain 'preflight' section")
-
-    config_dict = config_dict_t['preflight']
+    config_dict = load_config_section(config_file, 'preflight')
     config_dict, compatibility_warning = normalize_legacy_preflight_rdma_config(config_dict)
     if compatibility_warning:
         log.warning(compatibility_warning)

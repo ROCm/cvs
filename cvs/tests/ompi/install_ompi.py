@@ -34,10 +34,7 @@ def config_dict(pytestconfig):
         cluster_dict = json.load(f)
     cluster_dict = resolve_cluster_config_placeholders(cluster_dict)
 
-    with open(config_file) as f:
-        config_dict_t = json.load(f)
-
-    ompi_cfg = config_dict_t['ompi']
+    ompi_cfg = load_config_section(config_file, 'ompi')
     ompi_cfg = resolve_test_config_placeholders(ompi_cfg, cluster_dict)
     log.info("%s", ompi_cfg)
     return ompi_cfg
