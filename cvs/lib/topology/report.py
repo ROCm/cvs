@@ -2,6 +2,7 @@
 
 import json
 
+from cvs.lib.topology import nic_reporting
 from cvs.lib.topology.pairing import format_ratio
 from cvs.lib.topology.rails import rail_label
 
@@ -270,4 +271,11 @@ def build_topology_deck(state, cluster_dict):
     heatmap = rail_heatmap(rails)
     if heatmap:
         deck['heatmaps'] = [heatmap]
+    bandwidth = state.get('nic_bandwidth')
+    if bandwidth:
+        # Recorded into the finished deck rather than assembled here: the
+        # matrix carries its own per-node heatmaps and cluster grids, and
+        # nic_reporting owns how a pair is graded against the median and what
+        # an unmeasured node is told to say.
+        nic_reporting.record_results(deck, **bandwidth)
     return deck
