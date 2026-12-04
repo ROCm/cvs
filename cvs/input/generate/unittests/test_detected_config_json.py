@@ -3,17 +3,15 @@ import io
 import json
 import logging
 import os
-import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from unittest.mock import patch
 
 from cvs.input.generate import detected_config_json as dcj
+from cvs.lib import detected_config_template as template_lib
 from cvs.lib import host_facts
 
-CONFIG_ROOT = os.path.join(os.path.dirname(dcj.__file__), '..', 'config_file')
-MARKER_RE = re.compile(r'<changeme[^<>]*>|<ambiguous[^<>]*>', re.I)
 
 CLUSTER = {
     'username': 'cvsuser',
@@ -251,8 +249,20 @@ class TestGeneratorCli(unittest.TestCase):
 
     def test_name_and_parser_defaults(self):
         self.assertEqual(self.generator.get_name(), 'detected_config_json')
-        args = self.generator.get_parser().parse_args(['--cluster_file', 'c.json'])
-        self.assertEqual((args.golden_node, args.template, args.output), (None, None, dcj.DEFAULT_OUTPUT))
+        args = self.generator.get_parser().parse_args(['--template', 't.json'])
+        self.assertEqual((args.cluster_file, args.golden_node, args.output), (None, None, dcj.DEFAULT_OUTPUT))
+
+    def test_template_is_mandatory(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_info:
+            self.generator.get_parser().parse_args(['--cluster_file', 'c.json'])
+        self.assertEqual(exit_info.exception.code, 2)
+
+    def test_template_path_defaults_to_the_template_name(self):
+        args = self.generator.get_parser().parse_args(['--template'])
+        self.assertEqual(args.template, dcj.DEFAULT_TEMPLATE)
+
+    def test_shipped_template_path(self):
+        self.assertTrue(os.path.isfile(dcj.default_template_path()))
 
     def _exit_message(self, argv):
         args = self.generator.get_parser().parse_args(argv)
@@ -268,27 +278,128 @@ class TestGeneratorCli(unittest.TestCase):
             f.write(content)
         return path
 
-    def test_missing_cluster_file_exits_1(self):
-        message = self._exit_message(['--cluster_file', os.path.join(self.tmp.name, 'none.json')])
-        self.assertIn('Cluster file not found', message)
+    def _run(self, argv, built=None):
+        """Run the generator with detection faked; return ``(detect mock, stdout)``."""
+        args = self.generator.get_parser().parse_args(argv)
+        detected = ({'_provenance': {'source_node': '10.0.0.11', 'verified': True}}, dcj.Report())
+        stdout = io.StringIO()
+        with (
+            patch.object(dcj, 'built_template', return_value=built or self.BUILT),
+            patch.object(dcj, 'detect_from_cluster', return_value=detected) as detect,
+            redirect_stdout(stdout),
+        ):
+            self.generator.generate(args)
+        return detect, stdout.getvalue()
+
+    BUILT = (
+        {
+            '_comment': 'built',
+            'os_version': dcj.DETECT,
+            'NCCL_IB_HCA': dcj.DETECT_AMBIGUOUS,
+            '_measured_only': {'nic_link_speed': dcj.DETECT},
+            '_not_detected': {'_containers': ['image']},
+        },
+        {},
+    )
+
+    def test_a_template_path_with_no_file_gets_a_new_template_that_is_followed(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        path = os.path.join(self.tmp.name, 'template.json')
+        out = os.path.join(self.tmp.name, 'out.json')
+        detect, stdout = self._run(['--cluster_file', cluster, '--template', path, '-o', out])
+        with open(path) as f:
+            self.assertEqual(json.load(f), self.BUILT[0])
+        self.assertEqual(detect.call_args.args[2], self.BUILT[0])
+        self.assertTrue(os.path.exists(out))
+        self.assertIn('detect: 1  detect-ambiguous: 1  measured only: 1  not detected: 1', stdout)
+        self.assertLess(stdout.index(f'Wrote a new template {path}'), stdout.index(f'Wrote {out}'))
+
+    def test_an_existing_template_is_followed_and_never_rewritten(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        template = self._write('template.json', '{"os_version": "pinned"}')
+        out = os.path.join(self.tmp.name, 'out.json')
+        detect, stdout = self._run(['--cluster_file', cluster, '--template', template, '-o', out])
+        self.assertEqual(detect.call_args.args[2], {'os_version': 'pinned'})
+        self.assertNotIn('new template', stdout)
+        with open(template) as f:
+            self.assertEqual(json.load(f), {'os_version': 'pinned'})
+
+    def test_unclassified_placeholders_are_listed_and_detection_goes_on(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        path = os.path.join(self.tmp.name, 'template.json')
+        built = ({'_unclassified': {'new_knob': ['a.json']}}, {'new_knob': ['a.json']})
+        out = os.path.join(self.tmp.name, 'out.json')
+        detect, stdout = self._run(['--cluster_file', cluster, '--template', path, '-o', out], built=built)
+        self.assertIn('new_knob: a.json', stdout)
+        detect.assert_called_once()
+
+    def test_without_a_cluster_file_only_the_new_template_is_written(self):
+        path = os.path.join(self.tmp.name, 'template.json')
+        out = os.path.join(self.tmp.name, 'out.json')
+        detect, stdout = self._run(['--template', path, '-o', out])
+        detect.assert_not_called()
+        with open(path) as f:
+            self.assertEqual(json.load(f), self.BUILT[0])
+        self.assertFalse(os.path.exists(out))
+        self.assertIn(f'Wrote a new template {path}', stdout)
+
+    def test_without_a_cluster_file_an_existing_template_is_left_alone(self):
+        template = self._write('template.json', '{"os_version": "pinned"}')
+        self.assertIn('already exists; pass --cluster_file', self._exit_message(['--template', template]))
+        with open(template) as f:
+            self.assertEqual(json.load(f), {'os_version': 'pinned'})
+
+    def test_golden_node_needs_a_cluster_file(self):
+        path = os.path.join(self.tmp.name, 'template.json')
+        message = self._exit_message(['--template', path, '--golden_node', '10.0.0.11'])
+        self.assertIn('--golden_node needs --cluster_file', message)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_config_that_cannot_be_scanned_stops_before_any_node(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        path = os.path.join(self.tmp.name, 'template.json')
+        failure = dcj.detected_config_template.TemplateError('cannot read config broken.json')
+        with (
+            patch.object(dcj.detected_config_template, 'build_template', side_effect=failure),
+            patch.object(dcj, 'detect_from_cluster') as detect,
+        ):
+            message = self._exit_message(['--cluster_file', cluster, '--template', path])
+        self.assertIn('cannot read config broken.json', message)
+        detect.assert_not_called()
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_missing_cluster_file_stops_before_the_template_is_written(self):
+        path = os.path.join(self.tmp.name, 'template.json')
+        missing = os.path.join(self.tmp.name, 'none.json')
+        self.assertIn('Cluster file not found', self._exit_message(['--cluster_file', missing, '--template', path]))
+        self.assertFalse(os.path.exists(path))
 
     def test_cluster_file_that_is_not_an_object_exits_1(self):
         cluster = self._write('cluster.json', '["10.0.0.11"]')
         out = os.path.join(self.tmp.name, 'out.json')
-        self.assertIn('must hold a JSON object', self._exit_message(['--cluster_file', cluster, '-o', out]))
+        message = self._exit_message(['--cluster_file', cluster, '--template', dcj.default_template_path(), '-o', out])
+        self.assertIn('must hold a JSON object', message)
         self.assertFalse(os.path.exists(out))
 
     def test_output_may_not_be_a_hard_link_to_an_input(self):
         cluster = self._write('cluster.json', json.dumps(CLUSTER))
         link = os.path.join(self.tmp.name, 'out.json')
         os.link(cluster, link)
-        self.assertIn('would overwrite', self._exit_message(['--cluster_file', cluster, '-o', link]))
+        message = self._exit_message(['--cluster_file', cluster, '--template', dcj.default_template_path(), '-o', link])
+        self.assertIn('would overwrite', message)
 
-    def test_output_may_not_overwrite_an_input(self):
+    def test_output_may_not_overwrite_an_input_or_the_new_template(self):
         cluster = self._write('cluster.json', json.dumps(CLUSTER))
-        self.assertIn('would overwrite', self._exit_message(['--cluster_file', cluster, '-o', cluster]))
+        out = os.path.join(self.tmp.name, 'out.json')
+        for argv in (
+            ['--cluster_file', cluster, '--template', dcj.default_template_path(), '-o', cluster],
+            ['--cluster_file', cluster, '--template', out, '-o', out],
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn('would overwrite', self._exit_message(argv))
         with open(cluster) as f:
             self.assertEqual(json.load(f), CLUSTER)
+        self.assertFalse(os.path.exists(out))
 
     def test_read_json_object_returns_the_bytes_it_parsed(self):
         raw = json.dumps(CLUSTER).encode()
@@ -322,7 +433,8 @@ class TestGeneratorCli(unittest.TestCase):
         detected = {'_provenance': {'source_node': '10.0.0.11', 'verified': False}, 'gid_index': '<ambiguous 1|3>'}
         report = dcj.Report()
         report.ambiguous['gid_index'] = '<ambiguous 1|3>'
-        args = self.generator.get_parser().parse_args(['--cluster_file', cluster_path, '-o', out_path])
+        argv = ['--cluster_file', cluster_path, '--template', dcj.default_template_path(), '-o', out_path]
+        args = self.generator.get_parser().parse_args(argv)
         stdout = io.StringIO()
         with patch.object(dcj, 'detect_from_cluster', return_value=(detected, report)), redirect_stdout(stdout):
             self.generator.generate(args)
@@ -332,72 +444,21 @@ class TestGeneratorCli(unittest.TestCase):
         self.assertIn('WARNING: no --golden_node', stdout.getvalue())
 
 
-def _placeholder_paths(config_root):
-    """Yield ``(config file, dotted path)`` for every placeholder value in the shipped configs."""
-    for dirpath, _, files in os.walk(config_root):
-        for name in files:
-            if not name.endswith('.json'):
-                continue
-            path = os.path.join(dirpath, name)
-            with open(path) as f:
-                config = json.load(f)
-            yield from ((path, p) for p in _walk_placeholders(config, ''))
+class TestBuiltTemplate(unittest.TestCase):
+    """The template the shipped configs build: written at a --template path with no file, and matched by the shipped one."""
 
-
-def _walk_placeholders(node, path):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if not str(key).startswith('_'):
-                yield from _walk_placeholders(value, f'{path}.{key}' if path else str(key))
-    elif isinstance(node, list):
-        for value in node:
-            yield from _walk_placeholders(value, path)
-    elif isinstance(node, str) and MARKER_RE.search(node):
-        yield path
-
-
-def _config_keys(config_root):
-    """Every dotted key path in the shipped configs, placeholder or not."""
-    keys = set()
-
-    def walk(node, path):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if not str(key).startswith('_'):
-                    child = f'{path}.{key}' if path else str(key)
-                    keys.add(child)
-                    walk(value, child)
-
-    for dirpath, _, files in os.walk(config_root):
-        for name in files:
-            if name.endswith('.json'):
-                with open(os.path.join(dirpath, name)) as f:
-                    walk(json.load(f), '')
-    return keys
-
-
-def _matches(template_path, template_key, config_path):
-    """Whether a template entry names a config field.
-
-    A top-level key with no dots names a field by its leaf name; a top-level dotted key
-    is an exact path. A key inside a block such as fw_dict names that block's field
-    wherever the block sits (``fw_dict.CP_MEC1`` fills ``host.fw_dict.CP_MEC1``).
-    Inside _measured_only, keys are leaf names.
-    """
-    if template_path and template_path[0] != dcj.MEASURED_ONLY:
-        return config_path == template_key or config_path.endswith(f'.{template_key}')
-    if '.' in template_key:
-        return config_path == template_key
-    return config_path.rsplit('.', 1)[-1] == template_key
-
-
-class TestShippedTemplate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.template, _ = dcj.read_json_object(dcj.default_template_path(), 'Template')
+        cls.template, cls.unclassified = dcj.built_template()
         cls.entries = [(path, key, value) for path, _, key, value in dcj._walk_template(cls.template)]
-        cls.not_detected = {k for keys in cls.template['_not_detected'].values() for k in keys}
-        cls.placeholders = list(_placeholder_paths(CONFIG_ROOT))
+
+    def test_every_shipped_placeholder_is_classified(self):
+        self.assertEqual(
+            self.unclassified,
+            {},
+            'Placeholders no rule covers: add a probe in cvs/lib/host_facts.py for a node fact, '
+            'or list the key in NOT_DETECTED_KEYS in cvs/lib/detected_config_template.py',
+        )
 
     def test_every_directive_has_a_reader(self):
         for _, key, value in self.entries:
@@ -405,34 +466,41 @@ class TestShippedTemplate(unittest.TestCase):
                 self.assertIn(value, (dcj.DETECT, dcj.DETECT_AMBIGUOUS))
                 self.assertTrue(host_facts.has_probe(key) or key in dcj.CLUSTER_FACTS)
 
-    def test_every_config_placeholder_is_accounted_for(self):
-        uncovered = []
-        for config, path in self.placeholders:
-            leaf = path.rsplit('.', 1)[-1]
-            if leaf in self.not_detected or any(_matches(tpath, key, path) for tpath, key, _ in self.entries):
-                continue
-            uncovered.append(f'{os.path.relpath(config, CONFIG_ROOT)}: {path}')
-        self.assertEqual(
-            uncovered,
-            [],
-            'Placeholder keys missing from detected_config_template.json: add each as <detect> or '
-            '<detect-ambiguous> (with a probe in cvs/lib/host_facts.py), or list it under _not_detected',
+    def test_every_rule_is_used_by_a_config(self):
+        built = {key for _, key, _ in self.entries}
+        not_detected = {k for keys in self.template[template_lib.NOT_DETECTED].values() for k in keys}
+        unused = [key for key in dcj.fact_keys() if key not in built]
+        unused += [k for keys in template_lib.NOT_DETECTED_KEYS.values() for k in keys if k not in not_detected]
+        self.assertEqual(unused, [], 'Keys no shipped config uses: remove the probe or the NOT_DETECTED_KEYS entry')
+
+    def test_shipped_template_is_in_step_with_the_configs(self):
+        shipped, _ = dcj.read_json_object(dcj.default_template_path(), 'Template')
+
+        def directives(template):
+            return {(tuple(path), key, value) for path, _, key, value in dcj._walk_template(template)}
+
+        def not_detected(template):
+            return {group: sorted(keys) for group, keys in template.get(template_lib.NOT_DETECTED, {}).items()}
+
+        message = (
+            'cvs/input/generate/detected_config_template.json differs from the template the configs build: '
+            'run cvs generate detected_config_json --template <new path> and copy the changed keys'
         )
+        self.assertEqual(
+            {
+                'only in shipped': sorted(directives(shipped) - directives(self.template)),
+                'only in built': sorted(directives(self.template) - directives(shipped)),
+            },
+            {'only in shipped': [], 'only in built': []},
+            message,
+        )
+        self.assertEqual(not_detected(shipped), not_detected(self.template), message)
 
-    def test_every_template_key_is_used_by_a_config(self):
-        placeholder_paths = [path for _, path in self.placeholders]
-        config_keys = _config_keys(CONFIG_ROOT)
-        unused = []
-        for path, key, _ in self.entries:
-            candidates = config_keys if path[:1] == [dcj.MEASURED_ONLY] else placeholder_paths
-            if not any(_matches(path, key, p) for p in candidates):
-                unused.append(key)
-        unused += [k for k in self.not_detected if not any(p.rsplit('.', 1)[-1] == k for p in placeholder_paths)]
-        self.assertEqual(unused, [], 'Template keys no shipped config uses: remove them from the template')
-
-    def test_not_detected_keys_are_not_also_detected(self):
-        detected = {key.rsplit('.', 1)[-1] for _, key, _ in self.entries}
-        self.assertEqual(sorted(self.not_detected & detected), [])
+    def test_catalog_names_only_keys_with_readers(self):
+        keys = set(dcj.fact_keys())
+        self.assertEqual(sorted((template_lib.AMBIGUOUS_FACTS | template_lib.MEASURED_ONLY_FACTS) - keys), [])
+        not_detected = {k for group in template_lib.NOT_DETECTED_KEYS.values() for k in group}
+        self.assertEqual(sorted(not_detected & {key.rsplit('.', 1)[-1] for key in keys}), [])
 
 
 if __name__ == '__main__':
