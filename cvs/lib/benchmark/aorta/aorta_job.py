@@ -508,18 +508,16 @@ class AortaJob:
             self.end_time = time.time()
 
     def warn_on_rank_mismatch(self, parsed_ranks):
-        """Warn when parsed ranks differ from the launch, which skews per-GPU aggregation."""
+        """Warn when parsed ranks differ from the launch, making per-GPU metrics unreliable."""
         combined = self.mode == "torchrun" and self.config.multi_node.collect_traces
         expected = self.ranks_per_node * (len(self.hosts) if combined else 1)
         if parsed_ranks != expected:
             log.warning(
-                "Aorta parsed %s ranks but launched %s (%s per node); check that experiment_script honours NPROC",
+                "Aorta parsed %s ranks but expected %s (%s per node); per-GPU metrics are unreliable",
                 parsed_ranks,
                 expected,
                 self.ranks_per_node,
             )
-            return False
-        return True
 
     def record_kernel_start(self):
         """Record each host's own clock before the GPU workload."""

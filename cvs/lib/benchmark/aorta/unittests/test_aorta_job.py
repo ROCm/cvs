@@ -346,15 +346,15 @@ class TestAortaJob(unittest.TestCase):
         self.orch.hosts = ["node-a"]
         job = self.job()
         with self.assertNoLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING"):
-            self.assertTrue(job.warn_on_rank_mismatch(2))
+            self.assertIsNone(job.warn_on_rank_mismatch(2))
         with self.assertLogs("cvs.lib.benchmark.aorta.aorta_job", "WARNING") as logs:
-            self.assertFalse(job.warn_on_rank_mismatch(8))
+            self.assertIsNone(job.warn_on_rank_mismatch(8))
         self.assertIn("parsed 8 ranks", logs.output[0])
         self.orch.hosts = ["node-a", "node-b"]
         job = self.job()
-        self.assertTrue(job.warn_on_rank_mismatch(4))
+        self.assertIsNone(job.warn_on_rank_mismatch(4))
         self.raw["multi_node"] = {"collect_traces": False}
-        self.assertTrue(self.job().warn_on_rank_mismatch(2))
+        self.assertIsNone(self.job().warn_on_rank_mismatch(2))
 
     def test_torchrun_mode_does_not_write_effective_config(self):
         self.raw["training_overrides"] = {"training.max_steps": 15, "profiling.active": 6}
