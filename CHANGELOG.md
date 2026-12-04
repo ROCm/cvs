@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- RCCL `mpi_params.mpi_extra_args` (list of strings) adds arguments, such as extra `--mca` settings, to the `mpirun` command on bare-metal and container runs. It is ignored with a warning under SLURM/Spur managed compute.
 - Container runs accept `runtime.args.exclude_default_caps` and `runtime.args.exclude_default_security_opts`, which drop entries from the built-in `cap_add` and `security_opt` defaults for hosts whose container policy denies them (for example `SYS_ADMIN`). Entries you list in `cap_add` and `security_opt` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects `--privileged` also needs `privileged: false`.
 - `install_mori` builds MoRI from `git_url` at `git_ref` into `mori_dir`, using the MORI config, before `mori_benchmark_test` runs. In container mode it needs `container.lifetime` `persistent` or `no_launch`. The MORI run card shows the built commit.
 - Training (jaxmaxtext, megatron, torchtitan) and inference (vLLM, SGLang, ATOM, xDiT) suites run a `test_support_matrix_gate` stage after the container launches that stops the run when the framework/model is unsupported on the detected GPU architecture or ROCm version (for example MXFP4 on MI300X/MI325X). Support is declared in `cvs/lib/support_matrix/{training,inference}_support_matrix.json`. Set `CVS_SUPPORT_MATRIX_GATE=OFF` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked. See `cvs/lib/support_matrix/README.md`.
@@ -40,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When an RCCL launch fails in `rccl_perf`, `rccl_regression` or `rccl_pairwise` (including `test_rccl_incremental`), the test failure, the per-case HTML row and the Run Deck run card now show the exit code and the last lines of launcher output. Pairwise phase rows previously said only that the phase failed.
 - Container launch no longer fails on hosts whose `/dev/infiniband` holds directories such as `by-ibdev` and `by-path`. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
 - MORI `test_io_read` and `test_io_write` run on two nodes, `master_addr` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MoRI an IP address for each node; a cluster file that lists nodes by host name failed the I/O tests before.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.

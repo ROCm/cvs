@@ -19,6 +19,7 @@ SPUR_SUBSET_SKIP = (
 
 rccl_res_dict = {}
 rccl_run_nodes = {}
+rccl_verdicts = []
 
 
 class _HostSubset:
@@ -62,10 +63,10 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
         phase_label:      Human-readable label for logging (e.g. 'Phase1 nodeA<->nodeB').
 
     Returns:
-        (result_dict, clean_run) tuple.
+        (result_dict, clean_run, errors) tuple.
         result_dict is the raw list returned by RcclJob.run_perf(), or None on exception.
-        clean_run is True only if the call completed without exception AND no
-        new failures were recorded in globals.error_list during the call.
+        clean_run is True only if no new failures were recorded during the call.
+        errors contains those new failures.
     """
     log.info('─' * 60)
     log.info('Running pairwise RCCL: %s', phase_label)
@@ -94,6 +95,8 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
         log.warning('Pairwise pre-run host diagnostics failed for %s: %s', phase_label, exc)
         can_scan_dmesg = False
 
+    result_dict = None
+    job = None
     try:
         pair_config = dict(config_dict)
         pair_config['mpi_params'] = mpi_params_pair
@@ -102,21 +105,27 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
         pair_config['results'] = {
             key: value for key, value in config_dict.get('results', {}).items() if key in reference_namespaces
         }
-        result_dict = rccl_lib.RcclJob.from_config(
+        job = rccl_lib.RcclJob.from_config(
             orch,
             'all_reduce_perf',
             pair_config,
             node_pair_mgmt,
             node_pair_vpc,
-        ).run_perf()
+        )
+        result_dict = job.run_perf()
         log.info('Pairwise result for %s: %s', phase_label, result_dict)
         if result_dict:
             rccl_res_dict[phase_label] = result_dict
             rccl_run_nodes[phase_label] = list(node_pair_mgmt)
     except Exception as exc:
         log.error('Pairwise RCCL failed for %s: %s', phase_label, exc)
-        return None, False
+        fail_test(f'Pairwise RCCL for {phase_label} raised {exc!r}')
+        result_dict = None
     finally:
+        if job is not None:
+            rccl_verdicts.extend(
+                dict(verdict, label=phase_label) for verdict in (job.verdicts or []) if isinstance(verdict, dict)
+            )
         try:
             if can_scan_dmesg:
                 diagnostic_hosts.exec('sudo echo "End of RCCL pairwise phase" | sudo tee /dev/kmsg')
@@ -126,10 +135,16 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
         except Exception as exc:
             log.warning('Pairwise post-run host diagnostics failed for %s: %s', phase_label, exc)
 
-    clean_run = len(globals.error_list) == error_count_before
+    errors = list(globals.error_list[error_count_before:])
+    clean_run = not errors
     if not clean_run:
-        log.error('Pairwise RCCL for %s reported errors: %s', phase_label, globals.error_list[error_count_before:])
-    return result_dict, clean_run
+        log.error('Pairwise RCCL for %s reported errors: %s', phase_label, errors)
+    return result_dict, clean_run, errors
+
+
+def _failure_reason(summary, errors):
+    """Case-row reason with failures recorded during the phase."""
+    return '\n'.join([summary, *errors]) if errors else summary
 
 
 # ─────────────────────────────────────────────
@@ -285,7 +300,7 @@ def test_rccl_pairwise(orch, node_list, config_dict, vpc_node_list, request, sub
     log.info('=' * 60)
 
     sanity_label = f'Phase0 sanity {ref_mgmt}'
-    sanity_result, sanity_clean = run_pairwise_rccl(
+    sanity_result, sanity_clean, sanity_errors = run_pairwise_rccl(
         orch,
         node_pair_vpc=[ref_vpc],
         node_pair_mgmt=[ref_mgmt],
@@ -299,7 +314,12 @@ def test_rccl_pairwise(orch, node_list, config_dict, vpc_node_list, request, sub
         f'single-node sanity check.  Aborting pairwise phase.'
     )
     reporter.report_phase(
-        '0', ref_mgmt, sanity_label, sanity_ok, sanity_failure, best_bw=_extract_best_bw(sanity_result)
+        '0',
+        ref_mgmt,
+        sanity_label,
+        sanity_ok,
+        _failure_reason(sanity_failure, sanity_errors),
+        best_bw=_extract_best_bw(sanity_result),
     )
     if not sanity_ok:
         fail_test(sanity_failure)
@@ -321,7 +341,7 @@ def test_rccl_pairwise(orch, node_list, config_dict, vpc_node_list, request, sub
         cand_vpc = vpc_node_list[idx]
         label = f'Phase1 {ref_mgmt} <-> {cand_mgmt}'
 
-        result, clean_run = run_pairwise_rccl(
+        result, clean_run, errors = run_pairwise_rccl(
             orch,
             node_pair_vpc=[ref_vpc, cand_vpc],
             node_pair_mgmt=[ref_mgmt, cand_mgmt],
@@ -339,7 +359,9 @@ def test_rccl_pairwise(orch, node_list, config_dict, vpc_node_list, request, sub
             log.error('PHASE 1 FAIL: %s', label)
             phase1_fail.append(cand_mgmt)
             fail_test(failure)
-        reporter.report_phase('1', cand_mgmt, label, passed, failure, best_bw=_extract_best_bw(result))
+        reporter.report_phase(
+            '1', cand_mgmt, label, passed, _failure_reason(failure, errors), best_bw=_extract_best_bw(result)
+        )
 
     # ── Summary ───────────────────────────────────────────────────────────────
     log.info('=' * 60)
@@ -422,7 +444,7 @@ def test_rccl_incremental(orch, node_list, config_dict, vpc_node_list, request, 
 
         log.info('Attempting to add node: %s  (cluster size would be %d)', cand_mgmt, len(trial_mgmt))
 
-        result, clean_run = run_pairwise_rccl(
+        result, clean_run, errors = run_pairwise_rccl(
             orch,
             node_pair_vpc=trial_vpc,
             node_pair_mgmt=trial_mgmt,
@@ -447,7 +469,7 @@ def test_rccl_incremental(orch, node_list, config_dict, vpc_node_list, request, 
             cand_mgmt,
             label,
             passed,
-            failure,
+            _failure_reason(failure, errors),
             best_bw=_extract_best_bw(result),
             min_bw=min_bw if min_bw > 0 else None,
         )

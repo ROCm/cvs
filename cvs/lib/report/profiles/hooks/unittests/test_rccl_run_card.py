@@ -67,6 +67,29 @@ class TestRcclRunCard(unittest.TestCase):
         self.assertEqual(rows["MPI nodes"], "1, 2")
         self.assertEqual(rows["MPI ranks"], "8, 16")
 
+    def test_launch_failures_add_run_card_rows(self):
+        failures = [
+            {'check': 'launch', 'status': 'fail', 'label': f'Phase{i}', 'message': f'error {i}'}
+            if i < 2
+            else {'check': 'launch', 'status': 'fail', 'message': f'error {i}'}
+            for i in range(5)
+        ]
+        variant = SimpleNamespace(
+            verdicts=failures + [{'check': 'bus_bw', 'status': 'pass'}, {'check': 'bus_bw', 'status': 'fail'}]
+        )
+        rows = rccl_run_card_display(variant, {'pytest_html_path': f'{TMP}/report.html'})
+        launch_rows = [row for row in rows if row[0] == 'Launch failure']
+        self.assertEqual(len(launch_rows), 4)
+        self.assertEqual(launch_rows[0], ('Launch failure', 'Phase0: error 0', False))
+        self.assertEqual(launch_rows[-1], ('Launch failure', '2 more; see the pytest report', False))
+        self.assertLess(rows.index(launch_rows[-1]), next(i for i, row in enumerate(rows) if row[0] == 'Pytest report'))
+
+    def test_no_launch_failure_rows_without_failures(self):
+        for verdicts in (None, []):
+            with self.subTest(verdicts=verdicts):
+                rows = rccl_run_card_display(SimpleNamespace(verdicts=verdicts), {})
+                self.assertNotIn('Launch failure', [row[0] for row in rows])
+
 
 if __name__ == "__main__":
     unittest.main()

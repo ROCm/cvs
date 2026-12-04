@@ -7,6 +7,28 @@ Run-card hook for RCCL perf, regression, and pairwise suite stems.
 
 from cvs.lib.report.rundeck.config_builder import provenance_link_rows, thresholds_run_card_row
 
+MAX_LAUNCH_FAILURE_ROWS = 3
+
+
+def _launch_failure_rows(variant):
+    """Run-card rows for failed launches, with pairwise phase labels when present."""
+    failures = [
+        verdict
+        for verdict in (getattr(variant, "verdicts", None) or [])
+        if isinstance(verdict, dict) and verdict.get("check") == "launch" and verdict.get("status") == "fail"
+    ]
+    rows = [
+        (
+            "Launch failure",
+            (f"{verdict['label']}: " if verdict.get("label") else "") + str(verdict.get("message") or ""),
+            False,
+        )
+        for verdict in failures[:MAX_LAUNCH_FAILURE_ROWS]
+    ]
+    if len(failures) > MAX_LAUNCH_FAILURE_ROWS:
+        rows.append(("Launch failure", f"{len(failures) - MAX_LAUNCH_FAILURE_ROWS} more; see the pytest report", False))
+    return rows
+
 
 def _mpi_field(variant, key, default="\u2014"):
     mpi = getattr(variant, "mpi_params", None) or {}
@@ -75,6 +97,7 @@ def rccl_run_card_display(variant, provenance):
         nic = cvs_params.get("nic_model")
     if nic:
         rows.insert(-1, ("NIC model", str(nic), False))
+    rows.extend(_launch_failure_rows(variant))
     rows.extend(provenance_link_rows(provenance))
     return rows
 
