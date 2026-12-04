@@ -93,14 +93,19 @@ class RcclVerifier:
     def scan_logs(output):
         """Scan RCCL stdout for ORTE/NCCL/FS errors and require an avg-bus-bw marker.
 
-        The libibverbs warning for the unused libvmw_pvrdma provider is skipped; output is not modified.
+        NCCL_DEBUG=INFO debug lines and the libibverbs warning for the unused libvmw_pvrdma
+        provider are skipped; output is not modified.
         """
         error_list = []
         warn_list = []
-        ignored = 0
+        ignored_pvrdma = 0
+        ignored_info = 0
         for line in output.split("\n"):
             if is_unselected_pvrdma_warning(line):
-                ignored += 1
+                ignored_pvrdma += 1
+                continue
+            if is_nccl_debug_info_line(line):
+                ignored_info += 1
                 continue
             for err_key in rccl_err_dict.keys():
                 if re.search(f'{rccl_err_dict[err_key]}', line):
@@ -108,8 +113,10 @@ class RcclVerifier:
                     fail_test(f'ERROR - {line}')
             if re.search('NCCL WARN', line):
                 warn_list.append(line)
-        if ignored:
-            log.info('Ignored %d libibverbs libvmw_pvrdma provider warning line(s) in RCCL output', ignored)
+        if ignored_pvrdma:
+            log.info('Ignored %d libibverbs libvmw_pvrdma provider warning line(s) in RCCL output', ignored_pvrdma)
+        if ignored_info:
+            log.info('Skipped %d NCCL INFO debug line(s) in RCCL output error scan', ignored_info)
         if len(warn_list) > 0:
             log.warning('Following warnings were observed in the RCCL test')
             log.warning('#============#')

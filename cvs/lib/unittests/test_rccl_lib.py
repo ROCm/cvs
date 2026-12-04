@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import cvs.lib.rccl_lib as rccl_lib
+from cvs.lib import utils_lib
 from cvs.core.run_layout import RunLayout
 from cvs.unittests.support import TMP
 
@@ -42,6 +43,8 @@ RCCL_OUT_WITH_PVRDMA = (
     + '  8589934592    2147483648     float     sum      -1  37000.0  232.0  406.0      0\n'
     + '# Avg bus bandwidth    : 406.0\n'
 )
+# Sanitized RCCL stdout excerpt with synthetic probes for optional plugin failures absent from that run.
+NCCL_INFO_LOG = (Path(__file__).parent / 'fixtures' / 'rccl_nccl_debug_info.txt').read_text(encoding='utf-8')
 
 
 def _download_writes_suffixed_path(content, host='head'):
@@ -1259,6 +1262,61 @@ class TestRcclLib(unittest.TestCase):
 
         mock_error = MockNormalError()
         self.assertFalse(rccl_lib.RcclVerifier.is_severe_wrong_corruption_error(mock_error))
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_ignores_nccl_debug_info_log(self, mock_fail_test):
+        rccl_lib.RcclVerifier.scan_logs(NCCL_INFO_LOG)
+        mock_fail_test.assert_not_called()
+
+    def test_scan_rccl_logs_fixture_info_lines_would_match_err_dict(self):
+        lines = NCCL_INFO_LOG.splitlines()
+        for key in ('fs_err', 'nccl'):
+            matches = [line for line in lines if re.search(rccl_lib.rccl_err_dict[key], line)]
+            self.assertTrue(matches, key)
+            for line in matches:
+                with self.subTest(key=key, line=line):
+                    self.assertTrue(rccl_lib.is_nccl_debug_info_line(line))
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_info_log_still_fails_real_errors(self, mock_fail_test):
+        errors = (
+            'NCCL ERROR: unhandled system error',
+            '[1,0]<stdout>:node-a: Test failure common.cu:891',
+            'bash: /opt/rccl-tests/build/all_reduce_perf: No such file or directory',
+            'ORTE was unable to reliably start',
+            'node-a:1:2 [0] misc/ibvwrap.cc:100 NCCL WARN Call to ibv_open_device failed: No such file or directory',
+        )
+        for line in errors:
+            with self.subTest(line=line):
+                mock_fail_test.reset_mock()
+                rccl_lib.RcclVerifier.scan_logs(NCCL_INFO_LOG + '\n' + line)
+                mock_fail_test.assert_called_once_with(f'ERROR - {line}')
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_info_log_without_bandwidth_still_fails(self, mock_fail_test):
+        output = '\n'.join(line for line in NCCL_INFO_LOG.splitlines() if '# Avg bus bandwidth' not in line)
+        rccl_lib.RcclVerifier.scan_logs(output)
+        mock_fail_test.assert_called_once_with(
+            'RCCL test did not complete successfully, no bandwidth numbers printed - pls check'
+        )
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_logs_skipped_nccl_info_count(self, mock_fail_test):
+        count = sum(utils_lib.is_nccl_debug_info_line(line) for line in NCCL_INFO_LOG.splitlines())
+        self.assertGreater(count, 0)
+        with patch.object(rccl_lib.log, 'info') as mock_info:
+            rccl_lib.RcclVerifier.scan_logs(NCCL_INFO_LOG)
+        mock_info.assert_any_call('Skipped %d NCCL INFO debug line(s) in RCCL output error scan', count)
+        mock_fail_test.assert_not_called()
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_scan_rccl_logs_collects_nccl_warn_with_info_log(self, mock_fail_test):
+        output = NCCL_INFO_LOG + '\nnode-a:1:2 [0] init.cc:5 NCCL WARN slow path'
+        with patch.object(rccl_lib.log, 'warning') as mock_warning:
+            rccl_lib.RcclVerifier.scan_logs(output)
+        mock_warning.assert_any_call('Following warnings were observed in the RCCL test')
+        mock_warning.assert_any_call('%s', ['node-a:1:2 [0] init.cc:5 NCCL WARN slow path'])
+        mock_fail_test.assert_not_called()
 
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_scan_rccl_logs_success(self, mock_fail_test):
