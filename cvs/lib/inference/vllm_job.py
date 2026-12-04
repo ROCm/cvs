@@ -172,6 +172,11 @@ class VllmJob:
             raise ValueError("vLLM topology hosts do not match the orchestrator")
 
         p = variant.server_params
+        tp, dp = int(p.tp), int(p.dp)
+        if dp < 1 or tp < 1 or tp % dp:
+            raise ValueError(
+                f"data_parallel_size {dp} must divide tensor_parallel_size {tp}, and both must be at least 1"
+            )
         b = dict(benchmark_params or {}) or variant.client_values()
         self.tp = str(p.tp)
         self.pp = str(topology.pipeline_parallel_size) if topology is not None else str(p.pp)

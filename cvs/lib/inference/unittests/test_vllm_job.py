@@ -152,6 +152,37 @@ class TestWideEpServerArgv(unittest.TestCase):
         self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "8")
 
 
+class TestDataParallelDivisibility(unittest.TestCase):
+    def _job_with(self, tp, dp):
+        variant = _variant("/logs", pp=1, wide_ep=WIDE_EP)
+        variant.server_params.tp = tp
+        variant.server_params.dp = dp
+        return VllmJob(
+            orch=FakeOrch(hosts=[HEAD]),
+            variant=variant,
+            isl="1024",
+            osl="1024",
+            concurrency="16",
+            num_prompts="64",
+        )
+
+    def test_dp_larger_than_tp_is_refused_instead_of_rank_tp_zero(self):
+        with self.assertRaisesRegex(ValueError, "must divide tensor_parallel_size 4"):
+            self._job_with(tp=4, dp=8)
+
+    def test_dp_that_does_not_divide_tp_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "must divide tensor_parallel_size 16"):
+            self._job_with(tp=16, dp=3)
+
+    def test_zero_dp_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "data_parallel_size 0"):
+            self._job_with(tp=16, dp=0)
+
+    def test_dp_that_divides_tp_is_accepted(self):
+        job = self._job_with(tp=16, dp=8)
+        self.assertEqual(job.rank_tp, "2")
+
+
 @mock.patch("cvs.lib.inference.vllm_job.time.sleep")
 class TestStartServer(unittest.TestCase):
     def test_each_rank_clears_and_writes_its_own_pid_file(self, sleep):
