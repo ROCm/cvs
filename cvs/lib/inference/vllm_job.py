@@ -183,6 +183,8 @@ class VllmJob:
         self.master_addr = self.hosts[0]
         self.master_port = str(p.master_port)
         self.nnodes = str(topology.nnodes) if topology is not None else str(len(self.hosts))
+        if dp > 1 and int(self.nnodes) > 1 and dp % int(self.nnodes):
+            raise ValueError(f"data_parallel_size {dp} must be a multiple of the {self.nnodes} nodes it spans")
         self.port_no = str(p.port)
         self.random_range_ratio = str(b["random_range_ratio"])
         self.random_prefix_len = str(b["random_prefix_len"])
