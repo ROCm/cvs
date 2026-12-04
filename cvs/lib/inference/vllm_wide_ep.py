@@ -2,6 +2,7 @@
 
 import shlex
 
+MORI_BACKEND_PREFIX = "mori"
 MORI_VERSION_MARKER = "MORI_VERSION="
 MORI_INSTALL_TIMEOUT_SEC = 900
 MORI_DISTRIBUTION = "amd_mori"
@@ -26,6 +27,12 @@ def wide_ep_enabled(variant):
     """True when the variant runs wide-EP: expert parallel across more than one data-parallel rank."""
     params = variant.server_params
     return bool(params.ep) and int(params.dp) > 1
+
+
+def wide_ep_uses_mori(variant):
+    """True when ``engine_args.all2all_backend`` is a MoRI backend such as ``mori_high_throughput``."""
+    backend = str((variant.server_params.engine_args or {}).get("all2all_backend") or "").lower()
+    return backend == MORI_BACKEND_PREFIX or backend.startswith(MORI_BACKEND_PREFIX + "_")
 
 
 def mori_failures(out_dict):
