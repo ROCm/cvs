@@ -11,6 +11,7 @@ from cvs.lib.inference.atom.atom_inference_config import (
     GPU_METRICS,
     ConfigError,
     load_inference_config,
+    resolve_old_atom_keys,
 )
 from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS
@@ -102,9 +103,14 @@ class TestLoad(unittest.TestCase):
         self.assertEqual(loaded.cell_key(128, 32, 1), CELL)
         self.assertEqual(loaded.expected_cells(), [CELL])
 
-    def test_an_explicit_gpu_arch_wins_over_the_file_name(self):
-        loaded, _ = _load(_new_config(gpu_arch="mi300x"))
-        self.assertEqual(loaded.gpu_arch, "mi300x")
+    def test_gpu_arch_comes_from_the_file_name(self):
+        loaded, caught = _load(_new_config(gpu_arch="mi355x"))
+        self.assertEqual(loaded.gpu_arch, "mi355x")
+        self.assertIn("gpu_arch (dropped)", caught[0])
+        with self.assertRaisesRegex(ValueError, "options: gpu_arch;"):
+            _load(_new_config(gpu_arch="mi300x"))
+        loaded, caught = _load(_new_config(gpu_arch="mi300x"), stem="atom_test")
+        self.assertEqual((loaded.gpu_arch, caught), ("mi300x", []))
 
     def test_a_file_name_without_a_gpu_prefix_fails_when_gpu_arch_is_absent(self):
         with self.assertRaisesRegex(ValueError, "config filename must be"):
@@ -229,8 +235,8 @@ class TestOldKeys(unittest.TestCase):
 
     def test_a_key_with_no_place_fails_naming_the_path(self):
         with self.assertRaises(ConfigError) as caught:
-            _load(_old_config(memory_fraction="0.9"))
-        self.assertIn("server_params.memory_fraction", str(caught.exception))
+            _load(_old_config(not_an_atom_key="1"))
+        self.assertIn("server_params.not_an_atom_key", str(caught.exception))
 
 
 class TestNotImplemented(unittest.TestCase):
@@ -252,33 +258,16 @@ class TestNotImplemented(unittest.TestCase):
                 self.assertIn(f"not implemented for ATOM: {name}", str(caught.exception))
 
     def test_each_refused_field_at_its_default_loads(self):
-        defaults = {"model": "m", "tp": 8, "dp": 1, "ep": False, "prefill_nnodes": None, "long_context": {}}
-        loaded, _ = _load(_new_config(server_params=defaults))
+        loaded, _ = _load(_new_config(server_params={"model": "m", "tp": 8, "dp": 1, "ep": False}))
         self.assertEqual(loaded.server_params.dp, 1)
 
     def test_several_problems_give_one_error_naming_all_of_them(self):
-        config = _new_config(server_params={"model": "m", "tp": 8, "dp": 2, "ep": True, "prefill_nnodes": 1})
+        config = _new_config(server_params={"model": "m", "tp": 8, "dp": 2, "ep": True})
         with self.assertRaises(ConfigError) as caught:
             _load(config)
         self.assertEqual(len(caught.exception.problems), 1)
-        for name in ("server_params.dp", "server_params.ep", "server_params.prefill_nnodes"):
+        for name in ("server_params.dp", "server_params.ep"):
             self.assertIn(name, caught.exception.problems[0])
-
-    def test_queue_and_prefill_specs_fail_on_the_atom_and_sglang_drivers_only(self):
-        metrics = ["p50_queue_time_ms", "p95_prefill_time_ms"]
-        drivers = {"atom": {"driver": "atom", "atom_args": ["-tp", "8"]}, "sglang": {"driver": "sglang"}}
-        for driver, block in drivers.items():
-            for metric in metrics:
-                with self.subTest(driver=driver, metric=metric):
-                    config = _new_config(enforce_thresholds=False, atom=block)
-                    with self.assertRaises(ConfigError) as caught:
-                        _load(config, {CELL: {metric: {"kind": "info", "value": 0}}})
-                    self.assertIn(f"thresholds {CELL}.{metric}", str(caught.exception))
-        for metric in metrics:
-            with self.subTest(driver="vllm_atom", metric=metric):
-                thresholds = {CELL: {metric: {"kind": "info", "value": 0}}}
-                loaded, _ = _load(_new_config(enforce_thresholds=False), thresholds)
-                self.assertIn(metric, loaded.thresholds.get(CELL))
 
     def test_an_empty_cell_gains_no_info_specs(self):
         # Every shared gated metric is either required or one ATOM does not record.
@@ -366,6 +355,57 @@ class TestDriverRules(unittest.TestCase):
         scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
+
+
+class TestDeadKeys(unittest.TestCase):
+    def test_keys_main_never_read_drop_at_any_value_named_in_one_warning(self):
+        config = _old_config(
+            log_level="debug",
+            max_concurrency="64",
+            memory_fraction="0.5",
+            inference_poll_iterations="16",
+            benchmark_serv_node="node1",
+            server_node_list=["node1", "node2"],
+        )
+        config["benchmark_params"].update(model_num_params="671000000000", peak_gpu_tflops="2615", backend="sglang")
+        loaded, caught = _load(config)
+        self.assertEqual(len(caught), 1)
+        for path in (
+            "server_params.log_level",
+            "server_params.max_concurrency",
+            "server_params.memory_fraction",
+            "server_params.inference_poll_iterations",
+            "server_params.benchmark_serv_node",
+            "server_params.server_node_list",
+            "benchmark_params.model_num_params",
+            "benchmark_params.peak_gpu_tflops",
+            "benchmark_params.backend",
+        ):
+            self.assertIn(f"{path} (dropped)", caught[0])
+        self.assertEqual(loaded.atom.driver, "vllm_atom")
+
+    def test_keys_with_an_old_default_drop_only_at_it(self):
+        cases = (
+            ("server_params", "tokenizer_mode", "auto", "slow"),
+            ("benchmark_params", "metric_percentiles", "95, 99", "90,99"),
+        )
+        for section, name, default, other in cases:
+            with self.subTest(key=name):
+                config = _old_config()
+                config[section][name] = default
+                _, caught = _load(config)
+                self.assertIn(f"{section}.{name} (dropped)", caught[0])
+                config[section][name] = other
+                with self.assertRaisesRegex(ValueError, f"options: {section}.{name};"):
+                    _load(config)
+
+    def test_reference_config_stem_drops_at_any_value(self):
+        for stem in ("", "llama_fp16"):
+            with self.subTest(stem=stem):
+                old = {"quant_parity": {"enabled": True, "reference_config_stem": stem}}
+                converted, message = resolve_old_atom_keys(old)
+                self.assertEqual(converted["quant_parity"], {"enabled": True})
+                self.assertIn("quant_parity.reference_config_stem (dropped)", message)
 
 
 class TestLegacyLayout(unittest.TestCase):

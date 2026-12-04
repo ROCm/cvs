@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The old vLLM config keys are deprecated in favor of the shared inference config names in the vLLM configuration reference. A 0.3.0 vLLM config and its threshold file still load with one warning naming each old key; its wait and poll settings become the two `timeouts` totals.
 
+- ATOM `quant_parity.reference_config_stem` is removed, and quant parity results no longer include its always-empty row. Delete it from ATOM configs; CVS drops it with a warning until then.
+
 
 ## [0.3.0] - 2026-11-02
 
