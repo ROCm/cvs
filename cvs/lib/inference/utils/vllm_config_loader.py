@@ -23,6 +23,8 @@ from cvs.parsers.schemas import (
     OLD_KEY_DROPPED,
     OLD_KEY_UNMAPPED,
     UNIFIED_GATED_METRICS,
+    HARNESS_SERVER_FLAGS,
+    FlagMap,
     InferenceVariantConfig,
     OldKey,
     ServingBenchmarkParams,
@@ -51,13 +53,14 @@ _HARNESS_SERVER_FLAGS = frozenset(
         "distributed_executor_backend",
     }
 )
+# The KV connector the disaggregated suite's proxy speaks.
+DISAGG_KV_CONNECTOR = "NixlConnector"
 # Client flags that take false: the job always sends --ignore-eos unless told not to.
 _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
 # Client flags the job sets from timeouts.client_s.
 _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations", "client_poll_wait_s"})
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
-    "server_params.prefill_nnodes",
     "server_params.long_context",
     "benchmark_params.scaling_baseline_output_throughput",
     "accuracy.custom_eval",
@@ -122,6 +125,22 @@ def _refuse_false(flags, section, allowed=frozenset()):
             raise ValueError(f"{section}.{name}=false is ambiguous; omit it or use the option's negative flag")
 
 
+def _check_disaggregation(self):
+    server = self.server_params
+    block = self.disaggregation
+    ports = [server.port, block.prefill.port, block.decode.port]
+    if len(set(ports)) != len(ports):
+        raise ValueError(
+            "server_params.port (the proxy), disaggregation.prefill.port and disaggregation.decode.port must differ"
+        )
+    reserved = set(ServingServerParams.model_fields) | HARNESS_SERVER_FLAGS | _HARNESS_SERVER_FLAGS
+    for name in ("prefill", "decode"):
+        role_args = getattr(block, name).engine_args
+        section = f"disaggregation.{name}.engine_args"
+        check_flags(role_args, section, reserved)
+        _refuse_false(role_args, section)
+
+
 def _check_vllm(self):
     server = self.server_params
     names = not_implemented_names(
@@ -149,6 +168,8 @@ def _check_vllm(self):
         _refuse_false(overrides, f"sweeps.{key}", _BOOLEAN_CLIENT_FLAGS)
 
     check_container_network_env(self.container)
+    if "disaggregation" in self.model_fields_set:
+        _check_disaggregation(self)
 
     unknown = sorted(set(self.thresholds.cells) - set(self.sweeps))
     if unknown:
@@ -181,6 +202,21 @@ class _VllmVariant(InferenceVariantConfig):
     def bind_effective_topology(self, topology, suite=""):
         self._effective_topology = topology
         self._suite = suite
+
+    def check_disaggregation_connector(self):
+        """Fail unless both roles resolve a NIXL ``kv_transfer_config``.
+
+        Run by the disaggregated suite rather than at load, because a dumped
+        config always carries a default ``disaggregation`` block.
+        """
+        block = self.disaggregation
+        for name in ("prefill", "decode"):
+            transfer = {**self.server_params.engine_args, **getattr(block, name).engine_args}.get("kv_transfer_config")
+            if not isinstance(transfer, dict) or transfer.get("kv_connector") != DISAGG_KV_CONNECTOR:
+                raise ValueError(
+                    f"the {name} role needs kv_transfer_config with kv_connector {DISAGG_KV_CONNECTOR} in "
+                    f"disaggregation.{name}.engine_args or server_params.engine_args"
+                )
 
     def cell(self, key):
         return self._run_cells[key]
@@ -216,6 +252,29 @@ VllmBlock = create_model(
     distributed_executor_backend=(Literal["mp", "ray"], "mp"),
 )
 
+
+def _disagg_role(name, port):
+    return create_model(
+        name,
+        __base__=_Forbid,
+        port=(int, port),
+        # vllm serve flags for this role, over server_params.engine_args.
+        engine_args=(FlagMap, Field(default_factory=dict)),
+    )
+
+
+DisaggPrefillRole = _disagg_role("DisaggPrefillRole", 8100)
+DisaggDecodeRole = _disagg_role("DisaggDecodeRole", 8200)
+
+DisaggregationBlock = create_model(
+    "DisaggregationBlock",
+    __base__=_Forbid,
+    prefill=(DisaggPrefillRole, Field(default_factory=DisaggPrefillRole)),
+    decode=(DisaggDecodeRole, Field(default_factory=DisaggDecodeRole)),
+    # First port of the NIXL side channel on every node.
+    side_channel_port=(int, 5600),
+)
+
 VllmConfig = create_model(
     "VllmConfig",
     __base__=_VllmVariant,
@@ -224,6 +283,7 @@ VllmConfig = create_model(
         "_check_vllm": model_validator(mode="after")(_check_vllm),
     },
     vllm=(VllmBlock, Field(default_factory=VllmBlock)),
+    disaggregation=(DisaggregationBlock, Field(default_factory=DisaggregationBlock)),
     # "auto" discovers the devices.
     ib_hca_devices=(Union[Literal["auto"], List[str], None], "auto"),
     ib_netdev=(Optional[str], None),

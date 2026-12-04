@@ -148,7 +148,6 @@ class TestVllmConfigModel(unittest.TestCase):
             "benchmark_params.scaling_baseline_output_throughput": {
                 "benchmark_params": {"num_prompts": 320, "scaling_baseline_output_throughput": 900.0}
             },
-            "server_params.prefill_nnodes": {"server_params": {"model": "m", "tp": 8, "prefill_nnodes": 1}},
             "server_params.long_context": {
                 "server_params": {"model": "m", "tp": 8, "long_context": {"chunked_prefill_size": 8192}}
             },
@@ -185,10 +184,10 @@ class TestVllmConfigModel(unittest.TestCase):
             accuracy={"quant_parity": {"enabled": True}},
             thresholds={CELL: {"mfu": {"kind": "min", "value": 1}}},
         )
-        raw["server_params"]["prefill_nnodes"] = 1
+        raw["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
         lines = problems(raw)
         self.assertEqual(len(lines), 1)
-        for name in ("server_params.prefill_nnodes", "accuracy.quant_parity", "mfu"):
+        for name in ("server_params.long_context", "accuracy.quant_parity", "mfu"):
             self.assertIn(name, lines[0])
 
     def test_vllm_wide_ep_layout(self):
@@ -285,6 +284,73 @@ class TestVllmConfigModel(unittest.TestCase):
                         load_variant(path, {}, warn=False)
 
 
+NIXL = {"kv_connector": "NixlConnector", "kv_role": "kv_both"}
+
+
+def disagg_config(engine_args=None, **disaggregation):
+    raw = new_config()
+    raw["server_params"]["engine_args"] = {"kv_transfer_config": NIXL, **(engine_args or {})}
+    raw["disaggregation"] = disaggregation
+    return raw
+
+
+class TestDisaggregationBlock(unittest.TestCase):
+    def test_defaults_when_block_is_absent(self):
+        block = validate(new_config()).disaggregation
+        self.assertEqual((block.prefill.port, block.decode.port, block.side_channel_port), (8100, 8200, 5600))
+        self.assertEqual(block.prefill.engine_args, {})
+
+    def test_valid_block_keeps_role_engine_args(self):
+        raw = disagg_config(
+            prefill={"port": 9100, "engine_args": {"max_num_seqs": 64}},
+            decode={"engine_args": {"max_num_seqs": 256}},
+            side_channel_port=6000,
+        )
+        self.assertEqual(problems(raw), [])
+        block = validate(raw).disaggregation
+        self.assertEqual((block.prefill.port, block.decode.port, block.side_channel_port), (9100, 8200, 6000))
+        self.assertEqual(block.decode.engine_args, {"max_num_seqs": 256})
+
+    def test_comment_keys_are_dropped(self):
+        raw = disagg_config(_comment="why", prefill={"_comment": "role"})
+        self.assertEqual(problems(raw), [])
+
+    def test_invalid_blocks_are_rejected(self):
+        bad = {
+            "port clash with proxy": disagg_config(prefill={"port": 8888}),
+            "ports clash between roles": disagg_config(prefill={"port": 8300}, decode={"port": 8300}),
+            "harness flag in role args": disagg_config(prefill={"engine_args": {"port": 9}}),
+            "false flag in role args": disagg_config(decode={"engine_args": {"enforce_eager": False}}),
+            "unknown disaggregation key": disagg_config(unexpected=1),
+        }
+        for name, raw in bad.items():
+            with self.subTest(name=name):
+                self.assertTrue(problems(raw))
+
+    def test_nixl_connector_is_required_by_the_suite_not_at_load(self):
+        missing = disagg_config()
+        del missing["server_params"]["engine_args"]["kv_transfer_config"]
+        other = disagg_config(engine_args={"kv_transfer_config": {"kv_connector": "LMCacheConnectorV1"}})
+        for name, raw in {"missing": missing, "other connector": other, "no block": new_config()}.items():
+            with self.subTest(name=name):
+                self.assertEqual(problems(raw), [])
+                with self.assertRaisesRegex(ValueError, "prefill role needs kv_transfer_config.*NixlConnector"):
+                    validate(raw).check_disaggregation_connector()
+
+    def test_connector_may_come_from_either_level(self):
+        validate(disagg_config()).check_disaggregation_connector()
+        role_level = disagg_config(prefill={"engine_args": {"kv_transfer_config": NIXL}})
+        del role_level["server_params"]["engine_args"]["kv_transfer_config"]
+        with self.assertRaisesRegex(ValueError, "decode role"):
+            validate(role_level).check_disaggregation_connector()
+        role_level["disaggregation"]["decode"] = {"engine_args": {"kv_transfer_config": NIXL}}
+        validate(role_level).check_disaggregation_connector()
+
+    def test_prefill_nnodes_is_accepted(self):
+        raw = new_config(server_params={"model": "m", "tp": 8, "prefill_nnodes": 1})
+        self.assertEqual(problems(raw), [])
+
+
 class TestVerdicts(unittest.TestCase):
     def test_vllm_missing_value_as_on_main(self):
         config = validate(new_config())
@@ -311,7 +377,7 @@ class TestVerdicts(unittest.TestCase):
 class TestShippedConfigs(unittest.TestCase):
     def test_vllm_shipped_configs_load(self):
         templates = sorted(path for path in SHIPPED.glob("mi*_vllm_*.json") if "threshold" not in path.name)
-        self.assertEqual(len(templates), 34)
+        self.assertEqual(len(templates), 35)
         for template in templates:
             with self.subTest(config=template.name), tempfile.TemporaryDirectory() as tmp:
                 path = write_filled_config(template, tmp)

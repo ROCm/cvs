@@ -19,6 +19,31 @@ class EffectiveVllmTopology:
         return (self.hosts,)
 
 
+@dataclass(frozen=True)
+class EffectiveDisaggTopology:
+    """Prefill and decode node groups; each group serves one vLLM instance."""
+
+    prefill: EffectiveVllmTopology
+    decode: EffectiveVllmTopology
+    mode: str = "disaggregated"
+
+    @property
+    def hosts(self):
+        return self.prefill.hosts + self.decode.hosts
+
+    @property
+    def pipeline_parallel_size(self):
+        return self.prefill.pipeline_parallel_size
+
+    @property
+    def nnodes(self):
+        return len(self.hosts)
+
+    @property
+    def target_groups(self):
+        return (self.prefill.hosts, self.decode.hosts)
+
+
 def _socket_netdev_configured(variant):
     container = getattr(variant, "container", None)
     env = getattr(container, "env", {}) if container is not None else {}
@@ -53,11 +78,40 @@ def scope_vllm_cluster(mode, cluster):
     return scoped
 
 
-def resolve_vllm_topology(mode, variant, hosts) -> EffectiveVllmTopology:
-    hosts = tuple(hosts)
-    if not hosts:
-        raise ValueError("vLLM requires at least one orchestrator host")
+def _resolve_disaggregated_topology(variant, hosts):
+    if len(hosts) < 2:
+        raise ValueError("vllm_disagg_distributed requires at least two hosts: one prefill group and one decode group")
+    prefill_nnodes = variant.server_params.prefill_nnodes
+    if prefill_nnodes is None:
+        if len(hosts) % 2:
+            raise ValueError(
+                f"vllm_disagg_distributed splits {len(hosts)} hosts evenly between prefill and decode only when "
+                "the host count is even; set server_params.prefill_nnodes for an uneven split"
+            )
+        prefill_nnodes = len(hosts) // 2
+    elif not 1 <= prefill_nnodes < len(hosts):
+        raise ValueError(
+            f"server_params.prefill_nnodes ({prefill_nnodes}) must leave at least one of the {len(hosts)} hosts "
+            "for each of prefill and decode"
+        )
 
+    groups = {}
+    for role, role_hosts in (("prefill", hosts[:prefill_nnodes]), ("decode", hosts[prefill_nnodes:])):
+        try:
+            groups[role] = _resolve_group("distributed", variant, role_hosts)
+        except ValueError as exc:
+            raise ValueError(f"{role} hosts {list(role_hosts)}: {exc}") from exc
+    return EffectiveDisaggTopology(prefill=groups["prefill"], decode=groups["decode"])
+
+
+def _reject_disaggregation_fields(variant):
+    if getattr(variant.server_params, "prefill_nnodes", None) is not None:
+        raise ValueError("server_params.prefill_nnodes applies only to the vllm_disagg_distributed suite")
+    if "disaggregation" in getattr(variant, "model_fields_set", ()):
+        raise ValueError("the disaggregation block applies only to the vllm_disagg_distributed suite")
+
+
+def _resolve_group(mode, variant, hosts):
     if mode == "single":
         if len(hosts) != 1:
             raise ValueError("vllm_single orchestrator must be scoped to its first host")
@@ -79,6 +133,16 @@ def resolve_vllm_topology(mode, variant, hosts) -> EffectiveVllmTopology:
     if not _socket_netdev_configured(variant):
         raise ValueError("vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters")
     return EffectiveVllmTopology("distributed", hosts, effective_pp)
+
+
+def resolve_vllm_topology(mode, variant, hosts):
+    hosts = tuple(hosts)
+    if not hosts:
+        raise ValueError("vLLM requires at least one orchestrator host")
+    if mode == "disaggregated":
+        return _resolve_disaggregated_topology(variant, hosts)
+    _reject_disaggregation_fields(variant)
+    return _resolve_group(mode, variant, hosts)
 
 
 def build_vllm_targets(mode, variant, hosts):
