@@ -314,6 +314,14 @@ class TestDriverRules(unittest.TestCase):
         loaded, _ = _load(_new_config(atom={"driver": "atom", "atom_args": ["-tp", "8"]}))
         self.assertEqual(loaded.atom.atom_args, ["-tp", "8"])
 
+    def test_engine_args_are_only_accepted_by_the_vllm_atom_driver(self):
+        engine_args = {"gpu_memory_utilization": "0.9"}
+        server_params = {"model": "m", "tp": 8, "engine_args": engine_args}
+        with self.assertRaisesRegex(ConfigError, "only read by the vllm_atom driver"):
+            _load(_new_config(server_params=server_params, atom={"driver": "atom", "atom_args": ["-tp", "8"]}))
+        loaded, _ = _load(_new_config(server_params=server_params))
+        self.assertEqual(loaded.server_params.engine_args, engine_args)
+
     def test_atom_driver_cannot_run_pipeline_parallel_across_nodes(self):
         config = _new_config(
             server_params={"model": "m", "tp": 8, "pp": 2, "nnodes": 2},
@@ -515,62 +523,6 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertEqual(loaded.timeouts.client_s, 120 + 50 * 60)
         self.assertFalse(loaded.atom.reuse_server_across_sweep)
         self.assertEqual(loaded.runs, [CELL])
-
-    def test_a_legacy_config_matches_the_legacy_loader(self):
-        from cvs.lib.inference.atom.atom_config_loader import load_variant as legacy_load_variant
-
-        config = _legacy_config(
-            tensor_parallelism="8",
-            port_no="8123",
-            seed="7",
-            num_prompts="64",
-            max_model_length="16384",
-            reuse_server_across_sweep="true",
-            client_poll_count="80",
-            client_poll_wait_time="30",
-            server_poll_count="5",
-            client_initial_wait_s="90",
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            path = _write(tmp, config, {CELL: {}}, "mi355x_atom_test")
-            legacy = legacy_load_variant(path, {"username": "jdoe"})
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                new = load_inference_config(path, {"username": "jdoe"})
-        p, server, atom = legacy.params, legacy.roles.server, new.atom
-        self.assertEqual(
-            (p.driver, int(p.tensor_parallelism), int(p.pipeline_parallel_size), int(p.nnodes), int(p.port_no)),
-            (
-                atom.driver,
-                new.server_params.tp,
-                new.server_params.pp,
-                new.server_params.nnodes or 1,
-                new.server_params.port,
-            ),
-        )
-        self.assertEqual(int(p.max_model_length), new.server_params.max_model_length)
-        self.assertEqual(
-            (int(p.num_prompts), float(p.random_range_ratio), int(p.seed), p.request_rate, float(p.burstiness)),
-            (
-                new.benchmark_params.num_prompts,
-                new.benchmark_params.random_range_ratio,
-                new.benchmark_params.seed,
-                str(new.benchmark_params.request_rate),
-                new.benchmark_params.burstiness,
-            ),
-        )
-        self.assertEqual((list(server.atom_args), dict(server.env)), (atom.atom_args, atom.env))
-        server_ready_s = (
-            int(p.server_precheck_wait_s)
-            + int(p.server_warmup_wait_s)
-            + int(p.server_poll_count) * int(p.server_poll_wait_time)
-        )
-        client_s = int(p.client_initial_wait_s) + int(p.client_poll_count) * int(p.client_poll_wait_time)
-        self.assertEqual(
-            (p.reuse_server_across_sweep == "true", server_ready_s, client_s),
-            (atom.reuse_server_across_sweep, new.timeouts.server_ready_s, new.timeouts.client_s),
-        )
-        self.assertEqual(legacy.expected_cells(), new.runs)
 
     def test_a_profile_config_runs_the_default_or_named_profile_with_its_threshold_profile(self):
         mtp = _legacy_body()

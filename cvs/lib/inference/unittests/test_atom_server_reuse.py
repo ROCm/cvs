@@ -10,82 +10,93 @@ from types import SimpleNamespace
 
 from cvs.lib.inference.atom.atom_config_loader import (
     expand_sweep_parametrize,
-    reuse_server_flag,
+    run_cells,
     server_session_key,
 )
 from cvs.lib.inference.atom.atom_parsing import METRIC_TIER_ORDER
 
 
-def _session_key_variant(*, model_id="model-a", **params_kw):
-    params = {
-        "driver": "atom",
-        "tensor_parallelism": "8",
-        "nnodes": "1",
-        "pipeline_parallel_size": "1",
-        "master_addr": "",
-        "master_port": "29501",
-    }
-    params.update(params_kw)
+def _variant(*, model_id="model-a", driver="atom", runs=(), engine_args=None, **server_kw):
+    server = {"tp": 8, "pp": 1, "nnodes": None, "master_port": 29501, "engine_args": engine_args or {}}
+    server.update(server_kw)
     return SimpleNamespace(
         model=SimpleNamespace(id=model_id),
-        params=SimpleNamespace(**params),
-        roles=SimpleNamespace(server=SimpleNamespace(atom_args=("-tp", "8"))),
+        atom=SimpleNamespace(driver=driver, atom_args=["-tp", "8"], sglang_args=["--tp", "8"], master_addr=""),
+        server_params=SimpleNamespace(**server),
+        runs=list(runs),
     )
 
 
-class TestServerReuseHelpers(unittest.TestCase):
-    def test_reuse_server_flag_truthy_values(self):
-        for raw in ("true", "1", "yes", "TRUE", " Yes "):
-            params = SimpleNamespace(reuse_server_across_sweep=raw)
-            self.assertTrue(reuse_server_flag(params), raw)
-
-    def test_reuse_server_flag_falsey_values(self):
-        for raw in ("false", "0", "no", "", "maybe"):
-            params = SimpleNamespace(reuse_server_across_sweep=raw)
-            self.assertFalse(reuse_server_flag(params), raw)
-
-    def test_reuse_server_flag_defaults_false_when_missing(self):
-        self.assertFalse(reuse_server_flag(SimpleNamespace()))
-
-    def test_server_session_key_differs_for_model(self):
-        base = _session_key_variant(model_id="model-a")
-        other = _session_key_variant(model_id="model-b")
-        k1 = server_session_key(base, "1024", "1024")
-        k2 = server_session_key(other, "1024", "1024")
+class TestServerSessionKey(unittest.TestCase):
+    def test_differs_for_model(self):
+        k1 = server_session_key(_variant(model_id="model-a"), 1024, 1024)
+        k2 = server_session_key(_variant(model_id="model-b"), 1024, 1024)
         self.assertNotEqual(k1, k2)
 
-    def test_server_session_key_differs_for_shape(self):
-        variant = _session_key_variant()
+    def test_differs_for_shape(self):
+        variant = _variant()
         self.assertNotEqual(
             server_session_key(variant, "1024", "1024"),
             server_session_key(variant, "2048", "2048"),
         )
 
+    def test_same_for_the_same_server_and_shape(self):
+        self.assertEqual(
+            server_session_key(_variant(), 1024, 1024),
+            server_session_key(_variant(), "1024", "1024"),
+        )
+
+    def test_differs_for_topology(self):
+        self.assertNotEqual(
+            server_session_key(_variant(), 1024, 1024),
+            server_session_key(_variant(nnodes=2, pp=2), 1024, 1024),
+        )
+
+    def test_vllm_atom_keys_on_engine_args(self):
+        one = _variant(driver="vllm_atom", engine_args={"kv_cache_dtype": "fp8"})
+        other = _variant(driver="vllm_atom", engine_args={"kv_cache_dtype": "bf16"})
+        self.assertNotEqual(server_session_key(one, 1, 1), server_session_key(other, 1, 1))
+
+    def test_a_native_driver_keys_on_its_own_tokens(self):
+        atom = _variant(driver="atom")
+        sglang = _variant(driver="sglang")
+        self.assertEqual(server_session_key(atom, 1, 1)[4], ("-tp", "8"))
+        self.assertEqual(server_session_key(sglang, 1, 1)[4], ("--tp", "8"))
+
+
+class TestRunCells(unittest.TestCase):
+    def test_runs_become_cases_and_ids_in_order(self):
+        variant = _variant(
+            runs=[
+                "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128",
+                "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256",
+                "ISL=128,OSL=32,TP=8,PP=1,CONC=1",
+            ]
+        )
+        cases, ids = run_cells(variant)
+        self.assertEqual(ids, ["isl1024_osl1024-conc128", "isl1024_osl1024-conc256", "isl128_osl32-conc1"])
+        self.assertEqual(cases[0], ({"name": "isl1024_osl1024", "isl": "1024", "osl": "1024"}, 128))
+        self.assertEqual(cases[2][1], 1)
+
 
 class TestExpandSweepParametrize(unittest.TestCase):
     def test_metric_tier_expansion_multiplies_cases(self):
-        sweep = {
-            "sequence_combinations": [{"name": "w1_1k_1k", "isl": "1024", "osl": "1024"}],
-            "runs": [{"combo": "w1_1k_1k", "concurrency": 128}],
-        }
-        spec = expand_sweep_parametrize(sweep, ("metric_tier",))
-        argnames, argvalues, ids = spec
+        variant = _variant(runs=["ISL=1024,OSL=1024,TP=8,PP=1,CONC=128"])
+        argnames, argvalues, ids = expand_sweep_parametrize(variant, ("metric_tier",))
         self.assertEqual(argnames, "seq_combo,concurrency,metric_tier")
         self.assertEqual(len(argvalues), len(METRIC_TIER_ORDER))
         self.assertEqual(len(ids), len(METRIC_TIER_ORDER))
-        self.assertEqual(ids[0], "w1_1k_1k-conc128-throughput")
+        self.assertEqual(ids[0], "isl1024_osl1024-conc128-throughput")
 
     def test_inference_only_parametrize_without_metric_tier(self):
-        sweep = {
-            "sequence_combinations": [{"name": "w1_1k_1k", "isl": "1024", "osl": "1024"}],
-            "runs": [
-                {"combo": "w1_1k_1k", "concurrency": 128},
-                {"combo": "w1_1k_1k", "concurrency": 256},
-            ],
-        }
-        _, argvalues, ids = expand_sweep_parametrize(sweep, ("seq_combo", "concurrency"))
+        variant = _variant(runs=["ISL=1024,OSL=1024,TP=8,PP=1,CONC=128", "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256"])
+        _, argvalues, ids = expand_sweep_parametrize(variant, ("seq_combo", "concurrency"))
         self.assertEqual(len(argvalues), 2)
-        self.assertEqual(ids, ["w1_1k_1k-conc128", "w1_1k_1k-conc256"])
+        self.assertEqual(ids, ["isl1024_osl1024-conc128", "isl1024_osl1024-conc256"])
+
+    def test_no_spec_for_other_fixtures(self):
+        variant = _variant(runs=["ISL=1024,OSL=1024,TP=8,PP=1,CONC=128"])
+        self.assertIsNone(expand_sweep_parametrize(variant, ("accuracy_task",)))
 
 
 if __name__ == "__main__":

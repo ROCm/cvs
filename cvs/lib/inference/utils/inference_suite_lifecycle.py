@@ -201,17 +201,13 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
 
-    tasks_by_id = {task.id: task for task in variant_config.lm_eval_tasks()}
-    task = tasks_by_id.get(accuracy_task)
+    task = {t.id: t for t in variant_config.lm_eval_tasks()}.get(accuracy_task)
     if task is None:
-        pytest.skip(f"accuracy task {accuracy_task!r} not present in accuracy.tasks")
+        pytest.skip(f"accuracy task {accuracy_task!r} not present in the configured lm-eval tasks")
 
-    if hasattr(variant_config, "server_params"):
-        base_url = f"http://0.0.0.0:{variant_config.server_params.port}"
-        model_id = variant_config.server_params.model
-    else:
-        base_url = f"{variant_config.params.base_url}:{variant_config.params.port_no}"
-        model_id = variant_config.model.id
+    base_url = f"http://0.0.0.0:{variant_config.server_params.port}"
+    # ATOM serves the model under model.id; vLLM under the path it passes to vllm serve.
+    model_id = variant_config.model.id if hasattr(variant_config, "atom") else variant_config.server_params.model
     output_dir = f"{variant_config.paths.log_dir}/accuracy"
 
     t = time.monotonic()

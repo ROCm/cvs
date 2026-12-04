@@ -15,11 +15,8 @@ from cvs.lib.inference.utils.inference_suite_lifecycle import (
     InferenceLifecycle,
     sort_lifecycle_items,
 )
-from cvs.lib.inference.atom.atom_config_loader import (
-    atom_container_block,
-    load_variant,
-    resolved_atom_image_pin,
-)
+from cvs.lib.inference.atom.atom_config_loader import atom_container_block, resolved_atom_image_pin
+from cvs.lib.inference.atom.atom_inference_config import load_inference_config
 from cvs.lib.inference.atom.atom_dmesg import capture_dmesg_timestamp
 from cvs.lib.inference.atom.hf_token_redaction import install_hf_token_log_redaction
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders
@@ -38,12 +35,12 @@ def _log_variant_run_card(variant_config, config_profile=None):
     rc = variant_config.run_card
     parts = [
         f"gpu_arch={variant_config.gpu_arch}",
-        f"driver={variant_config.params.driver}",
+        f"driver={variant_config.atom.driver}",
         f"model={variant_config.model.id}",
     ]
     if config_profile:
         parts.append(f"profile={config_profile}")
-    atom_args = variant_config.roles.server.atom_args
+    atom_args = variant_config.atom.atom_args
     if atom_args:
         parts.append(f"atom_args={len(atom_args)} tokens")
     image = resolved_atom_image_pin(variant_config)
@@ -53,9 +50,10 @@ def _log_variant_run_card(variant_config, config_profile=None):
         parts.append(f"upstream_run={rc.upstream_run_url}")
     if rc.notes:
         parts.append(f"notes={rc.notes}")
-    if int(variant_config.params.nnodes) > 1:
-        parts.append(f"nnodes={variant_config.params.nnodes}")
-        parts.append(f"pp={variant_config.params.pipeline_parallel_size}")
+    nnodes = variant_config.server_params.nnodes or 1
+    if nnodes > 1:
+        parts.append(f"nnodes={nnodes}")
+        parts.append(f"pp={variant_config.server_params.pp}")
     log.info("ATOM run card: %s", "; ".join(parts))
 
 
@@ -112,7 +110,7 @@ def variant_config(pytestconfig, cluster_dict, config_profile):
     config_file = pytestconfig.getoption("config_file")
     if not config_file:
         pytest.fail("--config_file is required")
-    return load_variant(config_file, cluster_dict, profile=config_profile)
+    return load_inference_config(config_file, cluster_dict, profile=config_profile)
 
 
 @pytest.fixture(scope="module")
@@ -131,7 +129,7 @@ def _require_hf_token_on_nodes(orch, path):
 
 @pytest.fixture(scope="module")
 def orch(cluster_dict, variant_config, lifecycle):
-    # also injects roles.server.env — do not replace with .container.model_dump()
+    # also injects atom.env — do not replace with .container.model_dump()
     container_block = atom_container_block(cluster_dict.get("container", {}), variant_config)
     testsuite_config = {
         "orchestrator": "container",
