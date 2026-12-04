@@ -6,6 +6,31 @@ import unittest
 from unittest.mock import MagicMock, patch
 import cvs.lib.linux_utils as linux_utils
 from cvs.unittests.support import run_trusted
+from cvs.lib import html_lib
+from cvs.lib.topology.unittests.fixtures import lldp_interface, lldp_json
+
+
+class TestGetLldpDictShim(unittest.TestCase):
+    def test_raw_list_renders_legacy_table(self):
+        phdl = MagicMock()
+        raw = json.loads(
+            lldp_json(
+                [
+                    lldp_interface('benic0', 'leaf-a', 'aa:bb', 'Ethernet1'),
+                    lldp_interface('benic1', 'leaf-b', 'cc:dd', 'Ethernet2'),
+                ]
+            )
+        )
+        phdl.exec.side_effect = [{'nodeA': '/usr/bin/lldpcli'}, {'nodeA': json.dumps(raw)}]
+        result = linux_utils.get_lldp_dict(phdl)
+        self.assertEqual(result, {'nodeA': raw})
+        with tempfile.NamedTemporaryFile(mode='w+', encoding='utf-8') as stream:
+            html_lib.build_lldp_table(stream.name, result)
+            html = open(stream.name, encoding='utf-8').read()
+        for text in ('benic0', 'leaf-a', 'Ethernet1'):
+            self.assertIn(text, html)
+        phdl.exec.side_effect = [{'nodeA': ''}]
+        self.assertEqual(linux_utils.get_lldp_dict(phdl), {})
 
 
 class TestGetGpuNumaDict(unittest.TestCase):
