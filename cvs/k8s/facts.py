@@ -15,6 +15,8 @@ PRIVILEGED = "privileged"
 NIC_RESOURCE = "nic_resource"
 NETWORK_POLICY = "network_policy"
 QUEUE = "queue"
+# Shown with its source only; the manifest takes the tolerations from RunSpec.
+TOLERATIONS = "tolerations"
 
 DEFAULT_SOURCE = "default"
 
@@ -29,7 +31,9 @@ _DEFAULTS = {
     NIC_RESOURCE: None,
     NETWORK_POLICY: True,
     QUEUE: None,
+    TOLERATIONS: None,
 }
+_NOT_DESCRIBED = (NODE_LABELS,)
 
 
 class ClusterFacts:
@@ -51,10 +55,13 @@ class ClusterFacts:
     def source(self, name):
         return self._facts[name].source
 
+    def is_default(self, name):
+        return self._facts[name].source == DEFAULT_SOURCE
+
     def describe(self):
         """One 'name: value (source)' line per fact that has a value, sorted by name."""
         return [
             f"{name}: {fact.value} ({fact.source})"
             for name, fact in sorted(self._facts.items())
-            if fact.value is not None
+            if fact.value is not None and name not in _NOT_DESCRIBED
         ]
