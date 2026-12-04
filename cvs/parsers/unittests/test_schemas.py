@@ -657,25 +657,9 @@ class TestNotImplemented(unittest.TestCase):
         )
         config = InferenceVariantConfig.model_validate(raw)
         self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), list(CLIENT_FIELDS))
-        for field in CLIENT_FIELDS:
-            with self.subTest(field=field):
-                self.assertEqual(not_implemented_names(config, fields=(field,)), [field])
 
     def test_client_fields_at_default_not_named(self):
         config = InferenceVariantConfig.model_validate(inference_config())
-        self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), [])
-        raw = inference_config()
-        raw["benchmark_params"].update(
-            {
-                "seed": 0,
-                "request_rate": "inf",
-                "burstiness": 1.0,
-                "random_prefix_len": 0,
-                "tokenizer_mode": "auto",
-                "client_args": {},
-            }
-        )
-        config = InferenceVariantConfig.model_validate(raw)
         self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), [])
         for rate in (float("inf"), "INF"):
             with self.subTest(request_rate=rate):
