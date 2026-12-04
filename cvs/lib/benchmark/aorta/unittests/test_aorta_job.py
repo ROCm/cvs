@@ -141,6 +141,19 @@ class TestAortaJob(unittest.TestCase):
     def job(self, **kwargs):
         return AortaJob(self.orch, AortaVariantConfig.model_validate(self.raw), **kwargs)
 
+    def written_scripts(self, label):
+        scripts = []
+        for call in self.orch.exec_cmd_list.call_args_list:
+            for wrapped in call.args[0]:
+                outer = shlex.split(wrapped)
+                if outer[:2] != ["bash", "-c"]:
+                    continue
+                inner = shlex.split(outer[2])
+                if len(inner) >= 5 and inner[:2] == ["printf", "%s"] and inner[-2] == ">":
+                    if Path(inner[-1]).name == f"{label}.sh":
+                        scripts.append(inner[2])
+        return scripts
+
     def test_modes_and_empty_cluster(self):
         self.assertEqual(self.job().mode, "torchrun")
         self.orch.hosts = ["node-a"]
@@ -291,8 +304,7 @@ class TestAortaJob(unittest.TestCase):
         job = self.job(node_vpc_ips={"node-a": "10.0.0.1"})
         job.build_launch_cmd()
         job._start_phase(['printf "%s %s %s\\n" "$MASTER_ADDR" "$MASTER_PORT" "$NPROC"'], "benchmark", job.launch_env)
-        wrapped = self.orch.exec_cmd_list.call_args_list[-2].args[0][0]
-        script = shlex.split(shlex.split(wrapped)[2])[2]
+        (script,) = self.written_scripts("benchmark")
         result = run_trusted(["bash"], input=script, text=True, capture_output=True, env={"PATH": os.defpath})
         self.assertEqual(result.returncode, 0)
         self.assertIn("10.0.0.1 29500 2", result.stdout)
@@ -345,8 +357,7 @@ class TestAortaJob(unittest.TestCase):
     def test_rccl_build_phase_does_not_export_nproc(self):
         job = self.job()
         job._start_phase(["true", "true"], "rccl")
-        wrapped = self.orch.exec_cmd_list.call_args_list[-2].args[0][0]
-        script = shlex.split(shlex.split(wrapped)[2])[2]
+        script = self.written_scripts("rccl")[0]
         self.assertNotIn("export NPROC=", script)
         self.assertNotIn("export MASTER_ADDR=", script)
         self.assertNotIn("export MASTER_PORT=", script)
@@ -457,9 +468,9 @@ class TestAortaJob(unittest.TestCase):
         self.raw["container"]["env"]["CUSTOM"] = "literal $(false) and 'quotes'"
         job = self.job()
         job._start_phase(['printf "%s\\n" "$CUSTOM"', "false"], "benchmark")
-        write_commands = self.orch.exec_cmd_list.call_args_list[-2].args[0]
-        for rank, wrapped in enumerate(write_commands):
-            script = shlex.split(shlex.split(wrapped)[2])[2]
+        scripts = self.written_scripts("benchmark")
+        self.assertEqual(len(scripts), len(self.orch.hosts))
+        for rank, script in enumerate(scripts):
             result = run_trusted(
                 ["bash"],
                 input=script,
@@ -471,8 +482,13 @@ class TestAortaJob(unittest.TestCase):
             self.assertIn(f"CVS_AORTA_EXIT={rank}", result.stdout)
             if rank == 0:
                 self.assertIn("literal $(false) and 'quotes'", result.stdout)
-        launches = self.orch.exec_cmd_list.call_args.args[0]
-        self.assertTrue(all("nohup setsid bash" in command for command in launches))
+        launches = [
+            command
+            for call in self.orch.exec_cmd_list.call_args_list
+            for command in call.args[0]
+            if "nohup setsid bash" in command
+        ]
+        self.assertEqual(len(launches), len(self.orch.hosts))
 
     def test_phase_exit_codes_reports_per_host_completion(self):
         job = self.job()
