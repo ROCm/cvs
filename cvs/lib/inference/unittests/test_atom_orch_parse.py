@@ -34,8 +34,6 @@ def _fake_variant(
     pipeline_parallel_size="1",
     master_addr="",
     scaling_baseline_output_throughput="",
-    ib_netdev="eth0",
-    ib_hca_devices=None,
     client_args=None,
 ):
     server_params = SimpleNamespace(
@@ -63,10 +61,7 @@ def _fake_variant(
         driver=driver,
         atom_args=[],
         sglang_args=[],
-        env={},
         master_addr=master_addr,
-        ib_netdev=ib_netdev,
-        ib_hca_devices=ib_hca_devices,
     )
     paths = SimpleNamespace(log_dir="/LOGS", models_dir="/models")
     model = SimpleNamespace(id="openai/gpt-oss-120b", precision="")
@@ -74,6 +69,7 @@ def _fake_variant(
         server_params=server_params,
         benchmark_params=benchmark_params,
         atom=atom,
+        container=SimpleNamespace(env={}),
         paths=paths,
         model=model,
         max_model_length=8192,
@@ -176,14 +172,14 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_merged_serve_args_promotes_gpu_memory_util(self):
         variant = _fake_variant(driver="vllm_atom")
-        variant.atom.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
+        variant.container.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
         merged = AtomJob._merged_serve_args(variant)
         self.assertEqual(merged["gpu-memory-utilization"], "0.92")
 
     def test_merged_serve_args_skips_promotion_when_flag_present(self):
         variant = _fake_variant(driver="vllm_atom")
         variant.server_params.engine_args = {"gpu_memory_utilization": "0.75"}
-        variant.atom.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
+        variant.container.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
         merged = AtomJob._merged_serve_args(variant)
         self.assertEqual(merged["gpu-memory-utilization"], "0.75")
 
@@ -213,7 +209,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_build_server_cmd_reads_mounted_hf_token(self):
         orch = FakeOrch()
         variant = _fake_variant(driver="vllm_atom")
-        variant.atom.env = {"HF_TOKEN": "hf_secret_value", "CUSTOM_FLAG": "on"}
+        variant.container.env = {"HF_TOKEN": "hf_secret_value", "CUSTOM_FLAG": "on"}
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -239,7 +235,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_build_server_cmd_suppresses_gpu_memory_env_vars(self):
         orch = FakeOrch()
         variant = _fake_variant(driver="vllm_atom")
-        variant.atom.env = {
+        variant.container.env = {
             "CVS_GPU_MEMORY_UTIL": "0.92",
             "VLLM_GPU_MEMORY_UTIL": "0.91",
             "VLLM_ENFORCE_EAGER": "1",
@@ -971,7 +967,7 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
             pipeline_parallel_size="2",
             master_addr="10.0.0.1",
         )
-        variant.atom.env = {
+        variant.container.env = {
             "NCCL_IB_HCA": "ionic_0,ionic_1",
             "NCCL_SOCKET_IFNAME": "ens3",
             "GLOO_SOCKET_IFNAME": "ens3",
@@ -996,6 +992,28 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
         self.assertIn("export GLOO_TCP_IFNAME=ens3", script)
         self.assertIn("export TP_SOCKET_IFNAME=eth0", script)
 
+    def test_the_socket_netdev_comes_from_the_env_only_when_all_three_variables_agree(self):
+        variant = _fake_variant(driver="vllm_atom")
+        cases = (
+            ({"NCCL_SOCKET_IFNAME": "ens3", "GLOO_SOCKET_IFNAME": "ens3", "TP_SOCKET_IFNAME": "ens3"}, "ens3"),
+            ({"NCCL_SOCKET_IFNAME": "ens3"}, ""),
+            ({"NCCL_SOCKET_IFNAME": "ens3", "GLOO_SOCKET_IFNAME": "ens4", "TP_SOCKET_IFNAME": "ens3"}, ""),
+            ({}, ""),
+        )
+        for env, expected in cases:
+            with self.subTest(env=env):
+                variant.container.env = env
+                job = AtomJob(
+                    orch=FakeOrch(),
+                    variant=variant,
+                    hf_token=FAKE_CRED,
+                    isl="1024",
+                    osl="1024",
+                    concurrency=128,
+                    num_prompts=100,
+                )
+                self.assertEqual(job.ib_netdev, expected)
+
     @patch("cvs.lib.utils.ib_discovery.resolve_multinode_fabric")
     def test_build_server_cmd_resolves_topology_when_lifecycle_skipped(self, mock_resolve):
         mock_resolve.return_value = (["mlx5_0", "mlx5_1"], "ens51f1np1")
@@ -1007,8 +1025,6 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
                 nnodes="2",
                 pipeline_parallel_size="2",
                 master_addr="10.32.80.112",
-                ib_netdev="auto",
-                ib_hca_devices="auto",
             ),
             hf_token=FAKE_CRED,
             isl="1024",

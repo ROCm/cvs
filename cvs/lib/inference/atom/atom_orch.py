@@ -33,7 +33,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     SECRET_ENV_KEYS,
     merge_mxfp4_triton_env,
 )
-from cvs.lib.inference.atom.atom_inference_config import wait_schedule
+from cvs.lib.inference.atom.atom_inference_config import SOCKET_NETDEV_ENV, wait_schedule
 from cvs.lib.inference.atom.hf_token_redaction import install_hf_token_log_redaction, redact_hf_token_text
 from cvs.lib.inference.atom.atom_parsing import sglang_bench_jsonl_to_raw, to_client_metrics
 from cvs.lib.inference.utils.vllm_benchmark_scripts import clamped_bench_random_range_ratio_str
@@ -178,16 +178,13 @@ class AtomJob:
         self.sglang_server_args = list(atom.sglang_args)
         self.server_env = merge_mxfp4_triton_env(
             getattr(variant.model, "precision", ""),
-            atom.env,
+            variant.container.env,
             gpu_arch=getattr(variant, "gpu_arch", "") or "",
         )
-        configured_netdev = (atom.ib_netdev or "").strip()
         if ib_netdev:
             self.ib_netdev = str(ib_netdev).strip()
-        elif configured_netdev and configured_netdev.lower() != "auto":
-            self.ib_netdev = configured_netdev
         else:
-            self.ib_netdev = ""
+            self.ib_netdev = self._env_netdev(self.server_env)
         # Discovered HCA names for NCCL_IB_HCA (multinode only). Prefilled by
         # test_discover_topology; build_server_cmd can resolve lazily if omitted.
         self.ib_hcas = ib_hcas or []
@@ -276,11 +273,17 @@ class AtomJob:
         else:
             self._exec_all(f"mkdir -p {shlex.quote(self.out_dir)}")
 
+    @staticmethod
+    def _env_netdev(env):
+        """The socket netdev the env already names for NCCL, Gloo and TP, else empty so discovery runs."""
+        names = {str(env.get(name, "")).strip() for name in SOCKET_NETDEV_ENV}
+        return names.pop() if len(names) == 1 else ""
+
     @classmethod
     def _merged_serve_args(cls, variant):
         merged = dict(cls._DEFAULT_SERVE_ARGS)
         merged.update({name.replace("_", "-"): value for name, value in variant.server_params.engine_args.items()})
-        env = variant.atom.env
+        env = variant.container.env
         gpu_mem = env.get("CVS_GPU_MEMORY_UTIL") or env.get("VLLM_GPU_MEMORY_UTIL")
         if gpu_mem is not None and "gpu-memory-utilization" not in merged:
             merged["gpu-memory-utilization"] = str(gpu_mem)
@@ -391,11 +394,10 @@ class AtomJob:
             return
         from cvs.lib.utils.ib_discovery import resolve_multinode_fabric
 
-        atom = self.variant.atom
         hcas, netdev = resolve_multinode_fabric(
             self.orch,
-            ib_hca_devices=atom.ib_hca_devices,
-            ib_netdev=self.ib_netdev or atom.ib_netdev,
+            ib_hca_devices="auto",
+            ib_netdev=self.ib_netdev,
             master_addr=self.master_addr,
         )
         if not self.ib_hcas:
@@ -437,7 +439,8 @@ class AtomJob:
         if self.distributed and not self.ib_netdev:
             raise RuntimeError(
                 "multinode run has no socket netdev after topology resolution "
-                "(set atom.ib_netdev or fix cluster IP discovery)"
+                "(set NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME in container.env "
+                "or fix cluster IP discovery)"
             )
         if self.distributed and self.ib_netdev:
             if "NCCL_SOCKET_IFNAME" not in self.server_env:

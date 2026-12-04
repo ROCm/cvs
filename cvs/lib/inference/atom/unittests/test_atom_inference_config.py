@@ -121,14 +121,8 @@ class TestLoad(unittest.TestCase):
         config = _new_config(model={"id": "m", "remote": 0, "precision": "mxfp4"})
         gfx942, _ = _load(config, stem="mi325x_atom_test")
         gfx950, _ = _load(config, stem="mi355x_atom_test")
-        self.assertEqual(gfx942.atom.env, {"ATOM_USE_TRITON_MOE": "1", "ATOM_USE_TRITON_GEMM": "1"})
-        self.assertEqual(gfx950.atom.env, {})
-
-    def test_an_ib_hca_name_in_ib_netdev_becomes_auto(self):
-        loaded, _ = _load(_new_config(atom={"driver": "vllm_atom", "ib_netdev": "mlx5_0"}))
-        self.assertEqual(loaded.atom.ib_netdev, "auto")
-        loaded, _ = _load(_new_config(atom={"driver": "vllm_atom", "ib_netdev": "ens1"}))
-        self.assertEqual(loaded.atom.ib_netdev, "ens1")
+        self.assertEqual(gfx942.container.env, {"ATOM_USE_TRITON_MOE": "1", "ATOM_USE_TRITON_GEMM": "1"})
+        self.assertEqual(gfx950.container.env, {})
 
 
 class TestOldKeys(unittest.TestCase):
@@ -508,6 +502,87 @@ class TestAccuracyMoves(unittest.TestCase):
         self.assertIn("thresholds.mtp_quality -> thresholds.accuracy.mtp_quality", caught[0])
 
 
+class TestContainerEnvConversion(unittest.TestCase):
+    MULTINODE = {"nnodes": "2", "pipeline_parallelism": "2"}
+
+    def _multinode(self, **server):
+        config = _old_config(**self.MULTINODE, **server)
+        config["sweeps"] = {CELL_PP2: {}}
+        return config
+
+    def test_both_old_env_blocks_move_into_container_env_with_the_runtime_value_winning(self):
+        config = _old_config(env={"A": "1", "B": "2"})
+        config["container"]["runtime"]["args"] = {"env": {"B": "3", "C": "4", "D": None}}
+        loaded, caught = _load(config)
+        self.assertEqual(loaded.container.env, {"A": "1", "B": "3", "C": "4"})
+        self.assertEqual(len(caught), 1)
+        self.assertIn("server_params.env.A -> container.env.A", caught[0])
+        self.assertIn("container.runtime.args.env.C -> container.env.C", caught[0])
+        self.assertIn("container.runtime.args.env.D (dropped)", caught[0])
+
+    def test_an_empty_old_env_block_is_dropped(self):
+        loaded, caught = _load(_old_config(env={}))
+        self.assertEqual(loaded.container.env, {})
+        self.assertIn("server_params.env (dropped)", caught[0])
+
+    def test_a_token_in_the_old_env_fails_naming_the_key_and_not_the_value(self):
+        with self.assertRaises(ConfigError) as caught:
+            _load(_old_config(env={"HF_TOKEN": "secret-value"}))
+        self.assertIn("HF_TOKEN", str(caught.exception))
+        self.assertNotIn("secret-value", str(caught.exception))
+
+    def test_explicit_device_keys_become_the_variables_the_job_exported(self):
+        loaded, caught = _load(self._multinode(ib_hca_devices=["mlx5_0", "mlx5_1"], ib_netdev="ens1"))
+        self.assertEqual(
+            loaded.container.env,
+            {
+                "NCCL_IB_HCA": "mlx5_0,mlx5_1",
+                "NCCL_SOCKET_IFNAME": "ens1",
+                "GLOO_SOCKET_IFNAME": "ens1",
+                "TP_SOCKET_IFNAME": "ens1",
+            },
+        )
+        self.assertIn("server_params.ib_netdev -> container.env.NCCL_SOCKET_IFNAME", caught[0])
+        self.assertNotIn("server_params.ib_netdev.GLOO_SOCKET_IFNAME", caught[0])
+
+    def test_the_servers_own_env_wins_over_the_device_keys(self):
+        config = self._multinode(
+            ib_hca_devices=["mlx5_0"],
+            ib_netdev="ens1",
+            env={"NCCL_IB_HCA": "ionic_0", "NCCL_SOCKET_IFNAME": "ens3"},
+        )
+        loaded, _ = _load(config)
+        self.assertEqual(
+            loaded.container.env,
+            {
+                "NCCL_IB_HCA": "ionic_0",
+                "NCCL_SOCKET_IFNAME": "ens3",
+                "GLOO_SOCKET_IFNAME": "ens1",
+                "TP_SOCKET_IFNAME": "ens1",
+            },
+        )
+
+    def test_auto_and_an_hca_name_leave_discovery_in_charge(self):
+        loaded, caught = _load(self._multinode(ib_hca_devices="auto", ib_netdev="mlx5_0"))
+        self.assertEqual(loaded.container.env, {})
+        self.assertIn("server_params.ib_hca_devices (dropped)", caught[0])
+        self.assertIn("server_params.ib_netdev (dropped)", caught[0])
+
+    def test_a_single_node_run_never_read_the_device_keys(self):
+        loaded, _ = _load(_old_config(ib_hca_devices=["mlx5_0"], ib_netdev="ens1"))
+        self.assertEqual(loaded.container.env, {})
+
+    def test_an_hca_string_that_is_not_auto_fails_naming_the_key(self):
+        with self.assertRaisesRegex(ValueError, "ib_hca_devices"):
+            _load(self._multinode(ib_hca_devices="mlx5_0"))
+
+    def test_the_atom_block_has_no_env_or_device_keys(self):
+        for name in ("env", "ib_hca_devices", "ib_netdev"):
+            with self.subTest(name=name):
+                with self.assertRaises(ConfigError):
+                    _load(_new_config(atom={"driver": "vllm_atom", name: {} if name == "env" else "auto"}))
+
+
 class TestLegacyLayout(unittest.TestCase):
     def test_a_flat_legacy_config_loads_with_one_warning_and_the_legacy_defaults(self):
         loaded, caught = _load(_legacy_config(), {CELL: {}})
@@ -515,7 +590,7 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertIn("Deprecated ATOM config layout", caught[0])
         self.assertEqual(loaded.atom.driver, "atom")
         self.assertEqual(loaded.atom.atom_args, ["-tp", "8"])
-        self.assertEqual(loaded.atom.env, {"AITER_FLAG": "1"})
+        self.assertEqual(loaded.container.env, {"AITER_FLAG": "1"})
         self.assertEqual(loaded.server_params.tp, 8)
         self.assertEqual(loaded.server_params.max_model_length, 8192)
         self.assertEqual(loaded.benchmark_params.num_prompts, 1000)

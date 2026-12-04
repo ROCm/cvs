@@ -23,7 +23,7 @@ class TestAtomRecipeGlm51Fp8(unittest.TestCase):
         self.assertEqual(server.engine_args["kv_cache_dtype"], "fp8")
         self.assertEqual(server.engine_args["gpu_memory_utilization"], "0.9")
         self.assertTrue(server.engine_args["trust_remote_code"])
-        self.assertEqual(variant.atom.env["AITER_QUICK_REDUCE_QUANTIZATION"], "INT4")
+        self.assertEqual(variant.container.env["AITER_QUICK_REDUCE_QUANTIZATION"], "INT4")
         for cell in variant.expected_cells():
             self.assertIn(cell, variant.thresholds.cells)
         self.assertFalse(variant.enforce_thresholds)
