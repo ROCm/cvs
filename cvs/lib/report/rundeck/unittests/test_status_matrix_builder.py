@@ -35,6 +35,19 @@ _RESULTS = {
 
 
 class TestStatusMatrixBuilder(unittest.TestCase):
+    def test_top_level_heatmap_passes_without_node(self):
+        results = {
+            'groups': {'rails': {'nodes': {'nodeA': {'status': 'pass'}}}},
+            'heatmaps': [
+                {'name': 'GPU rail by node', 'rows': ['nodeA'], 'cols': ['GPU 0'], 'values': [[1]]},
+                {'name': 'bad', 'rows': ['nodeA'], 'cols': ['GPU 0'], 'values': []},
+            ],
+        }
+        dataset = build_status_matrix_datasets(_sources(results), {})
+        self.assertEqual(len(dataset['metric_charts']['heatmaps']), 1)
+        self.assertEqual(dataset['metric_charts']['heatmaps'][0]['values'], [[1.0]])
+        self.assertNotIn('node', dataset['metric_charts']['heatmaps'][0])
+
     def test_registered_under_status_matrix_id(self):
         out = build_datasets("status_matrix", _sources(_RESULTS), {})
         self.assertIn("grid", out)

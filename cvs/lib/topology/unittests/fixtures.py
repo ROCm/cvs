@@ -1,5 +1,28 @@
 """Sanitized MI455 DPX TransferBench table for topology tests."""
 
+import json
+
+SINGLE_SWITCH_CHASSIS = 'b4:db:91:9b:bb:a4'
+SINGLE_SWITCH_NAME = 'Celestica-DS5000'
+
+
+def lldp_interface(netdev, sysname, chassis_id, port_id, mgmt_ip='10.0.0.1', named=True):
+    """Return one lldpcli interface entry."""
+    info = {'id': {'value': chassis_id}, 'descr': 'Switch', 'mgmt-ip': mgmt_ip}
+    chassis = {sysname: info} if named else info
+    return {netdev: {'chassis': chassis, 'port': {'id': {'value': port_id}, 'descr': 'Ethernet'}}}
+
+
+def lldp_json(entries):
+    """Encode lldpcli's single or multi-interface JSON shape."""
+    return json.dumps({'lldp': {'interface': entries[0] if len(entries) == 1 else entries} if entries else {}})
+
+
+def link_probe_output(lldp_text, ip_text):
+    """Return a tagged host probe response."""
+    return f'CVS_LLDP_BEGIN\n{lldp_text}\nCVS_LLDP_END\nCVS_IPV4_BEGIN\n{ip_text}\nCVS_IPV4_END'
+
+
 MI455_DPX_TOPOLOGY = """TransferBench v1.71.01
 8 GPU device(s)
 NIC # | Device Name | Active | PCIe Bus ID | NUMA | Closest GPU(s)

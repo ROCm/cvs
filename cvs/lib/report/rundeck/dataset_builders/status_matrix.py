@@ -14,6 +14,7 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
     {
       "_meta":  {"cluster": "...", "version": "...", "suite": "...", "generated_at": "..."},
       "tables": {"<name>": {"headers": ["..."], "rows": [["..."]]}},
+      "heatmaps": [{"name": "...", "rows": ["..."], "cols": ["..."], "values": [[1]]}],
       "groups": {
         "<group>": {
           "nodes": {
@@ -47,6 +48,8 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
     }
 
 ``tables`` is optional and passes valid headers and rows to profile table cards.
+Top-level ``heatmaps`` is optional, uses the per-node heatmap shape, and appears
+in ``metric_charts.heatmaps`` without a ``node`` key.
 ``metrics``, ``series``, and ``heatmaps`` are optional. Missing keys and
 malformed entries are dropped so verdict-only suites keep working.
 
@@ -485,6 +488,10 @@ def _tables(results):
     }
 
 
+def _top_heatmaps(results):
+    return _coerce_list(results, "heatmaps", _normalize_heatmap, "")
+
+
 @register_dataset_builder("status_matrix")
 def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     results = _results(sources)
@@ -502,7 +509,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     metric_order = []
     metric_index = {}
     chart_series = []
-    chart_heatmaps = []
+    chart_heatmaps = _top_heatmaps(results)
 
     for node in node_labels:
         for group_name in group_names:

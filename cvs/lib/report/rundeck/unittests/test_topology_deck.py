@@ -8,7 +8,8 @@ from jsonschema import Draft202012Validator
 from cvs.lib.report.profile import load_json_profile, profile_json_path
 from cvs.lib.report.rundeck.payload import build_rundeck_payload
 from cvs.lib.report.rundeck.render import render_rundeck_html
-from cvs.lib.topology import pairing, report, settings
+from cvs.lib.topology import pairing, rails, report, settings
+from cvs.lib.topology.unittests.test_rails import rail_inventory, rail_links
 from cvs.lib.topology.unittests.test_pairing import inventory
 
 
@@ -40,3 +41,16 @@ class TestTopologyDeck(unittest.TestCase):
         self.assertIn('ionic_0', html)
         self.assertIn('CVS_TOPO_NICS', html)
         self.assertIn('GPU 0', html)
+        rail_inv = rail_inventory(['nodeA', 'nodeB'])
+        state['inventory'] = rail_inv
+        links = rail_links(['nodeA', 'nodeB'], multi=True)
+        links['nodeB']['neighbors']['benic1']['sysname'] = 'leaf-0'
+        links['nodeB']['neighbors']['benic1']['chassis_id'] = 'aa:bb:cc:00'
+        state['rails'] = rails.evaluate_rails(rail_inv, links)
+        deck = report.build_topology_deck(state, {'name': 'cluster'})
+        payload = build_rundeck_payload(
+            profile=profile, store={'cvs_results_dict': deck}, provenance={}, cvs_version='dev'
+        )
+        html = render_rundeck_html(payload)
+        for label in ('Rail findings', 'GPU rail wiring', 'GPU rail by node', 'leaf-0'):
+            self.assertIn(label, html)
