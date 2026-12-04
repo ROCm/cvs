@@ -1517,7 +1517,7 @@ class TestSampleConfigDuration(unittest.TestCase):
             {n: {} for n in nodes},
             '/opt/perftest/bin',
             config['msg_size_list'][0],
-            config['gid_index'],
+            '1',
             config['qp_count_list'][0],
             int(config['port_no']),
             duration,
@@ -1528,6 +1528,28 @@ class TestSampleConfigDuration(unittest.TestCase):
         _, client_cmd = phdl.exec_cmd_list.call_args_list[1].args[0]
         self.assertIn(f' -D {duration} ', client_cmd)
         self.assertLess(duration + PERFTEST_SETUP_HEADROOM_S, mock_wait.call_args.args[2])
+
+
+class TestSampleConfigGidIndex(unittest.TestCase):
+    def test_sample_gid_index_auto_selects_ipv4_mapped_roce_v2(self):
+        config = json.loads(SAMPLE_CONFIG.read_text())['ibperf']
+        table = (
+            'GIDENT|nic0|0|fe80:0000:0000:0000:0000:0000:0000:0001|RoCE v2|Ethernet\n'
+            'GIDENT|nic0|1|0000:0000:0000:0000:0000:ffff:c000:0201|RoCE v2|Ethernet\n'
+        )
+        probe = 'DEVICE:nic0\nLINK_LAYER:Ethernet\nGID:0000:0000:0000:0000:0000:ffff:c000:0201\nGID_TYPE:RoCE v2\n'
+        phdl = MagicMock()
+        phdl.exec.side_effect = [{'nodeA': table, 'nodeB': table}, {'nodeA': probe, 'nodeB': probe}]
+
+        with patch.object(ibperf_lib, 'fail_test') as fail:
+            result = ibperf_lib.resolve_gid_index(
+                phdl, {'nodeA': ['nic0'], 'nodeB': ['nic0']}, config['gid_index'], config['gid_type']
+            )
+
+        self.assertEqual(result, '1')
+        fail.assert_not_called()
+        self.assertEqual(phdl.exec.call_count, 2)
+        self.assertIn('gids/1', phdl.exec.call_args_list[1].args[0])
 
 
 AFM_FIXTURE = Path(__file__).parent / 'fixtures' / 'afmctl_show_device_mi450.json'
