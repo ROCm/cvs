@@ -11,35 +11,36 @@ port 8000. Benchmark, smoke, and lm-eval traffic hits ``127.0.0.1`` in that cont
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 import time
 
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_common import (
-    DEFAULT_SGLANG_SERVE_PORT,
-    add_cli_flags_block,
-    add_export_env_block,
+    DEFAULT_LOG_LEVEL,
+    DEFAULT_MEM_FRACTION_STATIC,
+    NETWORK_ENV_DEFAULTS,
     benchmark_serving_module,
+    client_poll_schedule,
     cuda_graph_flags,
+    engine_arg,
+    extra_env_exports,
     hf_token_export_line,
     random_length_flags,
     resolve_sglang_cli,
+    server_flags_block,
     server_ready_schedule,
     require_hf_token_on_nodes,
     hsa_force_fine_grain_pcie,
     as_node_list,
     log_sglang_log_matches,
+    mfu_inputs,
     parse_inference_bench_results,
-    perf_enforce_thresholds,
     poll_for_inference_completion as poll_for_inference_completion_common,
-    resolve_client_host,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
-    verify_inference_results as verify_inference_results_common,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -54,9 +55,7 @@ class SglangSingle:
 
     def __init__(
         self,
-        model_name,
-        inference_config_dict,
-        benchmark_params_dict,
+        config,
         orch=None,
         gpu_type='mi300',
         user_name=None,
@@ -68,31 +67,22 @@ class SglangSingle:
         self.orch = orch
         self.user_name = user_name
         self.priv_key_file = priv_key_file
-        self.model_name = model_name
+        self.config = config
+        self.model_name = config.server_params.model
         self.gpu_type = gpu_type
-
-        self.inf_dict = inference_config_dict
-        self.bp_dict = benchmark_params_dict
 
         self.inference_results_dict = {}
         log.info("%s", self.gpu_type)
 
-        self.home_dir = os.path.expanduser("~")
-        self._apply_inf_defaults()
-        self._apply_bp_defaults()
-
-        self.container_name = self.inf_dict['container_name']
-        self.log_dir = self.inf_dict['log_dir']
-        self.inference_poll_iterations = int(self.bp_dict['inference_poll_iterations'])
-        self.inference_poll_total_timeout_sec = int(self.bp_dict['inference_poll_total_timeout_sec'])
+        self.log_dir = config.paths.log_dir
+        self.inference_poll_iterations, self.inference_poll_total_timeout_sec = client_poll_schedule(
+            config.timeouts.client_s
+        )
         self.execution_hosts = self._resolve_execution_hosts()
-        self.inf_dict['benchmark_serv_node'] = self.execution_hosts[0]
 
         self.inference_start_time = self._host_exec('date +"%a %b %e %H:%M"')
         self.inference_end_time = None
 
-        log.info('single-node inference_dict = %s', self.inf_dict)
-        log.info('single-node benchmark_params_dict = %s', self.bp_dict)
         log.info(
             'single-node client_host=%s router_serv_port=%s execution_hosts=%s',
             self.client_host,
@@ -101,7 +91,7 @@ class SglangSingle:
         )
 
     def _resolve_execution_hosts(self):
-        hosts = list(self.inf_dict.get('_execution_hosts') or self.orch.hosts or [])
+        hosts = list(self.config.hosts or self.orch.hosts or [])
         if not hosts:
             raise ValueError("SglangSingle requires at least one orchestrator host from cluster.json")
         return hosts[:1]
@@ -117,13 +107,13 @@ class SglangSingle:
 
     @property
     def router_serv_port(self):
-        """Unified server listen/client port (defaults to 8000)."""
-        return str(self.inf_dict.get('proxy_router_serv_port') or DEFAULT_SGLANG_SERVE_PORT)
+        """Unified server listen/client port."""
+        return str(self.config.server_params.port)
 
     @property
     def client_host(self) -> str:
         """HTTP client target when smoke/bench/lm-eval run inside the same container."""
-        return resolve_client_host(self.inf_dict, unified_server=True)
+        return '127.0.0.1'
 
     def _container_exec(self, cmd, *, timeout=None, hosts=None):
         """Run ``cmd`` inside the container (default: every execution host)."""
@@ -145,40 +135,19 @@ class SglangSingle:
         """Run ``cmd`` on the first cluster host OS (not inside the container)."""
         return self.orch.exec_on_host(cmd, hosts=self.execution_hosts, timeout=timeout)
 
-    def _apply_inf_defaults(self):
-        self.inf_dict.setdefault('container_image', 'lmsysorg/sglang:dev')
-        self.inf_dict.setdefault('container_name', 'sglang_container')
-        self.inf_dict.setdefault('nccl_debug', 'ERROR')
-        self.inf_dict.setdefault('data_cache_dir', f'{self.home_dir}/cache')
-        self.inf_dict.setdefault('log_dir', f'{self.home_dir}/LOG_DIR')
-        self.inf_dict.setdefault('log_level', 'info')
-        self.inf_dict.setdefault('proxy_router_serv_port', DEFAULT_SGLANG_SERVE_PORT)
-
-    def _apply_bp_defaults(self) -> None:
-        self.bp_dict.setdefault('backend', 'sglang')
-        self.bp_dict.setdefault('max_concurrency', '64')
-        self.bp_dict.setdefault('model', 'openai/gpt-oss-120b')
-        self.bp_dict.setdefault('tensor_parallelism', '8')
-        self.bp_dict.setdefault('memory_fraction', '0.85')
-        self.bp_dict.setdefault('inference_poll_iterations', '16')
-        self.bp_dict.setdefault('inference_poll_total_timeout_sec', '3600')
-
     def setup_server_container_env(self) -> None:
         """Write and source ``/tmp/server_env_script.sh`` inside the container."""
-        require_hf_token_on_nodes(
-            self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
-            hosts=self.execution_hosts,
-        )
+        env = self.config.container.env
+        token_file = self.config.paths.hf_token_file
+        require_hf_token_on_nodes(self.orch, token_file, self.model_name, hosts=self.execution_hosts)
         env_body = (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"export MODEL={self.bp_dict['model']}\n"
-            f"export TP={self.bp_dict['tensor_parallelism']}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
-            f"{add_export_env_block(self.bp_dict, indent='')}\n"
+            f"export NCCL_DEBUG={env.get('NCCL_DEBUG', NETWORK_ENV_DEFAULTS['NCCL_DEBUG'])}\n"
+            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}\n"
+            f"export MODEL={self.model_name}\n"
+            f"export TP={self.config.server_params.tp}\n"
+            f"{hf_token_export_line(token_file, self.model_name)}"
+            f"{extra_env_exports(env)}\n"
         )
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/server_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -195,20 +164,20 @@ class SglangSingle:
             self.router_serv_port,
             self.execution_hosts,
         )
-        flags_block = add_cli_flags_block(self.bp_dict, indent='    ')
+        flags_block = server_flags_block(self.config, '    ')
         cli = resolve_sglang_cli(self, self.execution_hosts)
         launch_body = (
-            f"python3 -m sglang.launch_server --model {self.bp_dict['model']} \\\n"
+            f"python3 -m sglang.launch_server --model {self.model_name} \\\n"
             f"    --host 0.0.0.0 \\\n"
             f"    --port {self.router_serv_port} \\\n"
             f"    --dtype {dtype} \\\n"
             f"    --kv-cache-dtype {kv_cache_dtype} \\\n"
             f"    --trust-remote-code \\\n"
-            f"    --tp-size {self.bp_dict['tensor_parallelism']} \\\n"
+            f"    --tp-size {self.config.server_params.tp} \\\n"
             f"    --disable-radix-cache {cuda_graph_flags(cli)} \\\n"
-            f"    --mem-fraction-static {self.bp_dict['memory_fraction']} \\\n"
+            f"    --mem-fraction-static {engine_arg(self.config, 'mem_fraction_static', DEFAULT_MEM_FRACTION_STATIC)} \\\n"
             f"{flags_block}\n"
-            f"    --log-level {self.inf_dict['log_level']}\n"
+            f"    --log-level {engine_arg(self.config, 'log_level', DEFAULT_LOG_LEVEL)}\n"
         )
 
         for host in self.execution_hosts:
@@ -247,7 +216,7 @@ class SglangSingle:
         )
 
     def poll_and_check_server_ready(self) -> None:
-        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        first_wait, iterations = server_ready_schedule(self.config.timeouts.server_ready_s)
         log.info('Waiting %s secs after launching server', first_wait)
         time.sleep(first_wait)
         self.poll_for_server_ready(iterations)
@@ -280,7 +249,7 @@ class SglangSingle:
         for host in self.execution_hosts:
             host_summaries, completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
                 port=int(self.router_serv_port),
-                model_name=self.bp_dict['model'],
+                model_name=self.model_name,
                 client_host=self.client_host,
                 log_dir=self._node_log_dir(host),
                 exec_probe=lambda cmd, timeout, h=host: self._container_exec(cmd, hosts=[h], timeout=timeout),
@@ -291,9 +260,12 @@ class SglangSingle:
         self.log_server_error_logs()
         return summaries
 
-    def benchserv_test_random(self, d_type='auto', *, verify=True):
-        i_dict = self.bp_dict['inference_tests']['bench_serv_random']
-        self._bench_num_prompts = int(i_dict['num_prompts'])
+    def benchserv_test_random(self, cell):
+        """Run the client for one perf cell and compute MFU on its results."""
+        bench = self.config.benchmark_params
+        num_prompts = cell['benchmark_overrides'].get('num_prompts', bench.num_prompts)
+        range_ratio = cell['benchmark_overrides'].get('random_range_ratio', bench.random_range_ratio)
+        self._bench_num_prompts = int(num_prompts)
         cli = resolve_sglang_cli(self, self.execution_hosts)
         input_len_flag, output_len_flag = random_length_flags(cli)
 
@@ -305,13 +277,13 @@ class SglangSingle:
                 f"source /tmp/server_env_script.sh\n"
                 f"export PYTHONPATH=/sgl-workspace/sglang/python:${{PYTHONPATH:-}}\n"
                 f"python3 -m {benchmark_serving_module(cli)} \\\n"
-                f"  --backend {i_dict['backend']} \\\n"
+                f"  --backend sglang \\\n"
                 f"  --dataset-name random \\\n"
-                f"  --num-prompts {i_dict['num_prompts']} \\\n"
-                f"  --max-concurrency {self.bp_dict['max_concurrency']} \\\n"
-                f"  {input_len_flag} {i_dict['input_length']} \\\n"
-                f"  {output_len_flag} {i_dict['output_length']} \\\n"
-                f"  --random-range-ratio {i_dict['random_range_ratio']} \\\n"
+                f"  --num-prompts {num_prompts} \\\n"
+                f"  --max-concurrency {cell['conc']} \\\n"
+                f"  {input_len_flag} {cell['isl']} \\\n"
+                f"  {output_len_flag} {cell['osl']} \\\n"
+                f"  --random-range-ratio {range_ratio} \\\n"
                 f"  --host {self.client_host} --port {self.router_serv_port} \\\n"
                 f"  > {shlex.quote(log_path)} 2>&1"
             )
@@ -320,10 +292,8 @@ class SglangSingle:
         time.sleep(5)
         self.poll_for_inference_completion()
 
-        tp = int(self.bp_dict.get('tensor_parallelism', 1))
-        num_gpus = tp
-        peak_tflops = float(i_dict.get('peak_gpu_tflops', 1300))
-        num_params = float(i_dict.get('model_num_params', 70e9))
+        num_gpus = self.config.server_params.tp
+        peak_tflops, num_params = mfu_inputs(self.config)
         for node, m in (self.inference_results_dict or {}).items():
             duration = float(m.get('benchmark_duration') or 0)
             in_tok = float(m.get('total_input_tokens') or 0)
@@ -332,9 +302,6 @@ class SglangSingle:
                 achieved = 6.0 * num_params * (in_tok + out_tok)
                 peak = peak_tflops * 1e12 * num_gpus * duration
                 m['mfu'] = f'{achieved / peak:.6f}'
-
-        if verify:
-            self.verify_inference_results('bench_serv', i_dict['expected_results'][d_type])
 
     def get_inference_results_dict(self, out_dict):
         self.inference_results_dict = parse_inference_bench_results(
@@ -386,15 +353,6 @@ class SglangSingle:
             heading='Server log matches',
         )
 
-    def verify_inference_results(self, test_name, expected_result_dict):
-        self.inference_end_time = verify_inference_results_common(
-            self.inference_results_dict,
-            expected_result_dict,
-            self._host_exec,
-            test_name=test_name,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
-        )
-
     def verify_inference_results_subtests(
         self,
         subtests,
@@ -412,7 +370,7 @@ class SglangSingle:
             test_name,
             lifecycle=lifecycle,
             report_nodeid=report_nodeid,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
+            enforce_thresholds=self.config.enforce_thresholds,
         )
         return all_passed
 
@@ -425,7 +383,7 @@ class SglangSingle:
     def run_lm_eval_benchmark_test(self, bench_key: str, _d_type='auto'):
         return run_lm_eval_benchmark_test_common(
             bench_key,
-            bp_dict=self.bp_dict,
+            config=self.config,
             router_serv_port=self.router_serv_port,
             client_host=self.client_host,
             log_dir=self.log_dir,

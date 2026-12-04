@@ -4,22 +4,23 @@ All rights reserved.
 
 Wide expert-parallel mode of the distributed SGLang controller.
 
-Selected when the config sets ``server_params.enable_wideEP`` to true. The launch is the
+Selected when the config sets ``server_params.ep`` true. The launch is the
 unified multi-node ``sglang.launch_server`` of ``SglangDistributed`` with attention
 data-parallel and experts sharded across every rank (``--ep-size``). The attention data-parallel
 flag is ``--attn-dp-size`` on newer SGLang and ``--dp-size`` with ``--enable-dp-attention`` on
-older images; the image decides, found by probing its ``sglang.launch_server --help``. Pipeline
-parallel stays 1 and ``expert_parallelism`` must equal ``tensor_parallelism``. The all-to-all
-backend comes from ``add_flags`` (shipped templates use ``--moe-a2a-backend mori``).
+older images; the image decides, found by probing its ``sglang.launch_server --help``. The
+expert size is ``server_params.tp`` and the attention data-parallel size ``server_params.dp``,
+which the loader checks equals tp. The all-to-all backend is
+``engine_args.moe_a2a_backend`` (shipped templates use ``mori``).
 '''
 
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_common import (
+    DEFAULT_DEEPEP_MODE,
     WIDE_EP_DP_ATTENTION_CMD,
+    engine_arg,
     parse_wide_ep_dp_attention,
-    validate_wide_ep_layout,
     wide_ep_dp_attention_lines,
-    wide_ep_enabled,
     wide_ep_preflight_cmd,
     wide_ep_preflight_failures,
     wide_ep_uses_mori,
@@ -31,9 +32,9 @@ log = globals.log
 WIDE_EP_PREFLIGHT_TIMEOUT_SEC = 300
 
 
-def distributed_controller_class(params):
-    """``SglangWideEP`` when ``enable_wideEP`` is true in ``params``, else ``SglangDistributed``."""
-    return SglangWideEP if wide_ep_enabled(params) else SglangDistributed
+def distributed_controller_class(config):
+    """``SglangWideEP`` when ``server_params.ep`` is true, else ``SglangDistributed``."""
+    return SglangWideEP if config.server_params.ep else SglangDistributed
 
 
 class SglangWideEP(SglangDistributed):
@@ -41,25 +42,18 @@ class SglangWideEP(SglangDistributed):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        validate_wide_ep_layout(self.bp_dict, nnodes=self.nnodes)
         self._wide_ep_dp_attention = None
 
-    def _apply_bp_defaults(self):
-        super()._apply_bp_defaults()
-        self.bp_dict.setdefault('deepep_mode', 'normal')
-
     def _server_env_body(self):
-        return (
-            f"{super()._server_env_body()}"
-            f"export EP={self.bp_dict['expert_parallelism']}\n"
-            f"export ATTN_DP={self.bp_dict['attn_data_parallelism']}\n"
-        )
+        server = self.config.server_params
+        return f"{super()._server_env_body()}export EP={server.tp}\nexport ATTN_DP={server.dp}\n"
 
     def _layout_flags_block(self):
+        server = self.config.server_params
         return (
-            f"    --ep-size {self.bp_dict['expert_parallelism']} \\\n"
-            f"{wide_ep_dp_attention_lines(self._dp_attention_form(), self.bp_dict['attn_data_parallelism'])}"
-            f"    --deepep-mode {self.bp_dict['deepep_mode']} \\\n"
+            f"    --ep-size {server.tp} \\\n"
+            f"{wide_ep_dp_attention_lines(self._dp_attention_form(), server.dp)}"
+            f"    --deepep-mode {engine_arg(self.config, 'deepep_mode', DEFAULT_DEEPEP_MODE)} \\\n"
         )
 
     def _dp_attention_form(self):
@@ -79,14 +73,14 @@ class SglangWideEP(SglangDistributed):
     def wide_ep_preflight_failures(self):
         """Probe every server node's container before launch and return what would stop the server.
 
-        Checks GPU count per node, MoRI importability when ``add_flags`` selects it as the
+        Checks GPU count per node, MoRI importability when ``engine_args`` selects it as the
         all-to-all backend, and the model directory. An empty list means the launch can start.
         """
-        check_mori = wide_ep_uses_mori(self.bp_dict)
+        check_mori = wide_ep_uses_mori(self.config.server_params.engine_args)
         if not check_mori:
-            log.warning('add_flags does not select --moe-a2a-backend mori; skipping the MoRI availability check')
+            log.warning('engine_args does not set moe_a2a_backend mori; skipping the MoRI availability check')
         out_dict = self._container_exec(
-            wide_ep_preflight_cmd(self.bp_dict['model'], check_mori),
+            wide_ep_preflight_cmd(self.model_name, check_mori),
             timeout=WIDE_EP_PREFLIGHT_TIMEOUT_SEC,
         )
         failures = [
@@ -96,16 +90,16 @@ class SglangWideEP(SglangDistributed):
         ]
         failures += wide_ep_preflight_failures(
             out_dict,
-            tp=self.bp_dict['tensor_parallelism'],
+            tp=self.config.server_params.tp,
             nnodes=self.nnodes,
-            model=self.bp_dict['model'],
+            model=self.model_name,
             check_mori=check_mori,
         )
         return failures
 
     def sglang_distributed_gpu_counts(self, mem_threshold_mb=5000):
         result = super().sglang_distributed_gpu_counts(mem_threshold_mb=mem_threshold_mb)
-        result['configured_ep'] = int(self.bp_dict['expert_parallelism'])
-        result['configured_attn_dp'] = int(self.bp_dict['attn_data_parallelism'])
+        result['configured_ep'] = self.config.server_params.tp
+        result['configured_attn_dp'] = self.config.server_params.dp
         log.info('Configured EP: %s, attention DP: %s', result['configured_ep'], result['configured_attn_dp'])
         return result

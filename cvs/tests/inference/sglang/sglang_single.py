@@ -126,20 +126,13 @@ def test_run_lm_eval_gsm8k_benchmark_test(im_obj, inf_res_dict, lifecycle, reque
 def test_run_performance_benchmark_test(im_obj, inf_res_dict, lifecycle, request, perf_cell, subtests):
     globals.error_list = []
     t0 = time.monotonic()
-    bench = im_obj.bp_dict["inference_tests"]["bench_serv_random"]
-    bench.clear()
-    bench.update(perf_cell["benchmark_params"])
-    bench["input_length"] = perf_cell["isl"]
-    bench["output_length"] = perf_cell["osl"]
-    bench.setdefault("expected_results", {})["auto"] = dict(perf_cell["specs"])
-    im_obj.bp_dict["max_concurrency"] = perf_cell["conc"]
     im_obj.setup_server_container_env()
 
-    im_obj.benchserv_test_random(d_type="auto", verify=False)
+    im_obj.benchserv_test_random(perf_cell)
     metrics_ok = im_obj.verify_inference_results_subtests(
         subtests,
         "bench_serv",
-        bench["expected_results"]["auto"],
+        perf_cell["specs"],
         lifecycle=lifecycle,
         report_nodeid=request.node.nodeid,
     )

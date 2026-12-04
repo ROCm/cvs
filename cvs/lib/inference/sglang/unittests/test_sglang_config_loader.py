@@ -8,7 +8,7 @@ They pin: a 0.3.x config loads as SglangConfig with one warning and gives the
 model a hand-converted copy gives; every old key moves, drops or fails as the
 port plan's key table says; the mode comes from the caller and picks hosts and
 node counts as main did; shared fields SGLang can't run fail per mode; the
-controller views keep main's poll timing, NIAH and lm-eval verdicts.
+controllers keep main's poll timing, NIAH and lm-eval verdicts.
 '''
 
 import copy
@@ -21,6 +21,8 @@ from unittest import mock
 
 from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang import sglang_config_loader as loader
+from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
+from cvs.lib.inference.sglang.sglang_wide_ep_lib import SglangWideEP
 from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, LongContextNiahBenchmark
 
@@ -252,8 +254,6 @@ class TestOldKeys(_Case):
             new = self.load(_new_config(), thresholds=NEW_THRESHOLDS, warn=True)
         self.assertEqual([w for w in caught if issubclass(w.category, FutureWarning)], [])
         self.assertEqual(old.model_dump(exclude={"threshold_json"}), new.model_dump(exclude={"threshold_json"}))
-        self.assertEqual(old.inference, new.inference)
-        self.assertEqual(old.bp_dict | {"threshold_file": ""}, new.bp_dict | {"threshold_file": ""})
 
     def test_old_kinds_alone_warn_by_kind(self):
         with warnings.catch_warnings(record=True) as caught:
@@ -289,8 +289,6 @@ class TestOldKeys(_Case):
                 self.assertEqual(actual, expected)
         defaults = self.load(self.old()).server_params
         self.assertEqual((defaults.port, defaults.master_port), (8000, 40001))
-        self.assertEqual(config.inference["proxy_router_serv_port"], "8010")
-        self.assertEqual(config.inference["dist_init_port"], "41000")
 
     def test_empty_runs_take_every_perf_cell_in_main_order(self):
         config = self.old(sweep={"runs": []}, sweeps={CELL_8K: {}, CELL: {}})
@@ -309,8 +307,6 @@ class TestOldKeys(_Case):
         )
         config["accuracy"]["tasks"][0]["backend"] = "vllm"
         loaded = self.load(config)
-        self.assertNotIn("prefill_policy", loaded.inference)
-        self.assertNotIn("max_concurrency", loaded.inference)
         self.assertEqual(loaded.benchmark_params.tokenizer_mode, "auto")
         self.assertEqual(loaded.accuracy.lm_eval.tasks[0].backend, "")
 
@@ -342,15 +338,23 @@ class TestOldKeys(_Case):
             },
         )
         self.assertEqual(
-            loaded.bp_dict["add_flags"],
-            ["--attention-backend aiter", "--enable-foo", "--chunked-prefill-size 4096", "--cuda-graph-bs 1 2 4"],
+            sglang_common.server_flags_block(loaded, "").splitlines(),
+            [
+                "--attention-backend aiter \\",
+                "--enable-foo \\",
+                "--chunked-prefill-size 4096 \\",
+                "--cuda-graph-bs 1 2 4 \\",
+            ],
         )
-        self.assertEqual(loaded.bp_dict["memory_fraction"], "0.85")
+        self.assertEqual(sglang_common.engine_arg(loaded, "mem_fraction_static", None), "0.85")
         as_text = self.load(
             self.old(server={"add_flags": "--attention-backend aiter --enable-foo", "memory_fraction": "0.50"})
         )
-        self.assertEqual(as_text.bp_dict["add_flags"], ["--attention-backend aiter", "--enable-foo"])
-        self.assertEqual(as_text.bp_dict["memory_fraction"], "0.50")
+        self.assertEqual(
+            sglang_common.server_flags_block(as_text, "").splitlines(),
+            ["--attention-backend aiter \\", "--enable-foo \\"],
+        )
+        self.assertEqual(sglang_common.engine_arg(as_text, "mem_fraction_static", None), "0.50")
         for bad, message in (
             (["attention-backend aiter"], "must start with a --lowercase-flag"),
             (["--Attention aiter"], "must start with a --lowercase-flag"),
@@ -377,10 +381,12 @@ class TestOldKeys(_Case):
         self.assertEqual((loaded.container.env["EXTRA"], loaded.container.env["MORE"]), ("1", "2"))
         future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
         self.assertIn("container.runtime.args.env.HF_TOKEN (dropped)", future[0])
-        self.assertNotIn("fake-cred", json.dumps(loaded.server_env) + json.dumps(loaded.bp_dict))
-        self.assertEqual(loaded.server_env["HSA_FORCE_FINE_GRAIN_PCIE"], "1")
-        self.assertIn("EXTRA=1", loaded.bp_dict["add_export_env"])
-        self.assertNotIn("NCCL_DEBUG=ERROR", loaded.bp_dict["add_export_env"])
+        docker_env = loader.orchestrator_container(CLUSTER, loaded)["env"]
+        exports = sglang_common.extra_env_exports(loaded.container.env)
+        self.assertNotIn("fake-cred", json.dumps(docker_env) + exports)
+        self.assertEqual(docker_env["HSA_FORCE_FINE_GRAIN_PCIE"], "1")
+        self.assertIn("export EXTRA=1", exports.splitlines())
+        self.assertNotIn("NCCL_DEBUG", exports)
 
     def test_wide_ep_to_ep_and_dp(self):
         wide = {
@@ -397,14 +403,7 @@ class TestOldKeys(_Case):
         loaded = self.load(config, thresholds=thresholds)
         self.assertEqual((loaded.server_params.ep, loaded.server_params.dp), (True, 16))
         self.assertEqual(loaded.server_params.engine_args["deepep_mode"], "normal")
-        self.assertEqual(
-            {
-                key: loaded.bp_dict[key]
-                for key in ("enable_wideEP", "expert_parallelism", "attn_data_parallelism", "deepep_mode")
-            },
-            {"enable_wideEP": True, "expert_parallelism": "16", "attn_data_parallelism": "16", "deepep_mode": "normal"},
-        )
-        self.assertEqual(loaded.bp_dict["add_flags"], ["--moe-a2a-backend mori"])
+        self.assertEqual(sglang_common.server_flags_block(loaded, ""), "--moe-a2a-backend mori \\")
         off = self.load(self.old(server={**wide, "tensor_parallelism": "8", "enable_wideEP": False}))
         self.assertFalse(off.server_params.ep)
         self.assertNotIn("deepep_mode", off.server_params.engine_args)
@@ -413,7 +412,7 @@ class TestOldKeys(_Case):
             ({"attn_data_parallelism": "8"}, "attn_data_parallelism must equal tensor_parallelism"),
             ({"enable_wideEP": "yes"}, "enable_wideEP must be true or false"),
             ({"deepep_mode": "fast"}, "deepep_mode in normal"),
-            ({"add_flags": ["--tp-size 16"]}, "add_flags may not set --tp-size"),
+            ({"add_flags": ["--tp-size 16"]}, "engine_args may not set tp_size"),
         ):
             with self.subTest(server=server):
                 with self.assertRaisesRegex(ValueError, message):
@@ -433,7 +432,10 @@ class TestOldKeys(_Case):
                     self.load(config, thresholds=NEW_THRESHOLDS)
         shared_shape = _new_config()
         shared_shape["server_params"].update({"ep": True, "dp": 8})
-        self.assertEqual(self.load(shared_shape, thresholds=NEW_THRESHOLDS).bp_dict["attn_data_parallelism"], "8")
+        orch = mock.Mock(hosts=["n0", "n1"])
+        orch.exec_on_host.return_value = {"n0": "Mon Nov  9 12:00"}
+        env = SglangWideEP(self.load(shared_shape, thresholds=NEW_THRESHOLDS), orch=orch)._server_env_body()
+        self.assertIn("export EP=8\nexport ATTN_DP=8\n", env)
 
     def test_long_context_moves_only_when_activated(self):
         keys = {"context_length": "163840", "chunked_prefill_size": "8192", "max_prefill_tokens": "8192"}
@@ -443,35 +445,32 @@ class TestOldKeys(_Case):
             active.server_params.long_context.model_dump(), {"chunked_prefill_size": 8192, "max_prefill_tokens": 8192}
         )
         self.assertEqual(
-            sglang_common._long_context_cli_flags(active.bp_dict),
+            sglang_common._long_context_cli_flags(active),
             ["--context-length 163840", "--chunked-prefill-size 8192", "--max-prefill-tokens 8192"],
         )
         for server in ({**keys, "lng_ctx_activate": "false"}, dict(keys)):
             with self.subTest(server=server):
                 inactive = self.load(self.old(server=server))
                 self.assertIsNone(inactive.server_params.max_model_length)
-                self.assertEqual(sglang_common._long_context_cli_flags(inactive.bp_dict), [])
+                self.assertEqual(sglang_common._long_context_cli_flags(inactive), [])
 
     def test_sglang_cli_drops_and_probe_runs(self):
-        loaded = self.load(self.old())
-        self.assertNotIn("sglang_cli", loaded.inference)
-        owner = mock.Mock(inf_dict=loaded.inference, spec=["inf_dict", "_container_exec"])
+        self.assertNotIn("sglang_cli", self.load(self.old()).model_dump())
+        owner = mock.Mock(spec=["_container_exec"])
         owner._container_exec.return_value = {}
         self.assertEqual(sglang_common.resolve_sglang_cli(owner, ["n0"]), sglang_common.SGLANG_CLI_LATEST)
         owner._container_exec.assert_called_once()
 
     def test_mfu_inputs_move_to_sglang_block(self):
-        bench = self.load(self.old()).bp_dict["inference_tests"]["bench_serv_random"]
         main_bench = _old_config()["benchmark_params"]
-        for key in ("model_num_params", "peak_gpu_tflops"):
-            self.assertEqual(float(bench[key]), float(main_bench[key]))
+        self.assertEqual(
+            sglang_common.mfu_inputs(self.load(self.old())),
+            (float(main_bench["peak_gpu_tflops"]), float(main_bench["model_num_params"])),
+        )
         bare = self.old()
         for key in ("model_num_params", "peak_gpu_tflops"):
             del bare["benchmark_params"][key]
-        self.assertFalse(
-            {"model_num_params", "peak_gpu_tflops"}
-            & set(self.load(bare).bp_dict["inference_tests"]["bench_serv_random"])
-        )
+        self.assertEqual(sglang_common.mfu_inputs(self.load(bare)), (1300.0, 70e9))
 
 
 class TestNiah(_Case):
@@ -498,14 +497,21 @@ class TestNiah(_Case):
         self.assertEqual(loaded.thresholds.accuracy.custom_eval[entry.id]["pass_rate"].value, 0.9)
         self.assertEqual(
             loader.acc_cells_for_variant(loaded),
-            [{"cell_key": ACC, "isl": "131072", "osl": "1024", "specs": {"pass_rate": {"kind": "min", "value": 0.9}}}],
+            [
+                {
+                    "cell_key": ACC,
+                    "isl": "131072",
+                    "osl": "1024",
+                    "specs": {"pass_rate": {"kind": "min", "value": 0.9}},
+                    "entry": entry,
+                }
+            ],
         )
         for mode, lng in (("distributed", True), ("disaggregated", False)):
             with self.subTest(mode=mode, lng=lng):
                 dropped = self.load(self.disagg(lng=lng), mode=mode)
                 self.assertEqual(dropped.accuracy.custom_eval, [])
                 self.assertEqual(loader.acc_cells_for_variant(dropped), [])
-                self.assertNotIn("long_ctx_niah", dropped.bp_dict["inference_tests"])
         disagree = _new_config()
         disagree["server_params"]["max_model_length"] = 163840
         disagree["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
@@ -523,9 +529,9 @@ class TestNiah(_Case):
                 with self.assertRaisesRegex(ValueError, rf"long_ctx_niah\.{key}"):
                     self.load(self.disagg({**self.NIAH, key: value}), mode="disaggregated")
 
-    def _niah_verdict(self, bp_dict, expected, actual):
-        bench = copy.deepcopy(bp_dict["inference_tests"]["long_ctx_niah"])
-        bench["expected_results"] = {"auto": {"pass_rate": expected}}
+    def _main_verdict(self, settings, actual):
+        """The verdict main's NIAH check gives ``actual`` with ``settings`` as main's config wrote them."""
+        bench = {**settings, "expected_results": {"auto": {"pass_rate": 0.9}}}
         _cmd, scoring = LongContextNiahBenchmark.prepare(
             bench, port=8000, model_id="m", isl=131072, osl=1024, log_dir="/l", log_basename="b.log"
         )
@@ -534,18 +540,28 @@ class TestNiah(_Case):
             text, **LongContextNiahBenchmark.check_kwargs_from_scoring(scoring)
         )[0]
 
+    def _controller_niah(self, loaded, actual=0.9):
+        """Run the disaggregated controller's NIAH stage on ``loaded``'s cell; return its prepare input and verdict."""
+        orch = mock.Mock(hosts=["n0", "n1"], head_node="n0")
+        orch.exec_on_host.return_value = {"n0": "Mon Nov  9 12:00"}
+        orch.exec.return_value = {"n0": json.dumps({"task": "long_ctx_niah", "pass_rate": actual})}
+        im = SglangDisaggPD(loaded, orch=orch)
+        with (
+            mock.patch.object(LongContextNiahBenchmark, "prepare", wraps=LongContextNiahBenchmark.prepare) as prepare,
+            mock.patch("cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep"),
+            mock.patch("cvs.lib.inference.sglang.sglang_disagg_lib.fail_test"),
+        ):
+            summary = im.run_long_context_niah_accuracy(loader.acc_cells_for_variant(loaded)[0])
+        return prepare.call_args.args[0], summary["passed"]
+
     def test_niah_tolerance_folds_into_pass_rate(self):
         loaded = self.load(self.disagg({**self.NIAH, "tolerance_frac": "0.1"}), mode="disaggregated")
         folded = loader.acc_cells_for_variant(loaded)[0]["specs"]["pass_rate"]["value"]
         self.assertAlmostEqual(folded, 0.9 * 0.9 / 0.95)
-        main_bp = {"inference_tests": {"long_ctx_niah": {**self.NIAH, "tolerance_frac": "0.1"}}}
-        for actual in (0.8105, 0.8095):
+        for actual, passed in ((0.8105, True), (0.8095, False)):
             with self.subTest(actual=actual):
-                self.assertEqual(
-                    self._niah_verdict(loaded.bp_dict, folded, actual), self._niah_verdict(main_bp, 0.9, actual)
-                )
-        self.assertTrue(self._niah_verdict(loaded.bp_dict, folded, 0.8105))
-        self.assertFalse(self._niah_verdict(loaded.bp_dict, folded, 0.8095))
+                self.assertIs(self._main_verdict({**self.NIAH, "tolerance_frac": "0.1"}, actual), passed)
+                self.assertIs(self._controller_niah(loaded, actual)[1], passed)
 
     def test_niah_enable_thinking_moves_to_entry(self):
         loaded = self.load(self.disagg(), mode="disaggregated")
@@ -557,13 +573,11 @@ class TestNiah(_Case):
                 bench, port=8000, model_id="m", isl=131072, osl=1024, log_dir="/l", log_basename="b.log"
             )
 
-        self.assertEqual(prepared(loaded.bp_dict["inference_tests"]["long_ctx_niah"]), prepared(self.NIAH))
-        unset = self.load(
-            self.disagg({key: value for key, value in self.NIAH.items() if key != "enable_thinking"}),
-            mode="disaggregated",
-        )
+        self.assertEqual(prepared(self._controller_niah(loaded)[0]), prepared(self.NIAH))
+        main = {key: value for key, value in self.NIAH.items() if key != "enable_thinking"}
+        unset = self.load(self.disagg(main), mode="disaggregated")
         self.assertIsNone(unset.accuracy.custom_eval[0].enable_thinking)
-        self.assertNotIn("enable_thinking", unset.bp_dict["inference_tests"]["long_ctx_niah"])
+        self.assertEqual(prepared(self._controller_niah(unset)[0]), prepared(main))
 
 
 class TestCellsAndTiming(_Case):
@@ -580,7 +594,9 @@ class TestCellsAndTiming(_Case):
         self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
         self.assertEqual(loaded.thresholds.get(CELL_PP2)["mean_ttft_ms"], {"kind": "max", "value": 60000})
         cell = loader.perf_cells_for_variant(loaded)[0]
-        self.assertEqual((cell["cell_key"], cell["pp"], cell["benchmark_params"]["num_prompts"]), (CELL_PP2, "2", 50))
+        self.assertEqual(
+            (cell["cell_key"], cell["pp"], cell["benchmark_overrides"]["num_prompts"]), (CELL_PP2, "2", 50)
+        )
         self.assertEqual(loader.perf_specs_for_cell(loaded.thresholds, 1024, 1024, 64)["mean_ttft_ms"], 60000.0)
 
     def test_empty_runs_take_the_server_parallelism(self):
@@ -603,7 +619,7 @@ class TestCellsAndTiming(_Case):
         self.assertFalse(loaded.enforce_thresholds)
         self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["specs"], {})
 
-    def _polls(self, bp_dict, fetch_s):
+    def _polls(self, iterations, total, fetch_s):
         clock = [0.0]
         fetched = []
 
@@ -619,10 +635,10 @@ class TestCellsAndTiming(_Case):
             sglang_common.poll_for_inference_completion(
                 fetch,
                 lambda out: out,
-                iterations=int(bp_dict["inference_poll_iterations"]),
+                iterations=iterations,
                 waittime_between_iters=60,
-                total_timeout=int(bp_dict["inference_poll_total_timeout_sec"]),
-                inference_poll_iterations=int(bp_dict["inference_poll_iterations"]),
+                total_timeout=total,
+                inference_poll_iterations=iterations,
             )
         return len(fetched)
 
@@ -639,23 +655,24 @@ class TestCellsAndTiming(_Case):
                     )
                 )
                 self.assertEqual(loaded.timeouts.client_s, client_s)
-                main_bp = {"inference_poll_iterations": iterations, "inference_poll_total_timeout_sec": total}
-                self.assertEqual(self._polls(main_bp, 0), polls)
-                self.assertEqual(self._polls(loaded.bp_dict, 0), polls)
-                self.assertEqual(self._polls(loaded.bp_dict, 10), polls)
-        self.assertNotIn(
-            "inference_poll_iterations", self.load(_new_config() | {"timeouts": {}}, thresholds=NEW_THRESHOLDS).bp_dict
-        )
+                derived = sglang_common.client_poll_schedule(loaded.timeouts.client_s)
+                self.assertEqual(self._polls(int(iterations), int(total), 0), polls)
+                self.assertEqual(self._polls(*derived, 0), polls)
+                self.assertEqual(self._polls(*derived, 10), polls)
+        unset = self.load(_new_config() | {"timeouts": {}}, thresholds=NEW_THRESHOLDS)
+        self.assertEqual(sglang_common.client_poll_schedule(unset.timeouts.client_s), (16, 3600))
 
     def test_server_ready_schedule(self):
-        self.assertEqual(sglang_common.server_ready_schedule(self.load(self.old()).inference), (120, 16))
+        self.assertEqual(sglang_common.server_ready_schedule(self.load(self.old()).timeouts.server_ready_s), (120, 16))
         ready = _new_config() | {"timeouts": {"client_s": 1500, "server_ready_s": 1920}}
         self.assertEqual(
-            sglang_common.server_ready_schedule(self.load(ready, thresholds=NEW_THRESHOLDS).inference), (120, 16)
+            sglang_common.server_ready_schedule(self.load(ready, thresholds=NEW_THRESHOLDS).timeouts.server_ready_s),
+            (120, 16),
         )
         short = _new_config() | {"timeouts": {"server_ready_s": 300}}
         self.assertEqual(
-            sglang_common.server_ready_schedule(self.load(short, thresholds=NEW_THRESHOLDS).inference), (120, 3)
+            sglang_common.server_ready_schedule(self.load(short, thresholds=NEW_THRESHOLDS).timeouts.server_ready_s),
+            (120, 3),
         )
 
 
@@ -697,15 +714,10 @@ class TestChecksAndModes(_Case):
         self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
 
     def test_mode_from_module_node_counts(self):
-        single = self.load(self.old(), mode="single")
-        self.assertEqual(single.inference["_execution_hosts"], ["n0"])
-        distributed = self.load(self.old(), mode="distributed")
-        self.assertEqual(distributed.inference["server_node_list"], ["n0", "n1"])
-        disagg = self.load(self.old(), mode="disaggregated")
-        self.assertEqual(
-            (disagg.inference["prefill_node_list"], disagg.inference["decode_node_list"]), (["n0"], ["n1"])
-        )
-        self.assertEqual(self.load(self.old(), mode="single", cluster={}).inference.get("_execution_hosts"), None)
+        for mode, hosts in (("single", ["n0"]), ("distributed", ["n0", "n1"]), ("disaggregated", ["n0", "n1"])):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.load(self.old(), mode=mode).hosts, hosts)
+        self.assertEqual(self.load(self.old(), mode="single", cluster={}).hosts, [])
         for mode, nnodes, message in (
             ("distributed", "1", "distributed SGLang requires server_params.nnodes >= 2"),
             ("disaggregated", "1", "disaggregated SGLang requires server_params.nnodes >= 2"),
@@ -766,8 +778,14 @@ class TestChecksAndModes(_Case):
         thresholds = copy.deepcopy(NEW_THRESHOLDS)
         thresholds["accuracy"]["lm_eval"]["lm_eval_gsm8k"]["exact_match,flexible-extract"]["kind"] = "max"
         loaded = self.load(_new_config(), thresholds=thresholds)
-        bench = loaded.bp_dict["inference_tests"]["lm_eval_gsm8k"]
+        bench = loaded.lm_eval_settings("lm_eval_gsm8k")
         self.assertEqual(bench["expected_results"], {"gsm8k": {"exact_match,flexible-extract": 0.95}})
+        no_task = _new_config()
+        no_task["accuracy"] = {}
+        self.assertEqual(
+            self.load(no_task, thresholds=thresholds).lm_eval_settings("lm_eval_gsm8k"),
+            {"expected_results": bench["expected_results"]},
+        )
         _cmd, scoring = LmEvalBenchmark.prepare(
             bench,
             port=8000,

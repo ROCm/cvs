@@ -30,7 +30,6 @@ After an intended change, regenerate the golden file from the repo root with:
     python -m cvs.lib.inference.sglang.unittests.test_sglang_golden_commands --write
 '''
 
-import copy
 import json
 import re
 import sys
@@ -124,17 +123,15 @@ def _write_filled_config(template, out_dir, server_edits):
 def _load(config_file, cluster, mode):
     """Load one config for the suite.
 
-    Returns (variant, inference, bp_dict, container, perf_cells, acc_cells): the
-    object the fixtures give the stages as variant_config, the two controller
-    dicts, the merged container block and the cells the collection hooks build.
+    Returns (variant, container, perf_cells, acc_cells): the object the fixtures
+    give the stages as variant_config, the merged container block and the cells
+    the collection hooks build.
     """
     from cvs.lib.inference.sglang import sglang_config_loader as loader
 
     variant = loader.load_variant(config_file, cluster, mode, warn=False)
     return (
         variant,
-        variant.inference,
-        variant.bp_dict,
         loader.orchestrator_container(cluster, variant),
         loader.perf_cells_for_variant(variant),
         loader.acc_cells_for_variant(variant),
@@ -176,25 +173,17 @@ def _flat_values(specs):
     return {metric: float(spec["value"]) for metric, spec in (specs or {}).items()}
 
 
-def _controller(mode, inference, bp_dict, orch):
-    model = bp_dict["model"]
+def _controller(mode, variant, orch):
     if mode == "single":
-        return SglangSingle(model, inference, bp_dict, orch=orch, gpu_type="mi325")
+        return SglangSingle(variant, orch=orch, gpu_type="mi325")
     if mode == "distributed":
-        return distributed_controller_class(inference)(model, inference, bp_dict, orch=orch, gpu_type="mi325")
-    return SglangDisaggPD(model, inference, bp_dict, orch=orch, gpu_type="mi325")
+        return distributed_controller_class(variant)(variant, orch=orch, gpu_type="mi325")
+    return SglangDisaggPD(variant, orch=orch, gpu_type="mi325")
 
 
 def _run_cell(im, perf_cell, env_stage):
-    bench = im.bp_dict["inference_tests"]["bench_serv_random"]
-    bench.clear()
-    bench.update(perf_cell["benchmark_params"])
-    bench["input_length"] = perf_cell["isl"]
-    bench["output_length"] = perf_cell["osl"]
-    bench.setdefault("expected_results", {})["auto"] = dict(perf_cell["specs"])
-    im.bp_dict["max_concurrency"] = perf_cell["conc"]
     getattr(im, env_stage)()
-    im.benchserv_test_random(d_type="auto", verify=False)
+    im.benchserv_test_random(perf_cell)
 
 
 def _run_stages(mode, im, perf_cells, acc_cells):
@@ -220,11 +209,7 @@ def _run_stages(mode, im, perf_cells, acc_cells):
         im.launch_proxy_router()
         for acc_cell in acc_cells:
             im.setup_benchmark_serv_container_env()
-            bench = im.bp_dict["inference_tests"]["long_ctx_niah"]
-            bench["input_length"] = acc_cell["isl"]
-            bench["output_length"] = acc_cell["osl"]
-            bench.setdefault("expected_results", {})["auto"] = _flat_values(acc_cell["specs"])
-            im.run_long_context_niah_accuracy(isl=int(acc_cell["isl"]), osl=int(acc_cell["osl"]))
+            im.run_long_context_niah_accuracy(acc_cell)
         lm_eval_env = cell_env = "setup_benchmark_serv_container_env"
     for bench_key in ("hellaswag", "gsm8k"):
         getattr(im, lm_eval_env)()
@@ -237,9 +222,8 @@ def record_case(name):
     template, mode, cluster, server_edits = CASES[name]
     with tempfile.TemporaryDirectory() as tmp:
         config_file = _write_filled_config(CONFIG_DIR / template, tmp, server_edits)
-        variant, inference, bp_dict, container, perf_cells, acc_cells = _load(config_file, cluster, mode)
-    hosts = list(inference.get("_execution_hosts") or [])
-    orch = _RecordingOrch(hosts)
+        variant, container, perf_cells, acc_cells = _load(config_file, cluster, mode)
+    orch = _RecordingOrch(variant.hosts)
 
     def sleep(seconds):
         orch.records.append(f"sleep {seconds}")
@@ -247,7 +231,7 @@ def record_case(name):
     saved_errors = list(globals.error_list)
     try:
         with mock.patch("time.sleep", side_effect=sleep):
-            im = _controller(mode, copy.deepcopy(inference), copy.deepcopy(bp_dict), orch)
+            im = _controller(mode, variant, orch)
             _run_stages(mode, im, perf_cells, acc_cells)
     finally:
         globals.error_list = saved_errors

@@ -8,22 +8,21 @@ SGLang config model and loader.
 and the checks only SGLang needs. `load_variant` loads a config through the
 shared inference load path for the mode its test module runs, with SGLang's
 old-key rules below, so a 0.3.x config and its threshold file still load with
-one warning. The job controllers still read the ``inference`` and ``bp_dict``
-dicts, which the loader rebuilds from the validated config in the key names
-the controllers read.
+one warning. The job controllers read the validated config directly.
 '''
 
 import json
 import math
 import re
 from copy import deepcopy
-from collections import namedtuple
 from pathlib import Path
 
 from pydantic import Field, PositiveFloat, PrivateAttr, create_model, model_validator
 from typing import Optional
 
 from cvs.lib.inference.sglang.sglang_common import (
+    CLIENT_FIRST_WAIT_S,
+    CLIENT_POLL_INTERVAL_S,
     DEFAULT_SGLANG_DECODE_COORD_PORT,
     DEFAULT_SGLANG_DECODE_SERV_PORT,
     DEFAULT_SGLANG_DIST_INIT_PORT,
@@ -32,16 +31,14 @@ from cvs.lib.inference.sglang.sglang_common import (
     DEFAULT_SGLANG_SERVE_PORT,
     WIDE_EP_FLAG,
     WIDE_EP_ONLY_KEYS,
-    _DISAGG_PINNED_ROLE_KEYS,
     long_context_requested,
     resolve_disagg_execution_roles,
     resolve_distributed_execution_hosts,
     resolve_single_execution_hosts,
-    stamp_disagg_roles,
     validate_wide_ep_layout,
     wide_ep_enabled,
 )
-from cvs.lib.inference.utils.serving_flags import merged_container, refuse_false, serialize_cli_options
+from cvs.lib.inference.utils.serving_flags import merged_container, refuse_false
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
     OLD_KEY_DROPPED,
@@ -95,12 +92,7 @@ _LM_EVAL_FIELDS = frozenset(
         "exec_timeout_sec",
     }
 )
-_LM_EVAL_BENCH_IDS = ("lm_eval_hellaswag", "lm_eval_gsm8k")
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
-
-# The client starts polling 60 s after launch and polls every 90 s.
-_CLIENT_FIRST_WAIT_S = 60
-_CLIENT_POLL_INTERVAL_S = 90
 
 
 SglangBlock = create_model(
@@ -110,8 +102,6 @@ SglangBlock = create_model(
     model_num_params=(Optional[PositiveFloat], None),
     peak_gpu_tflops=(Optional[PositiveFloat], None),
 )
-
-ControllerViews = namedtuple("ControllerViews", "inference bp_dict server_env")
 
 
 def _check_sglang(self):
@@ -155,10 +145,10 @@ def _mode_check(mode):
         if server.ep:
             if server.dp != server.tp:
                 raise ValueError("SGLang wide expert parallelism needs server_params.dp equal to server_params.tp")
-            validate_wide_ep_layout(_legacy_server_params(self), nnodes=server.nnodes)
+            validate_wide_ep_layout(server)
         elif server.dp != 1:
             raise ValueError("SGLang runs server_params.dp above 1 only with server_params.ep true")
-        if _legacy_server_params(self).get("lng_ctx_activate"):
+        if self.long_context_active:
             # The disaggregated controller defaults the context length to 131072.
             needed = [("server_params.long_context.chunked_prefill_size", server.long_context.chunked_prefill_size)]
             if mode != "disaggregated":
@@ -177,7 +167,7 @@ def _mode_check(mode):
 
 class _SglangVariant(InferenceVariantConfig):
     _mode = PrivateAttr(default="")
-    _views = PrivateAttr(default=None)
+    _hosts = PrivateAttr(default_factory=list)
     _gpu_type = PrivateAttr(default=None)
 
     @property
@@ -185,16 +175,37 @@ class _SglangVariant(InferenceVariantConfig):
         return self._mode
 
     @property
-    def inference(self):
-        return self._views.inference
+    def hosts(self):
+        """The cluster hosts this mode runs on, in ``node_dict`` order; empty without a ``node_dict``."""
+        return list(self._hosts)
 
     @property
-    def bp_dict(self):
-        return self._views.bp_dict
+    def long_context_active(self):
+        """True when the servers take the long-context flags; NIAH runs need them too."""
+        server = self.server_params
+        return (
+            server.max_model_length is not None
+            or bool(self.accuracy.custom_eval)
+            or bool(server.long_context.model_fields_set)
+        )
 
-    @property
-    def server_env(self):
-        return self._views.server_env
+    def lm_eval_settings(self, task_id):
+        """The settings dict ``LmEvalBenchmark.prepare`` reads for one lm-eval task, with its threshold.
+
+        A threshold with no task of that id runs lm-eval with its defaults.
+        """
+        task = {task.id: task for task in self.accuracy.lm_eval.tasks}.get(task_id)
+        settings = {}
+        if task is not None:
+            settings = {
+                field: _whole(getattr(task, field))
+                for field in sorted(task.model_fields_set & _LM_EVAL_FIELDS - {"id", "task", "tasks"})
+            }
+            settings["tasks"] = ",".join(task.task_names())
+        specs = self.lm_eval_thresholds(task_id)
+        if specs:
+            settings["expected_results"] = {task_id.removeprefix("lm_eval_"): flat_expected_from_specs(specs)}
+        return settings
 
     @property
     def gpu_arch(self):
@@ -494,8 +505,8 @@ def _container_env_rule(config):
 
 def _client_s(iterations, total):
     """Seconds the old poll keys gave the client: the first wait plus 90 s per poll they allowed."""
-    polls = min(iterations, math.ceil(max(total, 0) / _CLIENT_POLL_INTERVAL_S) + 1)
-    return _CLIENT_FIRST_WAIT_S + _CLIENT_POLL_INTERVAL_S * max(polls, 0)
+    polls = min(iterations, math.ceil(max(total, 0) / CLIENT_POLL_INTERVAL_S) + 1)
+    return CLIENT_FIRST_WAIT_S + CLIENT_POLL_INTERVAL_S * max(polls, 0)
 
 
 def _lm_eval_tasks_rule(config):
@@ -755,155 +766,16 @@ def resolve_old_sglang_keys(raw, mode):
     )
 
 
-# ---------- controller views ----------
-
-
-def _flag_entry(name, value):
-    return " ".join(serialize_cli_options({name: value}))
-
-
-def _legacy_server_params(config):
-    """``server_params`` in the key names the controllers read."""
-    server = config.server_params
-    engine_args = dict(server.engine_args)
-    legacy = {
-        "model": server.model,
-        "tensor_parallelism": str(server.tp),
-        "pipeline_parallelism": str(server.pp),
-        "serve_port": str(server.port),
-        "dist_init_port": str(server.master_port),
-    }
-    if server.nnodes is not None:
-        legacy["nnodes"] = str(server.nnodes)
-    for flag, key in (("mem_fraction_static", "memory_fraction"), ("log_level", "log_level")):
-        if flag in engine_args:
-            legacy[key] = str(engine_args.pop(flag))
-    if server.ep:
-        legacy[WIDE_EP_FLAG] = True
-        legacy["expert_parallelism"] = str(server.tp)
-        legacy["attn_data_parallelism"] = str(server.dp)
-        if "deepep_mode" in engine_args:
-            legacy["deepep_mode"] = str(engine_args.pop("deepep_mode"))
-    long_context = server.long_context
-    if server.max_model_length is not None or config.accuracy.custom_eval or long_context.model_fields_set:
-        legacy["lng_ctx_activate"] = True
-        if server.max_model_length is not None:
-            legacy["context_length"] = str(server.max_model_length)
-        for key in ("chunked_prefill_size", "max_prefill_tokens"):
-            if getattr(long_context, key) is not None:
-                legacy[key] = str(getattr(long_context, key))
-    if engine_args:
-        legacy["add_flags"] = [_flag_entry(name, value) for name, value in engine_args.items()]
-    client_s = config.timeouts.client_s
-    if client_s is not None:
-        polls = math.ceil(max(client_s - _CLIENT_FIRST_WAIT_S, 0) / _CLIENT_POLL_INTERVAL_S)
-        legacy["inference_poll_iterations"] = str(polls)
-        # A backstop only: the poll count bounds the wait, and a tighter total could
-        # cut the last poll when each log read takes a few seconds.
-        legacy["inference_poll_total_timeout_sec"] = str(2 * client_s)
-    if config.timeouts.server_ready_s is not None:
-        legacy["server_ready_s"] = str(config.timeouts.server_ready_s)
-    return legacy
+# ---------- hosts and container ----------
 
 
 def _whole(value):
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
-def _legacy_lm_eval_task(task):
-    values = {
-        field: _whole(getattr(task, field))
-        for field in sorted(task.model_fields_set & _LM_EVAL_FIELDS - {"task", "tasks"})
-    }
-    values["tasks"] = ",".join(task.task_names())
-    return values
-
-
-def _legacy_benchmark_params(config):
-    benchmark = {
-        "backend": "sglang",
-        "num_prompts": config.benchmark_params.num_prompts,
-        "random_range_ratio": config.benchmark_params.random_range_ratio,
-    }
-    benchmark.update(config.sglang.model_dump(exclude_none=True))
-    return benchmark
-
-
-def _legacy_threshold_cells(config):
-    return {
-        f"{_BENCH_PREFIX}{task_id}": {metric: spec.model_dump(exclude_unset=True) for metric, spec in cell.items()}
-        for task_id, cell in config.thresholds.accuracy.lm_eval.items()
-    }
-
-
-def _legacy_raw(config):
-    container = config.container
-    raw = {
-        "paths": config.paths.model_dump(),
-        "container": {
-            "image": container.image,
-            "name": container.name,
-            "lifetime": container.lifetime,
-            "runtime": {"args": {**container.runtime.args.model_dump(), "env": dict(container.env)}},
-        },
-        "server_params": _legacy_server_params(config),
-        "benchmark_params": _legacy_benchmark_params(config),
-        "enforce_thresholds": config.enforce_thresholds,
-        "threshold_json": config.threshold_json,
-        "accuracy": {"tasks": [_legacy_lm_eval_task(task) for task in config.accuracy.lm_eval.tasks]},
-    }
-    if config.accuracy.custom_eval:
-        entry = config.accuracy.custom_eval[0]
-        niah = {"num_prompts": entry.num_prompts, "seed": entry.seed}
-        if entry.enable_thinking is not None:
-            niah["enable_thinking"] = entry.enable_thinking
-        raw["long_ctx_niah"] = niah
-    return raw
-
-
-def _mounts_to_volume_dict(mounts):
-    volumes = {}
-    for mount in mounts:
-        host, separator, container = str(mount).partition(":")
-        if separator and host and container:
-            volumes[host] = container
-    return volumes
-
-
-def _accuracy_tasks_to_inference_tests(accuracy):
-    inference_tests = {}
-    for raw_task in accuracy.get("tasks") or []:
-        task = dict(raw_task)
-        inference_tests[str(task.pop("id"))] = task
-    return inference_tests
-
-
-_RUNTIME_ENV_TO_INFERENCE = {
-    "NCCL_IB_HCA": "nccl_ib_hca",
-    "NCCL_SOCKET_IFNAME": "nccl_socket_ifname",
-    "GLOO_SOCKET_IFNAME": "gloo_socket_ifname",
-    "GLOO_TCP_IFNAME": "gloo_tcp_ifname",
-    "NCCL_IB_GID_INDEX": "nccl_ib_gid_index",
-    "NCCL_DEBUG": "nccl_debug",
-    "HSA_FORCE_FINE_GRAIN_PCIE": "hsa_force_fine_grain_pcie",
-}
-
-
-def _add_export_env_from_runtime(runtime_env):
-    """KEY=VALUE lines for in-container ``export`` from the env the controllers do not name."""
-    entries = []
-    for key, value in runtime_env.items():
-        if key in _RUNTIME_ENV_TO_INFERENCE or key == "HF_TOKEN":
-            continue
-        line = f"{key}={value}"
-        if line not in entries:
-            entries.append(line)
-    return entries
-
-
-def _server_env(runtime_env):
+def _server_env(env):
     """The container's ``docker run -e`` set: the config's env with HSA's default."""
-    env = dict(runtime_env)
+    env = dict(env)
     hsa = str(env.get("HSA_FORCE_FINE_GRAIN_PCIE") or "").strip()
     env["HSA_FORCE_FINE_GRAIN_PCIE"] = hsa or "1"
     # The token is read from hf_token_file inside the container. A literal
@@ -912,93 +784,15 @@ def _server_env(runtime_env):
     return env
 
 
-def _unified_runtime_views(raw, thresholds):
-    """Build the controller dicts from the legacy-named config."""
-    paths = dict(raw.get("paths") or {})
-    container = dict(raw.get("container") or {})
-    runtime_args = dict((container.get("runtime") or {}).get("args") or {})
-    server = dict(raw["server_params"])
-    params = dict(server)
-
-    benchmark = dict(raw.get("benchmark_params") or {})
-    benchmark["enforce_thresholds"] = raw.get("enforce_thresholds", True)
-    inference_tests = {"bench_serv_random": benchmark}
-    if raw.get("long_ctx_niah") is not None:
-        inference_tests["long_ctx_niah"] = dict(raw["long_ctx_niah"])
-    inference_tests.update(_accuracy_tasks_to_inference_tests(raw.get("accuracy") or {}))
-    params["inference_tests"] = inference_tests
-    params["threshold_file"] = str(raw.get("threshold_json") or "")
-
-    runtime_env = dict(runtime_args.get("env") or {})
-    add_export_env = _add_export_env_from_runtime(runtime_env)
-    if add_export_env:
-        params["add_export_env"] = add_export_env
-
-    inference = {
-        "container_image": container.get("image"),
-        "container_name": container.get("name"),
-        "container_lifetime": container.get("lifetime", "per_run"),
-        "hf_token_file": paths.get("hf_token_file"),
-        "log_dir": paths.get("log_dir"),
-        "shm_size": runtime_args.get("shm_size"),
-        "container_config": {
-            "device_list": list(runtime_args.get("devices") or []),
-            "volume_dict": _mounts_to_volume_dict(list(runtime_args.get("volumes") or [])),
-            "env_dict": dict(runtime_env),
-        },
-    }
-    for key, value in server.items():
-        if key in ("serve_port", "model"):
-            continue
-        inference[key] = value
-    for env_key, inference_key in _RUNTIME_ENV_TO_INFERENCE.items():
-        if env_key in runtime_env:
-            inference[inference_key] = runtime_env[env_key]
-    hsa_force = inference.get("hsa_force_fine_grain_pcie")
-    hsa_force = "" if hsa_force is None else str(hsa_force).strip()
-    inference["hsa_force_fine_grain_pcie"] = hsa_force or "1"
-    inference["proxy_router_serv_port"] = str(server.get("serve_port") or DEFAULT_SGLANG_SERVE_PORT)
-    inference["dist_init_port"] = str(inference.get("dist_init_port") or DEFAULT_SGLANG_DIST_INIT_PORT)
-    inference["proxy_router_port"] = inference["proxy_router_serv_port"]
-    inference["prefill_serv_port"] = DEFAULT_SGLANG_PREFILL_SERV_PORT
-    inference["decode_serv_port"] = DEFAULT_SGLANG_DECODE_SERV_PORT
-    inference["prefill_coordinator_port"] = DEFAULT_SGLANG_PREFILL_COORD_PORT
-    inference["decode_coordinator_port"] = DEFAULT_SGLANG_DECODE_COORD_PORT
-
-    for bench_name in _LM_EVAL_BENCH_IDS:
-        specs = thresholds.get(f"{_BENCH_PREFIX}{bench_name}")
-        if specs:
-            bench = inference_tests.setdefault(bench_name, {})
-            bench.setdefault("expected_results", {})[bench_name.removeprefix("lm_eval_")] = flat_expected_from_specs(
-                specs
-            )
-    return inference, params, _server_env(runtime_env)
-
-
-def _stamp_hosts(inference, mode, cluster_dict):
+def _execution_hosts(config, mode, cluster_dict):
     if not cluster_dict.get("node_dict"):
-        return
+        return []
+    nnodes = config.server_params.nnodes
     if mode == "single":
-        hosts = resolve_single_execution_hosts(cluster_dict)
-        inference["_execution_hosts"] = list(hosts)
-        inference["benchmark_serv_node"] = hosts[0]
-    elif mode == "distributed":
-        hosts = resolve_distributed_execution_hosts(cluster_dict, inference)
-        inference["_execution_hosts"] = list(hosts)
-        inference["server_node_list"] = list(hosts)
-        inference["benchmark_serv_node"] = hosts[0]
-    else:
-        for key in _DISAGG_PINNED_ROLE_KEYS:
-            inference.pop(key, None)
-        stamp_disagg_roles(inference, resolve_disagg_execution_roles(cluster_dict, inference))
-
-
-def controller_views(config, cluster_dict):
-    """The ``inference`` and ``bp_dict`` dicts and container env the SGLang controllers read."""
-    inference, bp_dict, server_env = _unified_runtime_views(_legacy_raw(config), _legacy_threshold_cells(config))
-    bp_dict["model"] = config.server_params.model
-    _stamp_hosts(inference, config.mode, cluster_dict)
-    return ControllerViews(inference, bp_dict, server_env)
+        return resolve_single_execution_hosts(cluster_dict)
+    if mode == "distributed":
+        return resolve_distributed_execution_hosts(cluster_dict, nnodes)
+    return resolve_disagg_execution_roles(cluster_dict, nnodes)["hosts"]
 
 
 # ---------- public API ----------
@@ -1016,7 +810,6 @@ def flat_expected_from_specs(specs):
 
 def perf_cells_for_variant(config):
     """The configured performance cells, in run order, with each cell's client overrides."""
-    base_benchmark = dict(config.bp_dict["inference_tests"]["bench_serv_random"])
     cells = []
     for key in config.runs:
         axes = parse_cell_key(key)
@@ -1031,7 +824,6 @@ def perf_cells_for_variant(config):
                 "conc": str(axes["concurrency"]),
                 "specs": config.thresholds.get(key, {}),
                 "benchmark_overrides": overrides,
-                "benchmark_params": {**base_benchmark, **overrides},
             }
         )
     return cells
@@ -1048,6 +840,7 @@ def acc_cells_for_variant(config):
                 "isl": str(entry.isl),
                 "osl": str(entry.osl),
                 "specs": {metric: spec.model_dump(exclude_unset=True) for metric, spec in cell.items()},
+                "entry": entry,
             }
         )
     return cells
@@ -1068,7 +861,7 @@ def perf_specs_for_cell(thresholds, isl, osl, conc):
 
 def orchestrator_container(cluster_dict, config):
     """The cluster's container block with the config's merged over it, env as the controllers set it."""
-    container = config.container.model_copy(update={"env": dict(config.server_env)})
+    container = config.container.model_copy(update={"env": _server_env(config.container.env)})
     return merged_container(cluster_dict, config.model_copy(update={"container": container}))
 
 
@@ -1078,7 +871,7 @@ def load_variant(config_path, cluster_dict, mode, warn=True):
     Runs the shared inference load path with SGLang's old-key rules: placeholders,
     the threshold file it names (none records every metric without gating), one
     warning naming each old key unless ``warn`` is false, then validation, then
-    the controller views with hosts picked from ``cluster_dict``. A config older
+    the mode's hosts picked from ``cluster_dict``. A config older
     than 0.3.0 raises ValueError. A config that does not validate raises
     `ConfigError` naming each field, never a value.
     """
@@ -1093,5 +886,5 @@ def load_variant(config_path, cluster_dict, mode, warn=True):
         resolve_old=lambda raw: resolve_old_sglang_keys(raw, mode),
         warn=warn,
     )
-    config._views = controller_views(config, cluster_dict)
+    config._hosts = _execution_hosts(config, mode, cluster_dict)
     return config
