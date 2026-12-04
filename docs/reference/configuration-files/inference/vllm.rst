@@ -288,7 +288,7 @@ Wide-EP serves a mixture-of-experts model as ``server_params.dp`` data-parallel 
    * - ``pp`` is 1 and ``vllm.distributed_executor_backend`` is ``"mp"``
      - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
    * - ``tp`` is a multiple of ``dp``
-     - ``server_params.dp > 1 requires server_params.tp to be a multiple of server_params.dp``
+     - ``tp must be a multiple of dp``
 
 With wide-EP on, ``tp`` is the total GPU count of the group across all hosts, and the cell keys use ``tp``. Each of the ``dp`` ranks runs ``tp`` ÷ ``dp`` GPUs, so ``tp`` 16 and ``dp`` 16 is one GPU per rank. CVS passes ``tp`` ÷ ``dp`` as ``--tensor-parallel-size`` and adds ``--enable-expert-parallel`` and ``--data-parallel-size``. On two or more hosts it adds ``--data-parallel-size-local`` (``dp`` divided by the host count), ``--data-parallel-address`` (the cluster head), and ``--data-parallel-rpc-port`` (``master_port``). Every host above the first also gets ``--data-parallel-start-rank`` and ``--headless``. The mp ``--node-rank``, ``--master-addr``, and ``--nnodes`` flags are not emitted. Set ``dp`` to a multiple of the host count.
 
@@ -1233,7 +1233,7 @@ Common error messages and their causes and fixes are listed below.
      - Set ``server_params.ep`` to ``true``, or set ``server_params.dp`` to 1.
    * - ``server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp``
      - Wide-EP runs on ``mp`` without pipeline parallelism.
-   * - ``server_params.dp > 1 requires server_params.tp to be a multiple of server_params.dp``
+   * - ``tp must be a multiple of dp``
      - ``tp`` is the group's total GPU count and each of the ``dp`` ranks gets ``tp`` ÷ ``dp`` of them. Set ``tp`` to a multiple of ``dp``.
    * - ``wide-EP mori check failed``
      - A node's container has no ``amd_mori``, and the pinned ``pip install`` did not fix it. The message ends with that node's pip output. Use an image that ships ``amd_mori``, or give the nodes a pip index that serves the pinned version.

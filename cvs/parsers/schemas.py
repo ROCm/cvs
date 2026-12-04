@@ -1584,11 +1584,20 @@ def _check_engine_args(self):
     return self
 
 
+def _check_dp_divides_tp(self):
+    if self.tp % self.dp:
+        raise ValueError(f"tp must be a multiple of dp, got tp={self.tp} dp={self.dp}")
+    return self
+
+
 # One class for every engine; any other server flag goes in ``engine_args``.
 ServingServerParams = create_model(
     "ServingServerParams",
     __base__=_Forbid,
-    __validators__={"_check_engine_args": model_validator(mode="after")(_check_engine_args)},
+    __validators__={
+        "_check_engine_args": model_validator(mode="after")(_check_engine_args),
+        "_check_dp_divides_tp": model_validator(mode="after")(_check_dp_divides_tp),
+    },
     model=(str, ...),
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
