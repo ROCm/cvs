@@ -212,7 +212,7 @@ h1 { font-size: 1.75rem; font-weight: 600; margin: 0 0 0.25rem; letter-spacing: 
 .meta-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.75rem 1rem; }
 .meta-item { display: flex; flex-direction: column; gap: 0.15rem; }
 .meta-k { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-.meta-v { font-size: 0.9rem; font-weight: 500; word-break: break-word; }
+.meta-v { font-size: 0.9rem; font-weight: 500; word-break: break-word; white-space: pre-wrap; }
 .meta-v a { color: var(--accent2); text-decoration: none; }
 .meta-v a:hover { text-decoration: underline; }
 .cmd-pre { margin: 0; padding: 0.85rem 1rem; border-radius: 8px; border: 1px solid var(--border);

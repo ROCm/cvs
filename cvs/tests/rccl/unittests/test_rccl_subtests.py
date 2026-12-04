@@ -218,7 +218,7 @@ class TestRcclSubtests(unittest.TestCase):
         fake = _CapturingSubtests()
 
         def run_pairwise(_orch, node_pair_mgmt, **_kwargs):
-            return (None, False) if node_pair_mgmt[-1] == 'n2' else (self.raw, True)
+            return (None, False, []) if node_pair_mgmt[-1] == 'n2' else (self.raw, True, [])
 
         with (
             patch.object(rccl_pairwise, 'is_managed_compute', return_value=False),
@@ -244,10 +244,54 @@ class TestRcclSubtests(unittest.TestCase):
         fake = _CapturingSubtests()
         with (
             patch.object(rccl_pairwise, 'is_managed_compute', return_value=False),
-            patch.object(rccl_pairwise, 'run_pairwise_rccl', return_value=(None, False)),
+            patch.object(rccl_pairwise, 'run_pairwise_rccl', return_value=(None, False, [])),
         ):
             with self.assertRaises(pytest.fail.Exception):
                 rccl_pairwise.test_rccl_pairwise(None, ['n0'], {}, ['v0'], request, fake)
         self.assertEqual(fake.calls, [{'phase': '0', 'node': 'n0'}])
         self.assertEqual(len(fake.failures), 1)
         self.assertEqual(registry.benchmark_metric_rows_for_nodeid(request.node.nodeid)[0]['status'], 'fail')
+
+    def test_pairwise_phase_reason_includes_launch_details(self):
+        request = SimpleNamespace(
+            node=SimpleNamespace(nodeid='cvs/tests/rccl/rccl_pairwise.py::test_rccl_pairwise', stash={})
+        )
+        fake = _CapturingSubtests()
+        detail = 'RCCL launch failed with exit code 1 on n0: mpirun ...\nLast lines of launcher output:\nmpirun: unrecognized option'
+
+        def run_pairwise(_orch, node_pair_mgmt, **_kwargs):
+            return (None, False, [detail]) if node_pair_mgmt[-1] == 'n2' else (self.raw, True, [])
+
+        with (
+            patch.object(rccl_pairwise, 'is_managed_compute', return_value=False),
+            patch.object(rccl_pairwise, '_persist_pairwise_artifact'),
+            patch.object(rccl_pairwise, '_phase1_survivors', None),
+            patch.object(rccl_pairwise, 'run_pairwise_rccl', side_effect=run_pairwise),
+            self.assertRaises(pytest.fail.Exception),
+        ):
+            rccl_pairwise.test_rccl_pairwise(None, ['n0', 'n1', 'n2'], {}, ['v0', 'v1', 'v2'], request, fake)
+        self.assertIn('Pairwise test failed', fake.failures[0])
+        self.assertIn('exit code 1', fake.failures[0])
+        self.assertIn('unrecognized option', fake.failures[0])
+        self.assertIn('Pairwise test failed: Phase1 n0 <-> n2', globals.error_list)
+        self.assertFalse(any('unrecognized option' in error for error in globals.error_list))
+
+    def test_pairwise_incremental_reason_includes_launch_details(self):
+        request = SimpleNamespace(
+            node=SimpleNamespace(nodeid='cvs/tests/rccl/rccl_pairwise.py::test_rccl_incremental', stash={})
+        )
+        fake = _CapturingSubtests()
+        detail = 'RCCL launch failed with exit code 1 on n0: mpirun ...\nLast lines of launcher output:\nmpirun: unrecognized option'
+        with (
+            patch.object(rccl_pairwise, 'is_managed_compute', return_value=False),
+            patch.object(rccl_pairwise, '_persist_pairwise_artifact'),
+            patch.object(rccl_pairwise, '_phase1_survivors', ['n1']),
+            patch.object(rccl_pairwise, 'run_pairwise_rccl', return_value=(None, False, [detail])),
+            self.assertRaises(pytest.fail.Exception),
+        ):
+            rccl_pairwise.test_rccl_incremental(None, ['n0', 'n1'], {}, ['v0', 'v1'], request, fake)
+        self.assertIn('Incremental test failed', fake.failures[0])
+        self.assertIn('exit code 1', fake.failures[0])
+        self.assertIn('unrecognized option', fake.failures[0])
+        self.assertTrue(any(error.startswith('Incremental test failed') for error in globals.error_list))
+        self.assertFalse(any('unrecognized option' in error for error in globals.error_list))

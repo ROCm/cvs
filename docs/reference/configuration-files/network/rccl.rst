@@ -162,6 +162,9 @@ Configuration parameters for RCCL suites:
    * - ``mpi_pml``
      - ``"auto"``
      - MPI point-to-point messaging layer (auto, ucx, ob1).
+   * - ``mpi_extra_args``
+     - ``["--report-bindings"]``
+     - Extra ``mpirun`` arguments, appended before the rank command. Each entry is inserted as written. Do not repeat MCA keys CVS sets; use ``mpi_pml`` and ``mpi_oob_port``. Ignored under managed compute.
 
 **RCCL Test Parameters (rccl_test_params):**
 
