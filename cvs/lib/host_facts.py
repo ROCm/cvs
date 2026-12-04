@@ -153,9 +153,11 @@ def _covers_every_gpu(reader, reported):
     """Whether a tool reported at least the GPUs ``lspci`` lists.
 
     At least, not exactly: a partitioned GPU (CPX mode) is listed once by ``lspci``
-    but as several logical GPUs by ``amd-smi``.
+    but as several logical GPUs by ``amd-smi``. When ``lspci`` lists none, coverage
+    cannot be checked, so no reading counts as covering every GPU.
     """
-    return reported >= _accelerator_count(reader)
+    count = _accelerator_count(reader)
+    return count > 0 and reported >= count
 
 
 def gpu_count(reader):
@@ -200,13 +202,17 @@ def parse_pcie_links(output):
     return links
 
 
+def _read_links(reader, dirs):
+    """The PCIe links of ``dirs``, or ``[]`` unless a row came back for every one."""
+    links = parse_pcie_links(reader.run(pcie_link_cmd(dirs))) if dirs else []
+    return links if len(links) == len(dirs) else []
+
+
 def _gpu_links(reader):
     buses = reader.for_node(rocm_plib.get_gpu_pcie_bus_dict(reader.handle, use_sudo=False)) or {}
     bdfs = [str(card.get('PCI Bus', '')).lower() for card in buses.values() if isinstance(card, dict)]
     dirs = [f'/sys/bus/pci/devices/{bdf}' for bdf in bdfs if bdf]
-    if not dirs or not _covers_every_gpu(reader, len(dirs)):
-        return []
-    return parse_pcie_links(reader.run(pcie_link_cmd(dirs)))
+    return _read_links(reader, dirs) if _covers_every_gpu(reader, len(dirs)) else []
 
 
 def gpu_pcie_speed(reader):
@@ -218,10 +224,17 @@ def gpu_pcie_width(reader):
 
 
 def _backend_groups(reader):
-    """Candidate backend NIC lists: the largest same-model RDMA netdev groups, management NICs excluded."""
+    """Candidate backend NIC lists: the largest same-model RDMA netdev groups, management NICs excluded.
+
+    Raises when ``lshw`` does not list an RDMA netdev: its model is unknown, so any
+    list would be a guess that might leave a backend NIC out.
+    """
     lshw = reader.for_node(linux_utils.get_lshw_network_dict(reader.handle, use_sudo=False)) or {}
     rdma_netdevs = reader.for_node(linux_utils.get_rdma_capable_devices_dict(reader.handle)) or []
     management = reader.for_node(linux_utils.get_management_netdev_dict(reader.handle)) or []
+    unlisted = [name for name in rdma_netdevs if name not in lshw and name not in management]
+    if unlisted:
+        raise ValueError(f'lshw does not list RDMA netdevs {", ".join(unlisted)}, so their NIC model is unknown')
     return [names for _, names in linux_utils.backend_nic_groups(lshw, rdma_netdevs, management)]
 
 
@@ -238,8 +251,7 @@ def backend_nic_count(reader):
 
 
 def _nic_links(reader):
-    dirs = [f'/sys/class/net/{name}/device' for name in _backend_nics(reader)]
-    return parse_pcie_links(reader.run(pcie_link_cmd(dirs))) if dirs else []
+    return _read_links(reader, [f'/sys/class/net/{name}/device' for name in _backend_nics(reader)])
 
 
 def nic_pcie_speed(reader):
@@ -262,16 +274,17 @@ def nic_link_speed(reader):
 def _rdma_groups(reader):
     """The RDMA device names behind each candidate backend NIC list, in the same order.
 
-    A list with a netdev that ``rdma link`` does not map to a device is left out, so a
-    partial device list is never offered as the answer.
+    Raises when ``rdma link`` maps a candidate netdev to no device. Dropping that list
+    would offer a partial device list, or settle a tie between two NIC models, on
+    missing data.
     """
     rdma = reader.for_node(linux_utils.get_rdma_nic_dict(reader.handle)) or {}
     by_netdev = {info.get('eth_device'): dev for dev, info in rdma.items() if info.get('eth_device')}
-    return [
-        [by_netdev[name] for name in group]
-        for group in reader.shared('backend_groups', _backend_groups)
-        if all(name in by_netdev for name in group)
-    ]
+    groups = reader.shared('backend_groups', _backend_groups)
+    unmapped = [name for group in groups for name in group if name not in by_netdev]
+    if unmapped:
+        raise ValueError(f'rdma link maps backend netdevs {", ".join(unmapped)} to no RDMA device')
+    return [[by_netdev[name] for name in group] for group in groups]
 
 
 def rdma_interfaces(reader):
@@ -352,11 +365,13 @@ def _firmware(reader):
     """Map each firmware id to its distinct versions, for ids every GPU on the node reports."""
     payload = reader.for_node(rocm_plib.get_amd_smi_fw_dict(reader.handle, use_sudo=False))
     gpus = payload.get('gpu_data', []) if isinstance(payload, dict) else payload or []
+    if not gpus:
+        raise RuntimeError('amd-smi firmware gave no GPU entries (no output, or output that is not JSON)')
     per_gpu = []
     for gpu in gpus:
         entries = gpu.get('fw_list', []) if isinstance(gpu, dict) else []
         per_gpu.append({e.get('fw_id'): str(e['fw_version']) for e in entries if e.get('fw_version') not in (None, '')})
-    if not per_gpu or not _covers_every_gpu(reader, len(per_gpu)):
+    if not _covers_every_gpu(reader, len(per_gpu)):
         return {}
     complete = set.intersection(*(set(versions) for versions in per_gpu))
     return {fw_id: _unique(versions[fw_id] for versions in per_gpu) for fw_id in complete if fw_id}
