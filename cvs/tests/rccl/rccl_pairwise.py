@@ -114,14 +114,13 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
         )
         result_dict = job.run_perf()
         log.info('Pairwise result for %s: %s', phase_label, result_dict)
-        if result_dict:
-            rccl_res_dict[phase_label] = result_dict
-            rccl_run_nodes[phase_label] = list(node_pair_mgmt)
     except Exception as exc:
         log.error('Pairwise RCCL failed for %s: %s', phase_label, exc)
         fail_test(f'Pairwise RCCL for {phase_label} raised {exc!r}')
         result_dict = None
     finally:
+        rccl_res_dict[phase_label] = result_dict or []
+        rccl_run_nodes[phase_label] = list(node_pair_mgmt)
         if job is not None:
             rccl_verdicts.extend(
                 dict(verdict, label=phase_label) for verdict in (job.verdicts or []) if isinstance(verdict, dict)
