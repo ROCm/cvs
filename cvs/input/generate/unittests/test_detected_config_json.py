@@ -368,6 +368,36 @@ class TestGeneratorCli(unittest.TestCase):
         detect.assert_not_called()
         self.assertFalse(os.path.exists(path))
 
+    def test_an_unusable_cluster_file_stops_before_the_template_is_written(self):
+        path = os.path.join(self.tmp.name, 'template.json')
+        without_user = {k: v for k, v in CLUSTER.items() if k != 'username'}
+        cases = (
+            ({**CLUSTER, 'node_dict': {}}, [], 'no nodes in node_dict'),
+            (CLUSTER, ['--golden_node', '10.9.9.9'], 'is not a node in the cluster file'),
+            (without_user, [], 'cannot be used to reach 10.0.0.11'),
+        )
+        for cluster, extra, expected in cases:
+            with self.subTest(expected=expected):
+                cluster_file = self._write('cluster.json', json.dumps(cluster))
+                with patch.object(dcj, 'built_template', return_value=self.BUILT):
+                    message = self._exit_message(['--cluster_file', cluster_file, '--template', path, *extra])
+                self.assertIn(expected, message)
+                self.assertFalse(os.path.exists(path))
+
+    def test_a_new_template_never_replaces_a_file_that_appeared(self):
+        path = self._write('template.json', '{"os_version": "pinned"}')
+        with self.assertRaisesRegex(dcj.DetectionError, 'already exists'):
+            dcj.write_output(path, {'os_version': dcj.DETECT}, new_file=True)
+        with open(path) as f:
+            self.assertEqual(json.load(f), {'os_version': 'pinned'})
+
+    def test_output_that_cannot_be_serialized_leaves_the_file_alone(self):
+        path = self._write('out.json', '{"kept": true}')
+        with self.assertRaises(TypeError):
+            dcj.write_output(path, {'bad': object()})
+        with open(path) as f:
+            self.assertEqual(json.load(f), {'kept': True})
+
     def test_a_missing_cluster_file_stops_before_the_template_is_written(self):
         path = os.path.join(self.tmp.name, 'template.json')
         missing = os.path.join(self.tmp.name, 'none.json')
