@@ -90,11 +90,11 @@ def strip_benign_scan_noise(text):
 # VMware paravirtual provider is listed but not installed and not used. Match only that exact
 # dlopen-missing line so any other provider failure or error text is still scanned.
 # The quoted driver name may be the config name (vmw_pvrdma), the shared object name
-# (libvmw_pvrdma-rdmav34.so) or a path to it. The optional line prefix is the Open MPI
-# [rank,job]<stderr>: tag or an `srun --label` "N: " tag.
+# (libvmw_pvrdma-rdmav34.so) or a path to it.
+# Open MPI --tag-output and srun --label add a prefix to each output line.
+_LAUNCHER_LINE_PREFIX = r"(?:\[\d+,\d+\]<std(?:err|out)>:|\d+: )?\s*"
 _UNSELECTED_PVRDMA_WARNING_RE = re.compile(
-    r"(?:\[\d+,\d+\]<std(?:err|out)>:|\d+: )?\s*"
-    r"libibverbs: Warning: couldn't load driver '(?:[^'/]*/)*(?:lib)?vmw_pvrdma[^'/]*': "
+    _LAUNCHER_LINE_PREFIX + r"libibverbs: Warning: couldn't load driver '(?:[^'/]*/)*(?:lib)?vmw_pvrdma[^'/]*': "
     r"\S+: cannot open shared object file: No such file or directory\s*"
 )
 
@@ -102,6 +102,19 @@ _UNSELECTED_PVRDMA_WARNING_RE = re.compile(
 def is_unselected_pvrdma_warning(line):
     """Return True if line is only the libibverbs warning that the unused libvmw_pvrdma provider is missing."""
     return bool(line) and _UNSELECTED_PVRDMA_WARNING_RE.fullmatch(line) is not None
+
+
+# Plugin probes can report missing optional libraries in INFO messages. A requested
+# plugin's load failure can also appear only at INFO, with its name before the dlerror.
+_NCCL_DEBUG_INFO_RE = re.compile(
+    _LAUNCHER_LINE_PREFIX + r"(?:\[[^\]\n]*\]\s*)?" + r"[^\s:\[\]]+:\d+:\d+ \[[^\]\n]*\] (?:\S+:\d+ )?NCCL INFO\b"
+    r"(?! \w+/Plugin: [^\s:]+: )"
+)
+
+
+def is_nccl_debug_info_line(line):
+    """Return True for NCCL/RCCL INFO debug lines safe to skip during error scanning."""
+    return bool(line) and _NCCL_DEBUG_INFO_RE.match(line) is not None
 
 
 def scan_test_results(out_dict):
