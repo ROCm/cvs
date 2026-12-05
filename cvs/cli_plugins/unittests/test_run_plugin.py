@@ -591,6 +591,42 @@ class TestManagedRunPlugin(unittest.TestCase):
         mock_exit.assert_called_once_with(1)
         self.assertEqual(mock_print.call_args.args[0], "Error: cannot bind the agent to port 8470 on node02")
 
+    @patch("cvs.cli_plugins.run_plugin.write_termination_message")
+    @patch("cvs.cli_plugins.run_plugin.sys.exit")
+    @patch("cvs.cli_plugins.run_plugin.AgentRunner")
+    @patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=True)
+    @patch("cvs.cli_plugins.run_plugin.RunLayout")
+    def test_startup_errors_write_termination_message(
+        self, mock_layout, _managed, mock_agent_class, mock_exit, mock_termination
+    ):
+        bind = RuntimeError("cannot bind the agent to port 8470 on job-0.svc: [Errno 98] Address already in use")
+        for case, rank0, error in (
+            ("construct", True, RuntimeError("CVS_NODE_WAIT must be a number with a unit s, m, h or d, got '30'")),
+            ("worker start", False, RuntimeError("cannot bind the agent to port 8470 on job-1.svc")),
+            ("rank0 start", True, bind),
+            ("rank0 wait", True, TimeoutError("worker pods did not resolve within CVS_NODE_WAIT=30m: ['job-2.svc']")),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                mock_layout.get.return_value = self._layout(root)
+                for mock in (mock_agent_class, mock_exit, mock_termination):
+                    mock.reset_mock(side_effect=True)
+                runner = mock_agent_class.return_value
+                runner.is_rank0 = rank0
+                runner.start.side_effect = error if case.endswith("start") else None
+                runner.wait.side_effect = error if case == "rank0 wait" else None
+                mock_agent_class.side_effect = error if case == "construct" else None
+                validate, resolve = self._prepare_run()
+                with (
+                    validate,
+                    resolve,
+                    patch("builtins.print"),
+                    patch("cvs.cli_plugins.run_plugin.pytest.main") as main,
+                ):
+                    self.plugin.run(self.args)
+                mock_termination.assert_called_once_with(str(error))
+                mock_exit.assert_called_once_with(1)
+                main.assert_not_called()
+
     @patch("cvs.cli_plugins.run_plugin.sys.exit")
     @patch("cvs.cli_plugins.run_plugin.AgentRunner")
     @patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=True)
