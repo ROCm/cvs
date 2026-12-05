@@ -359,11 +359,9 @@ class Tier3InfoCheck(PreflightCheck):
         hosts_set = set(hosts)
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
 
-        socket_warning = None
         cluster_env = self.orch.config.get("env_vars") or {}
         if not self.nccl_socket_ifname and not cluster_env.get("NCCL_SOCKET_IFNAME"):
-            socket_warning = missing_socket_ifname_warning(NODE_SMOKE_TIER3_SECTION, NODE_SMOKE_TIER3_LABEL)
-            self.log_warning(socket_warning)
+            self.log_warning(missing_socket_ifname_warning(NODE_SMOKE_TIER3_SECTION, NODE_SMOKE_TIER3_LABEL))
 
         self.log_info(
             f"Launching {NODE_SMOKE_TIER3_LABEL} on {nnodes} node(s) "
@@ -435,8 +433,6 @@ class Tier3InfoCheck(PreflightCheck):
             "report_markdown": cluster_report,
             "primus_dir": self.primus_dir,
             "dist_timeout_sec": self.dist_timeout_sec,
-            "nccl_socket_ifname": self.nccl_socket_ifname,
-            "socket_ifname_warning": socket_warning,
         }
         if setup_results is not None:
             self.results["setup_results"] = setup_results

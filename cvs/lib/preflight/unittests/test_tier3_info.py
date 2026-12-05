@@ -193,13 +193,11 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         }
 
         with patch.object(Tier3InfoCheck, "log_warning", side_effect=lambda message: order.append(message)):
-            results = Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
 
         warnings = [item for item in order if "node_smoke_tier3.nccl_socket_ifname" in item]
         self.assertEqual(order[-1], "exec")
         self.assertEqual(len(warnings), 1)
-        self.assertEqual(results["socket_ifname_warning"], warnings[0])
-        self.assertIsNone(results["nccl_socket_ifname"])
 
     def test_explicit_ifname_no_warning(self):
         phdl = MagicMock()
@@ -211,14 +209,12 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         cfg["tier3_info"]["nccl_socket_ifname"] = "if0"
 
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
-            results = Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
 
         self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
         command = phdl.exec_cmd_list.call_args.args[0][0]
         self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
         self.assertIn("export GLOO_SOCKET_IFNAME=if0", command)
-        self.assertEqual(results["nccl_socket_ifname"], "if0")
-        self.assertIsNone(results["socket_ifname_warning"])
 
     def test_cluster_ifname_suppresses_warning(self):
         phdl = MagicMock()
@@ -230,10 +226,9 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
 
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
-            results = Tier3InfoCheck(orch, ["node0"], self._config()).run()
+            Tier3InfoCheck(orch, ["node0"], self._config()).run()
 
         log_warning.assert_not_called()
-        self.assertIsNone(results["socket_ifname_warning"])
         self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
 
     def test_empty_cluster_ifname_still_warns(self):
@@ -261,11 +256,11 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         cfg["node_smoke"]["nccl_socket_ifname"] = "if0"
 
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
-            results = Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
 
-        self.assertIsNone(results["nccl_socket_ifname"])
-        self.assertIn("node_smoke_tier3.nccl_socket_ifname", results["socket_ifname_warning"])
         self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier3.nccl_socket_ifname", log_warning.call_args.args[0])
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
 
     def test_parallel_ssh_launch(self):
         phdl = MagicMock()
