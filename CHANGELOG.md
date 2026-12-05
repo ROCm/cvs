@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preflight Node Smoke Tier 2 (`tier2_perf`) and Tier 3 warn before launch when `nccl_socket_ifname` and cluster file `env_vars.NCCL_SOCKET_IFNAME` are empty. On nodes with more than one IP interface, set one of those fields for each tier to avoid RCCL choosing an interface that times out. An empty Tier 1 `gloo_socket_ifname` now follows `nccl_socket_ifname`, as the sample config describes.
 - Container launch no longer fails on hosts whose `/dev/infiniband` holds directories such as `by-ibdev` and `by-path`. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
 - MORI `test_io_read` and `test_io_write` run on two nodes, `master_addr` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MoRI an IP address for each node; a cluster file that lists nodes by host name failed the I/O tests before.
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
