@@ -567,6 +567,16 @@ class TestFillInfoSpecs(unittest.TestCase):
         self.assertEqual(thresholds[CELL], {})
 
 
+CLIENT_FIELDS = (
+    "benchmark_params.seed",
+    "benchmark_params.request_rate",
+    "benchmark_params.burstiness",
+    "benchmark_params.random_prefix_len",
+    "benchmark_params.tokenizer_mode",
+    "benchmark_params.client_args",
+)
+
+
 class TestNotImplemented(unittest.TestCase):
     def test_not_implemented_check_names_each_field_and_metric(self):
         raw = inference_config(
@@ -632,6 +642,31 @@ class TestNotImplemented(unittest.TestCase):
             "server_params.engine_args.speculative_config",
         )
         self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:5]))
+
+    def test_client_fields_off_default_named(self):
+        raw = inference_config()
+        raw["benchmark_params"].update(
+            {
+                "seed": 7,
+                "request_rate": 4.0,
+                "burstiness": 0.5,
+                "random_prefix_len": 16,
+                "tokenizer_mode": "slow",
+                "client_args": {"temperature": 0.0},
+            }
+        )
+        config = InferenceVariantConfig.model_validate(raw)
+        self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), list(CLIENT_FIELDS))
+
+    def test_client_fields_at_default_not_named(self):
+        config = InferenceVariantConfig.model_validate(inference_config())
+        self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), [])
+        for rate in (float("inf"), "INF"):
+            with self.subTest(request_rate=rate):
+                raw = inference_config()
+                raw["benchmark_params"]["request_rate"] = rate
+                config = InferenceVariantConfig.model_validate(raw)
+                self.assertEqual(not_implemented_names(config, fields=("benchmark_params.request_rate",)), [])
 
     def test_threshold_accuracy_sections(self):
         accuracy = {"custom_eval": {"niah": {"pass_rate": {"kind": "min", "value": 0.8}}}}
