@@ -93,7 +93,10 @@ def run_record_rows(provenance):
         rows.append(("Elapsed", elapsed_text(provenance["run_elapsed_s"]), False))
     if provenance.get("run_nodes"):
         nodes = [node for node in str(provenance["run_nodes"]).split(",") if node]
-        rows.append(("Node set", f"{len(nodes)}: {', '.join(nodes)}", False))
+        shown = ", ".join(nodes[:8])
+        if len(nodes) > 8:
+            shown += f", … +{len(nodes) - 8} more"
+        rows.append(("Node set", f"{len(nodes)}: {shown}", False))
     return rows
 
 

@@ -154,6 +154,15 @@ class TestRunRecordRows(unittest.TestCase):
     def test_no_fields_no_rows(self):
         self.assertEqual(run_record_rows({}), [])
 
+    def test_large_node_set_shows_count_and_first_eight(self):
+        nodes = [f"node-{index:04d}" for index in range(2000)]
+        provenance = {"run_nodes": ",".join(nodes), "run_node_count": "2000"}
+        self.assertEqual(
+            run_record_rows(provenance),
+            [("Node set", f"2000: {', '.join(nodes[:8])}, … +1992 more", False)],
+        )
+        self.assertEqual(provenance["run_nodes"], ",".join(nodes))
+
     def test_zero_elapsed_still_shown(self):
         self.assertIn(("Elapsed", "0 s", False), run_record_rows({"run_elapsed_s": "0"}))
 
