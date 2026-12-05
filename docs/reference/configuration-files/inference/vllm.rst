@@ -44,7 +44,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - Always skipped for vLLM (see note below).
    * - 3
      - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check ``amd_mori`` in the container on every node and install the pinned version when it is missing. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
+     - ``vllm_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
@@ -297,13 +297,9 @@ With wide-EP on, ``tp`` is the total GPU count of the group across all hosts, an
 MoRI check
 ~~~~~~~~~~
 
-With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the container starts and before topology discovery. Inside the container on every node, it:
+With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the container starts and before topology discovery. Inside the container on every node, it runs ``import mori`` from ``/``. It installs nothing.
 
-1. Looks up the ``amd_mori`` package. If it is installed, nothing is installed.
-2. Otherwise runs ``pip install`` for ``amd_mori`` at the version pinned in CVS.
-3. Imports ``mori`` and reports the installed ``amd_mori`` version.
-
-The stage fails when a node still cannot import ``mori``, and the later stages are skipped. The check runs only when ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``; other backends skip it. The install lives in the container's writable layer, so under ``per_run`` it repeats on every run. Use an image that ships ``amd_mori`` to skip it.
+The stage fails when a node cannot import ``mori``, and the later stages are skipped. The failure names the node and says the image must ship the ``amd_mori`` package. The check runs only when ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``; other backends skip it. Use an image that ships ``amd_mori``.
 
 ``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
 
@@ -1236,7 +1232,7 @@ Common error messages and their causes and fixes are listed below.
    * - ``tp must be a multiple of dp``
      - ``tp`` is the group's total GPU count and each of the ``dp`` ranks gets ``tp`` ÷ ``dp`` of them. Set ``tp`` to a multiple of ``dp``.
    * - ``wide-EP mori check failed``
-     - A node's container has no ``amd_mori``, and the pinned ``pip install`` did not fix it. The message ends with that node's pip output. Use an image that ships ``amd_mori``, or give the nodes a pip index that serves the pinned version.
+     - A node's container cannot import ``mori``. The message ends with that node's import error. Use an image that ships ``amd_mori``.
    * - ``wide-EP GPU count check failed``
      - A node reports fewer GPUs than ``tp`` divided by the host count. The message gives the count the node reported. Lower ``tp``, or run on hosts with enough GPUs. ``could not read the GPU count`` means ``python3`` or ``torch`` did not load in the container, and the message ends with that output.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters``
