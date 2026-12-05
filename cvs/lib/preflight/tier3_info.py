@@ -360,7 +360,8 @@ class Tier3InfoCheck(PreflightCheck):
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
 
         socket_warning = None
-        if not self.nccl_socket_ifname:
+        cluster_env = self.orch.config.get("env_vars") or {}
+        if not self.nccl_socket_ifname and not cluster_env.get("NCCL_SOCKET_IFNAME"):
             socket_warning = missing_socket_ifname_warning(NODE_SMOKE_TIER3_SECTION, NODE_SMOKE_TIER3_LABEL)
             self.log_warning(socket_warning)
 

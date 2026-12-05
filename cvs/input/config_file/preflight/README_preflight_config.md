@@ -431,7 +431,7 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
 - **`allowed_procs`** (default: `"gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter"`)
 - **`require_tools`** (default: `""`) — empty = warn only
 - **`nccl_socket_ifname`** / **`gloo_socket_ifname`** (default: `""`)
-  - Required on nodes with more than one IP interface: set it to the interface that carries the node's cluster-file address. When it is empty and `tier2_perf` is true, CVS logs a warning before launch and RCCL chooses the interface itself, which can time out the local RCCL all-reduce. An empty `gloo_socket_ifname` follows `nccl_socket_ifname`.
+  - Required on nodes with more than one IP interface: set it to the interface that carries the node's cluster-file address. When it is empty and `tier2_perf` is true, CVS warns before launch unless the cluster file `env_vars` sets `NCCL_SOCKET_IFNAME`. Without either setting, RCCL chooses the interface itself and the local all-reduce can time out. An empty `gloo_socket_ifname` follows `nccl_socket_ifname`.
 - **`nccl_ib_hca`** (default: `""`) — defaults to comma-joined `node_check.rdma_interfaces`
 - **`nccl_ib_gid_index`** (default: `null`) — defaults to `node_check.gid_index`
 - **`ssh_timeout`** (default: `300`)
@@ -469,7 +469,7 @@ Runs Node Smoke Tier 3 (`primus-cli direct -- preflight --host --gpu --network`)
 - **`report_file_name`** (default: `"node_smoke_tier3"`) — base name for Primus markdown/PDF reports
 - **`dist_timeout_sec`** (default: `120`) — timeout for `torch.distributed` init while aggregating the report
 - **`save_pdf`** (default: `false`) — also emit a PDF report when true
-- **`nccl_socket_ifname`** / **`gloo_socket_ifname`** / **`nccl_ib_hca`** / **`nccl_ib_gid_index`** — NCCL transport overrides (same semantics as Tier 1); `nccl_socket_ifname` is required on nodes with more than one IP interface and is not inherited from Tier 1
+- **`nccl_socket_ifname`** / **`gloo_socket_ifname`** / **`nccl_ib_hca`** / **`nccl_ib_gid_index`** — NCCL transport overrides (same semantics as Tier 1); set `nccl_socket_ifname` or cluster file `env_vars.NCCL_SOCKET_IFNAME` on nodes with more than one IP interface. Tier 3 does not inherit Tier 1's setting; CVS warns when neither value is set.
 - **`ssh_timeout`** (default: `600`) — SSH timeout for the parallel cluster run
 - **`extra_args`** (default: `[]`) — additional flags forwarded to `primus-cli`
 

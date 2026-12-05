@@ -26,6 +26,7 @@ from cvs.unittests.support import TMP
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
+    orch.config = {"env_vars": {}}
     return orch
 
 
@@ -260,6 +261,33 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
 
         self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
         self.assertIsNone(results["socket_ifname_warning"])
+
+    def test_cluster_ifname_suppresses_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        log_warning.assert_not_called()
+        self.assertIsNone(results["socket_ifname_warning"])
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
+
+    def test_empty_cluster_ifname_still_warns(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = ""
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier1.nccl_socket_ifname", log_warning.call_args.args[0])
 
     def test_explicit_ifname_no_warning_and_gloo_follows(self):
         phdl = MagicMock()

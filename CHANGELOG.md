@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Preflight Node Smoke Tier 2 (`tier2_perf`) and Tier 3 log a warning before launch when `nccl_socket_ifname` is empty. On nodes with more than one IP interface RCCL can choose a wrong interface and time out, so set `node_smoke_tier1.nccl_socket_ifname` and `node_smoke_tier3.nccl_socket_ifname` there. An empty Tier 1 `gloo_socket_ifname` now follows `nccl_socket_ifname`, as the sample config describes.
+- Preflight Node Smoke Tier 2 (`tier2_perf`) and Tier 3 warn before launch when `nccl_socket_ifname` and cluster file `env_vars.NCCL_SOCKET_IFNAME` are empty. On nodes with more than one IP interface, set one of those fields for each tier to avoid RCCL choosing an interface that times out. An empty Tier 1 `gloo_socket_ifname` now follows `nccl_socket_ifname`, as the sample config describes.
 - Container launch no longer fails on hosts whose `/dev/infiniband` holds directories such as `by-ibdev` and `by-path`. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
 - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind `info`, such as ATOM's, and draws no gate, bar or margin for it.
 - The RCCL Run Deck (`rccl_perf`, `rccl_regression`, `rccl_pairwise`) shows FAIL whenever the pytest run fails, including dmesg errors and other failures that are not bandwidth checks. It shows PASS only when bus bandwidth or dip checks ran and the run passed, and RECORD when no check ran and nothing failed. It previously always showed RECORD.

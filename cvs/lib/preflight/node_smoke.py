@@ -145,8 +145,7 @@ def missing_socket_ifname_warning(section, tier_label):
         f"{section}.nccl_socket_ifname is empty, so {tier_label} lets RCCL and Gloo choose the "
         "socket interface. On nodes with more than one IP interface they can choose one that does "
         "not work and the run times out. Set "
-        f"{section}.nccl_socket_ifname to the interface that carries the node's cluster-file address "
-        "(ignore this if the cluster file env_vars already set NCCL_SOCKET_IFNAME)."
+        f"{section}.nccl_socket_ifname to the interface that carries the node's cluster-file address."
     )
 
 
@@ -498,7 +497,8 @@ class NodeSmokeCheck(PreflightCheck):
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
 
         socket_warning = None
-        if self.tier2_perf and not self.nccl_socket_ifname:
+        cluster_env = self.orch.config.get("env_vars") or {}
+        if self.tier2_perf and not self.nccl_socket_ifname and not cluster_env.get("NCCL_SOCKET_IFNAME"):
             socket_warning = missing_socket_ifname_warning(NODE_SMOKE_TIER1_SECTION, NODE_SMOKE_TIER2_LABEL)
             self.log_warning(socket_warning)
 
