@@ -41,7 +41,7 @@ def cluster_file_nodes(cluster_file):
     return sorted(str(node) for node in node_dict) if isinstance(node_dict, dict) else []
 
 
-def run_record_fields(config, cluster_file=None, wall_clock=None, monotonic=None):
+def run_record_fields(config, cluster_file=None, wall_clock=None, monotonic=None, nodes=None):
     """Provenance fields for the run so far; call at publish time, which is the end of the run.
 
     Elapsed time uses the monotonic clock so a wall-clock step during a long run does not skew it.
@@ -56,7 +56,11 @@ def run_record_fields(config, cluster_file=None, wall_clock=None, monotonic=None
         fields["run_started_at"] = started.strftime(TIMESTAMP_FORMAT)
         fields["run_finished_at"] = finished.strftime(TIMESTAMP_FORMAT)
         fields["run_elapsed_s"] = str(elapsed)
-    nodes = cluster_file_nodes(cluster_file)
+    nodes = (
+        [node for node in nodes.split(",") if node]
+        if isinstance(nodes, str) and nodes
+        else cluster_file_nodes(cluster_file)
+    )
     if nodes:
         fields["run_nodes"] = ",".join(nodes)
         fields["run_node_count"] = str(len(nodes))

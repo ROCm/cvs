@@ -86,6 +86,18 @@ class TestRunRecordFields(unittest.TestCase):
         self.assertEqual(fields["run_nodes"], "node-a,node-b,node-c")
         self.assertEqual(fields["run_node_count"], "3")
 
+    def test_runtime_nodes_override_cluster_file_and_set_count(self):
+        with _ClusterFile(json.dumps({"node_dict": {"node-a": {}, "node-b": {}, "node-c": {}}})) as path:
+            fields = run_record_fields(_config(), cluster_file=path, nodes="node-b,node-a")
+        self.assertEqual(fields["run_nodes"], "node-b,node-a")
+        self.assertEqual(fields["run_node_count"], "2")
+
+    def test_empty_runtime_nodes_fall_back_to_cluster_file(self):
+        with _ClusterFile(json.dumps({"node_dict": {"node-a": {}}})) as path:
+            fields = run_record_fields(_config(), cluster_file=path, nodes="")
+        self.assertEqual(fields["run_nodes"], "node-a")
+        self.assertEqual(fields["run_node_count"], "1")
+
 
 class TestClusterFileNodes(unittest.TestCase):
     def test_missing_path_is_empty(self):

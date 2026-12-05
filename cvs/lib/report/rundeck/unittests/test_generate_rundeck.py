@@ -122,6 +122,27 @@ class TestGenerateRundeck(unittest.TestCase):
                 self.assertEqual(payload["overall_status"], expected)
                 self.assertNotIn("pytest_failed", store)
 
+    def test_runtime_nodes_override_cluster_file_at_publication(self):
+        cluster_file = self.root / "cluster.json"
+        cluster_file.write_text(json.dumps({"node_dict": {"node-a": {}, "node-b": {}, "node-c": {}}}), encoding="utf-8")
+        session, manager = self.make_session("rccl_perf")
+        store = {
+            "cvs_results_dict": _graph(),
+            "variant_config": variant_from_config({}, {}),
+            "runtime_provenance": {"run_nodes": "node-b"},
+        }
+        with (
+            patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store),
+            patch(
+                "cvs.lib.report.rundeck.generate_rundeck.build_inference_report_provenance",
+                return_value={"cluster_file": str(cluster_file)},
+            ),
+        ):
+            artifacts = generate_rundeck(session, manager)
+        provenance = json.loads(artifacts["json"].read_text(encoding="utf-8"))["provenance"]
+        self.assertEqual(provenance["run_nodes"], "node-b")
+        self.assertEqual(provenance["run_node_count"], "1")
+
     def test_inference_profiles_keep_model_titles_viewers_and_ci_summaries(self):
         for suite in ("vllm", "sglang", "atom"):
             with self.subTest(suite=suite):

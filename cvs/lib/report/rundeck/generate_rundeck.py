@@ -101,7 +101,13 @@ class RundeckPublisher:
             variant_config=variant_config,
             runtime_provenance=runtime if isinstance(runtime, dict) else None,
         )
-        provenance.update(run_record_fields(self.config, cluster_file=provenance.get("cluster_file")))
+        provenance.update(
+            run_record_fields(
+                self.config,
+                cluster_file=provenance.get("cluster_file"),
+                nodes=provenance.get("run_nodes"),
+            )
+        )
 
         payload = build_rundeck_payload(
             profile=profile,
