@@ -172,12 +172,19 @@ class VllmJob:
             raise ValueError("vLLM topology hosts do not match the orchestrator")
 
         p = variant.server_params
+        tp, dp = int(p.tp), int(p.dp)
+        if dp < 1 or tp < 1 or tp % dp:
+            raise ValueError(
+                f"data_parallel_size {dp} must divide tensor_parallel_size {tp}, and both must be at least 1"
+            )
         b = dict(benchmark_params or {}) or variant.client_values()
         self.tp = str(p.tp)
         self.pp = str(topology.pipeline_parallel_size) if topology is not None else str(p.pp)
         self.master_addr = self.hosts[0]
         self.master_port = str(p.master_port)
         self.nnodes = str(topology.nnodes) if topology is not None else str(len(self.hosts))
+        if dp > 1 and int(self.nnodes) > 1 and dp % int(self.nnodes):
+            raise ValueError(f"data_parallel_size {dp} must be a multiple of the {self.nnodes} nodes it spans")
         self.port_no = str(p.port)
         self.random_range_ratio = str(b["random_range_ratio"])
         self.random_prefix_len = str(b["random_prefix_len"])
@@ -191,6 +198,9 @@ class VllmJob:
         self.ignore_eos = bool(b.get("ignore_eos", True))
         self.trust_remote_code = bool(b.get("trust_remote_code", False))
 
+        self.expert_parallel = p.ep
+        self.dp = p.dp
+        self.rank_tp = str(int(self.tp) // self.dp)
         self.model_id = p.model
         self.log_dir = variant.paths.log_dir
         self.serve_args = dict(p.engine_args)
@@ -250,7 +260,7 @@ class VllmJob:
             "serve",
             self.model_id,
             "--tensor-parallel-size",
-            str(self.tp),
+            self.rank_tp,
             "--port",
             str(self.port_no),
         ]
@@ -258,7 +268,23 @@ class VllmJob:
             argv += ["--max-model-len", str(self.max_model_len)]
         elif self.derive_max_model_len:
             argv += ["--max-model-len", self._derive_max_model_len()]
-        if int(self.nnodes) > 1 and not self._is_ray_backend:
+        if self.expert_parallel:
+            argv.append("--enable-expert-parallel")
+        if self.dp > 1:
+            argv += ["--data-parallel-size", str(self.dp)]
+            if int(self.nnodes) > 1:
+                local = self.dp // int(self.nnodes)
+                argv += [
+                    "--data-parallel-size-local",
+                    str(local),
+                    "--data-parallel-address",
+                    str(self.master_addr),
+                    "--data-parallel-rpc-port",
+                    str(self.master_port),
+                ]
+                if rank > 0:
+                    argv += ["--data-parallel-start-rank", str(rank * local), "--headless"]
+        elif int(self.nnodes) > 1 and not self._is_ray_backend:
             # mp multi-node: inject the full distributed-executor block.
             # Ray multi-node omits all of these (AC16); the backend flag arrives
             # via _flatten_serve_args below (AC17).

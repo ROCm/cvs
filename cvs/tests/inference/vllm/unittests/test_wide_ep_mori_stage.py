@@ -1,0 +1,112 @@
+import unittest
+from types import SimpleNamespace
+
+import pytest
+
+from cvs.lib.inference import vllm_wide_ep
+from cvs.tests.inference.vllm import _common
+
+_OK = {"output": "", "exit_code": 0}
+_BAD = {"output": "ModuleNotFoundError: No module named 'mori'", "exit_code": 1}
+
+
+class _Orch:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def exec(self, cmd, **kwargs):
+        self.calls.append((cmd, kwargs))
+        return self.result
+
+
+class _Lifecycle:
+    def __init__(self, failed=False):
+        self.failed = failed
+        self.recorded = []
+
+    def record(self, nodeid, label, value, unit="s"):
+        self.recorded.append((nodeid, label, unit))
+
+
+def _variant(ep=True, dp=16, backend="mori_high_throughput"):
+    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, dp=dp, engine_args={"all2all_backend": backend}))
+
+
+_REQUEST = SimpleNamespace(node=SimpleNamespace(nodeid="vllm_distributed.py::test_wide_ep_mori"))
+
+
+class TestWideEpMoriStage(unittest.TestCase):
+    def test_skipped_when_wide_ep_is_off(self):
+        orch = _Orch({"node-a": _OK})
+        with self.assertRaises(pytest.skip.Exception):
+            _common.wide_ep_mori(orch, _variant(True, 1), _Lifecycle(), _REQUEST)
+        self.assertEqual(orch.calls, [])
+
+    def test_skipped_when_all2all_backend_is_not_mori(self):
+        for backend in ("allgather_reducescatter", "deepep_high_throughput"):
+            with self.subTest(backend=backend):
+                orch = _Orch({"node-a": _BAD})
+                with self.assertRaises(pytest.skip.Exception):
+                    _common.wide_ep_mori(orch, _variant(backend=backend), _Lifecycle(), _REQUEST)
+                self.assertEqual(orch.calls, [])
+
+    def test_skipped_after_a_prior_stage_failed(self):
+        orch = _Orch({"node-a": _OK})
+        with self.assertRaises(pytest.skip.Exception):
+            _common.wide_ep_mori(orch, _variant(), _Lifecycle(failed=True), _REQUEST)
+        self.assertEqual(orch.calls, [])
+
+    def test_runs_ensure_command_on_all_nodes_and_passes(self):
+        orch = _Orch({"node-a": _OK, "node-b": _OK})
+        lifecycle = _Lifecycle()
+        _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
+        cmd, kwargs = orch.calls[0]
+        self.assertEqual(cmd, vllm_wide_ep.MORI_CHECK_CMD)
+        self.assertNotIn("hosts", kwargs)
+        self.assertTrue(kwargs["detailed"])
+        self.assertEqual(kwargs["timeout"], vllm_wide_ep.MORI_CHECK_TIMEOUT_SEC)
+        self.assertFalse(lifecycle.failed)
+        self.assertEqual([label for _, label, _ in lifecycle.recorded], ["wide_ep_mori"])
+
+    def test_fails_and_marks_lifecycle_when_a_node_lacks_mori(self):
+        orch = _Orch({"node-a": _OK, "node-b": _BAD})
+        lifecycle = _Lifecycle()
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
+        self.assertIn("node-b", str(ctx.exception))
+        self.assertTrue(lifecycle.failed)
+
+
+def _gpu_variant(tp=16, dp=16, ep=True):
+    return SimpleNamespace(server_params=SimpleNamespace(ep=ep, tp=tp, dp=dp))
+
+
+class TestWideEpGpuCheckInTopology(unittest.TestCase):
+    def test_single_host_wide_ep_checks_gpus_and_passes(self):
+        orch = _Orch({"node-a": "VLLM_GPUS=16\n"})
+        lifecycle = _Lifecycle()
+        _common.discover_topology(orch, _gpu_variant(tp=16, dp=8), [["node-a"]], lifecycle, _REQUEST)
+        self.assertEqual(orch.calls, [(vllm_wide_ep.GPU_COUNT_CMD, {"timeout": vllm_wide_ep.GPU_COUNT_TIMEOUT_SEC})])
+        self.assertFalse(lifecycle.failed)
+        self.assertEqual(lifecycle.ib_hcas, [])
+
+    def test_single_host_wide_ep_fails_before_launch_when_gpus_are_short(self):
+        orch = _Orch({"node-a": "VLLM_GPUS=8\n"})
+        lifecycle = _Lifecycle()
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            _common.discover_topology(orch, _gpu_variant(tp=16, dp=8), [["node-a"]], lifecycle, _REQUEST)
+        self.assertIn("node-a: sees 8 GPUs", str(ctx.exception))
+        self.assertIn("= 16 per node", str(ctx.exception))
+        self.assertTrue(lifecycle.failed)
+
+    def test_no_gpu_probe_when_wide_ep_is_off(self):
+        orch = _Orch({"node-a": "VLLM_GPUS=1\n"})
+        lifecycle = _Lifecycle()
+        _common.discover_topology(orch, _gpu_variant(tp=1, dp=1, ep=False), [["node-a"]], lifecycle, _REQUEST)
+        self.assertEqual(orch.calls, [])
+        self.assertFalse(lifecycle.failed)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1584,16 +1584,25 @@ def _check_engine_args(self):
     return self
 
 
+def _check_dp_divides_tp(self):
+    if self.tp % self.dp:
+        raise ValueError(f"tp must be a multiple of dp, got tp={self.tp} dp={self.dp}")
+    return self
+
+
 # One class for every engine; any other server flag goes in ``engine_args``.
 ServingServerParams = create_model(
     "ServingServerParams",
     __base__=_Forbid,
-    __validators__={"_check_engine_args": model_validator(mode="after")(_check_engine_args)},
+    __validators__={
+        "_check_engine_args": model_validator(mode="after")(_check_engine_args),
+        "_check_dp_divides_tp": model_validator(mode="after")(_check_dp_divides_tp),
+    },
     model=(str, ...),
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
     dp=(PositiveInt, 1),
-    # Expert parallel across the full tp x dp group; its size is always derived.
+    # Expert parallel across all tp GPUs; dp > 1 splits them into dp attention ranks.
     ep=(StrictBool, False),
     port=(int, 8888),
     master_port=(int, 29501),
