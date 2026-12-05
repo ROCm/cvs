@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 import stat
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -160,6 +161,16 @@ async def _terminate_process_group(process: asyncio.subprocess.Process, grace_pe
         except ProcessLookupError:
             pass
         await process.wait()
+
+
+async def stop_processes(registry):
+    '''Terminate every process group the agent still runs, in parallel.'''
+    await asyncio.gather(
+        *(
+            _terminate_process_group(process, messages.TERMINATE_GRACE_PERIOD_SECONDS)
+            for process in registry.snapshot().values()
+        )
+    )
 
 
 async def _read_stream(stream: asyncio.StreamReader, chunks: list[bytes], activity: asyncio.Event) -> None:
@@ -331,8 +342,13 @@ def create_app(
     world_size: int,
     own_hostname: str | None = None,
     own_port: int | None = None,
+    run_id=None,
 ) -> FastAPI:
-    '''Build the agent app without blocking startup on rank registration.'''
+    '''Build the agent app without blocking startup on rank registration.
+
+    Every route needs the bearer token except the scheduler probes, so the generated
+    OpenAPI and docs routes are turned off as well.
+    '''
     if world_rank == 0 and (own_hostname is None or own_port is None):
         raise ValueError("own_hostname and own_port are required for rank 0 to self-register")
 
@@ -343,8 +359,12 @@ def create_app(
             await app.state.registry.register(world_rank, own_hostname, own_port)
         yield
 
-    app = FastAPI(lifespan=lifespan, dependencies=[Depends(verify_auth)])
+    app = FastAPI(lifespan=lifespan, openapi_url=None)
+    authenticated = [Depends(verify_auth)]
     app.state.world_rank = world_rank
+    app.state.run_id = run_id
+    # Set by /v1/shutdown; the worker's watch loop polls it from another thread.
+    app.state.stop_requested = threading.Event()
     app.state.registry = AgentRegistry(world_size)
     app.state.process_registry = ProcessRegistry()
     app.state.exec_busy = False
@@ -352,7 +372,13 @@ def create_app(
     # RunLayout nests agent_dir directly under run_dir, the parent of the client's FILE-mode exec_output dir.
     app.state.work_root = os.path.realpath(agent_dir.parent)
 
-    @app.post(messages.REGISTER_PATH)
+    @app.get(messages.HEALTHZ_PATH, response_model=messages.ProbeResponse)
+    @app.get(messages.READYZ_PATH, response_model=messages.ProbeResponse)
+    async def get_probe_status():
+        '''Answer scheduler startup and readiness probes'''
+        return messages.ProbeResponse(ok=True)
+
+    @app.post(messages.REGISTER_PATH, dependencies=authenticated)
     async def register_agent(request: messages.RegisterRequest, http_request: Request) -> messages.RegisterResponse:
         '''Record that a worker rank has started and is reachable at hostname:port'''
         if http_request.app.state.world_rank != 0:
@@ -360,12 +386,12 @@ def create_app(
         await http_request.app.state.registry.register(request.rank, request.hostname, request.port)
         return messages.RegisterResponse(ok=True)
 
-    @app.get(messages.HEALTH_PATH)
-    async def get_health_status() -> messages.HealthResponse:
+    @app.get(messages.HEALTH_PATH, dependencies=authenticated)
+    async def get_health_status(http_request: Request) -> messages.HealthResponse:
         '''Return status of agent connection health'''
-        return messages.HealthResponse(ok=True)
+        return messages.HealthResponse(ok=True, run_id=http_request.app.state.run_id)
 
-    @app.post(messages.EXEC_PATH)
+    @app.post(messages.EXEC_PATH, dependencies=authenticated)
     async def run_cmd(request: messages.ExecRequest, http_request: Request) -> messages.ExecResponse:
         '''Run cmd on host'''
         try:
@@ -393,20 +419,12 @@ def create_app(
         finally:
             http_request.app.state.exec_busy = False
 
-    @app.post(messages.SHUTDOWN_PATH)
+    @app.post(messages.SHUTDOWN_PATH, dependencies=authenticated)
     async def run_shutdown(http_request: Request) -> messages.ShutdownResponse:
-        '''Terminate every process this agent has spawned, then exit the agent itself'''
-        registry: ProcessRegistry = http_request.app.state.process_registry
-        processes = registry.snapshot()
-        await asyncio.gather(
-            *(
-                _terminate_process_group(process, messages.TERMINATE_GRACE_PERIOD_SECONDS)
-                for process in processes.values()
-            )
-        )
-        # Self-signal rather than depending on a Server reference: uvicorn installs a SIGTERM
-        # handler that drains in-flight requests (this one included) before exiting.
-        os.kill(os.getpid(), signal.SIGTERM)
+        '''Terminate every process this agent has spawned, then ask its runner to exit'''
+        # Never self-signal: the runner's SIGTERM handler would record a scheduler stop.
+        await stop_processes(http_request.app.state.process_registry)
+        http_request.app.state.stop_requested.set()
         return messages.ShutdownResponse(ok=True)
 
     return app

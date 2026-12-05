@@ -4,7 +4,7 @@ import os
 import json
 from pathlib import Path
 
-from cvs.core.agent.lifecycle import AgentRunner
+from cvs.core.agent.lifecycle import AgentRunner, InterruptMarker, SigtermInterrupt
 from cvs.core.run_layout import RunLayout
 from cvs.core.scheduler import is_managed_compute
 
@@ -153,16 +153,23 @@ Run Commands:
 
         if not runner.is_rank0:
             # Workers host the HTTP agent; only rank 0 coordinates and runs pytest.
-            return sys.exit(runner.start())
-
-        runner.start()
-        try:
             try:
-                cluster_file = runner.wait()
-            except (ValueError, OSError) as e:
+                return sys.exit(runner.start())
+            except (RuntimeError, OSError) as e:
                 print(f"Error: {e}")
                 return sys.exit(1)
-            exit_code = self._run_pytest(layout, test_file, args, cluster_file)
+
+        try:
+            try:
+                runner.start()
+                cluster_file = runner.wait()
+            except (ValueError, OSError, RuntimeError) as e:
+                print(f"Error: {e}")
+                return sys.exit(1)
+            exit_code = self._run_pytest(layout, test_file, args, cluster_file, plugins=[InterruptMarker(runner)])
+        except SigtermInterrupt as e:
+            print(f"Error: {e}")
+            exit_code = pytest.ExitCode.INTERRUPTED
         finally:
             runner.stop()
         return sys.exit(exit_code)
@@ -176,7 +183,7 @@ Run Commands:
             sys.exit(1)
         return self.get_test_file(module_path)
 
-    def _run_pytest(self, layout, test_file, args, cluster_file):
+    def _run_pytest(self, layout, test_file, args, cluster_file, plugins=None):
         """Resolve report paths and hand off to pytest. Rank-0 / unmanaged only."""
         try:
             html, log_file, self_contained_html = self._resolve_report_paths(layout.run_dir, test_file, args)
@@ -194,6 +201,7 @@ Run Commands:
             args.log_level,
             args.capture,
             getattr(args, "extra_pytest_args", []),
+            plugins=plugins,
         )
 
     @staticmethod
@@ -270,6 +278,7 @@ Run Commands:
         log_level,
         capture,
         extra_pytest_args,
+        plugins=None,
     ):
         # Build pytest arguments
         pytest_args = []
@@ -313,4 +322,4 @@ Run Commands:
         pytest_args.extend(extra_pytest_args)
 
         # Run pytest normally
-        return pytest.main(pytest_args)
+        return pytest.main(pytest_args, plugins=plugins)
