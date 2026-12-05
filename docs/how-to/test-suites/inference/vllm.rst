@@ -222,9 +222,9 @@ row. The row names correspond to the test functions:
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
    * - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check that ``amd_mori`` is installed in
-       the container, and install the pinned version when it is missing.
-       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
+     - ``vllm_distributed`` only. Check that every node's container can
+       import ``mori``. Skipped unless wide-EP is on. See
+       :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
        count on every node, on one host too.
@@ -483,10 +483,8 @@ Troubleshooting
        ``server_params.tp`` to a multiple of ``server_params.dp``. See
        :ref:`vllm-wide-ep-run`.
    * - ``wide-EP mori check failed``
-     - ``amd_mori`` is not in the container on the named node, and the
-       pinned ``pip install`` did not fix it. The message ends with the
-       pip output. Use an image that includes ``amd_mori``, or give the
-       nodes access to a pip index that serves the pinned version.
+     - The container on the named node cannot import ``mori``. The message
+       ends with the import error. Use an image that includes ``amd_mori``.
    * - ``wide-EP GPU count check failed``
      - A node reports fewer GPUs than ``tp`` divided by the host count. The
        message gives the count the node reported. Lower ``tp``, or run on

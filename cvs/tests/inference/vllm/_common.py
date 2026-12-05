@@ -23,8 +23,8 @@ from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
 from cvs.lib.inference.vllm_wide_ep import (
     GPU_COUNT_CMD,
     GPU_COUNT_TIMEOUT_SEC,
-    MORI_ENSURE_CMD,
-    MORI_INSTALL_TIMEOUT_SEC,
+    MORI_CHECK_CMD,
+    MORI_CHECK_TIMEOUT_SEC,
     mori_failures,
     wide_ep_enabled,
     wide_ep_gpu_failures,
@@ -105,7 +105,7 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def wide_ep_mori(orch, variant_config, lifecycle, request):
-    """Wide-EP with a MoRI all-to-all backend: make sure every node's container can import mori."""
+    """Wide-EP with a MoRI all-to-all backend: check that every node's container can import mori."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
     if not wide_ep_enabled(variant_config):
@@ -113,7 +113,7 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
     if not wide_ep_uses_mori(variant_config):
         pytest.skip("engine_args.all2all_backend is not a mori backend")
     started = time.monotonic()
-    out = orch.exec(MORI_ENSURE_CMD, timeout=MORI_INSTALL_TIMEOUT_SEC, detailed=True)
+    out = orch.exec(MORI_CHECK_CMD, timeout=MORI_CHECK_TIMEOUT_SEC, detailed=True)
     lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)
     failures = mori_failures(out)
     if failures:
