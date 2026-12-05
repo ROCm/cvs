@@ -14,6 +14,7 @@ import pytest
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
 from cvs.lib import globals
 from cvs.lib.preflight.node_smoke_counts import DEFAULT_GPUS_PER_NODE
+from cvs.lib.preflight.primus_cleanup import cleanup_primus_processes
 from cvs.lib.preflight.node_smoke_rows import (
     tier1_check_catalog,
     tier2_check_catalog,
@@ -32,6 +33,8 @@ NODE_SMOKE_RUNNER_ROWS = {
     'test_node_smoke_tier2': 'test_node_smoke_tier2_check',
     'test_node_smoke_tier3': 'test_node_smoke_tier3_check',
 }
+
+NODE_SMOKE_TEST_PREFIX = 'test_node_smoke'
 
 _collected_test_names = set()
 _check_outcomes = {}
@@ -237,6 +240,23 @@ def preflight_parallel_handle_overrides(config_file):
     }
 
 
+def preflight_teardown(orch, orchestrator_type, collected_test_names):
+    """Release what the preflight run left on the nodes, then close the orchestrator.
+
+    Node Smoke launches Primus on the hosts over SSH in both orchestrator modes, so
+    removing containers does not stop it.  A launch that timed out or was
+    interrupted leaves Primus processes holding the GPUs, and they are swept
+    whenever Node Smoke tests were part of the run, before the containers go.
+    """
+    try:
+        if any(name.startswith(NODE_SMOKE_TEST_PREFIX) for name in collected_test_names):
+            cleanup_primus_processes(orch.all, log.warning)
+        if orchestrator_type == "container":
+            orch.teardown_containers()
+    finally:
+        orch.close()
+
+
 @pytest.fixture(scope="module")
 def orch(pytestconfig):
     cluster_file = pytestconfig.getoption("cluster_file")
@@ -262,8 +282,4 @@ def orch(pytestconfig):
 
     yield orch
 
-    try:
-        if cfg.orchestrator == "container":
-            orch.teardown_containers()
-    finally:
-        orch.close()
+    preflight_teardown(orch, cfg.orchestrator, _collected_test_names)

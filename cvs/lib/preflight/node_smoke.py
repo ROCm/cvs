@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from cvs.lib.preflight.base import PreflightCheck
 from cvs.lib.preflight.node_smoke_counts import aggregate_node_smoke_test_counts
+from cvs.lib.preflight.primus_cleanup import primus_run_env_export
 
 NODE_SMOKE_TIER1_SECTION = "node_smoke_tier1"
 LEGACY_NODE_SMOKE_SECTION = "node_smoke"
@@ -236,6 +237,7 @@ def build_remote_node_smoke_command(
         f"export MASTER_ADDR={shlex.quote(master_addr)}",
         f"export MASTER_PORT={master_port}",
         f"export GPUS_PER_NODE={gpus_per_node}",
+        primus_run_env_export(),
     ]
     if nccl_socket_ifname:
         env_lines.append(f"export NCCL_SOCKET_IFNAME={shlex.quote(nccl_socket_ifname)}")

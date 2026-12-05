@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RCCL `rccl_perf`, `rccl_regression` and `rccl_pairwise` no longer fail on the libibverbs warning that the unused VMware `libvmw_pvrdma` provider could not be loaded, so the bandwidth checks run on virtualized nodes. Other RDMA provider load failures and ORTE/NCCL errors still fail the run.
 - Config file validation errors, including preflight's cluster file check, and the unresolved `<changeme>` error for cluster and config files name the failing field without printing its value, which can be a credential.
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
+- Preflight Node Smoke Tier 3 stops its Primus run on every node before `node_smoke_tier3.ssh_timeout` expires and fails the tier when that happens. Preflight also kills the Primus and `torchrun` processes that run started and left on the nodes, after Tier 3 and when the suite exits, so the next GPU run no longer inherits them. Processes from other runs are left alone. Set `node_smoke_tier3.nccl_socket_ifname` to avoid the socket-interface mismatch warning.
 
 ### Deprecated
 

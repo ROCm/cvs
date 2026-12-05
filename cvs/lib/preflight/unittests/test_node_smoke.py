@@ -19,6 +19,7 @@ from cvs.lib.preflight.node_smoke import (
     resolve_rdma_interfaces,
     resolve_expected_rdma_nic_count,
 )
+from cvs.lib.preflight.primus_cleanup import primus_run_env_export
 from cvs.unittests.support import TMP
 
 
@@ -119,6 +120,7 @@ class TestBuildRemoteCommand(unittest.TestCase):
         self.assertIn(_JSON_END, cmd)
         self.assertIn("NCCL_IB_HCA=rdma0,rdma1", cmd)
         self.assertIn("NCCL_IB_GID_INDEX=3", cmd)
+        self.assertIn(primus_run_env_export(), cmd)
 
     def test_reads_this_nodes_json_from_a_shared_dump_path(self):
         """Every node writes smoke/<short host>.json to one shared dir; read only our own."""
