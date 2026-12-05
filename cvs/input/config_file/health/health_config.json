@@ -137,7 +137,7 @@
         "path": "/home/{user-id}/INSTALL/hip-verbs-acceptance",
         "git_url": "https://github.com/ROCm/hip-verbs-acceptance.git",
         "git_tag": "v0.1.1",
-        "_comment_rocm_path": "ROCm tree whose lib/ holds libamdhip64. Leave empty to use the newest /opt/rocm/core-* or /opt/rocm.",
+        "_comment_rocm_path": "ROCm tree containing lib/libamdhip64.so on every node. Only an empty value enables automatic discovery.",
         "rocm_path": "",
         "_comment_policy": "Policy CSV: empty lets hva pick <gpu>_<nic>.csv for the node, else runs every test as must-pass. Set a file name under the installed policy/ directory or an absolute path to override.",
         "policy": "",

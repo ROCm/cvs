@@ -20,7 +20,7 @@ LOG_BEGIN = '===HVA_LOG_TAIL==='
 
 _EXIT_RE = re.compile(r'^HVA_EXIT=(\d+)\s*$', re.M)
 _VERSION_RE = re.compile(r'^hva (\S+) \(git ([^)]*)\)', re.M)
-_ROCM_RE = re.compile(r'^HVA_ROCM=(\S+)\s*$', re.M)
+_ROCM_RE = re.compile(r'^HVA_ROCM=([^\r\n]+)\r?$', re.M)
 _LOG_TAIL_LINES = 40
 
 
@@ -72,15 +72,14 @@ def tag_matches_version(git_tag, version):
 
 
 def rocm_probe_cmd(config_rocm_path=''):
-    '''Print ``HVA_ROCM=<dir>`` for the first ROCm tree holding libamdhip64.
-
-    The configured path is tried first, then the newest /opt/rocm/core-X.Y,
-    then /opt/rocm. One probe per node keeps the lookup to a single exec.
-    '''
-    configured = _q(config_rocm_path) if config_rocm_path else ''
+    '''Probe the configured tree exclusively. Only an empty path enables discovery.'''
+    candidates = (
+        _q(config_rocm_path) if config_rocm_path else '$(ls -d /opt/rocm/core-* 2>/dev/null | sort -Vr) /opt/rocm'
+    )
     inner = (
-        f'for d in {configured} $(ls -d /opt/rocm/core-* 2>/dev/null | sort -V -r) /opt/rocm; do '
-        'if ls "$d"/lib/libamdhip64.so* >/dev/null 2>&1; then echo "HVA_ROCM=$d"; exit 0; fi; '
+        f'for d in {candidates}; do '
+        'lib="$d/lib/libamdhip64.so"; '
+        'if [ -f "$lib" ] && [ -r "$lib" ]; then printf "HVA_ROCM=%s\\n" "$d"; exit 0; fi; '
         'done; exit 1'
     )
     return f'bash -c {_q(inner)}'

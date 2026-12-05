@@ -2,7 +2,10 @@
 
 import json
 import shlex
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from cvs.lib import hva_lib
 
@@ -71,13 +74,27 @@ class TestVersion(unittest.TestCase):
 
 
 class TestRocmProbe(unittest.TestCase):
-    def test_configured_path_is_tried_first(self):
-        inner = _inner(hva_lib.rocm_probe_cmd('/opt/rocm-7.0.2'))
-        self.assertLess(inner.index('/opt/rocm-7.0.2'), inner.index('/opt/rocm/core-'))
+    def test_configured_path_requires_the_name_hva_opens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "user's ROCm"
+            lib = root / 'lib'
+            lib.mkdir(parents=True)
+            versioned = lib / 'libamdhip64.so.7'
+            versioned.touch()
+            cmd = shlex.split(hva_lib.rocm_probe_cmd(str(root)))
+            self.assertNotIn('/opt/rocm', cmd[2])
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+
+            (lib / 'libamdhip64.so').symlink_to(versioned.name)
+            output = subprocess.check_output(cmd, text=True)
+            self.assertEqual(hva_lib.parse_rocm_probe({'n1': output}), {'n1': str(root)})
+
+            versioned.unlink()
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
 
     def test_auto_detect_without_configured_path(self):
         inner = _inner(hva_lib.rocm_probe_cmd(''))
-        self.assertTrue(inner.startswith('for d in  $(ls -d /opt/rocm/core-*'))
+        self.assertIn('$(ls -d /opt/rocm/core-* 2>/dev/null | sort -Vr) /opt/rocm', inner)
 
     def test_parse_probe(self):
         found = hva_lib.parse_rocm_probe(

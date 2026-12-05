@@ -453,7 +453,7 @@ HIP/Verbs Acceptance configuration parameters live in the ``hip_verbs_acceptance
      - Required. hva release tag to install; the installed ``hva --version`` must match it.
    * - ``rocm_path``
      - ``""``
-     - ROCm tree whose ``lib/`` holds ``libamdhip64``. Empty uses the newest ``/opt/rocm/core-*``, else ``/opt/rocm``.
+     - Set this to the ROCm tree you want to test. Every node must have a readable ``lib/libamdhip64.so`` there or setup fails. Leave it empty to search each node's ``/opt/rocm/core-*`` trees from newest to oldest, then ``/opt/rocm``. Both nodes in a Verbs pair must resolve the same path.
    * - ``policy``
      - ``""``
      - hva policy CSV. Empty lets hva pick the policy for the node's GPU and NIC, and run every test as must-pass when there is none. A file name is looked up in the installed ``policy/`` directory; an absolute path is used as is.

@@ -70,15 +70,15 @@ def hva_res_dict():
 
 
 @pytest.fixture(scope="module")
-def rocm_path(orch, config_dict):
-    """ROCm tree hva loads libamdhip64 from, taken from the head node."""
-    found = hva_lib.parse_rocm_probe(orch.exec(hva_lib.rocm_probe_cmd(config_dict.get('rocm_path') or ''), timeout=60))
-    paths = {path for path in found.values() if path}
-    if not paths:
-        pytest.fail(f'No ROCm installation with libamdhip64 found on any node: {found}')
-    if len(paths) > 1:
-        log.warning('Nodes resolve different ROCm paths: %s', found)
-    return found.get(orch.head_node) or sorted(paths)[0]
+def rocm_paths(orch, config_dict):
+    """Resolve the HIP runtime on each participating node before launching hva."""
+    configured = config_dict.get('rocm_path') or ''
+    found = hva_lib.parse_rocm_probe(orch.exec(hva_lib.rocm_probe_cmd(configured), timeout=60))
+    missing = [node for node in orch.hosts if not found.get(node)]
+    if missing:
+        location = f'configured rocm_path {configured!r}' if configured else 'the default ROCm installations'
+        pytest.fail(f'Could not find a readable lib/libamdhip64.so in {location} on: {", ".join(missing)}')
+    return found
 
 
 def _run_kwargs(config_dict):
@@ -119,13 +119,16 @@ def _capture_rundeck(res_dict, cluster_dict, group, node_runs):
         log.warning('hva: could not capture Run Deck results: %s', exc)
 
 
-def test_hva_hip(orch, config_dict, cluster_dict, rocm_path, hva_res_dict, lifecycle):
+def test_hva_hip(orch, config_dict, cluster_dict, rocm_paths, hva_res_dict, lifecycle):
     globals.error_list = []
     log.info('Testcase Run hva HIP tests')
-    cmd = hva_lib.run_cmd(config_dict['path'], rocm_path, 'hip/*', 'hip', **_run_kwargs(config_dict))
+    cmds = [
+        hva_lib.run_cmd(config_dict['path'], rocm_paths[node], 'hip/*', 'hip', **_run_kwargs(config_dict))
+        for node in orch.hosts
+    ]
     timeout = int(config_dict.get('hip_timeout') or _DEFAULT_HIP_TIMEOUT)
     with timed_stage(lifecycle, 'hip'):
-        out_dict = orch.exec(cmd, timeout=timeout, print_console=False)
+        out_dict = orch.exec_cmd_list(cmds, timeout=timeout, print_console=False)
     node_runs = {}
     for node, output in out_dict.items():
         parsed = hva_lib.parse_run_output(output)
@@ -135,7 +138,7 @@ def test_hva_hip(orch, config_dict, cluster_dict, rocm_path, hva_res_dict, lifec
     update_test_result()
 
 
-def test_hva_verbs(orch, config_dict, cluster_dict, rocm_path, hva_res_dict, lifecycle):
+def test_hva_verbs(orch, config_dict, cluster_dict, rocm_paths, hva_res_dict, lifecycle):
     globals.error_list = []
     log.info('Testcase Run hva Verbs tests')
     timeout = int(config_dict.get('verbs_timeout') or _DEFAULT_VERBS_TIMEOUT)
@@ -144,23 +147,29 @@ def test_hva_verbs(orch, config_dict, cluster_dict, rocm_path, hva_res_dict, lif
         for pair in hva_lib.verbs_pairs(orch.hosts):
             launcher = pair[0]
             peer = pair[1] if len(pair) > 1 else None
-            hosts = [hva_lib.node_address(cluster_dict, node) for node in pair] if peer else None
-            cmd = hva_lib.run_cmd(
-                config_dict['path'],
-                rocm_path,
-                'verbs/*',
-                'verbs',
-                ranks=2,
-                hosts=hosts,
-                launch_timeout=timeout - 60 if timeout > 120 else timeout,
-                **_run_kwargs(config_dict),
-            )
             label = f'Verbs with {peer}' if peer else 'Verbs (2 local ranks)'
-            out_dict = orch.exec(cmd, hosts=[launcher], timeout=timeout, print_console=False)
-            parsed = hva_lib.parse_run_output(out_dict.get(launcher, ''))
+            if peer and rocm_paths[launcher] != rocm_paths[peer]:
+                parsed = {
+                    'error': f'Verbs ranks need the same ROCm path: {launcher}={rocm_paths[launcher]}, '
+                    f'{peer}={rocm_paths[peer]}'
+                }
+            else:
+                hosts = [hva_lib.node_address(cluster_dict, node) for node in pair] if peer else None
+                cmd = hva_lib.run_cmd(
+                    config_dict['path'],
+                    rocm_paths[launcher],
+                    'verbs/*',
+                    'verbs',
+                    ranks=2,
+                    hosts=hosts,
+                    launch_timeout=timeout - 60 if timeout > 120 else timeout,
+                    **_run_kwargs(config_dict),
+                )
+                out_dict = orch.exec(cmd, hosts=[launcher], timeout=timeout, print_console=False)
+                parsed = hva_lib.parse_run_output(out_dict.get(launcher, ''))
             _check_run(launcher, parsed, label)
             node_runs[launcher] = (parsed, peer)
-            if peer and peer not in node_runs:
+            if peer and (peer not in node_runs or not hva_lib.verdict(parsed)['passed']):
                 node_runs[peer] = (parsed, launcher)
     _capture_rundeck(hva_res_dict, cluster_dict, 'verbs', node_runs)
     update_test_result()
