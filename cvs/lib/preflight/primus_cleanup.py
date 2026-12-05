@@ -15,8 +15,15 @@ import shlex
 import uuid
 
 RUN_ID_ENV = "CVS_PREFLIGHT_RUN_ID"
+INCOMPLETE_MARKER = "CVS_PRIMUS_CLEANUP_INCOMPLETE:"
 
 _RUN_ID = uuid.uuid4().hex
+
+# A launcher can fork a worker after the process list is taken and before it is
+# killed, so the sweep re-scans until nothing is left.  The pause after each kill
+# gives the driver time to release the GPUs.
+_SWEEP_ATTEMPTS = 5
+_SETTLE_SEC = 2
 
 _CLEANUP_TIMEOUT_SEC = 60
 
@@ -37,22 +44,47 @@ def build_primus_cleanup_command():
     The match is on the whole ``NAME=value`` environment entry, read from
     ``/proc/<pid>/environ``.  The running shell is never matched because the ID is
     only in its arguments, not in its environment.
+
+    The command always exits 0.  Processes that survive every attempt are reported
+    by printing ``INCOMPLETE_MARKER`` followed by their PIDs.
     """
     entry = shlex.quote(f"{RUN_ID_ENV}={primus_run_id()}")
+    scan = f"grep -lsaxzF {entry} /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3"
     return (
-        f"pids=$(grep -lsaxzF {entry} /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); "
-        '[ -z "$pids" ] || kill -9 $pids 2>/dev/null; '
-        "sleep 2; true"
+        f"for attempt in $(seq 1 {_SWEEP_ATTEMPTS}); do "
+        f"pids=$({scan}); "
+        '[ -z "$pids" ] && break; '
+        f"kill -9 $pids 2>/dev/null; sleep {_SETTLE_SEC}; "
+        "done; "
+        f"pids=$({scan}); "
+        f'[ -z "$pids" ] || echo "{INCOMPLETE_MARKER}$(echo $pids)"; '
+        "true"
     )
 
 
 def cleanup_primus_processes(handle, warn):
     """Kill this run's leftover Primus processes on every host of ``handle``.
 
-    A failed sweep is reported through ``warn`` and never raised, so it cannot mask
-    the result of the run it follows.
+    A failed or incomplete sweep is reported through ``warn`` per host and never
+    raised, so it cannot mask the result of the run it follows.  The parallel
+    handles return an SSH failure or an unreachable host as a result rather than
+    raising, so the detailed results are checked for a non-zero exit code.
     """
     try:
-        handle.exec(build_primus_cleanup_command(), timeout=_CLEANUP_TIMEOUT_SEC)
+        results = handle.exec(build_primus_cleanup_command(), timeout=_CLEANUP_TIMEOUT_SEC, detailed=True)
     except Exception as exc:
         warn(f"Primus process cleanup failed: {exc!r}")
+        return
+
+    if not isinstance(results, dict):
+        return
+    for host, result in results.items():
+        if not isinstance(result, dict):
+            continue
+        output = str(result.get("output", ""))
+        if result.get("exit_code") != 0:
+            warn(f"Primus process cleanup failed on {host}: {output.strip()[:300]}")
+        for line in output.splitlines():
+            if INCOMPLETE_MARKER in line:
+                pids = line.split(INCOMPLETE_MARKER, 1)[1].strip()
+                warn(f"Primus process cleanup incomplete on {host}: PIDs still running: {pids}")

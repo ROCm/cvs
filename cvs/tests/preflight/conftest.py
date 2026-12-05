@@ -243,15 +243,16 @@ def preflight_parallel_handle_overrides(config_file):
 def preflight_teardown(orch, orchestrator_type, collected_test_names):
     """Release what the preflight run left on the nodes, then close the orchestrator.
 
-    Containers take their processes with them.  On bare metal a Node Smoke launch
-    that timed out or was interrupted leaves Primus processes holding the GPUs, so
-    they are swept whenever Node Smoke tests were part of the run.
+    Node Smoke launches Primus on the hosts over SSH in both orchestrator modes, so
+    removing containers does not stop it.  A launch that timed out or was
+    interrupted leaves Primus processes holding the GPUs, and they are swept
+    whenever Node Smoke tests were part of the run, before the containers go.
     """
     try:
+        if any(name.startswith(NODE_SMOKE_TEST_PREFIX) for name in collected_test_names):
+            cleanup_primus_processes(orch.all, log.warning)
         if orchestrator_type == "container":
             orch.teardown_containers()
-        elif any(name.startswith(NODE_SMOKE_TEST_PREFIX) for name in collected_test_names):
-            cleanup_primus_processes(orch.all, log.warning)
     finally:
         orch.close()
 
