@@ -33,6 +33,7 @@ IB device config (distributed only):
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import math
 import re
@@ -222,6 +223,7 @@ class VllmJob:
         self._precheck_wait = 30
         self._launch_retries = 2
         self._launch_retry_wait = 10
+        self._dp_address = None
         suite = getattr(variant, "_suite", "") or ("distributed" if len(self.hosts) > 1 else "single")
         warmup, server_poll, client_wait, client_poll = self.SCHEDULES[suite]
         server_ready_s = variant.timeouts.server_ready_s or self.DEFAULT_SERVER_READY_S
@@ -247,6 +249,40 @@ class VllmJob:
         ratio = float(self.random_range_ratio)
         worst_case_length = (int(self.isl) + int(self.osl)) * (1.0 + ratio)
         return str(math.ceil(worst_case_length) + int(self.random_prefix_len) + self._MAX_MODEL_LEN_PAD)
+
+    def _data_parallel_address(self):
+        """Rank 0's IPv4 address as the other ranks reach it.
+
+        A node can resolve its own host name to loopback (/etc/hosts), so a host
+        name is resolved on hosts[1] instead. Raises RuntimeError when only a
+        loopback address, or none, is found.
+        """
+        if self._dp_address is not None:
+            return self._dp_address
+        head, peer = self.hosts[0], self.hosts[1]
+        try:
+            candidates = [ipaddress.IPv4Address(head)]
+            output = head
+        except ipaddress.AddressValueError:
+            cmd = f"getent ahostsv4 {shlex.quote(head)}"
+            out = self.orch.exec(cmd, hosts=[peer], detailed=True, timeout=30, print_console=False)
+            result = (out or {}).get(peer) or {}
+            output = str(result.get("output") or "")
+            candidates = []
+            if result.get("exit_code", 0) == 0:
+                for token in output.split():
+                    try:
+                        candidates.append(ipaddress.IPv4Address(token))
+                    except ipaddress.AddressValueError:
+                        continue
+        routable = [address for address in candidates if not address.is_loopback]
+        if not routable:
+            raise RuntimeError(
+                f"no routable IPv4 address for data-parallel head {head} as seen from {peer}: "
+                f"{output.strip()[-300:]!r}; every rank must reach rank 0 at a non-loopback address"
+            )
+        self._dp_address = str(routable[0])
+        return self._dp_address
 
     def _server_argv(self, rank: int) -> list:
         """vllm serve arg list for a specific node rank.
@@ -278,7 +314,7 @@ class VllmJob:
                     "--data-parallel-size-local",
                     str(local),
                     "--data-parallel-address",
-                    str(self.master_addr),
+                    self._data_parallel_address(),
                     "--data-parallel-rpc-port",
                     str(self.master_port),
                 ]

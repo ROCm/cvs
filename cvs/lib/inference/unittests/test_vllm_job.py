@@ -152,6 +152,64 @@ class TestWideEpServerArgv(unittest.TestCase):
         self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "8")
 
 
+HEAD_NAME = "node-a"
+PEER_NAME = "node-b"
+
+
+class PeerLookup:
+    """Answers every exec as the peer would, recording each (cmd, hosts) call."""
+
+    def __init__(self, output="", exit_code=0):
+        self.result = _result(output, exit_code)
+        self.calls = []
+
+    def __call__(self, cmd, hosts=None, detailed=False, **kwargs):
+        self.calls.append((cmd, hosts))
+        host = hosts[0] if hosts else HEAD_NAME
+        return {host: self.result if detailed else self.result["output"]}
+
+
+class TestDataParallelAddress(unittest.TestCase):
+    def _named_job(self, lookup):
+        return _job(responder=lookup, hosts=(HEAD_NAME, PEER_NAME), wide_ep=WIDE_EP)
+
+    @staticmethod
+    def _address(argv):
+        return argv[argv.index("--data-parallel-address") + 1]
+
+    def test_head_name_resolves_on_a_peer_to_its_routable_address(self):
+        lookup = PeerLookup("10.245.153.42   STREAM node-a\n10.245.153.42   DGRAM\n10.245.153.42   RAW\n")
+        job = self._named_job(lookup)
+        self.assertEqual(self._address(job._server_argv(0)), "10.245.153.42")
+        self.assertEqual(self._address(job._server_argv(1)), "10.245.153.42")
+        self.assertEqual(len(lookup.calls), 1)
+        cmd, hosts = lookup.calls[0]
+        self.assertEqual(hosts, [PEER_NAME])
+        self.assertIn(HEAD_NAME, cmd)
+
+    def test_routable_address_is_preferred_over_loopback(self):
+        job = self._named_job(PeerLookup("127.0.1.1\n10.245.153.42\n"))
+        self.assertEqual(self._address(job._server_argv(0)), "10.245.153.42")
+
+    def test_ipv4_head_is_used_without_a_lookup(self):
+        lookup = PeerLookup("192.0.2.9\n")
+        job = _job(responder=lookup, hosts=(HEAD, WORKER), wide_ep=WIDE_EP)
+        self.assertEqual(self._address(job._server_argv(1)), HEAD)
+        self.assertEqual(lookup.calls, [])
+
+    def test_loopback_only_resolution_fails_clearly(self):
+        with self.assertRaisesRegex(RuntimeError, r"node-a.*127\.0\.0\.1"):
+            self._named_job(PeerLookup("127.0.0.1\n"))._server_argv(0)
+        with self.assertRaisesRegex(RuntimeError, r"127\.0\.0\.1"):
+            _job(responder=PeerLookup(), hosts=("127.0.0.1", WORKER), wide_ep=WIDE_EP)._server_argv(0)
+
+    def test_unresolvable_head_fails_clearly(self):
+        for lookup in (PeerLookup(""), PeerLookup("getent: not found\n", exit_code=2)):
+            with self.subTest(output=lookup.result["output"]):
+                with self.assertRaisesRegex(RuntimeError, r"node-a.*node-b"):
+                    self._named_job(lookup)._server_argv(0)
+
+
 class TestDataParallelDivisibility(unittest.TestCase):
     def _job_with(self, tp, dp):
         variant = _variant("/logs", pp=1, wide_ep=WIDE_EP)
