@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
-from cvs.lib.preflight.primus_cleanup import build_primus_cleanup_command
+from cvs.lib.preflight.primus_cleanup import build_primus_cleanup_command, primus_run_env_export
 from cvs.lib.preflight.primus_setup import PrimusSetup
 from cvs.lib.preflight.tier3_info import (
     _REPORT_BEGIN,
@@ -380,6 +380,10 @@ class TestTier3RemoteTimeout(unittest.TestCase):
 
 
 class TestRemoteTier3Cleanup(unittest.TestCase):
+    def test_launch_is_tagged_with_this_runs_id_on_every_rank(self):
+        for rank in (0, 1):
+            self.assertIn(primus_run_env_export(), _remote_command(rank))
+
     def test_trap_reaps_children_on_exit_for_every_rank(self):
         for rank in (0, 1):
             cmd = build_remote_preflight_info_command(

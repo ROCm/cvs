@@ -30,7 +30,7 @@ from cvs.lib.preflight.node_smoke import (
     resolve_rdma_interfaces,
 )
 from cvs.lib.preflight.node_smoke_counts import aggregate_tier3_test_counts
-from cvs.lib.preflight.primus_cleanup import cleanup_primus_processes
+from cvs.lib.preflight.primus_cleanup import cleanup_primus_processes, primus_run_env_export
 
 NODE_SMOKE_TIER3_SECTION = "node_smoke_tier3"
 LEGACY_TIER3_INFO_SECTION = "tier3_info"
@@ -160,6 +160,7 @@ def build_remote_preflight_info_command(
         f"export MASTER_ADDR={shlex.quote(master_addr)}",
         f"export MASTER_PORT={master_port}",
         f"export GPUS_PER_NODE={gpus_per_node}",
+        primus_run_env_export(),
     ]
     if nccl_socket_ifname:
         env_lines.append(f"export NCCL_SOCKET_IFNAME={shlex.quote(nccl_socket_ifname)}")

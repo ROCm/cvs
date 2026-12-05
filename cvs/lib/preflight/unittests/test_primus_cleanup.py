@@ -1,60 +1,64 @@
 """Unit tests for the Primus process sweep shared by the Node Smoke tiers."""
 
 import os
-import re
+import subprocess
 import sys
 import unittest
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
-from cvs.lib.preflight.primus_cleanup import build_primus_cleanup_command, cleanup_primus_processes
-
-PRIMUS = "/home/testuser/INSTALL/Primus"
-
-# Command lines observed on the nodes for Tier 1/2 (node_smoke) and Tier 3 (preflight).
-LAUNCHED_BY_NODE_SMOKE_TIERS = (
-    f"bash -c cd {PRIMUS} && export NNODES=2 && {PRIMUS}/runner/primus-cli direct -- preflight --host --gpu --network",
-    f"bash {PRIMUS}/runner/primus-cli-direct.sh -- preflight --host --gpu --network --dump-path /d",
-    "/venv/bin/python /venv/bin/torchrun --nproc_per_node 8 --nnodes 2 --node_rank 0 --master_addr n0 "
-    "--master_port 1234 --local-ranks-filter 0 primus/cli/main.py preflight --host --gpu --network",
-    "/venv/bin/python -u primus/cli/main.py preflight --host --gpu --network --dump-path /d",
-    f"bash {PRIMUS}/runner/primus-cli-direct.sh --single -- node_smoke --dump-path /d --expected-gpus 8",
-    "python3 primus/cli/main.py node_smoke --dump-path /d --expected-gpus 8",
-    "/venv/bin/python3 -m primus.tools.preflight.node_smoke _per_gpu 2 --gemm-tflops-min 600.0",
-)
-
-UNRELATED = (
-    f"bash {PRIMUS}/runner/primus-cli-direct.sh -- train pretrain --config x.yaml",
-    "/venv/bin/python -u primus/cli/main.py train pretrain --config x.yaml",
-    "/venv/bin/python /venv/bin/torchrun --nproc_per_node 8 --master_port 29500 train.py",
-    "python /opt/other/app.py preflight",
-    "/venv/bin/python3 -m primus.tools.other_tool --flag",
-    "ssh -o BatchMode=yes node0 hostname",
+from cvs.lib.preflight.primus_cleanup import (
+    RUN_ID_ENV,
+    build_primus_cleanup_command,
+    cleanup_primus_processes,
+    primus_run_env_export,
+    primus_run_id,
 )
 
 
-def _patterns():
-    return re.findall(r"pkill -9 -f '([^']+)'", build_primus_cleanup_command())
+def _spawn_sleeper(run_id=None):
+    env = {key: value for key, value in os.environ.items() if key != RUN_ID_ENV}
+    if run_id is not None:
+        env[RUN_ID_ENV] = run_id
+    return subprocess.Popen(["sleep", "60"], env=env)
+
+
+class TestRunId(unittest.TestCase):
+    def test_run_id_is_stable_within_a_run_and_unique_looking(self):
+        self.assertEqual(primus_run_id(), primus_run_id())
+        self.assertRegex(primus_run_id(), r"^[0-9a-f]{32}$")
+
+    def test_export_tags_launch_with_run_id(self):
+        self.assertEqual(primus_run_env_export(), f"export {RUN_ID_ENV}={primus_run_id()}")
 
 
 class TestBuildPrimusCleanupCommand(unittest.TestCase):
-    def test_one_kill_per_pattern_and_never_fails(self):
+    def test_matches_on_this_runs_environment_entry_only(self):
         cmd = build_primus_cleanup_command()
-        self.assertEqual(len(_patterns()), 3)
-        self.assertTrue(cmd.endswith("; sleep 2; true"))
+        self.assertIn(f"{RUN_ID_ENV}={primus_run_id()}", cmd)
+        self.assertIn("/proc/[0-9]*/environ", cmd)
+        self.assertNotIn("pkill", cmd)
+        self.assertTrue(cmd.endswith("; true"))
 
-    def test_matches_every_process_the_node_smoke_tiers_start(self):
-        for line in LAUNCHED_BY_NODE_SMOKE_TIERS:
-            self.assertTrue(any(re.search(p, line) for p in _patterns()), line)
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs a Linux /proc")
+    def test_kills_only_processes_launched_by_this_run(self):
+        mine = _spawn_sleeper(primus_run_id())
+        other_run = _spawn_sleeper("0" * 32)
+        untagged = _spawn_sleeper()
+        self.addCleanup(lambda: [p.kill() or p.wait() for p in (mine, other_run, untagged)])
 
-    def test_leaves_unrelated_processes_alone(self):
-        for line in UNRELATED:
-            self.assertFalse(any(re.search(p, line) for p in _patterns()), line)
+        subprocess.run(["bash", "-c", build_primus_cleanup_command()], check=True)
 
-    def test_does_not_match_its_own_shell(self):
-        cmd = build_primus_cleanup_command()
-        self.assertFalse(any(re.search(p, cmd) for p in _patterns()))
+        self.assertEqual(mine.wait(timeout=5), -9)
+        self.assertIsNone(other_run.poll())
+        self.assertIsNone(untagged.poll())
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs a Linux /proc")
+    def test_sweep_succeeds_when_nothing_is_running(self):
+        result = subprocess.run(["bash", "-c", build_primus_cleanup_command()])
+
+        self.assertEqual(result.returncode, 0)
 
 
 class TestCleanupPrimusProcesses(unittest.TestCase):
