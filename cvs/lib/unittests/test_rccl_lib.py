@@ -1285,6 +1285,7 @@ class TestRcclLib(unittest.TestCase):
             'bash: /opt/rccl-tests/build/all_reduce_perf: No such file or directory',
             'ORTE was unable to reliably start',
             'node-a:1:2 [0] misc/ibvwrap.cc:100 NCCL WARN Call to ibv_open_device failed: No such file or directory',
+            'node-a:1:2 [0] NCCL INFO NET/Plugin: librccl-anp.so: libdep.so: cannot open shared object file: No such file or directory',
         )
         for line in errors:
             with self.subTest(line=line):

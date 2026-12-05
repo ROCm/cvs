@@ -93,7 +93,7 @@ class RcclVerifier:
     def scan_logs(output):
         """Scan RCCL stdout for ORTE/NCCL/FS errors and require an avg-bus-bw marker.
 
-        NCCL_DEBUG=INFO debug lines and the libibverbs warning for the unused libvmw_pvrdma
+        Benign NCCL_DEBUG=INFO lines and the libibverbs warning for the unused libvmw_pvrdma
         provider are skipped; output is not modified.
         """
         error_list = []

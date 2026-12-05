@@ -44,6 +44,7 @@ class TestUtilsLib(unittest.TestCase):
             '[2026-12-03 10:00:00] ' + NCCL_INFO_PLUGIN,
             'node-a.example:1:2 [-1] NCCL INFO cudaDriverVersion 60443484',
             'node-a:1:2 [0] init.cc:123 NCCL INFO x',
+            'node-a:1:2 [0] NCCL INFO NET/Plugin: Could not find: librccl-net.so.',
             '  ' + NCCL_INFO_PLUGIN + '\r',
         )
         for line in lines:
@@ -56,6 +57,8 @@ class TestUtilsLib(unittest.TestCase):
             'NCCL ERROR: unhandled system error',
             'node-a: Test failure common.cu:891',
             'node-a:1:2 [0] NCCL WARN x',
+            'node-a:1:2 [0] NCCL INFO NET/Plugin: librccl-anp.so: libdep.so: cannot open shared object file: No such file or directory',
+            '[1,0]<stderr>:node-a:1:2 [0] NCCL INFO NET/Plugin: librccl-anp.so: libdep.so: cannot open shared object file: No such file or directory',
         )
         for line in lines:
             with self.subTest(line=line):

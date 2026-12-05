@@ -104,15 +104,16 @@ def is_unselected_pvrdma_warning(line):
     return bool(line) and _UNSELECTED_PVRDMA_WARNING_RE.fullmatch(line) is not None
 
 
-# Plugin probes can report missing optional libraries in INFO messages. Match the full
-# debug header at the start so errors elsewhere on a line remain visible to the scan.
+# Plugin probes can report missing optional libraries in INFO messages. A requested
+# plugin's load failure can also appear only at INFO, with its name before the dlerror.
 _NCCL_DEBUG_INFO_RE = re.compile(
     _LAUNCHER_LINE_PREFIX + r"(?:\[[^\]\n]*\]\s*)?" + r"[^\s:\[\]]+:\d+:\d+ \[[^\]\n]*\] (?:\S+:\d+ )?NCCL INFO\b"
+    r"(?! \w+/Plugin: [^\s:]+: )"
 )
 
 
 def is_nccl_debug_info_line(line):
-    """Return True if line is an NCCL/RCCL debug message at INFO level (NCCL_DEBUG=INFO)."""
+    """Return True for NCCL/RCCL INFO debug lines safe to skip during error scanning."""
     return bool(line) and _NCCL_DEBUG_INFO_RE.match(line) is not None
 
 
