@@ -29,6 +29,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from cvs.lib.utils.config_loader import (
+    exempt_unused_checkpoint,
     BaseVariantConfig,
     ConfigError,
     ContainerSpec,
@@ -330,6 +331,14 @@ class TestSubstituteConfigThresholdJsonField(unittest.TestCase):
             cfg = _base_config_dict("mi325x_variant_threshold.json <changeme>")
             config_path = self._write_config(tmp_dir, cfg)
             with self.assertRaises(ValueError):
+                substitute_config(config_path, {})
+
+    def test_auto_detect_marker_in_threshold_json_raises_value_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            self._write_threshold(tmp_dir, "mi325x_variant_threshold.json")
+            config_path = self._write_config(tmp_dir, _base_config_dict("<auto-detect>"))
+            with self.assertRaisesRegex(ValueError, "threshold_json is still a placeholder"):
                 substitute_config(config_path, {})
 
     def test_sibling_threshold_discovered_when_threshold_json_empty(self):
@@ -731,6 +740,40 @@ class TestLoadVariant(unittest.TestCase):
                 tmp, _inference_config(), {CELL: {"_comment_x": "ok"}}, resolve_old=_resolve_old, warn=False
             )
         self.assertEqual(loaded.thresholds.get(CELL), {})
+
+
+class TestExemptUnusedCheckpoint(unittest.TestCase):
+    def _raw(self, checkpoint, volumes):
+        raw = {"container": {"runtime": {"args": {"volumes": list(volumes)}}}}
+        if checkpoint is not None:
+            raw["checkpoint"] = dict(checkpoint)
+        return raw
+
+    def test_unfilled_checkpoint_mount_dropped_when_off(self):
+        raw = self._raw({"enforce": False, "checkpoint_dir": "/ckpt"}, ["<changeme>:/ckpt", "/data:/data"])
+        exempt_unused_checkpoint(raw)
+        self.assertEqual(raw["container"]["runtime"]["args"]["volumes"], ["/data:/data"])
+        self.assertNotIn("checkpoint_dir", raw["checkpoint"])
+
+    def test_other_volumes_kept_when_off(self):
+        volumes = ["<changeme-models-mount>:/models:ro", "/ckpt:/ckpt"]
+        raw = self._raw({"enforce": False, "checkpoint_dir": "/ckpt"}, volumes)
+        exempt_unused_checkpoint(raw)
+        self.assertEqual(raw["container"]["runtime"]["args"]["volumes"], volumes)
+
+    def test_nothing_changes_when_on_or_unset(self):
+        for checkpoint in ({"enforce": True, "checkpoint_dir": "<changeme>"}, None, {"enforce": False}, "off"):
+            with self.subTest(checkpoint=checkpoint):
+                raw = {"container": {"runtime": {"args": {"volumes": ["<changeme>:<changeme>"]}}}}
+                if checkpoint is not None:
+                    raw["checkpoint"] = dict(checkpoint) if isinstance(checkpoint, dict) else checkpoint
+                exempt_unused_checkpoint(raw)
+                self.assertEqual(raw["container"]["runtime"]["args"]["volumes"], ["<changeme>:<changeme>"])
+
+    def test_config_without_volumes(self):
+        raw = {"checkpoint": {"enforce": False, "checkpoint_dir": "<changeme>"}, "container": {"runtime": {}}}
+        exempt_unused_checkpoint(raw)
+        self.assertEqual(raw, {"checkpoint": {"enforce": False}, "container": {"runtime": {}}})
 
 
 if __name__ == "__main__":

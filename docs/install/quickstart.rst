@@ -49,7 +49,7 @@ Edit ``cluster.json``:
 - Replace ``<changeme>-xx.xx.xx.xx|hostname`` in ``head_node_dict.mgmt_ip`` with the head node address.
 - ``{user-id}`` in ``username`` and ``priv_key_file`` becomes the user running ``cvs``. Replace it with a literal username if you SSH to the nodes as a different user, and point ``priv_key_file`` at your private key if it is not ``~/.ssh/id_rsa``.
 
-CVS exits with an error naming the field if any ``<changeme>`` remains, and ``cvs exec`` and ``cvs scp`` exit if ``priv_key_file`` does not exist. See :doc:`/how-to/configure/cluster-config` and :doc:`/reference/cluster/cluster-file`.
+CVS exits with an error naming every field where a ``<changeme>`` remains, and ``cvs exec`` and ``cvs scp`` exit if ``priv_key_file`` does not exist. See :doc:`/how-to/configure/cluster-config` and :doc:`/reference/cluster/cluster-file`.
 
 Step 3: Run cluster-wide commands
 =================================

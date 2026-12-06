@@ -30,10 +30,12 @@ from typing import Any, Dict, List
 from pydantic import Field, field_validator, model_validator
 from typing_extensions import Literal
 
+from cvs.lib.utils.placeholders import reject_placeholders
 from cvs.lib.utils.config_loader import (
     _Allow,
     ContainerSpec,
     _Forbid,
+    exempt_unused_checkpoint,
     substitute_config,
 )
 
@@ -393,26 +395,6 @@ class MegatronVariantConfig(_Forbid):
 # ---------- public API (training) ----------
 
 
-def _check_no_changeme(node, path="", _offenders=None):
-    """Recursively collect config fields whose value still contains '<changeme>'.
-
-    Collects all offending dotted paths so the caller can report them all at once.
-    """
-    if _offenders is None:
-        _offenders = []
-    if isinstance(node, dict):
-        for k, v in node.items():
-            _check_no_changeme(v, f"{path}.{k}" if path else k, _offenders)
-    elif isinstance(node, list):
-        for i, v in enumerate(node):
-            _check_no_changeme(v, f"{path}[{i}]", _offenders)
-    elif isinstance(node, str) and "<changeme>" in node:
-        _offenders.append(path)
-    if not path:
-        if _offenders:
-            raise ValueError(f"config has unfilled placeholder '<changeme>' in: {', '.join(_offenders)}")
-
-
 def load_training_variant(config_path, cluster_dict) -> MegatronVariantConfig:
     """Load and validate a Megatron training variant config + its threshold file.
 
@@ -428,18 +410,8 @@ def load_training_variant(config_path, cluster_dict) -> MegatronVariantConfig:
     """
     raw, thresholds = substitute_config(config_path, cluster_dict)
 
-    # When checkpoint testing is disabled, checkpoint_dir and its shared-FS
-    # volume mount are unused — exempt both from the <changeme> check so
-    # operators can use the template as-is without filling in checkpoint paths.
-    if not raw.get("checkpoint", {}).get("enforce", False):
-        raw.get("checkpoint", {}).pop("checkpoint_dir", None)
-        try:
-            vols = raw["container"]["runtime"]["args"]["volumes"]
-            raw["container"]["runtime"]["args"]["volumes"] = [v for v in vols if "<changeme>" not in v]
-        except (KeyError, TypeError):
-            pass
-
-    _check_no_changeme(raw)
+    exempt_unused_checkpoint(raw)
+    reject_placeholders(raw)
 
     known = {k: v for k, v in raw.items() if k in MegatronVariantConfig.model_fields}
     known["thresholds"] = thresholds

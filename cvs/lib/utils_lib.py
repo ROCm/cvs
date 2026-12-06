@@ -13,6 +13,7 @@ import shlex
 
 import pytest
 from cvs.lib import globals
+from cvs.lib.utils.placeholders import find_placeholders
 
 log = globals.log
 
@@ -323,7 +324,8 @@ def convert_hms_to_secs(time_string):
 def _resolve_placeholders_in_dict(target_dict, replacements, context_name=""):
     """
     Internal helper function to recursively resolve placeholders in a dictionary.
-    Also checks for unresolved manual placeholders like <changeme> and exits immediately.
+    First checks for unresolved manual placeholders (<changeme> and the other markers in
+    cvs.lib.utils.placeholders) and, if any remain, exits naming every one of them.
 
     Args:
       target_dict: Dictionary (or nested dict/list/str) where placeholders should be replaced
@@ -335,7 +337,7 @@ def _resolve_placeholders_in_dict(target_dict, replacements, context_name=""):
       dict/list/str: Input structure with all placeholders replaced
 
     Raises:
-      SystemExit: If unresolved <changeme> or similar patterns are found
+      SystemExit: If any unresolved placeholder is found
 
     Example:
       target = {"path": "/home/{user-id}/files", "user": "{user-id}"}
@@ -344,50 +346,41 @@ def _resolve_placeholders_in_dict(target_dict, replacements, context_name=""):
       # Returns: {"path": "/home/john/files", "user": "john"}
     """
 
-    def replace_in_string(value, path=""):
-        """Replace all placeholders in a string and check for unresolved patterns."""
+    unresolved = find_placeholders(target_dict)
+    if unresolved:
+        error_msg = f"\n{'=' * 70}\n"
+        error_msg += f"ERROR: Unresolved placeholder found in {context_name}!\n"
+        error_msg += f"{'=' * 70}\n\n"
+        # A value can be a credential, so only field paths are logged.
+        for path in unresolved:
+            error_msg += f"  {path or '(top level)'}: placeholder not replaced\n"
+        error_msg += f"\n{'=' * 70}\n"
+        error_msg += "ACTION REQUIRED:\n"
+        error_msg += (
+            "Please edit your configuration file and replace every placeholder (<changeme>, <auto-detect>, ...)\n"
+        )
+        error_msg += "with an appropriate value before running the tests.\n"
+        error_msg += f"{'=' * 70}\n"
+        log.error("%s", error_msg)
+        sys.exit(1)
+
+    def replace_in_string(value):
+        """Replace the {name} placeholders in a string."""
         if not isinstance(value, str):
             return value
-
-        # Check for unresolved <changeme> pattern BEFORE replacement
-        has_changeme = '<changeme>' in value.lower() or '<changeme>' in path.lower()
-        if has_changeme:
-            error_msg = f"\n{'=' * 70}\n"
-            error_msg += f"ERROR: Unresolved placeholder found in {context_name}!\n"
-            error_msg += f"{'=' * 70}\n\n"
-            # The value can be a credential, so only its field path is logged.
-            error_msg += f"  {path}: '<changeme>' not replaced\n\n"
-            error_msg += f"{'=' * 70}\n"
-            error_msg += "ACTION REQUIRED:\n"
-            error_msg += "Please edit your configuration file and replace all the '<changeme>' placeholders\n"
-            error_msg += "with an appropriate value before running the tests.\n"
-            error_msg += f"{'=' * 70}\n"
-
-            log.error("%s", error_msg)
-            # print(error_msg, file=sys.stderr)
-            sys.exit(1)
-
-        # Perform placeholder replacement
         result = value
         for name, replacement in replacements.items():
             result = result.replace(f'{{{name}}}', replacement)
         return result
 
-    def replace_recursive(obj, path=""):
+    def replace_recursive(obj):
         """Recursively replace placeholders in nested structures."""
         if isinstance(obj, dict):
-            resolved_dict = {}
-            for k, v in obj.items():
-                # Resolve placeholders in the key
-                resolved_key = replace_in_string(k, f"{path}.{k}" if path else k)
-                # Resolve placeholders in the value
-                resolved_value = replace_recursive(v, f"{path}.{resolved_key}" if path else resolved_key)
-                resolved_dict[resolved_key] = resolved_value
-            return resolved_dict
+            return {replace_in_string(k): replace_recursive(v) for k, v in obj.items()}
         elif isinstance(obj, list):
-            return [replace_recursive(item, f"{path}[{idx}]") for idx, item in enumerate(obj)]
+            return [replace_recursive(item) for item in obj]
         elif isinstance(obj, str):
-            return replace_in_string(obj, path)
+            return replace_in_string(obj)
         else:
             return obj
 
@@ -512,7 +505,7 @@ def resolve_test_config_placeholders(config_dict, cluster_dict):
       dict/list/str: Configuration with resolved path placeholders
 
     Raises:
-      SystemExit: If any <changeme> patterns are found
+      SystemExit: If any unresolved placeholder is found
 
     Example:
       Input:  "/home/{user-id}/INSTALL"
