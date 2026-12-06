@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from cvs.k8s.facts import GPUS_PER_NODE, ClusterFacts
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, ClusterFacts
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.k8s.spec import RunSpec
@@ -110,6 +110,13 @@ class TestPod(unittest.TestCase):
         facts.set(GPUS_PER_NODE, 4, "node allocatable")
         resources = _pod(_build(facts=facts))["containers"][0]["resources"]
         self.assertEqual(resources, {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"amd.com/gpu": 4}})
+
+    def test_namespace_limits_set_cpu_count(self):
+        facts = ClusterFacts()
+        facts.set(LIMIT_RANGE, {"max": {"cpu": "32", "memory": "256Gi"}}, "LimitRange cvs-limits")
+        objects = _build(facts=facts)
+        self.assertEqual(_pod(objects)["containers"][0]["resources"]["limits"]["cpu"], "32")
+        self.assertEqual(_env(objects)["CVS_CPU_COUNT"], "32")
 
     def test_host_only_suite_requests_no_gpus(self):
         resources = _pod(_build(_spec(suite="host_configs_cvs")))["containers"][0]["resources"]
