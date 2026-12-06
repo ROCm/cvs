@@ -256,6 +256,24 @@ class TestUnresolvedPlaceholderError(unittest.TestCase):
         self.assertIn("auth.token", message)
         self.assertNotIn("hf_FAKE123", message)
 
+    def test_every_unresolved_field_is_reported_at_once(self):
+        raw = {
+            "image": "<changeme>",
+            "env": {"NCCL_IB_HCA": "<auto-detect>"},
+            "volumes": ["/home:/home", "<changeme-models-mount>:/models:ro"],
+            "mounts": {"<changeme>": "/models"},
+            "gid": "<detect>",
+        }
+        message = self._logged_error(lambda: utils_lib.resolve_test_config_placeholders(raw, {"username": "jdoe"}))
+        for path in ("image", "env.NCCL_IB_HCA", "volumes[1]", "mounts.<changeme>", "gid"):
+            with self.subTest(path=path):
+                self.assertIn(f"  {path}: placeholder not replaced", message)
+
+    def test_documentation_keys_do_not_stop_a_filled_config(self):
+        raw = {"_comment": "replace every <changeme>", "path": "/home/{user-id}", "nested": {"_note": "<detect>"}}
+        resolved = utils_lib.resolve_test_config_placeholders(raw, {"username": "jdoe"})
+        self.assertEqual(resolved["path"], "/home/jdoe")
+
 
 class TestConfigPlaceholderMap(unittest.TestCase):
     def test_cluster_without_user_keys_falls_back_to_user_env_then_root(self):

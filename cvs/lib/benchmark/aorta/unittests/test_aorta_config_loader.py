@@ -56,6 +56,15 @@ class TestAortaConfig(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 AortaVariantConfig.model_validate(self.raw)
 
+    def test_every_placeholder_form_rejected(self):
+        for value in ("<detect>", "<auto-detect>", "<changeme-models-mount>:/models"):
+            self.raw["multi_node"] = {"extra_env": {"NCCL_IB_HCA": value}}
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValidationError, "Unresolved configuration placeholder"),
+            ):
+                AortaVariantConfig.model_validate(self.raw)
+
     def test_opaque_brace_values_are_not_treated_as_placeholders(self):
         self.raw["multi_node"] = {
             "extra_train_args": ["--allocator={128}"],
