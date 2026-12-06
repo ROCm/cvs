@@ -285,7 +285,8 @@ cvs run preflight_checks test_node_smoke_tier1 \
   --cluster_file cluster.json \
   --config_file preflight_config.json
 
-# Tier 2 rows (requires a prior Tier 1 run in the same session with tier2_perf=true)
+# Tier 2 rows (requires Tier 1 in the same run with tier2_perf=true;
+# selecting test_node_smoke_tier2 alone fails with a message to include Tier 1)
 cvs run preflight_checks test_node_smoke_tier1 test_node_smoke_tier2 \
   --cluster_file cluster.json \
   --config_file preflight_config.json
