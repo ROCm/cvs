@@ -1,6 +1,7 @@
 '''Unit tests for shared vLLM metric verification stages.'''
 
 import json
+import tempfile
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -150,6 +151,42 @@ class TestInferenceCellMetrics(unittest.TestCase):
         )
         keys = [key for key, _value in node.user_properties]
         self.assertEqual(keys.count(_common.VLLM_JUNIT_PROPERTY), 1)
+
+
+class TestPytestGenerateTests(unittest.TestCase):
+    def _metafunc(self, config_file):
+        metafunc = mock.Mock()
+        metafunc.config.getoption.return_value = config_file
+        metafunc.fixturenames = ['run']
+        return metafunc
+
+    def test_no_config_file_skips_parametrization(self):
+        metafunc = self._metafunc(None)
+        with mock.patch.object(_common, 'load_variant') as load_variant:
+            _common.pytest_generate_tests(metafunc)
+
+        load_variant.assert_not_called()
+        metafunc.parametrize.assert_not_called()
+
+    def test_nonexistent_config_file_skips_parametrization(self):
+        metafunc = self._metafunc('dummy')
+        with mock.patch.object(_common, 'load_variant') as load_variant:
+            _common.pytest_generate_tests(metafunc)
+
+        load_variant.assert_not_called()
+        metafunc.parametrize.assert_not_called()
+
+    def test_existing_config_file_parametrizes_runs(self):
+        run = SimpleNamespace(cell=SimpleNamespace(key='ISL=1024,OSL=1024,TP=8,PP=1,CONC=16'))
+        variant = mock.Mock()
+        variant.resolved_runs.return_value = [run]
+        with tempfile.NamedTemporaryFile(suffix='.json') as config:
+            metafunc = self._metafunc(config.name)
+            with mock.patch.object(_common, 'load_variant', return_value=variant) as load_variant:
+                _common.pytest_generate_tests(metafunc)
+
+        load_variant.assert_called_once_with(config.name, {}, warn=False)
+        metafunc.parametrize.assert_called_once_with('run', [run], ids=[run.cell.key])
 
 
 if __name__ == '__main__':

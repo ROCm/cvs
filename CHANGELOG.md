@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `"orchestrator": "container"`, a head-node command issued before the container is launched (or after it is torn down) now fails with `No containers running. Call setup_containers() first.`, like other in-container commands, instead of running `docker exec None` on the head node.
 - RCCL `rccl_perf`, `rccl_regression` and `rccl_pairwise` no longer fail on the libibverbs warning that the unused VMware `libvmw_pvrdma` provider could not be loaded, so the bandwidth checks run on virtualized nodes. Other RDMA provider load failures and ORTE/NCCL errors still fail the run.
 - Config file validation errors, including preflight's cluster file check, and the unresolved `<changeme>` error for cluster and config files name the failing field without printing its value, which can be a credential.
+- `cvs list <suite>` exits 1 with an error when `--cluster_file` or `--config_file` is not an existing file, and when the suite's test collection fails, such as a config that cannot be loaded. It previously exited 0 in both cases. Plain `cvs list` warns on stderr that these flags are ignored.
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
 
 ### Deprecated
