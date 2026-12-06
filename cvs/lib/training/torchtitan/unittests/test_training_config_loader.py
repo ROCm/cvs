@@ -1,9 +1,12 @@
 '''Unit tests for TorchTitan gpus_per_node config.'''
 
+import copy
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
+from cvs.lib.training.torchtitan.utils import training_config_loader
 from cvs.lib.training.torchtitan.utils.training_config_loader import TorchTitanVariantConfig
 from cvs.unittests.support import TMP
 
@@ -49,6 +52,51 @@ class TestGpusPerNode(unittest.TestCase):
     def test_rejects_non_positive(self):
         with self.assertRaises(ValidationError):
             _config(gpus_per_node=0)
+
+
+class TestLoadTrainingVariantPlaceholders(unittest.TestCase):
+    """load_training_variant names every unfilled field, after exempting unused checkpoint fields."""
+
+    def setUp(self):
+        valid = _config()
+        self.thresholds = valid.thresholds
+        self.raw = copy.deepcopy(
+            {k: v for k, v in valid.model_dump(mode="json", exclude_unset=True).items() if k != "thresholds"}
+        )
+
+    def _load(self):
+        with patch.object(training_config_loader, "substitute_config", return_value=(self.raw, self.thresholds)):
+            return training_config_loader.load_training_variant("variant.json", {})
+
+    def test_a_filled_config_loads(self):
+        self.assertEqual(self._load().container.image, "rocm/torchtitan:test")
+
+    def test_every_unfilled_field_is_named(self):
+        self.raw["paths"]["log_dir"] = "<detect>"
+        self.raw["container"]["image"] = "<changeme>"
+        with self.assertRaisesRegex(
+            ValueError, r"^config has unfilled placeholders in: paths\.log_dir, container\.image$"
+        ):
+            self._load()
+
+    def test_unused_checkpoint_mount_is_exempt(self):
+        self.raw["checkpoint"] = {"enforce": False, "checkpoint_dir": "<changeme>"}
+        self.raw["container"]["runtime"]["args"] = {"volumes": ["<changeme>:<changeme>", "/data:/data"]}
+        self.assertEqual(self._load().container.runtime.args["volumes"], ["/data:/data"])
+
+    def test_other_unfilled_volume_is_rejected_with_checkpoint_off(self):
+        self.raw["checkpoint"] = {"enforce": False, "checkpoint_dir": "<changeme>"}
+        self.raw["container"]["runtime"]["args"] = {
+            "volumes": ["<changeme>:<changeme>", "<changeme-models-mount>:/models"]
+        }
+        with self.assertRaisesRegex(ValueError, r"unfilled placeholders in: container\.runtime\.args\.volumes\[0\]$"):
+            self._load()
+
+    def test_checkpoint_mount_is_checked_with_checkpoint_on(self):
+        self.raw["checkpoint"] = {"enforce": True, "checkpoint_dir": "/ckpt"}
+        self.raw["container"]["runtime"]["args"] = {"volumes": ["<changeme>:/ckpt"]}
+        with self.assertRaisesRegex(ValueError, "container\\.runtime\\.args\\.volumes\\[0\\]"):
+            self._load()
 
 
 if __name__ == "__main__":

@@ -151,6 +151,11 @@ class NcclConfigTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             NcclConfig(ib_gid_index="<changeme>")
 
+    def test_nccl_fields_reject_every_placeholder_form(self):
+        for value in ("<detect>", "<auto-detect>", "<changeme-ib-hca>"):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                NcclConfig(ib_hca=value)
+
     def test_ib_gid_index_concrete_value_ok(self):
         self.assertEqual(NcclConfig(ib_gid_index="1").ib_gid_index, "1")
 
@@ -243,6 +248,12 @@ class NormalizeTrainingConfigTests(unittest.TestCase):
         raw = _new_format_config()
         raw["container"]["env"]["NCCL_IB_HCA"] = "<changeme>"
         with self.assertRaises(ValueError):
+            normalize_training_config(raw)
+
+    def test_auto_detect_marker_in_container_env_raises(self):
+        raw = _new_format_config()
+        raw["container"]["env"]["NCCL_IB_HCA"] = "<auto-detect>"
+        with self.assertRaisesRegex(ValueError, "NCCL_IB_HCA.*is still a placeholder"):
             normalize_training_config(raw)
 
     def test_single_node_when_no_nccl_devices(self):

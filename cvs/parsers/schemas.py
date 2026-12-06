@@ -40,6 +40,8 @@ from pydantic import (
     model_validator,
 )
 
+from cvs.lib.utils.placeholders import find_placeholders, is_placeholder
+
 
 # =============================================================================
 # Common Types
@@ -401,9 +403,9 @@ class ClusterConfigFile(BaseModel):
     @classmethod
     def validate_username_not_placeholder(cls, v: str) -> str:
         """Check that username is not still a placeholder."""
-        if '<changeme>' in v.lower():
+        if is_placeholder(v):
             raise ValueError(
-                "Username contains placeholder '<changeme>'. Please set a valid username in cluster config."
+                "Username contains a placeholder such as '<changeme>'. Please set a valid username in cluster config."
             )
         return v
 
@@ -888,8 +890,10 @@ class PytorchXditWanConfig(PytorchXditDistributedNcclExamples):
         """Check that paths are not still placeholders."""
         if not v:
             return v
-        if '<changeme>' in v.lower():
-            raise ValueError(f"{info.field_name} contains placeholder '<changeme>'. Please set a valid path in config.")
+        if is_placeholder(v):
+            raise ValueError(
+                f"{info.field_name} contains a placeholder such as '<changeme>'. Please set a valid path in config."
+            )
         return v
 
 
@@ -1027,8 +1031,10 @@ class PytorchXditFluxConfig(PytorchXditDistributedNcclExamples):
         """Check that paths are not still placeholders."""
         if not v:
             return v
-        if '<changeme>' in v.lower():
-            raise ValueError(f"{info.field_name} contains placeholder '<changeme>'. Please set a valid path in config.")
+        if is_placeholder(v):
+            raise ValueError(
+                f"{info.field_name} contains a placeholder such as '<changeme>'. Please set a valid path in config."
+            )
         return v
 
 
@@ -1439,7 +1445,6 @@ RuntimeArgs = create_model(
 # ``create_model(__base__=InferenceVariantConfig, <engine block>)`` in its own
 # loader module, with one after-validator for the checks only it needs.
 
-_CHANGEME_RE = re.compile(r"<changeme(?:-[^<>]*)?>", re.IGNORECASE)
 _HF_TOKEN_ENV = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
 _CELL_KEY_RE = re.compile(r"^ISL=([1-9]\d*),OSL=([1-9]\d*),TP=([1-9]\d*),PP=([1-9]\d*),CONC=([1-9]\d*)$")
 _CELL_KEY_AXES = ("isl", "osl", "tp", "pp", "concurrency")
@@ -1828,19 +1833,8 @@ def _printable_key(key):
     return "<key>"
 
 
-def _changeme_paths(value, path):
-    if isinstance(value, str):
-        return [path] if _CHANGEME_RE.search(value) else []
-    if isinstance(value, dict):
-        items = ((key, item) for key, item in value.items() if not (isinstance(key, str) and key.startswith("_")))
-        return [found for key, item in items for found in _changeme_paths(item, f"{path}.{_printable_key(key)}")]
-    if isinstance(value, list):
-        return [found for index, item in enumerate(value) for found in _changeme_paths(item, f"{path}[{index}]")]
-    return []
-
-
 def _reject_changeme(cls, value, info):
-    found = [path.lstrip(".") for path in _changeme_paths(value, "")]
+    found = find_placeholders(value, format_key=_printable_key)
     if found == [""]:
         raise ValueError("replace <changeme> with the value for your setup")
     if found:

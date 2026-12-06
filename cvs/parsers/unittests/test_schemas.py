@@ -12,6 +12,7 @@ from cvs.lib.benchmark.aorta.aorta_config_loader import AortaVariantConfig
 from cvs.lib.benchmark.aorta.unittests.fixtures import variant_dict
 from cvs.parsers.schemas import (
     InferenceVariantConfig,
+    ClusterConfigFile,
     _ForbidWithHfId,
     PreflightConfigFile,
     check_container_network_env,
@@ -151,11 +152,35 @@ class TestInferenceVariantConfigPlaceholders(unittest.TestCase):
             ],
         )
 
+    def test_auto_detect_markers_rejected_like_changeme(self):
+        raw = inference_config()
+        raw["container"]["image"] = "<detect>"
+        raw["container"]["env"] = {"NCCL_IB_HCA": "<auto-detect>", SECRET: "<ambiguous a|b>"}
+        self.assertEqual(
+            problems(raw),
+            ["container: replace <changeme> with the value for your setup in image, env.NCCL_IB_HCA, env.<key>"],
+        )
+
     def test_comment_keys_are_not_checked_for_changeme(self):
         raw = inference_config()
         raw["_comment"] = "replace every <changeme> before running"
         raw["container"]["runtime"]["args"]["_volumes_example"] = ["<changeme>:/models:ro"]
         self.assertEqual(problems(raw), [])
+
+
+class TestClusterUsernamePlaceholder(unittest.TestCase):
+    NODES = {"10.0.0.1": {"bmc_ip": "NA", "vpc_ip": "10.0.0.1"}}
+
+    def test_any_placeholder_username_rejected(self):
+        for username in ("<changeme>", "<detect>", "<auto-detect>"):
+            with (
+                self.subTest(username=username),
+                self.assertRaisesRegex(ValidationError, "Username contains a placeholder"),
+            ):
+                ClusterConfigFile(username=username, priv_key_file="/k", node_dict=self.NODES)
+
+    def test_real_username_accepted(self):
+        self.assertEqual(ClusterConfigFile(username="jdoe", priv_key_file="/k", node_dict=self.NODES).username, "jdoe")
 
 
 class TestInferenceVariantConfigBlocks(unittest.TestCase):

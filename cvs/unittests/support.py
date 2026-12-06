@@ -11,10 +11,11 @@ Tests also use ``FAKE_CRED`` instead of credential-looking literals.
 '''
 
 import json
-import re
 import subprocess  # nosec B404 - test helper; callers pass argv lists of commands the test itself builds
 import xml.etree.ElementTree as ElementTree  # nosec B405 - parses only files the calling test generated
 from pathlib import Path
+
+from cvs.lib.utils.placeholders import PLACEHOLDER_RE
 
 TMP = "/tmp"  # nosec B108 - CVS uses /tmp as its shared remote scratch dir; tests assert the real paths
 FAKE_CRED = "fake-cred"
@@ -37,9 +38,6 @@ def parse_trusted_xml(path):
     return ElementTree.parse(path)  # nosec B314 - input is a file the calling test generated
 
 
-_PLACEHOLDER_RE = re.compile(r"<changeme(?:-[^<>]*)?>", re.IGNORECASE)
-
-
 def write_filled_config(template_path, out_dir):
     """Write a copy of a shipped config with every ``<changeme>`` value filled in.
 
@@ -54,7 +52,7 @@ def write_filled_config(template_path, out_dir):
         if isinstance(node, list):
             return [fill(item) for item in node]
         if isinstance(node, str):
-            return _PLACEHOLDER_RE.sub("filled", node)
+            return PLACEHOLDER_RE.sub("filled", node)
         return node
 
     config = fill(json.loads(template_path.read_text()))
