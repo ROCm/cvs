@@ -99,6 +99,53 @@ class TestFindPlaceholders(unittest.TestCase):
         self.assertEqual(found, ['<key>.<key>'])
 
 
+class TestIterPlaceholders(unittest.TestCase):
+    def test_parts_and_the_text_that_holds_the_marker(self):
+        config = {
+            'env': {'NCCL_IB_HCA': 'rdma0 <changeme>'},
+            'volumes': ['/home:/home', '<changeme-models-mount>:/models'],
+            'mounts': {'<changeme>': '/models'},
+            '_comment': '<changeme>',
+        }
+        self.assertEqual(
+            list(placeholders.iter_placeholders(config)),
+            [
+                (('env', 'NCCL_IB_HCA'), 'rdma0 <changeme>'),
+                (('volumes', 1), '<changeme-models-mount>:/models'),
+                (('mounts', '<changeme>'), '<changeme>'),
+            ],
+        )
+
+    def test_top_level_value(self):
+        self.assertEqual(list(placeholders.iter_placeholders('<detect>')), [((), '<detect>')])
+
+
+class TestFormatPath(unittest.TestCase):
+    def test_keys_and_list_positions(self):
+        index = placeholders.ListIndex
+        self.assertEqual(placeholders.format_path(('a', 'b', index(0), 'c', index(2), index(3))), 'a.b[0].c[2][3]')
+        self.assertEqual(placeholders.format_path((index(1), 'k')), '[1].k')
+        self.assertEqual(placeholders.format_path(()), '')
+
+    def test_an_int_dict_key_is_a_key(self):
+        self.assertEqual(placeholders.format_path(('a', 1)), 'a.1')
+
+    def test_format_key(self):
+        found = placeholders.format_path(('env', 'X', placeholders.ListIndex(0)), format_key=lambda key: '<key>')
+        self.assertEqual(found, '<key>.<key>[0]')
+
+    def test_format_key_gets_each_key_as_it_is_in_the_document(self):
+        found = placeholders.find_placeholders(
+            {5: '<changeme>', 'a': {None: '<detect>'}}, format_key=lambda key: type(key).__name__
+        )
+        self.assertEqual(found, ['int', 'str.NoneType'])
+
+    def test_list_positions_are_marked(self):
+        parts = next(placeholders.iter_placeholders({'v': ['x', '<detect>']}))[0]
+        self.assertIsInstance(parts[1], placeholders.ListIndex)
+        self.assertEqual(parts, ('v', 1))
+
+
 class TestRejectPlaceholders(unittest.TestCase):
     def test_names_every_path_and_never_the_value(self):
         config = {'auth': {'token': 'hf_SECRET<changeme>'}, 'image': '<detect>'}
