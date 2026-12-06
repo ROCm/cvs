@@ -1,6 +1,6 @@
 .. meta::
   :description: Read the host and hardware facts that CVS config placeholders need from one node with cvs generate detected_config_json.
-  :keywords: CVS, ROCm, detected_config_json, cvs generate, placeholders, changeme, config_file, AMD Instinct, GPU, cluster facts
+  :keywords: CVS, ROCm, detected_config_json, suite_config_json, cvs generate, placeholders, changeme, config_file, AMD Instinct, GPU, cluster facts
 
 *******************************************************
 Detect node facts for test suite configs
@@ -69,7 +69,7 @@ Read the output
    * - ``_provenance``
      - The node the facts came from, whether it was a ``--golden_node``, a checksum of the cluster file, and the time.
    * - Field values
-     - Copy each value into the matching field of your config.
+     - The value for the matching field of your config. ``cvs generate suite_config_json`` writes them in for you; see `Fill a config with the facts`_.
    * - ``<ambiguous a|b>``
      - The node gave more than one answer, for example two NIC models with the same count. Choose the right one. ``<ambiguous no-value-measured>`` means it gave none.
    * - ``_measured_only``
@@ -81,8 +81,59 @@ Read the output
 
 A config still holding a placeholder stops ``cvs run`` and names every field left to fill.
 
-Options
-=======
+Fill a config with the facts
+============================
+
+``cvs generate suite_config_json`` writes the facts into one config, together with any values you give in an override file, and lists every field still left to fill:
+
+.. code:: bash
+
+  cvs generate suite_config_json \
+    --base_json ~/cvs_workspace/host_config.json \
+    --detected_config ~/cvs_workspace/host_detected.json \
+    --override_config ~/cvs_workspace/host_overrides.json \
+    --output ~/cvs_workspace/generated/host_config.json
+
+Pass the result to ``cvs run`` with ``--config_file``. The facts only fill fields that still hold a placeholder, and ``_measured_only`` readings are never written. A value in the override file is applied first and can also replace a value the config already has.
+
+An override file is a JSON object. Keys starting with ``_`` are comments:
+
+.. code:: json
+
+  {
+    "_comment": "Values for our nodes",
+    "backend_nic_count": "8",
+    "host.pci_realloc": "off",
+    "host": { "fw_dict": { "PLDM_BUNDLE": "01.26.01.03" } }
+  }
+
+- A key without dots, such as ``backend_nic_count``, sets every field with that name. The output lists each field it set.
+- A dotted key, such as ``host.pci_realloc`` or ``container.runtime.args.volumes[1]``, sets exactly one field. A nested object means the same as its dotted path. Use one of these forms for a name such as ``image`` that means different things in different places: ``container.image`` is an image, while elsewhere in an inference config ``image`` can be a count.
+- ``null`` deletes the field. A list replaces the whole list. A key that matches no field stops the run, because it is usually a typo.
+
+A placeholder separated from the rest of its value by a space, as in ``"eno0 <changeme>"``, is replaced with the whole value. One that touches other text, as in ``"<changeme>/bin"`` or ``"<changeme-models-mount>:/models:ro"``, is replaced in place and the rest is kept.
+
+When the config names a ``threshold_json``, the file is copied beside the output as ``<output name>_threshold.json`` and the new config points at the copy. Keep the shipped file name for ``--output``. The ATOM suite reads the GPU type from it.
+
+The exit status is ``0`` when nothing is left to fill. It is ``2`` when the config was written but fields remain. Each one is listed with its path, and that path is also a valid override key. The status is ``1`` when nothing was written, for example after a bad key or a missing file. Without ``--output`` the base config is rewritten in place. CVS refuses this for the shipped configs under ``cvs/input``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Option
+     - Description
+   * - ``--base_json PATH``
+     - Required. The config to fill, for example a copy of a shipped config.
+   * - ``--detected_config PATH``
+     - The output of ``cvs generate detected_config_json``.
+   * - ``--override_config PATH``
+     - Your values. Give this, ``--detected_config``, or both.
+   * - ``-o``, ``--output PATH``
+     - Where to write the result. Default: rewrite ``--base_json``.
+
+Options for detected_config_json
+================================
 
 .. list-table::
    :header-rows: 1
