@@ -890,5 +890,30 @@ class TestIfoeKmod(unittest.TestCase):
         self.assertEqual(messages, ['IFoE kmod version could not be read on node n1'])
 
 
+class TestHostFactParsers(unittest.TestCase):
+    def test_parse_rocm_version(self):
+        self.assertEqual(host_configs_rundeck.parse_rocm_version('AMDSMI Tool: 26 | ROCm version: 7.0.2 | x'), '7.0.2')
+        self.assertIsNone(host_configs_rundeck.parse_rocm_version('amd-smi: command not found'))
+
+    def test_parse_online_memory(self):
+        self.assertEqual(host_configs_rundeck.parse_online_memory('Total online memory:     1.5T\n'), '1.5T')
+        self.assertIsNone(host_configs_rundeck.parse_online_memory(''))
+
+    def test_count_accelerators(self):
+        line = '05:00.0 Processing accelerators: Advanced Micro Devices, Inc. [AMD/ATI] Device 74a5\n'
+        self.assertEqual(host_configs_rundeck.count_accelerators(line * 8), 8)
+        self.assertEqual(host_configs_rundeck.count_accelerators(None), 0)
+
+
+class TestIfoeCommands(unittest.TestCase):
+    def test_commands_gate_on_the_loaded_module(self):
+        for cmd in (host_configs_rundeck.IFOE_FW_CMD, host_configs_rundeck.IFOE_KMOD_CMD):
+            with self.subTest(cmd=cmd[:40]):
+                self.assertTrue(cmd.startswith('if [ -d /sys/module/ifoe ]; then '))
+                self.assertTrue(cmd.endswith(f'else echo {host_configs_rundeck.CVS_IFOE_ABSENT}; fi'))
+        self.assertIn('show device --json', host_configs_rundeck.IFOE_FW_CMD)
+        self.assertIn(host_configs_rundeck.CVS_IFOE_READER_MISSING, host_configs_rundeck.IFOE_KMOD_CMD)
+
+
 if __name__ == '__main__':
     unittest.main()

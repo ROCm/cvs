@@ -11,7 +11,6 @@ import time
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, linux_utils
-from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.rocm_plib import *
 from cvs.lib.utils_lib import *
@@ -328,56 +327,6 @@ def test_check_gpu_fw_version(orch, config_dict, host_res_dict, cluster_dict, li
     update_test_result()
 
 
-def _resolve_tool(var, tool, fallbacks):
-    '''Resolve ``tool`` to an absolute path in ``var``, trying ``fallbacks`` in order.
-
-    A non-login SSH PATH may omit a tool's directory (for example ``modinfo`` in
-    /usr/sbin), so the path is captured from ``command -v`` (which prints the resolved
-    location, not the tool's output) and each known install path in ``fallbacks`` is
-    probed with ``-x`` when that misses. This runs only after the module-presence gate,
-    so an unresolved tool on a loaded-module node is a read failure
-    (``CVS_IFOE_READER_MISSING``), not the absent-module sentinel.
-    '''
-    candidates = ' '.join(fallbacks)
-    return (
-        f'{var}="$(command -v {tool} 2>/dev/null)"; '
-        f'[ -n "${var}" ] || for _cvs_c in {candidates}; do '
-        f'[ -x "$_cvs_c" ] && {{ {var}="$_cvs_c"; break; }}; done; '
-        f'case "${var}" in /*) ;; *) echo CVS_IFOE_READER_MISSING; exit 0 ;; esac; '
-    )
-
-
-# The ifoe kernel module loaded is the single "IFoE present on this node" signal for
-# both checks. When it is absent the node is not an IFoE compute tray, so the outer
-# branch emits CVS_IFOE_ABSENT and the evals record NA. When it is loaded, the shared
-# build_afmctl_command resolves afmctl around sudo's secure_path (the same mechanism
-# ibperf uses for AFM discovery) and reads ``show device --json``. The denied_marker
-# checks the actual afmctl read, so a refused sudo for afmctl itself emits
-# CVS_CMD_DENIED (recorded as a denial); an unresolved binary emits
-# CVS_IFOE_READER_MISSING, so the check fails as unreadable rather than recording NA.
-_IFOE_FW_CMD = (
-    'if [ -d /sys/module/ifoe ]; then '
-    + build_afmctl_command(
-        'show device --json',
-        'afmctl',
-        fallbacks=('/usr/sbin/afmctl', '/opt/amd/afm/bin/afmctl'),
-        denied_marker='CVS_CMD_DENIED',
-        missing_marker=host_configs_rundeck.CVS_IFOE_READER_MISSING,
-    )
-    + '; else echo CVS_IFOE_ABSENT; fi'
-)
-# modinfo reports the on-disk .ko metadata whether or not the module is loaded, so
-# gate on the loaded state first. A loaded module with no version line yields empty
-# output (a recorded "could not be read"), not NA. modinfo lives in /usr/sbin, which
-# a non-login ssh PATH may omit, so resolve its absolute path the same way.
-_IFOE_KMOD_CMD = (
-    'if [ -d /sys/module/ifoe ]; then '
-    + _resolve_tool('_mi', 'modinfo', ['/usr/sbin/modinfo', '/sbin/modinfo'])
-    + '"$_mi" ifoe 2>/dev/null | grep -E \'^(version|srcversion):\' || true; '
-    'else echo CVS_IFOE_ABSENT; fi'
-)
-
-
 def test_check_ifoe_sw_details(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
     """
     Report and validate the host IFoE software details on each node.
@@ -397,12 +346,12 @@ def test_check_ifoe_sw_details(orch, config_dict, host_res_dict, cluster_dict, l
     log.info('Testcase check IFoE software details (firmware, kmod version)')
 
     with timed_stage(lifecycle, host_configs_rundeck.IFOE_FW):
-        fw_out = orch.all.exec(_IFOE_FW_CMD)
+        fw_out = orch.all.exec(host_configs_rundeck.IFOE_FW_CMD)
     fw_records, fw_messages = host_configs_rundeck.eval_ifoe_firmware(fw_out, config_dict.get('ifoe_fw_version'))
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.IFOE_FW, fw_records)
 
     with timed_stage(lifecycle, host_configs_rundeck.IFOE_KMOD):
-        kmod_out = orch.all.exec(_IFOE_KMOD_CMD)
+        kmod_out = orch.all.exec(host_configs_rundeck.IFOE_KMOD_CMD)
     kmod_records, kmod_messages = host_configs_rundeck.eval_ifoe_kmod(kmod_out, config_dict.get('ifoe_kmod_version'))
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.IFOE_KMOD, kmod_records)
 

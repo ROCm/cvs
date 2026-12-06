@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The SGLang suites can run `deepseek-ai/DeepSeek-V4-Flash-Base` on one node or disaggregated across two, on MI300X/MI325X (`mi3xx_sglang_deepseek_v4_flash_{single,disaggregated}.json`) and MI350X/MI355X (`mi35x_sglang_deepseek_v4_flash_{single,disaggregated}.json`). The TP=8 thresholds are starting values and are not enforced.
 - The `sglang_distributed` suite runs wide expert parallelism when `server_params.enable_wideEP` is `true`, with a `test_wide_ep_preflight` stage before launch. New `mi{3xx,35x}_sglang_deepseek_v4_flash_distributed.json` configs use it; see the SGLang configuration reference.
 - vLLM configs carry an optional top-level `hf_id`, the Hugging Face repo ID of the model, for the hardware support matrix. Set it whenever your config names a model.
+- `cvs generate detected_config_json --cluster_file <file> --golden_node <node> --template <path>` reads host and hardware facts from one node into `detected_config_inputs.json`, keyed by the config fields they fill, and records which node they came from. A fact with several possible answers is written as `<ambiguous a|b>` for you to choose. `--template` follows an existing template (CVS ships `cvs/input/generate/detected_config_template.json`); at a path with no file it writes a new one built from the placeholders in the installed configs, and without `--cluster_file` it stops there.
 
 ### Changed
 
