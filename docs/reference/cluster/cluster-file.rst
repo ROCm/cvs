@@ -257,6 +257,9 @@ The following table lists the supported ``runtime.args`` keys and their defaults
    * - ``volumes``
      - Appended
      - List of ``host:container[:ro]`` mounts. CVS also mounts ``/home/<user running cvs>/.ssh`` at ``/host_ssh``. That user is the launch-host user, not the cluster ``username``.
+   * - ``mount_host_ssh``
+     - ``true``
+     - Set to ``false`` to leave the launch user's ``~/.ssh`` out of the container. Only a workload that never starts the in-container ``sshd`` (a single-node run) can do this; multi-node MPI needs the keys.
    * - ``devices``
      - ``["/dev/kfd", "/dev/dri"]`` (appended)
      - Device passthroughs. CVS also passes through each device node under ``/dev/infiniband``, discovered on each host at launch; a host without ``/dev/infiniband`` gets none. Listed ``/dev/infiniband`` entries are left to that discovery.
