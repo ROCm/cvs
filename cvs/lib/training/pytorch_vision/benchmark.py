@@ -2,8 +2,16 @@
 
 import argparse
 import contextlib
+import importlib.metadata
+import itertools
+import json
 import math
 import os
+import select
+import statistics
+import subprocess  # nosec B404 # fixed argv, no untrusted input
+import sys
+import time
 from pathlib import Path
 
 import torch
@@ -467,8 +475,527 @@ def _distributed_next_rocal_batches(
     return batches
 
 
+def _measure_rocal_loader(loader, args, device, rank, world_size):
+    for _ in range(args.loader_warmup_steps):
+        _distributed_next_rocal_batches(
+            loader,
+            args.gradient_accumulation_steps,
+            args.channels_last,
+            device,
+            args.augmentation == "heavy",
+        )
+    critical_times_ms = []
+    for _ in range(args.loader_benchmark_steps):
+        torch.cuda.synchronize(device)
+        start = time.perf_counter()
+        _distributed_next_rocal_batches(
+            loader,
+            args.gradient_accumulation_steps,
+            args.channels_last,
+            device,
+            args.augmentation == "heavy",
+        )
+        torch.cuda.synchronize(device)
+        critical_times_ms.append((time.perf_counter() - start) * 1000.0)
+    critical_times_ms = _gather_step_times(critical_times_ms, rank, world_size, device)
+    if rank != 0:
+        return None
+    mean_ms = statistics.fmean(critical_times_ms)
+    images_per_step = args.batch_size * args.gradient_accumulation_steps * world_size
+    return {
+        "data_loader_images_per_sec": images_per_step * 1000.0 / mean_ms,
+    }
+
+
+def _accuracy_from_totals(top1_correct, top5_correct, sample_count):
+    if sample_count <= 0:
+        raise ValueError("evaluation produced no samples")
+    if not 0 <= top1_correct <= top5_correct <= sample_count:
+        raise ValueError("invalid distributed accuracy totals")
+    return 100.0 * top1_correct / sample_count, 100.0 * top5_correct / sample_count
+
+
+def _evaluation_meets_convergence_target(evaluation, args):
+    return (args.convergence_top1 is None or evaluation["top1_accuracy_pct"] >= args.convergence_top1) and (
+        args.convergence_eval_loss is None or evaluation["eval_loss"] <= args.convergence_eval_loss
+    )
+
+
+def _train_loss_target_reached(loss_time_series, args):
+    return args.convergence_train_loss is None or any(
+        point["loss"] <= args.convergence_train_loss for point in loss_time_series
+    )
+
+
+def _evaluation_meets_stop_target(evaluation, args, train_loss_reached=True):
+    """Whether training may stop at this evaluation.
+
+    Every configured target must hold, including the sampled training loss
+    (``train_loss_reached``); stopping on the evaluation targets alone would cut
+    the run before the artifact has a convergence point to report.
+    """
+    return (
+        train_loss_reached
+        and _evaluation_meets_convergence_target(evaluation, args)
+        and (args.target_top5 is None or evaluation["top5_accuracy_pct"] >= args.target_top5)
+    )
+
+
+def _scorecard_milestone_metrics(milestone_losses):
+    return {
+        f"loss_step_{milestone}": milestone_losses[str(milestone)]
+        for milestone in (100, 500, 1000, 5000)
+        if str(milestone) in milestone_losses
+    }
+
+
+class _EvalLoader:
+    """Hands ``_evaluate`` a rocAL validation iterator positioned at its shard start.
+
+    ``reset()`` is only safe when every shard is the same size. With unequal
+    shards rocAL fills the short final batch from the next shard, and a reset
+    then restarts the stream off its boundary: on Food-101 (25,250 images over
+    8 ranks) a reset pass saw 238-261 images per class instead of 250. Those
+    sets get a freshly built pipeline per pass instead.
+
+    Retired pipelines stay referenced until exit: destroying a rocAL pipeline
+    mid-run while its prefetch workers are live corrupted the heap
+    (``malloc(): unsorted double linked list corrupted``) on a W8 fine-tune.
+    Each one keeps its GPU buffers, so full evaluation avoids rebuilding by
+    running on ``ranks`` that divide the set evenly; see ``_eval_ranks``.
+    Ranks outside that group have no pipeline and evaluate nothing.
+    """
+
+    def __init__(self, build, rebuild_each_pass, ranks):
+        self.ranks = ranks
+        self._build = build
+        self._rebuild = rebuild_each_pass
+        self._loader = build() if build is not None else None
+        self._retired = []
+        self._fresh = True
+
+    def next_pass(self):
+        if self._loader is None:
+            return None
+        if not self._fresh:
+            if self._rebuild:
+                self._retired.append(self._loader)
+                self._loader = self._build()
+            else:
+                self._loader.reset()
+        self._fresh = False
+        return self._loader
+
+
+def _eval_ranks(sample_count, world_size):
+    """Largest rank count up to ``world_size`` that splits the eval set evenly.
+
+    Unequal shards force a fresh pipeline on every pass (see ``_EvalLoader``),
+    and the retired ones exhaust GPU memory over a long run: ImageNet's 50,000
+    validation images over 32 ranks failed a ``hipMalloc`` partway through a
+    four-node target-accuracy run. 25 of those ranks take 2,000 images each.
+    """
+    if not sample_count:
+        return world_size
+    return max(count for count in range(1, world_size + 1) if sample_count % count == 0)
+
+
+def _evaluate(model, eval_loader, loss_fn, args, device):
+    model.eval()
+    # The first DDP forward after a training step broadcasts the buffers, which
+    # is a collective, and ranks outside the eval group never make that call:
+    # a four-node run hung on it at the first evaluation. Every rank takes
+    # rank zero's BatchNorm statistics here, as that broadcast would, and the
+    # forward runs on the unwrapped module.
+    network = getattr(model, "module", model)
+    for buffer in network.buffers():
+        dist.broadcast(buffer, src=0)
+    loader = eval_loader.next_pass()
+    totals = torch.zeros(4, dtype=torch.float64, device=device)
+    # Per-class label histogram. A correct label mapping over a full ImageNet
+    # validation set covers every class; a scrambled or truncated label space
+    # shows up here as missing classes or a lopsided distribution, neither of
+    # which accuracy alone would reveal.
+    label_hist = torch.zeros(args.num_classes, dtype=torch.int64, device=device)
+    steps = 0
+    rank = int(os.environ["RANK"])
+    eval_ranks = eval_loader.ranks
+    # rocAL starts shard i at floor(i * N / shards) and pads a short final
+    # batch by reading on into the next shard, so each rank keeps exactly the
+    # images between its own boundaries.
+    if rank >= eval_ranks:
+        local_target = 0
+    elif args.eval_steps is None:
+        local_target = (rank + 1) * args.eval_sample_count // eval_ranks - rank * args.eval_sample_count // eval_ranks
+    else:
+        local_target = None
+    local_samples = 0
+    try:
+        while True:
+            # Shards differ by one image when the eval set does not divide by
+            # world size, so a rank can finish a batch early. It keeps joining
+            # the collective without fetching until no rank needs more.
+            need = local_samples < local_target if local_target is not None else steps < args.eval_steps
+            batches, status, error = None, 1, None
+            if need:
+                try:
+                    batches = _next_rocal_batches(loader, 1, args.channels_last, device, False, False)
+                except StopIteration:
+                    status = 0
+                except Exception as exc:
+                    status, error = -1, f"{type(exc).__name__}: {exc}"
+            flags = torch.tensor([int(need), -status], dtype=torch.int32, device=device)
+            dist.all_reduce(flags, op=dist.ReduceOp.MAX)
+            if int(flags[1].item()) > 0:
+                raise _iterator_failure("eval", error)
+            # flags[0] is the MAX of "this rank still needs data"; flags[1] is the MAX
+            # of -status, which is 0 once any rank's iterator has ended (status 0) and
+            # no rank has failed. Stop when no rank needs data or the iterator ended.
+            if not int(flags[0].item()) or int(flags[1].item()) == 0:
+                break
+            if not need:
+                continue
+            images, labels = batches
+            if local_target is not None:
+                remaining = local_target - local_samples
+                images[0] = images[0][:remaining]
+                labels[0] = labels[0][:remaining]
+            with torch.no_grad(), _autocast(args.precision):
+                output = network(images[0])
+                loss = loss_fn(output, labels[0])
+            count = labels[0].numel()
+            flat = labels[0].reshape(-1)
+            if count and (int(flat.min().item()) < 0 or int(flat.max().item()) >= args.num_classes):
+                raise RuntimeError(
+                    f"evaluation labels outside [0, {args.num_classes}): "
+                    f"min={int(flat.min().item())} max={int(flat.max().item())}"
+                )
+            label_hist += torch.bincount(flat, minlength=args.num_classes)
+            predictions = output.topk(min(5, output.shape[1]), dim=1).indices
+            correct = predictions.eq(labels[0].view(-1, 1))
+            totals[0] += correct[:, :1].any(dim=1).sum()
+            totals[1] += correct.any(dim=1).sum()
+            totals[2] += loss.detach().double() * count
+            totals[3] += count
+            local_samples += count
+            steps += 1
+    finally:
+        model.train()
+    dist.all_reduce(totals, op=dist.ReduceOp.SUM)
+    dist.all_reduce(label_hist, op=dist.ReduceOp.SUM)
+    samples = int(totals[3].item())
+    if args.eval_steps is None and samples != args.eval_sample_count:
+        raise RuntimeError(f"evaluation consumed {samples} samples, expected exactly {args.eval_sample_count}")
+    top1, top5 = _accuracy_from_totals(int(totals[0].item()), int(totals[1].item()), samples)
+    observed = int((label_hist > 0).sum().item())
+    present = label_hist[label_hist > 0]
+    return {
+        "top1_accuracy_pct": top1,
+        "top5_accuracy_pct": top5,
+        "eval_loss": totals[2].item() / samples,
+        "eval_sample_count": samples,
+        "eval_completed": 1.0,
+        "eval_label_classes_observed": float(observed),
+        "eval_label_min_per_class": float(present.min().item()) if observed else 0.0,
+        "eval_label_max_per_class": float(present.max().item()) if observed else 0.0,
+    }
+
+
 # The tracker polls AMDSMI from a background thread. In the PyTorch LLM trainer
 # that thread corrupted rank 0's heap alongside RCCL's own AMDSMI use, so it
 # runs in its own process and only exchanges JSON lines with the trainer.
+_CODECARBON_WORKER = """
+import json, os, sys
+result = os.fdopen(os.dup(1), "w")
+os.dup2(2, 1)
+import amdsmi
+from codecarbon import EmissionsTracker
+amdsmi.amdsmi_init()
+count = len(amdsmi.amdsmi_get_processor_handles())
+tracker = EmissionsTracker(**json.loads(sys.argv[1]))
+tracker.start()
+print(json.dumps({"gpu_count": count}), file=result, flush=True)
+sys.stdin.read()
+emissions = tracker.stop()
+final = getattr(tracker, "final_emissions_data", None)
+print(json.dumps({
+    "emissions": emissions,
+    "energy": getattr(final, "energy_consumed", None),
+    "duration": getattr(final, "duration", None),
+}), file=result, flush=True)
+"""
 # CodeCarbon's first reading waits on a hardware probe and its last on the final
 # power sample, each a few seconds; this bounds both against a wedged worker.
+CODECARBON_WORKER_TIMEOUT_S = 120
+
+
+def _read_worker_line(proc, timeout_s):
+    ready, _, _ = select.select([proc.stdout], [], [], timeout_s)
+    line = proc.stdout.readline() if ready else ""
+    if not line:
+        proc.kill()
+        raise RuntimeError(f"CodeCarbon worker gave no result (exit code {proc.wait()})")
+    return json.loads(line)
+
+
+def _start_codecarbon(args, rank, local_gpu_count):
+    payload = {
+        "version": None,
+        "tracker": "amdsmi",
+        "gpu_count": 0,
+        "active": False,
+        "reason": "disabled",
+    }
+    tracker = None
+    if rank == 0 and args.codecarbon_enabled:
+        try:
+            version = importlib.metadata.version("codecarbon")
+            if version != "3.2.4":
+                raise RuntimeError(f"CodeCarbon 3.2.4 required, found {version}")
+            kwargs = {
+                "measure_power_secs": args.codecarbon_measure_power_secs,
+                "tracking_mode": "machine",
+                "gpu_ids": list(range(local_gpu_count)),
+                "log_level": "error",
+                "save_to_file": False,
+            }
+            if args.codecarbon_country_iso_code:
+                kwargs["country_iso_code"] = args.codecarbon_country_iso_code
+            tracker = subprocess.Popen(  # nosec B603 # fixed argv, no untrusted input
+                [sys.executable, "-c", _CODECARBON_WORKER, json.dumps(kwargs)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            gpu_count = _read_worker_line(tracker, CODECARBON_WORKER_TIMEOUT_S)["gpu_count"]
+            if gpu_count < local_gpu_count:
+                raise RuntimeError(f"AMDSMI found {gpu_count} GPUs, expected {local_gpu_count}")
+            payload.update(
+                {
+                    "version": version,
+                    "gpu_count": gpu_count,
+                    "active": True,
+                    "reason": "",
+                }
+            )
+        except Exception as exc:
+            if tracker is not None:
+                tracker.kill()
+                tracker = None
+            payload["reason"] = f"{type(exc).__name__}: {exc}"
+    state = [payload]
+    dist.broadcast_object_list(state, src=0)
+    if args.codecarbon_enabled and args.codecarbon_required and not state[0]["active"]:
+        raise RuntimeError(f"required CodeCarbon tracking unavailable: {state[0]['reason']}")
+    return tracker, state[0]
+
+
+def _stop_codecarbon(tracker, payload, rank):
+    if rank == 0 and tracker is not None:
+        try:
+            tracker.stdin.close()
+            result = _read_worker_line(tracker, CODECARBON_WORKER_TIMEOUT_S)
+            tracker.wait(timeout=CODECARBON_WORKER_TIMEOUT_S)
+            emissions = result["emissions"]
+            if emissions is None or not math.isfinite(float(emissions)):
+                raise RuntimeError(f"invalid emissions result: {emissions!r}")
+            payload["emissions_kg_co2eq"] = float(emissions)
+            energy_kwh = result["energy"]
+            if energy_kwh is not None and math.isfinite(float(energy_kwh)) and float(energy_kwh) > 0:
+                payload["energy_kwh"] = float(energy_kwh)
+            duration_seconds = result["duration"]
+            if duration_seconds is not None and math.isfinite(float(duration_seconds)) and float(duration_seconds) > 0:
+                payload["duration_seconds"] = float(duration_seconds)
+        except Exception as exc:
+            tracker.kill()
+            payload.update({"active": False, "reason": f"{type(exc).__name__}: {exc}"})
+    state = [payload]
+    dist.broadcast_object_list(state, src=0)
+    return state[0]
+
+
+def _checkpoint_roundtrip(model, optimizer, scheduler, loss_fn, image_batches, label_batches, args, device, rank):
+    metrics = {
+        "checkpoint_save_seconds": 0.0,
+        "checkpoint_load_seconds": 0.0,
+        "checkpoint_state_match": 1.0,
+        "checkpoint_loss_delta": 0.0,
+        "checkpoint_resume_model_max_abs_delta": 0.0,
+        "checkpoint_resume_optimizer_max_abs_delta": 0.0,
+    }
+    if not args.checkpoint_path:
+        raise ValueError("--checkpoint-path is required for checkpoint validation")
+
+    dist.barrier()
+    error = ""
+    if rank == 0:
+        checkpoint_path = Path(args.checkpoint_path)
+        try:
+            raw_model = model.module
+            optimizer_step = args.warmup_steps + getattr(args, "completed_steps", args.measure_steps)
+
+            save_start = time.perf_counter()
+            model_state = _to_cpu(raw_model.state_dict())
+            optimizer_state = _to_cpu(optimizer.state_dict())
+            scheduler_state = _to_cpu(scheduler.state_dict())
+            checkpoint = {
+                "model": model_state,
+                "optimizer": optimizer_state,
+                "scheduler": scheduler_state,
+                "optimizer_step": optimizer_step,
+                "cpu_rng_state": torch.get_rng_state(),
+                "cuda_rng_state": torch.cuda.get_rng_state(device).cpu(),
+            }
+            checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+            with checkpoint_path.open("wb") as stream:
+                torch.save(checkpoint, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            metrics["checkpoint_save_seconds"] = time.perf_counter() - save_start
+
+            restored_model = _build_model(args, device)
+            restored_optimizer = _build_optimizer(restored_model, args)
+            restored_scheduler = _build_lr_scheduler(restored_optimizer, args, args.steps_per_epoch)
+            load_start = time.perf_counter()
+            loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+            restored_model.load_state_dict(loaded["model"], strict=True)
+            restored_optimizer.load_state_dict(loaded["optimizer"])
+            restored_scheduler.load_state_dict(loaded["scheduler"])
+            torch.cuda.synchronize(device)
+            metrics["checkpoint_load_seconds"] = time.perf_counter() - load_start
+
+            initial_model_match = _nested_equal(model_state, restored_model.state_dict())
+            initial_optimizer_match = _nested_equal(optimizer_state, restored_optimizer.state_dict())
+            initial_scheduler_match = _nested_equal(scheduler_state, restored_scheduler.state_dict())
+            step_match = loaded["optimizer_step"] == optimizer_step
+
+            torch.set_rng_state(loaded["cpu_rng_state"])
+            torch.cuda.set_rng_state(loaded["cuda_rng_state"], device)
+            raw_model.train()
+            reference_loss = float(
+                _train_step(
+                    raw_model,
+                    optimizer,
+                    loss_fn,
+                    image_batches,
+                    label_batches,
+                    args.precision,
+                )
+            )
+            scheduler.step()
+            reference_model_state = _to_cpu(raw_model.state_dict())
+            reference_optimizer_state = _to_cpu(optimizer.state_dict())
+            reference_scheduler_state = _to_cpu(scheduler.state_dict())
+
+            torch.set_rng_state(loaded["cpu_rng_state"])
+            torch.cuda.set_rng_state(loaded["cuda_rng_state"], device)
+            restored_model.train()
+            resumed_loss = float(
+                _train_step(
+                    restored_model,
+                    restored_optimizer,
+                    loss_fn,
+                    image_batches,
+                    label_batches,
+                    args.precision,
+                )
+            )
+            restored_scheduler.step()
+            torch.cuda.synchronize(device)
+
+            metrics["checkpoint_loss_delta"] = abs(reference_loss - resumed_loss)
+            resumed_model_match = _nested_equal(
+                reference_model_state,
+                restored_model.state_dict(),
+            )
+            resumed_optimizer_match = _nested_equal(
+                reference_optimizer_state,
+                restored_optimizer.state_dict(),
+            )
+            resumed_scheduler_match = _nested_equal(
+                reference_scheduler_state,
+                restored_scheduler.state_dict(),
+            )
+            resumed_model_delta = _nested_max_abs_delta(
+                reference_model_state,
+                restored_model.state_dict(),
+            )
+            resumed_optimizer_delta = _nested_max_abs_delta(
+                reference_optimizer_state,
+                restored_optimizer.state_dict(),
+            )
+            metrics["checkpoint_state_match"] = float(
+                initial_model_match
+                and initial_optimizer_match
+                and initial_scheduler_match
+                and step_match
+                and resumed_scheduler_match
+            )
+            metrics["checkpoint_resume_model_max_abs_delta"] = resumed_model_delta
+            metrics["checkpoint_resume_optimizer_max_abs_delta"] = resumed_optimizer_delta
+            print(
+                "CHECKPOINT_PARITY "
+                f"initial_model={initial_model_match} "
+                f"initial_optimizer={initial_optimizer_match} "
+                f"initial_scheduler={initial_scheduler_match} "
+                f"step={step_match} "
+                f"resumed_model={resumed_model_match} "
+                f"resumed_optimizer={resumed_optimizer_match} "
+                f"resumed_scheduler={resumed_scheduler_match} "
+                f"resumed_model_max_abs_delta={resumed_model_delta} "
+                f"resumed_optimizer_max_abs_delta={resumed_optimizer_delta} "
+                f"loss_delta={metrics['checkpoint_loss_delta']}",
+                flush=True,
+            )
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if not args.keep_checkpoint and checkpoint_path.exists():
+                try:
+                    checkpoint_path.unlink()
+                except OSError as exc:
+                    error = error or f"{type(exc).__name__}: {exc}"
+
+    _wait_for_rank0("checkpoint_roundtrip", args.setup_timeout_seconds)
+    error_payload = [error]
+    dist.broadcast_object_list(error_payload, src=0)
+    if error_payload[0]:
+        raise RuntimeError(f"checkpoint round trip failed on rank 0: {error_payload[0]}")
+    return metrics
+
+
+def _wait_for_all_ranks(name, timeout_s):
+    """Meet every rank through the rendezvous store rather than through NCCL.
+
+    Per-rank setup can take minutes longer on one node than another: listing
+    ImageNet's 1.28M files on a node that had never read them took 5m40s while
+    the warm node finished in seconds and timed out in its first collective.
+    Ranks that arrive early wait here, outside NCCL's collective timeout.
+
+    ``_get_default_store`` is a private torch API. It is present on the two torch
+    builds the smoke runs on (2.10 and 2.14); a torch release that removes it
+    fails here with an AttributeError at the first call, not midway through a run.
+    """
+    store = dist.distributed_c10d._get_default_store()
+    key = f"pytorch_vision_ready/{name}"
+    store.add(key, 1)
+    deadline = time.monotonic() + timeout_s
+    while store.add(key, 0) < dist.get_world_size():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"not every rank finished {name} within {timeout_s}s")
+        time.sleep(0.5)
+
+
+_RANK0_PHASES = itertools.count()
+
+
+def _wait_for_rank0(name, timeout_s):
+    """Hold the other ranks in the rendezvous store while rank 0 works alone.
+
+    The NCCL collective timeout stays short so a hung collective in training
+    fails fast. COCOeval over val2017 or a checkpoint written to a shared
+    filesystem can run past it on rank 0, so every rank meets here first and
+    enters the following broadcast together. Every rank calls this in the same
+    order, so the counter gives each call its own store key.
+    """
+    _wait_for_all_ranks(f"{name}/{next(_RANK0_PHASES)}", timeout_s)
