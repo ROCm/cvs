@@ -3,9 +3,9 @@
 import re
 import shlex
 
-from cvs.lib import globals, linux_utils
+from cvs.lib import globals, linux_utils, rdma_gid_lib
 from cvs.lib.report.health_lifecycle import timed_stage
-from cvs.lib.topology.settings import ENV_NICS
+from cvs.lib.topology.settings import ENV_GID_INDEX, ENV_NICS
 from cvs.lib.transferbench import tool
 
 log = globals.log
@@ -219,6 +219,34 @@ def collect_inventory(orch, config, env_overrides, lifecycle=None, username=None
             for node, data in nodes.items():
                 data['nic_net'] = parse_nic_net_output(output_text(probed.get(node)))
     return {'rocm_path': rocm_path, 'num_cpu_devices': str(num_cpu) if num_cpu else None, 'nodes': nodes}
+
+
+def infer_gid_indices(tables_by_node, nics_by_node, override=None):
+    """Find each backend NIC's lowest usable GID index, per node.
+
+    The latency measurement addresses one NIC at a time with ``-x <index>``,
+    so the index is resolved per NIC rather than cluster-wide: a cluster whose
+    NICs disagree still measures, instead of being refused for want of one
+    index common to all of them.
+
+    Returns ``(indices_by_node, errors_by_node)``. A NIC with no usable index
+    is absent from ``indices`` and named in ``errors``, so one unreadable NIC
+    costs its own measurements and not the run.
+    """
+    indices = {}
+    errors = {}
+    for node, nics in nics_by_node.items():
+        indices[node] = {}
+        errors[node] = []
+        for nic in nics:
+            if override is not None:
+                indices[node][nic] = str(override)
+                continue
+            index, failures = rdma_gid_lib.select_common_gid_index(tables_by_node, {node: [nic]})
+            if index is not None:
+                indices[node][nic] = index
+            errors[node].extend(f'{failure}; set {ENV_GID_INDEX}' for failure in failures)
+    return indices, errors
 
 
 def parse_ip_brief(text):

@@ -16,7 +16,6 @@ class TestTopologySettings(unittest.TestCase):
         self.assertEqual(settings.load_topology_config({'_comment': 'ignored'}), section)
 
     def test_invalid_fields_name_path(self):
-        # coverage is a real field now that test_nic_bandwidth reads it;
         # traceroute stays unknown until the proximity check needs it.
         for key, value in {'unknown': 1, 'traceroute': True}.items():
             with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
@@ -70,16 +69,21 @@ class TestTopologySettings(unittest.TestCase):
             ):
                 settings.read_env_overrides({'CVS_TOPO_EXPECTED_GPUS': bad})
         self.assertEqual(settings.read_env_overrides({'CVS_TOPO_NICS': '  '}), {})
-        # TB_PORT is read now that the multi-rank bandwidth run uses it;
-        # GID_INDEX stays ignored until the proximity check needs it.
         self.assertEqual(settings.read_env_overrides({'CVS_TOPO_TB_PORT': '1251'}), {'TB_PORT': 1251})
-        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_GID_INDEX': '3'}), {})
-        for bad in ('0', '65536', 'x'):
+        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_LAT_PORT': '1252'}), {'LAT_PORT': 1252})
+        # Kept as the string the sysfs path is built from, not an int: the
+        # index is interpolated into a path and passed to perftest as text.
+        self.assertEqual(settings.read_env_overrides({'CVS_TOPO_GID_INDEX': '3'}), {'GID_INDEX': '3'})
+        for var in ('CVS_TOPO_TB_PORT', 'CVS_TOPO_LAT_PORT'):
+            for bad in ('0', '65536', 'x'):
+                with self.subTest(var=var, bad=bad), self.assertRaisesRegex(settings.TopologySettingsError, var):
+                    settings.read_env_overrides({var: bad})
+        for bad in ('-1', '1.5', 'auto', 'three', '٣'):
             with (
                 self.subTest(bad=bad),
-                self.assertRaisesRegex(settings.TopologySettingsError, 'CVS_TOPO_TB_PORT'),
+                self.assertRaisesRegex(settings.TopologySettingsError, 'CVS_TOPO_GID_INDEX'),
             ):
-                settings.read_env_overrides({'CVS_TOPO_TB_PORT': bad})
+                settings.read_env_overrides({'CVS_TOPO_GID_INDEX': bad})
 
     def test_resolved_settings(self):
         rows = settings.ResolvedSettings()
