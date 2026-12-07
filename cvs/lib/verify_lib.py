@@ -477,6 +477,24 @@ _CVS_DATE_CMD = 'date +"%a %b %e %H:%M:%S"'
 _DMESG_DURING_TEST_LOG_LINE_CAP = 500
 
 
+def node_clock_now(phdl):
+    """Return each node's current time as {node: str}, in the format the dmesg window helpers parse."""
+    return phdl.exec(_CVS_DATE_CMD)
+
+
+def dmesg_analysis_args_since(start_time_dict):
+    """Analysis args that keep only dmesg events at or after the first node's start time.
+
+    Meant for callers that parse a dmesg they fetched themselves. When the start
+    time cannot be parsed the args carry no bound, so the whole buffer is scanned;
+    that is logged because it brings back events from before the run.
+    """
+    analysis_args = _clock_window_analysis_args(start_time_dict, None, till_end_flag=True)
+    if 'analysis_range_start' not in analysis_args:
+        log.warning('dmesg start time %r could not be parsed; scanning the whole kernel ring buffer', start_time_dict)
+    return analysis_args
+
+
 def dmesg_during_test_enabled(config_dict):
     return bool(re.search('True', str(config_dict.get('cvs_params', {}).get('dmesg_during_test', 'False')), re.I))
 

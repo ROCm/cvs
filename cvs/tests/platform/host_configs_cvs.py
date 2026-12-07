@@ -95,6 +95,12 @@ def lifecycle():
     return HealthLifecycle()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def session_start_time(orch):
+    """Each node's clock when this module starts, so the dmesg check ignores earlier boot-time events."""
+    return node_clock_now(orch.all)
+
+
 @pytest.fixture(scope="module")
 def host_res_dict():
     """
@@ -729,7 +735,7 @@ def test_check_pci_acs(orch, config_dict, host_res_dict, cluster_dict, lifecycle
     update_test_result()
 
 
-def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dict, lifecycle, session_start_time):
     """
     Check dmesg for AMDGPU driver errors and reset/hang lines on each node.
 
@@ -740,10 +746,12 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     Args:
       phdl: Remote execution handle with exec(cmd: str) -> dict[node, str].
       config_dict: Unused; kept for consistent test signature.
+      session_start_time: Per-node clock captured when the module started.
 
     Notes:
       - globals.error_list is reset at test start; fail_test() accumulates failures.
-      - dmesg content depends on the kernel ring buffer.
+      - Only events logged at or after session_start_time are checked, so stale
+        boot-time events in the kernel ring buffer do not fail a healthy node.
     """
 
     globals.error_list = []
@@ -759,7 +767,7 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     )
     denied_nodes = [node for node, output in out_dict.items() if 'CVS_CMD_DENIED' in str(output)]
     readable = {node: output for node, output in out_dict.items() if node not in denied_nodes}
-    events_by_node = parse_dmesg_nodes(readable)
+    events_by_node = parse_dmesg_nodes(readable, dmesg_analysis_args_since(session_start_time))
     driver_records, driver_messages, reset_records, reset_messages = host_configs_rundeck.eval_dmesg_node_events(
         events_by_node, denied_nodes=denied_nodes
     )

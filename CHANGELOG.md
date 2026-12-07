@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Config file validation errors, including preflight's cluster file check, and the unresolved `<changeme>` error for cluster and config files name the failing field without printing its value, which can be a credential.
 - `cvs list <suite>` exits 1 with an error when `--cluster_file` or `--config_file` is not an existing file, and when the suite's test collection fails, such as a config that cannot be loaded. It previously exited 0 in both cases. Plain `cvs list` warns on stderr that these flags are ignored.
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
+- Platform `test_check_dmesg_driver_errors` checks only dmesg events logged since the platform run started, so stale amdgpu events left in the kernel ring buffer from before the run no longer fail healthy nodes ([AIMVT-883](https://amd.atlassian.net/browse/AIMVT-883)).
 
 ### Deprecated
 

@@ -5,13 +5,14 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import datetime
 import json
 import unittest
 from unittest.mock import MagicMock, patch
 
 from _pytest.outcomes import Failed
 
-from cvs.lib import globals
+from cvs.lib import globals, verify_lib
 from cvs.tests.platform import host_configs_cvs as suite
 
 
@@ -26,24 +27,40 @@ def _orch(outputs):
     return orch
 
 
+SESSION_START = datetime.datetime(2026, 9, 30, 16, 30, 0, tzinfo=datetime.timezone.utc)
+SESSION_START_TIMES = {'n1': 'Wed Sep 30 16:30:00', 'n2': 'Wed Sep 30 16:30:00'}
+RING_GFX_TIMEOUT = 'kern  :err   : {stamp} amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout'
+
+
 class TestCheckDmesgDriverErrors(unittest.TestCase):
     def setUp(self):
         globals.error_list = []
+        parse_time = patch.object(verify_lib, '_parse_cvs_time', return_value=SESSION_START)
+        parse_time.start()
+        self.addCleanup(parse_time.stop)
+
+    def _run(self, outputs):
+        orch = _orch(outputs)
+        host_res_dict = {}
+        suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None, SESSION_START_TIMES)
+        return orch
 
     def test_dmesg_reads_disable_console_echo(self):
-        orch = _orch({'n1': '\n', 'n2': '\n'})
-        suite.test_check_dmesg_driver_errors(orch, {}, None, {}, None)
+        orch = self._run({'n1': '\n', 'n2': '\n'})
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
         self.assertIn('--time-format iso -x', orch.all.exec.call_args.args[0])
 
-    def test_dmesg_driver_error_fails(self):
-        line = 'kern  :err   : 2026-09-30T16:38:51,000000+00:00 amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout'
-        orch = _orch({'n1': line + '\n', 'n2': '\n'})
-        host_res_dict = {}
+    def test_dmesg_driver_error_after_session_start_fails(self):
+        line = RING_GFX_TIMEOUT.format(stamp='2026-09-30T16:38:51,000000+00:00')
         with self.assertRaises(Failed):
-            suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None)
+            self._run({'n1': line + '\n', 'n2': '\n'})
         self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_dmesg_driver_error_before_session_start_is_ignored(self):
+        line = RING_GFX_TIMEOUT.format(stamp='2026-09-01T08:00:00,000000+00:00')
+        self._run({'n1': line + '\n', 'n2': '\n'})
+        self.assertEqual(globals.error_list, [])
 
 
 class TestCheckBeNicLinkSpeed(unittest.TestCase):
