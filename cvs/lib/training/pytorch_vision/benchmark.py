@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import datetime
 import importlib.metadata
 import itertools
 import json
@@ -11,11 +12,13 @@ import select
 import statistics
 import subprocess  # nosec B404 # fixed argv, no untrusted input
 import sys
+import threading
 import time
 from pathlib import Path
 
 import torch
 import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
 
 
 def _parse_args():
@@ -144,6 +147,32 @@ def _reduce_max(value, device):
     tensor = torch.tensor(value, dtype=torch.float64, device=device)
     dist.all_reduce(tensor, op=dist.ReduceOp.MAX)
     return tensor.item()
+
+
+def _reduce_min(value, device):
+    tensor = torch.tensor(value, dtype=torch.float64, device=device)
+    dist.all_reduce(tensor, op=dist.ReduceOp.MIN)
+    return tensor.item()
+
+
+def _duration_cap_reached(args, window_start, device, clock=time.perf_counter):
+    """Whether the measured window must end, decided identically on every rank.
+
+    Each rank's clock reads slightly differently at the cutoff. Reducing the
+    flag at the step boundary keeps a rank from leaving for evaluation while a
+    peer enters the next collective.
+    """
+    if args.max_duration_seconds is None:
+        return False
+    expired = clock() - window_start >= args.max_duration_seconds
+    return _reduce_max(float(expired), device) > 0
+
+
+def _require_measured_steps(losses, target_steps, args):
+    if not losses:
+        raise RuntimeError(
+            f"no measured step completed (target {target_steps} steps, max_duration_seconds={args.max_duration_seconds})"
+        )
 
 
 def _build_model(args, device):
@@ -527,18 +556,86 @@ def _train_loss_target_reached(loss_time_series, args):
     )
 
 
-def _evaluation_meets_stop_target(evaluation, args, train_loss_reached=True):
-    """Whether training may stop at this evaluation.
-
-    Every configured target must hold, including the sampled training loss
-    (``train_loss_reached``); stopping on the evaluation targets alone would cut
-    the run before the artifact has a convergence point to report.
-    """
-    return (
-        train_loss_reached
-        and _evaluation_meets_convergence_target(evaluation, args)
-        and (args.target_top5 is None or evaluation["top5_accuracy_pct"] >= args.target_top5)
+def _evaluation_meets_eval_targets(evaluation, args):
+    return _evaluation_meets_convergence_target(evaluation, args) and (
+        args.target_top5 is None or evaluation["top5_accuracy_pct"] >= args.target_top5
     )
+
+
+def _stop_needs_evaluation(args):
+    return any(target is not None for target in (args.convergence_top1, args.convergence_eval_loss, args.target_top5))
+
+
+def _require_reachable_stop_target(args):
+    """Refuse, before any expensive work, a stop request that could never fire.
+
+    Evaluation targets need a validation split, which only the rocAL data path builds.
+    Synthetic data has none, so such a target would never be met.
+    """
+    if (
+        args.stop_on_convergence
+        and _stop_needs_evaluation(args)
+        and (not args.eval_enabled or args.data_mode != "rocal")
+    ):
+        raise ValueError(
+            "--stop-on-convergence with a Top-1, Top-5 or eval-loss target needs --eval-enabled and "
+            "--data-mode rocal; without evaluation only --convergence-train-loss can stop the run"
+        )
+
+
+class ConvergenceTracker:
+    """The convergence points every rank agrees on, and the early-stop decision.
+
+    Training-loss history is rank-local in perf mode, so each target is judged by a
+    reduction across ranks: a point counts only once every rank has reached it. The
+    first agreed point of each kind is kept. The artifact reports the later of the two
+    (the jaxmaxtext rule), and the optional early stop acts on the same agreed votes.
+
+    Every vote is a collective, so each rank must make the same calls in the same order.
+    The call sites depend only on the step, the configuration and agreed state, so they do.
+    """
+
+    def __init__(self, args, device, reduce_min=None):
+        self.args = args
+        self.device = device
+        self._reduce_min = reduce_min or _reduce_min
+        self.train_point = None
+        self.eval_point = None
+
+    def _agreed(self, local):
+        return self._reduce_min(float(local), self.device) > 0
+
+    def observe_sample(self, step, time_seconds, loss_time_series):
+        """Judge the training-loss target at a sampled step. True means stop here."""
+        if self.args.convergence_train_loss is not None and self.train_point is None:
+            if self._agreed(_train_loss_target_reached(loss_time_series, self.args)):
+                self.train_point = {"step": step, "time_seconds": time_seconds}
+        # A training-loss target can end the run alone; evaluation targets cannot, as
+        # they are only decided at an evaluation boundary.
+        return bool(
+            self.args.stop_on_convergence and self.train_point is not None and not _stop_needs_evaluation(self.args)
+        )
+
+    def observe_evaluation(self, step, time_seconds, evaluation):
+        """Judge the evaluation targets at an evaluation boundary. True means stop here."""
+        if not _stop_needs_evaluation(self.args):
+            return False
+        if self.eval_point is not None and not self.args.stop_on_convergence:
+            return False
+        met = self._agreed(_evaluation_meets_eval_targets(evaluation, self.args))
+        if met and self.eval_point is None:
+            self.eval_point = {"step": step, "time_seconds": time_seconds}
+        train_reached = self.args.convergence_train_loss is None or self.train_point is not None
+        return bool(met and self.args.stop_on_convergence and train_reached)
+
+    def point(self):
+        """The artifact's convergence point: None until every configured target has one."""
+        needs_eval = _stop_needs_evaluation(self.args)
+        needs_train = self.args.convergence_train_loss is not None
+        if (needs_eval and self.eval_point is None) or (needs_train and self.train_point is None):
+            return None
+        reached = [p for p in (self.eval_point, self.train_point) if p is not None]
+        return max(reached, key=lambda p: p["step"]) if reached else None
 
 
 def _scorecard_milestone_metrics(milestone_losses):
@@ -964,6 +1061,456 @@ def _checkpoint_roundtrip(model, optimizer, scheduler, loss_fn, image_batches, l
     return metrics
 
 
+def main():
+    args = _parse_args()
+    local_rank = int(os.environ["LOCAL_RANK"])
+    rank = int(os.environ["RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+
+    _require_reachable_stop_target(args)
+    torch.cuda.set_device(local_rank)
+    device = torch.device("cuda", local_rank)
+    _start_distributed(device, local_rank, args.collective_timeout_seconds, args.startup_timeout_seconds)
+
+    torch.manual_seed(_SEED_BASE)
+    torch.cuda.manual_seed_all(_SEED_BASE)
+
+    model = _build_model(args, device)
+    model = DistributedDataParallel(model, device_ids=[local_rank], gradient_as_bucket_view=True)
+    model.train()
+
+    optimizer = _build_optimizer(model, args)
+    loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
+    # Validation loss stays plain cross-entropy so it compares across recipes.
+    eval_loss_fn = torch.nn.CrossEntropyLoss()
+
+    rocal_loader = None
+    validation_loader = None
+    data_loader_metrics = {}
+    if args.data_mode == "rocal":
+        rocal_loader = _build_rocal_loader(args, rank, world_size, split="train")
+        if args.eval_enabled:
+            # Size the eval batch so the per-rank shard divides exactly; see
+            # _exact_eval_batch_size. Without this the final partial batch is
+            # padded with repeats that corrupt the per-class distribution.
+            eval_ranks = world_size if args.eval_steps is not None else _eval_ranks(args.eval_sample_count, world_size)
+            shard = args.eval_sample_count // eval_ranks if args.eval_sample_count else 0
+            eval_bs = _exact_eval_batch_size(shard, args.batch_size)
+            if rank == 0 and (eval_bs != args.batch_size or eval_ranks != world_size):
+                print(
+                    f"PYTORCH_VISION_EVAL_BATCH shard={shard} train_bs={args.batch_size} eval_bs={eval_bs} "
+                    f"eval_ranks={eval_ranks}/{world_size}",
+                    flush=True,
+                )
+            validation_loader = _EvalLoader(
+                (lambda: _build_rocal_loader(args, rank, eval_ranks, split="val", batch_size=eval_bs))
+                if rank < eval_ranks
+                else None,
+                rebuild_each_pass=bool(args.eval_sample_count and args.eval_sample_count % eval_ranks),
+                ranks=eval_ranks,
+            )
+        _wait_for_all_ranks("rocal_loaders", args.setup_timeout_seconds)
+        measured_loader_metrics = _measure_rocal_loader(rocal_loader, args, device, rank, world_size)
+        if measured_loader_metrics is not None:
+            data_loader_metrics = measured_loader_metrics
+        rocal_loader.reset()
+        image_batches, label_batches = _distributed_next_rocal_batches(
+            rocal_loader,
+            args.gradient_accumulation_steps,
+            args.channels_last,
+            device,
+            args.augmentation == "heavy",
+        )
+    else:
+        generator = torch.Generator(device=device)
+        generator.manual_seed(_SEED_BASE + rank)
+        image_batches = [
+            torch.randn(
+                args.batch_size,
+                3,
+                args.image_size,
+                args.image_size,
+                device=device,
+                generator=generator,
+            )
+            for _ in range(args.gradient_accumulation_steps)
+        ]
+        label_batches = [
+            torch.randint(
+                0,
+                args.num_classes,
+                (args.batch_size,),
+                device=device,
+                generator=generator,
+            )
+            for _ in range(args.gradient_accumulation_steps)
+        ]
+        if args.channels_last:
+            image_batches = [images.contiguous(memory_format=torch.channels_last) for images in image_batches]
+
+    batches_per_epoch = _rocal_batches_per_epoch(rocal_loader, world_size) if rocal_loader is not None else None
+    steps_per_epoch = (
+        math.ceil(batches_per_epoch / args.gradient_accumulation_steps) if batches_per_epoch is not None else None
+    )
+    args.steps_per_epoch = steps_per_epoch
+    scheduler = _build_lr_scheduler(optimizer, args, steps_per_epoch)
+    learning_rate_initial = optimizer.param_groups[0]["lr"]
+
+    dist.barrier()
+    for _ in range(args.warmup_steps):
+        if rocal_loader is not None:
+            image_batches, label_batches = _distributed_next_rocal_batches(
+                rocal_loader,
+                args.gradient_accumulation_steps,
+                args.channels_last,
+                device,
+                args.augmentation == "heavy",
+            )
+        _train_step(
+            model,
+            optimizer,
+            loss_fn,
+            image_batches,
+            label_batches,
+            args.precision,
+        )
+        scheduler.step()
+    torch.cuda.synchronize(device)
+    dist.barrier()
+    _mark_warmup_done(rank)
+    torch.cuda.reset_peak_memory_stats(device)
+    if rocal_loader is not None:
+        rocal_loader.reset()
+
+    local_times = []
+    losses = []
+    loss_time_series = []
+    convergence_tracker = ConvergenceTracker(args, device)
+    milestone_losses = {}
+    evaluations = []
+    all_finite = True
+    # Energy is scoped to the measured window only. Warmup, the loader benchmark, and
+    # checkpoint validation are excluded so images/kWh divides the same work it measures.
+    # Energy is measured on rank 0's node only; on multi-node runs it is a
+    # per-node figure, not a cluster total.
+
+    tracker, codecarbon = _start_codecarbon(args, rank, torch.cuda.device_count())
+    window_start = time.perf_counter()
+    milestones = {int(value) for value in args.milestone_steps.split(",") if value.strip()}
+    target_steps = args.measure_steps
+    if args.max_epochs is not None:
+        if rocal_loader is None:
+            raise ValueError("epoch-based modes require rocAL data")
+        target_steps = steps_per_epoch * args.max_epochs
+    step = 0
+    local_images_processed = 0
+    eval_seconds = 0.0
+    while step < target_steps:
+        if _duration_cap_reached(args, window_start, device):
+            break
+        wall_start = time.perf_counter()
+        if rocal_loader is not None:
+            batches = _distributed_next_rocal_batches(
+                rocal_loader,
+                args.gradient_accumulation_steps,
+                args.channels_last,
+                device,
+                args.augmentation == "heavy",
+            )
+            if batches is None:
+                raise RuntimeError(f"rocAL epoch ended before expected optimizer step {step + 1}/{target_steps}")
+            image_batches, label_batches = batches
+        local_images_processed += sum(labels.numel() for labels in label_batches)
+        # Perf steps skip the extra norm reduction so throughput is unchanged.
+        grad_norms = [] if args.run_mode != "perf" else None
+        start = torch.cuda.Event(enable_timing=True)
+        stop = torch.cuda.Event(enable_timing=True)
+        start.record()
+        loss = _train_step(
+            model,
+            optimizer,
+            loss_fn,
+            image_batches,
+            label_batches,
+            args.precision,
+            grad_norms,
+        )
+        scheduler.step()
+        stop.record()
+        stop.synchronize()
+        local_times.append(
+            (time.perf_counter() - wall_start) * 1000.0 if rocal_loader is not None else float(start.elapsed_time(stop))
+        )
+        loss_value = float(loss.detach())
+        if args.run_mode != "perf":
+            loss_value = _reduce_mean(loss_value, world_size, device)
+        losses.append(loss_value)
+        step += 1
+        elapsed = time.perf_counter() - window_start
+        if step % args.loss_curve_sample_every == 0:
+            point = {"step": step, "loss": loss_value, "time_seconds": elapsed}
+            if grad_norms:
+                point["grad_norm"] = grad_norms[0]
+            loss_time_series.append(point)
+        if step in milestones:
+            milestone_losses[str(step)] = loss_value
+        all_finite = all_finite and math.isfinite(loss_value)
+        if step % args.loss_curve_sample_every == 0 and convergence_tracker.observe_sample(
+            step, elapsed, loss_time_series
+        ):
+            break
+        epoch_boundary = steps_per_epoch and step % steps_per_epoch == 0
+        if validation_loader is not None and epoch_boundary and (step // steps_per_epoch) % args.eval_every_epochs == 0:
+            eval_start = time.perf_counter()
+            evaluation = _evaluate(model, validation_loader, eval_loss_fn, args, device)
+            # Stamped after evaluation: the result did not exist until it finished.
+            eval_done = time.perf_counter()
+            eval_seconds += eval_done - eval_start
+            evaluation.update({"step": step, "time_seconds": eval_done - window_start})
+            evaluations.append(evaluation)
+            if convergence_tracker.observe_evaluation(step, evaluation["time_seconds"], evaluation):
+                break
+    _require_measured_steps(losses, target_steps, args)
+    if validation_loader is not None and (not evaluations or evaluations[-1]["step"] != step):
+        eval_start = time.perf_counter()
+        evaluation = _evaluate(model, validation_loader, eval_loss_fn, args, device)
+        eval_done = time.perf_counter()
+        eval_seconds += eval_done - eval_start
+        evaluation.update({"step": step, "time_seconds": eval_done - window_start})
+        evaluations.append(evaluation)
+        convergence_tracker.observe_evaluation(step, evaluation["time_seconds"], evaluation)
+    torch.cuda.synchronize(device)
+    # Evaluation passes are excluded so images/s measures training throughput only.
+    measured_window_s = _reduce_max(time.perf_counter() - window_start - eval_seconds, device)
+    codecarbon = _stop_codecarbon(tracker, codecarbon, rank)
+    critical_times = _gather_step_times(local_times, rank, world_size, device)
+    first_loss = _reduce_mean(losses[0], world_size, device)
+    final_loss = _reduce_mean(losses[-1], world_size, device)
+
+    finite_tensor = torch.tensor(1 if all_finite else 0, device=device)
+    dist.all_reduce(finite_tensor, op=dist.ReduceOp.MIN)
+    if not finite_tensor.item():
+        raise RuntimeError("non-finite loss observed during the measured window")
+
+    allocated = torch.tensor(torch.cuda.max_memory_allocated(device) / 2**30, device=device)
+    reserved = torch.tensor(torch.cuda.max_memory_reserved(device) / 2**30, device=device)
+    processed_images = torch.tensor(local_images_processed, dtype=torch.int64, device=device)
+    dist.all_reduce(allocated, op=dist.ReduceOp.MAX)
+    dist.all_reduce(reserved, op=dist.ReduceOp.MAX)
+    dist.all_reduce(processed_images, op=dist.ReduceOp.SUM)
+
+    args.completed_steps = step
+    learning_rate_final = optimizer.param_groups[0]["lr"]
+    checkpoint_metrics = (
+        _checkpoint_roundtrip(
+            model,
+            optimizer,
+            scheduler,
+            loss_fn,
+            image_batches,
+            label_batches,
+            args,
+            device,
+            rank,
+        )
+        if args.checkpoint_path
+        else {}
+    )
+    if args.codecarbon_required and not codecarbon.get("active"):
+        raise RuntimeError(f"required CodeCarbon tracking failed: {codecarbon.get('reason')}")
+
+    artifact_error = ""
+    if rank == 0:
+        try:
+            ordered = sorted(critical_times)
+            mean_ms = statistics.fmean(critical_times)
+            global_batch = args.batch_size * args.gradient_accumulation_steps * world_size
+            total_images = int(processed_images.item())
+            images_per_sec = total_images / measured_window_s
+            images_per_sec_per_gpu = images_per_sec / world_size
+            tflops_per_sec_per_gpu = images_per_sec_per_gpu * args.training_flops_per_image / 1e12
+            loss_values = [point["loss"] for point in loss_time_series]
+            x_mean = (len(loss_values) - 1) / 2.0 if loss_values else 0.0
+            y_mean = statistics.fmean(loss_values) if loss_values else 0.0
+            slope_denominator = sum((index - x_mean) ** 2 for index in range(len(loss_values)))
+            slope = (
+                sum((index - x_mean) * (value - y_mean) for index, value in enumerate(loss_values)) / slope_denominator
+                if slope_denominator
+                else 0.0
+            )
+            convergence = convergence_tracker.point()
+            final_evaluation = evaluations[-1] if evaluations else {}
+            milestone_metrics = _scorecard_milestone_metrics(milestone_losses)
+            codecarbon_metrics = {}
+            if codecarbon.get("active") and "emissions_kg_co2eq" in codecarbon:
+                codecarbon_metrics = {"codecarbon_tracking_active": 1.0}
+            artifact = {
+                "schema_version": 1,
+                "workload": args.workload,
+                "model": args.model,
+                "backend": args.backend,
+                "precision": args.precision,
+                "image_size": args.image_size,
+                "batch_size_per_gpu": args.batch_size,
+                "gradient_accumulation_steps": args.gradient_accumulation_steps,
+                "effective_global_batch_size": global_batch,
+                "world_size": world_size,
+                "phase": args.phase,
+                "run_mode": args.run_mode,
+                "synthetic_data": args.data_mode == "synthetic",
+                "data_mode": args.data_mode,
+                "rocal_device": args.rocal_device,
+                "augmentation": args.augmentation,
+                "dataset_path": args.dataset_path,
+                "torch_version": torch.__version__,
+                "hip_version": torch.version.hip,
+                "device": torch.cuda.get_device_name(device),
+                "measurement_window_s": measured_window_s,
+                "completed_steps": step,
+                "processed_images": total_images,
+                "completed_epochs": step // steps_per_epoch if steps_per_epoch else None,
+                "steps_per_epoch": steps_per_epoch,
+                "batches_per_epoch": batches_per_epoch,
+                "samples_per_rank_per_epoch": (
+                    _rocal_samples_per_rank(rocal_loader, world_size) if rocal_loader is not None else None
+                ),
+                "loss_time_series": loss_time_series,
+                "milestone_losses": milestone_losses,
+                "evaluations": evaluations,
+                "codecarbon": codecarbon,
+                "training_flops_per_image": args.training_flops_per_image,
+                "peak_tflops_per_gpu": args.peak_tflops_per_gpu,
+                "lr_schedule": {
+                    "name": args.lr_schedule,
+                    "warmup_epochs": args.lr_warmup_epochs,
+                    "milestones_epochs": [
+                        int(epoch) for epoch in args.lr_milestones_epochs.split(",") if epoch.strip()
+                    ],
+                    "gamma": args.lr_gamma,
+                },
+                "step_times_ms": critical_times,
+                "metrics": {
+                    "images_per_sec": images_per_sec,
+                    "images_per_sec_per_gpu": images_per_sec_per_gpu,
+                    "tflops_per_sec_per_gpu": tflops_per_sec_per_gpu,
+                    "mfu_pct": 100.0 * tflops_per_sec_per_gpu / args.peak_tflops_per_gpu,
+                    "step_time_mean_ms": mean_ms,
+                    "step_time_p50_ms": _percentile(ordered, 50),
+                    "step_time_p95_ms": _percentile(ordered, 95),
+                    "peak_memory_allocated_gb": allocated.item(),
+                    "peak_memory_reserved_gb": reserved.item(),
+                    **data_loader_metrics,
+                    "learning_rate_initial": learning_rate_initial,
+                    "learning_rate_final": learning_rate_final,
+                    **checkpoint_metrics,
+                    "first_loss": first_loss,
+                    "final_loss": final_loss,
+                    **milestone_metrics,
+                    "loss_curve_points": len(loss_time_series),
+                    "loss_decreased": float(len(loss_time_series) >= args.loss_curve_minimum_points and slope < 0),
+                    **final_evaluation,
+                    **(
+                        {
+                            "steps_to_target": convergence["step"],
+                            "time_to_target_seconds": convergence["time_seconds"],
+                        }
+                        if convergence is not None
+                        else {}
+                    ),
+                    **codecarbon_metrics,
+                },
+            }
+            output_path = Path(args.output)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(json.dumps(artifact, indent=2))
+            print("PYTORCH_VISION_OK " + json.dumps(artifact["metrics"]), flush=True)
+        except Exception as exc:
+            artifact_error = f"{type(exc).__name__}: {exc}"
+
+    _finish(rank, world_size, artifact_error, args.collective_timeout_seconds)
+
+
+def _finish(rank, world_size, artifact_error, timeout_s):
+    """Wait until every rank is done with the GPU, then leave.
+
+    The exit is coordinated through the rendezvous store rather than a
+    collective: NCCL sends are asynchronous, so a rank that exits straight
+    after its last collective can cut off data its peers are still receiving.
+    A final broadcast ended that way on four nodes, with the peers unpickling
+    garbage after a 120 s timeout. Each rank synchronizes its device before
+    checking in, so the count reaching world_size means no transfer is left.
+
+    ``_get_default_store`` is a private torch API, present on the two torch builds
+    the smoke runs on (2.10 and 2.14); see ``_wait_for_all_ranks``.
+    """
+    store = dist.distributed_c10d._get_default_store()
+    if rank == 0:
+        store.set("cvs_artifact_error", artifact_error)
+    torch.cuda.synchronize()
+    store.add("cvs_ranks_done", 1)
+    deadline = time.monotonic() + timeout_s
+    while store.add("cvs_ranks_done", 0) < world_size:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"ranks did not all finish within {timeout_s}s of rank {rank}")
+        time.sleep(0.2)
+    error = store.get("cvs_artifact_error").decode()
+    if error:
+        raise RuntimeError(f"result artifact failed on rank 0: {error}")
+    _exit_cleanly()
+
+
+STARTUP_OK = "PYTORCH_VISION_STARTUP_OK"
+STARTUP_FAILED = "PYTORCH_VISION_STARTUP_FAILED"
+WARMUP_OK = "PYTORCH_VISION_WARMUP_OK"
+
+
+def _mark_warmup_done(rank):
+    """Tell the launcher that the measured window has begun.
+
+    FSDP and the HF Trainer create their remaining communicators during warmup,
+    where the libdrm_amdgpu segfault described in _start_distributed also
+    lands, so a launch that ends before this line is relaunched like a failed
+    start.
+    """
+    if rank == 0:
+        print(WARMUP_OK, flush=True)
+
+
+def _start_distributed(device, local_rank, collective_timeout_s, startup_timeout_s, timer=threading.Timer):
+    """Bring up NCCL and prove it with one all-reduce, or leave at once.
+
+    On MI325X with ROCm 7.2.4 about one 32-rank start in ten segfaults a rank
+    inside libdrm_amdgpu during the NCCL connect. The surviving ranks then wait
+    in NCCL teardown until the launch timeout. Any failure here, or no progress
+    within startup_timeout_s, prints STARTUP_FAILED and exits without
+    destructors, so the launcher can tell a failed start from a failed run.
+    ``timer`` is the deadline's clock, so tests can fire it by hand.
+    """
+
+    def fail(reason):
+        print(f"{STARTUP_FAILED} local_rank={local_rank} {reason}", flush=True)
+        sys.stderr.flush()
+        os._exit(1)
+
+    deadline = timer(startup_timeout_s, fail, args=(f"no progress in {startup_timeout_s}s",))
+    deadline.daemon = True
+    deadline.start()
+    try:
+        dist.init_process_group(
+            backend="nccl",
+            device_id=device,
+            timeout=datetime.timedelta(seconds=collective_timeout_s),
+        )
+        probe = torch.ones(1, device=device)
+        dist.all_reduce(probe)
+        torch.cuda.synchronize()
+    except Exception as exc:
+        fail(f"{type(exc).__name__}: {exc}".splitlines()[0])
+    deadline.cancel()
+    if local_rank == 0:
+        print(STARTUP_OK, flush=True)
+
+
 def _wait_for_all_ranks(name, timeout_s):
     """Meet every rank through the rendezvous store rather than through NCCL.
 
@@ -999,3 +1546,23 @@ def _wait_for_rank0(name, timeout_s):
     order, so the counter gives each call its own store key.
     """
     _wait_for_all_ranks(f"{name}/{next(_RANK0_PHASES)}", timeout_s)
+
+
+def _exit_cleanly():
+    """Leave without running rocAL and HIP static destructors.
+
+    They segfault a rank at interpreter exit after a clean run, and destroying
+    the process group first does the same on more than one node. The result
+    file is already written.
+
+    The line written first tells an operator reading the log that the process
+    chose to exit here, as opposed to dying.
+    """
+    sys.stderr.write("pytorch_vision: exiting without interpreter cleanup (result already written)\n")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
