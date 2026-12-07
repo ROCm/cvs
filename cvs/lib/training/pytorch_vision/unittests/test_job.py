@@ -171,7 +171,18 @@ class TestPyTorchVisionJob(unittest.TestCase):
             with self.subTest(case=label), self.assertRaisesRegex(RuntimeError, message):
                 job._require_success(result, "stage")
 
-    def test_removes_only_the_script_it_staged(self):
+    def test_stages_packaged_benchmark(self):
+        orch = FakeOrchestrator()
+        job = PyTorchVisionJob(orch, _variant(), "w1")
+        job.stage_benchmark()
+        self.assertEqual(len(orch.commands), 1)
+        command = orch.commands[0][0]
+        self.assertIn("base64 -d", command)
+        self.assertIn(f"> {job.benchmark_path}", command)
+        self.assertIn(f"mkdir -m 700 {job.stage_dir}", command)
+        self.assertNotIn("mkdir -p " + job.stage_dir, command)
+
+    def test_removes_only_the_directory_it_staged(self):
         orch = FakeOrchestrator()
         job = PyTorchVisionJob(orch, _variant(), "w1")
         job.remove_staged_files()
