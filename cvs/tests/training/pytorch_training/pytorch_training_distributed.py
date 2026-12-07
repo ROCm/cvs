@@ -11,7 +11,7 @@ Tests performed (in order):
 4. test_prepare_data[sweep]      - Tokenize the corpus once per tokenizer, or reuse the cache
 5. test_training[sweep]          - Train one sweep, then parse its metrics
 6. test_ga_overhead_pairs        - Require a GA=1 partner for every GA>1 sweep
-7. test_metric[sweep-metric]     - Validate each metric against its threshold
+7. test_metric[sweep]            - Validate every metric against its threshold
 8. test_loss_curve[sweep]        - Render the loss curve and check it decreases
 9. test_convergence[sweep]       - Steps/time to the configured loss target
 10. test_print_results_table     - Console table + metric-results HTML
@@ -74,12 +74,10 @@ def test_ga_overhead_pairs(variant_config, training_results):
     return _common.ga_overhead_pairs(variant_config, training_results)
 
 
-def test_metric(  # noqa: PLR0913
-    sweep_name, metric, variant_config, training_results, metric_rows, lifecycle, request
-):
-    """One row per (sweep, metric): assert the parsed value against the sweep's
-    threshold cell and record PASS / FAIL / RECORD."""
-    return _common.metric(sweep_name, metric, variant_config, training_results, metric_rows, lifecycle, request)
+def test_metric(sweep_name, variant_config, training_results, metric_rows, lifecycle, request):
+    """One row per sweep: check every metric against the sweep's threshold cell and
+    record each verdict (PASS / FAIL / RECORD / skip) in a collapsible panel."""
+    return _common.metric(sweep_name, variant_config, training_results, metric_rows, lifecycle, request)
 
 
 def test_loss_curve(  # noqa: PLR0913

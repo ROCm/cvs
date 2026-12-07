@@ -112,9 +112,9 @@ Test lifecycle (report rows)
      - once
      - Pair each GA>1 sweep with the GA=1 sweep at the same micro batch
    * - 7
-     - ``test_metric[sweep-metric]``
-     - per sweep x metric
-     - Threshold PASS/FAIL per metric
+     - ``test_metric[sweep]``
+     - per sweep
+     - Threshold verdict for every metric, shown as a collapsible per-metric panel; fails once listing every failure
    * - 8
      - ``test_loss_curve[sweep]``
      - per sweep

@@ -203,66 +203,80 @@ def ga_overhead_pairs(variant_config, training_results):
 
 
 def metric(  # noqa: PLR0913
-    sweep_name, metric, variant_config, training_results, metric_rows, lifecycle, request
+    sweep_name, variant_config, training_results, metric_rows, lifecycle, request
 ):
+    """One test (row) per sweep. Every registered metric is evaluated and recorded
+    as its own pass/fail/skip verdict, so the pytest report renders them as a
+    collapsible per-metric panel under ``test_metric`` (the jaxmaxtext layout).
+
+    A metric the run did not produce is skipped, unless the threshold file
+    declares it or the run mode requires it, which fails. A produced metric is
+    recorded without gating when thresholds are not enforced or it has no spec;
+    a gated metric with no spec fails. Every metric is checked even when one
+    fails; the test fails once, listing every failure.
+    """
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
     if sweep_name not in training_results:
         pytest.skip(f"no results recorded for {sweep_name}")
+
     host, actuals = next(iter(training_results[sweep_name].items()))
-    name = f"training.{metric}"
+    label = variant_config.sweep(sweep_name).label
+    cell = variant_config.cell_key(sweep_name)
+    cell_thresholds = variant_config.thresholds.get(cell) or {}
+    enforce = variant_config.enforce_thresholds
     benchmarks = variant_config.training.benchmarks
     required = required_metrics_for_run(
         variant_config.training.run_mode,
         variant_config.training.codecarbon.enabled,
         benchmarks.metrics if benchmarks.enabled else (),
     )
-    cell = variant_config.cell_key(sweep_name)
-    if name not in actuals:
-        if name in (variant_config.thresholds.get(cell) or {}):
-            spec = variant_config.thresholds[cell][name]
-            if not (isinstance(spec, dict) and spec.get("kind") == "info"):
-                pytest.fail(f"declared metric was not produced for {cell}: {name}")
-        if metric in required:
-            pytest.fail(f"required metric was not produced: {name}")
-        record_benchmark_metric_rows(
-            request.node,
-            [
-                {
-                    "node": "",
-                    "metric": metric,
-                    "label": metric,
-                    "status": "skip",
-                    "actual": None,
-                    "unit": METRIC_UNITS.get(metric, "-"),
-                    "spec": None,
-                    "reason": f"metric is not applicable to this sweep: {name}",
-                    "enforced": False,
-                }
-            ],
-        )
-        pytest.skip(f"metric is not applicable to this sweep: {name}")
-    value = actuals[name]
-    request.node.user_properties.append(("metric_value", value))
-    request.node.user_properties.append(("metric_unit", METRIC_UNITS[metric]))
     lifecycle.record(request.node.nodeid, "metric_evaluation", 0.0)
-    log.info("%s %s=%s %s", host, name, value, METRIC_UNITS[metric])
 
-    label = variant_config.sweep(sweep_name).label
-    spec = (variant_config.thresholds.get(cell) or {}).get(name)
-    unit = METRIC_UNITS[metric]
-    if not variant_config.enforce_thresholds or spec is None:
-        _record_metric_row(metric_rows, label, name, spec, value, unit, "RECORD", request)
-        if variant_config.enforce_thresholds and metric in GATED_METRICS:
-            pytest.fail(f"threshold is missing for {cell}: {name}")
-        return
-    try:
-        evaluate_all(actuals, {name: spec})
-    except Exception:
-        _record_metric_row(metric_rows, label, name, spec, value, unit, "FAIL", request)
-        raise
-    status = "RECORD" if isinstance(spec, dict) and spec.get("kind") == "info" else "PASS"
-    _record_metric_row(metric_rows, label, name, spec, value, unit, status, request)
+    panel = []
+    failures = []
+    for metric_name, _unit in METRICS:
+        name = f"training.{metric_name}"
+        unit = METRIC_UNITS.get(metric_name, "-")
+        spec = cell_thresholds.get(name)
+        info_only = isinstance(spec, dict) and spec.get("kind") == "info"
+        if name not in actuals:
+            if spec is not None and not info_only:
+                reason = f"declared metric was not produced for {cell}: {name}"
+            elif metric_name in required:
+                reason = f"required metric was not produced: {name}"
+            else:
+                panel.append(_panel_row(metric_name, None, unit, None, "skip", "not applicable to this sweep", False))
+                continue
+            failures.append(reason)
+            panel.append(_panel_row(metric_name, None, unit, spec, "fail", reason, True))
+            continue
+
+        value = actuals[name]
+        log.info("%s %s=%s %s", host, name, value, unit)
+        if not enforce or spec is None or info_only:
+            _record_metric_row(metric_rows, label, name, spec, value, unit, "RECORD")
+            if enforce and spec is None and metric_name in GATED_METRICS:
+                reason = f"threshold is missing for {cell}: {name}"
+                failures.append(reason)
+                panel.append(_panel_row(metric_name, value, unit, spec, "fail", reason, True))
+            else:
+                panel.append(_panel_row(metric_name, value, unit, spec, "pass", "", False))
+            continue
+
+        try:
+            evaluate_all(actuals, {name: spec})
+        except Exception as exc:  # noqa: BLE001 - every metric is checked; the test fails once at the end
+            _record_metric_row(metric_rows, label, name, spec, value, unit, "FAIL")
+            failures.append(f"[{label}] {exc}")
+            panel.append(_panel_row(metric_name, value, unit, spec, "fail", str(exc), True))
+            continue
+        _record_metric_row(metric_rows, label, name, spec, value, unit, "PASS")
+        panel.append(_panel_row(metric_name, value, unit, spec, "pass", "", True))
+
+    record_benchmark_metric_rows(request.node, panel)
+    if failures:
+        pytest.fail("; ".join(failures))
 
 
 def loss_curve(  # noqa: PLR0913
@@ -323,7 +337,6 @@ def convergence(sweep_name, variant_config, training_results):
 
 
 _STATUS_COLORS = {"PASS": "#137333", "FAIL": "#c5221f", "RECORD": "#5f6368"}
-_PANEL_STATUS = {"PASS": "pass", "FAIL": "fail", "RECORD": "record"}
 
 
 def _format_expected(spec):
@@ -338,7 +351,7 @@ def _format_expected(spec):
     return f"{symbol} {value}"
 
 
-def _record_metric_row(metric_rows, sweep_label, name, spec, value, unit, status, request=None):
+def _record_metric_row(metric_rows, sweep_label, name, spec, value, unit, status):
     metric_rows.append(
         {
             "sweep": sweep_label,
@@ -349,25 +362,21 @@ def _record_metric_row(metric_rows, sweep_label, name, spec, value, unit, status
             "status": status,
         }
     )
-    if request is None:
-        return
-    short = name.removeprefix("training.")
-    record_benchmark_metric_rows(
-        request.node,
-        [
-            {
-                "node": "",
-                "metric": short,
-                "label": short,
-                "status": _PANEL_STATUS.get(status, str(status).lower()),
-                "actual": value,
-                "unit": unit,
-                "spec": spec,
-                "reason": "",
-                "enforced": status in {"PASS", "FAIL"},
-            }
-        ],
-    )
+
+
+def _panel_row(metric_name, value, unit, spec, status, reason, enforced):
+    """One verdict in the collapsible per-metric panel under ``test_metric``."""
+    return {
+        "node": "",
+        "metric": metric_name,
+        "label": metric_name,
+        "status": status,
+        "actual": value,
+        "unit": unit,
+        "spec": spec,
+        "reason": reason,
+        "enforced": enforced,
+    }
 
 
 def _write_metric_results_html(metric_rows, variant_config, request):

@@ -24,7 +24,6 @@ from cvs.lib.training.pytorch_training.utils.config_loader import (
     load_training_variant,
     validate_sweep_selector,
 )
-from cvs.lib.training.pytorch_training.utils.metrics import METRICS
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 
 
@@ -292,6 +291,9 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def pytest_generate_tests(metafunc):
+    """Parametrize the per-sweep tests by enabled sweep. test_metric runs once per
+    sweep and reports every metric as a collapsible per-metric verdict (see
+    _common.metric), not one test per (sweep, metric)."""
     config_file = metafunc.config.getoption("config_file")
     if not config_file or not os.path.isfile(config_file):
         return
@@ -308,14 +310,7 @@ def pytest_generate_tests(metafunc):
         [sweep["label"] for sweep in sweeps],
     )
 
-    if "metric" in metafunc.fixturenames:
-        cases = [(sweep_name, metric) for sweep_name in enabled for metric, _unit in METRICS]
-        metafunc.parametrize(
-            "sweep_name,metric",
-            cases,
-            ids=[f"{by_name[sweep_name]['label']}-{metric}" for sweep_name, metric in cases],
-        )
-    elif "sweep_name" in metafunc.fixturenames:
+    if "sweep_name" in metafunc.fixturenames:
         metafunc.parametrize(
             "sweep_name",
             enabled,
