@@ -114,6 +114,7 @@ Key CVS-specific considerations:
 - **One entry per change**: when the same change spans several suites, search `Unreleased` for an existing entry first. If one exists, extend it to name the other suites; do not add a second entry for the same feature or fix.
 - **Consolidate by area**: several changes to the same suite or feature in one section (for example RCCL thresholds) go in one entry. Extend the existing entry for that area if there is one; otherwise create a new entry.
 - **Internal-only change** (refactors, unit tests, CI, agent docs) with no user-visible effect: no entry.
+- **A bug fix is not automatically changelog-worthy.** Before adding a `Fixed` entry, ask: would a user running the *last released* version actually have observed the broken behavior? A fix to code that never shipped a working version yet (see the "change that has not shipped yet" rule above), a fix with no change to any test's pass/fail outcome, or a fix to a path nothing currently exercises doesn't qualify — being a correct, worthwhile fix in the PR doesn't by itself make it changelog material.
 - **Pick the section by user impact**: `Added`, `Changed`, `Deprecated` (still works, will be removed), `Removed` (gone now), `Fixed`. Removing a config field, CLI flag or environment variable is `Removed`, and the entry says what users must change.
 - **Never edit released sections** or `docs/release-notes.rst`, which covers a shipped release. They are history, even if they name something since removed.
 - Write entries for someone running CVS: the command, config field or result that changed, not internal function names.
@@ -122,6 +123,21 @@ Key CVS-specific considerations:
 - **No performance numbers**: do not quote bandwidth, latency or throughput bars. Name the config or field that sets the threshold; the values live in the config and the configuration reference.
 
 ## Code Quality Boundaries
+
+### Code Review Checklist
+
+The rules above set the style and safety bar every reviewer already checks. These are the checks that catch architectural problems a lint/style pass misses:
+
+- **Verify claims, don't trust the description.** A PR body or commit message describing what the code does is a claim, not a fact — read the actual code path it claims to implement before relying on it. If the PR references a design doc or Jira ticket, open it and check the code against its actual acceptance criteria, not just the PR's own summary of them.
+- **Reuse before build.** Before approving a new helper, function, or validation path, search the codebase for something that already does this, or close to it — `cvs/lib/`, `cvs/parsers/schemas.py`, `cvs/core/`. A new, weaker mechanism added beside an existing, stronger one (for example, a hand-rolled key check next to an existing schema validator) is a sign the PR should extend the existing one instead of adding a second.
+- **Lib code lives where it's consumed.** When a PR adds a new module under `cvs/lib/<suite>/`, grep `cvs/tests/` for who actually imports it. Code placed under one suite's directory but only ever imported by a different suite should move, or the directory name stops meaning anything.
+- **Completeness, not just the diff.** If a PR fixes a bug pattern — a crash, a wrong default, an inconsistent error path — or replaces an old pattern across several files, grep the repo for other call sites with the same pattern or the old call sites that remain. A fix or migration that only covers the files the author happened to touch leaves the same bug live elsewhere, or a silently-changed behavior (for example, swallowing an error and returning a default instead of raising/failing loudly, where the old code failed loudly) at a call site nobody checked.
+- **Shared behavior lives in one place — in code, not only docs.** The documentation rule above ("Put shared behavior in one place") applies to code too: two near-identical implementations of the same check, filter, or transform should become one shared one, not two call sites that can silently drift apart over time.
+- **Trace new branches, don't just confirm tests exist.** For new conditional logic, check whether each branch — including edge cases like an unexpected type, an empty collection, or a `None`/`null` value — has a test, not just that the function has *some* coverage.
+- **Backward compatibility: within-release vs. across-release.** A behavior change that breaks something before it has ever shipped is a free fix — update the thing it breaks. A change that breaks something already released needs a migration note, not a silent default flip.
+- **Hardware validation logs belong on the ticket, not just the PR description.** A summarized "all tests passed" line in a PR body isn't the same as attached run output on the tracking ticket. Check the Jira ticket itself for attachments before treating hardware validation as done.
+- **A `Fixed`/`Added`/`Changed` entry needs a real user-observable difference, not just a label.** Check the entry against the actual behavior change, not the PR's own framing — a changelog entry for a bug that was never user-visible, or for an internal fix with no behavior change, should be removed, not approved.
+- **Don't leave dead code behind when you're already touching it.** If a PR edits a function and that function turns out to have no callers, delete it there — don't extend or re-test code nobody calls.
 
 ### Unit Testing Standards
 See [UNIT_TESTING_GUIDE.md](UNIT_TESTING_GUIDE.md) for comprehensive testing procedures.

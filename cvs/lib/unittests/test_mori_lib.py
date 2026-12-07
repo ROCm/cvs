@@ -12,6 +12,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 import os
 import re
 import shutil
+import socket
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -30,6 +31,7 @@ from cvs.lib.mori_lib import (
     deps_check_cmd,
     env_mori_check_cmd,
     io_initiator,
+    io_target,
     parse_missing,
     parse_pretty_tables_multi_rank,
     storage_layout,
@@ -130,15 +132,27 @@ class _ContainerFakeOrch(_BaremetalFakeOrch):
         return self._run_cmd_list(cmd_list, timeout=timeout, print_console=print_console)
 
 
+_FAKE_DNS = {'a': '10.0.0.1', 'b': '10.0.0.2', 'n0': '10.0.1.0', 'n1': '10.0.1.1', 'n2': '10.0.1.2', 'n3': '10.0.1.3'}
+
+
+def _fake_gethostbyname(host):
+    if host not in _FAKE_DNS:
+        raise socket.gaierror(-2, 'Name or service not known')
+    return _FAKE_DNS[host]
+
+
 class _MoriBenchCase(unittest.TestCase):
-    """Resets ``globals.error_list`` and patches out ``time.sleep`` around each test."""
+    """Resets ``globals.error_list`` and patches out ``time.sleep`` and DNS around each test."""
 
     def setUp(self):
         globals.error_list = []
         self._sleep = patch('cvs.lib.mori_lib.time.sleep')
         self.sleep = self._sleep.start()
+        self._dns = patch('cvs.lib.mori_lib.socket.gethostbyname', side_effect=_fake_gethostbyname)
+        self.dns = self._dns.start()
 
     def tearDown(self):
+        self._dns.stop()
         self._sleep.stop()
         globals.error_list = []
 
@@ -169,6 +183,19 @@ class TestIoInitiator(unittest.TestCase):
         bench = MoriBenchmark(orch, _mori_dict(master_addr='n1'))
         self.assertEqual(bench.master_addr, 'n1')
         self.assertEqual(bench.io_rank_hosts(), ['n1', 'n0'])
+
+
+class TestIoTarget(unittest.TestCase):
+    def test_io_target_is_the_host_after_the_initiator(self):
+        hosts = ['n0', 'n1', 'n2', 'n3']
+        for initiator, target in (('n0', 'n1'), ('n1', 'n2'), ('n3', 'n0')):
+            with self.subTest(initiator=initiator):
+                self.assertEqual(io_target(hosts, initiator), target)
+
+    def test_io_target_is_none_without_a_pair(self):
+        for hosts, initiator in ((['n0', 'n1'], 'other'), (['n0'], 'n0'), ([], 'n0')):
+            with self.subTest(hosts=hosts, initiator=initiator):
+                self.assertIsNone(io_target(hosts, initiator))
 
 
 class TestEnvPrefix(unittest.TestCase):
@@ -632,14 +659,80 @@ class TestMoriIoLaunch(_MoriBenchCase):
         cmd_list, log_paths = bench.build_io_launch_cmds('io_read_1_2_3', '--x')
         self.assertEqual(len(cmd_list), 2)
         self.assertIn('--node_rank=1', cmd_list[0])
-        self.assertIn('--host=a', cmd_list[0])
+        self.assertIn('--host=10.0.0.1 ', cmd_list[0])
         self.assertIn('--node_rank=0', cmd_list[1])
-        self.assertIn('--host=b', cmd_list[1])
+        self.assertIn('--host=10.0.0.2 ', cmd_list[1])
         for cmd in cmd_list:
             self.assertIn('--nnodes=2', cmd)
             self.assertIn('--master_addr=b --master_port=1234', cmd)
         self.assertTrue(log_paths['a'].endswith('/io_read_1_2_3_node1.log'))
         self.assertTrue(log_paths['b'].endswith('/io_read_1_2_3_node0.log'))
+
+    def test_io_pair_is_master_addr_and_the_next_host(self):
+        # benchmark.py asserts WORLD_SIZE == 2, so the pair stays 2 nodes whatever no_of_nodes says.
+        hosts = ['n0', 'n1', 'n2', 'n3']
+        for master, pair in (('', ['n0', 'n1']), ('n1', ['n1', 'n2']), ('n3', ['n3', 'n0'])):
+            with self.subTest(master_addr=master):
+                bench = MoriBenchmark(_ContainerFakeOrch(hosts=hosts), _mori_dict(master_addr=master, no_of_nodes='4'))
+                self.assertEqual(bench.io_rank_hosts(), pair)
+
+    def test_launch_cmds_run_torchrun_only_on_the_pair(self):
+        orch = _ContainerFakeOrch(hosts=['n0', 'n1', 'n2', 'n3'])
+        bench = MoriBenchmark(orch, _mori_dict(master_addr='n2'))
+        cmd_list, log_paths = bench.build_io_launch_cmds('case', '--x')
+        self.assertEqual(sorted(log_paths), ['n2', 'n3'])
+        self.assertEqual(len(cmd_list), 4)
+        self.assertEqual([cmd_list[0], cmd_list[1]], ['true', 'true'])
+        self.assertIn('--node_rank=0', cmd_list[2])
+        self.assertIn('--host=10.0.1.2 ', cmd_list[2])
+        self.assertIn('--node_rank=1', cmd_list[3])
+        self.assertIn('--host=10.0.1.3 ', cmd_list[3])
+        for idx in (2, 3):
+            self.assertIn('--nnodes=2 ', cmd_list[idx])
+            self.assertIn('export NNODES=2 ', cmd_list[idx])
+
+    def test_io_run_on_four_nodes_passes_and_polls_only_the_pair(self):
+        orch = _ContainerFakeOrch(hosts=['n0', 'n1', 'n2', 'n3'])
+        MoriBenchmark(orch, _mori_dict(master_addr='n1')).run_mori_torch_io_test()
+        self.assertEqual(globals.error_list, [])
+        launch, poll = orch.cmd_list_calls[0]['cmds'], orch.cmd_list_calls[1]['cmds']
+        self.assertEqual([launch[0], launch[3]], ['true', 'true'])
+        self.assertEqual(['torchrun' in c for c in launch[1:3]], [True, True])
+        self.assertEqual([poll[0], poll[3]], ['true', 'true'])
+        self.assertEqual([IO_EXIT_MARKER in c for c in poll[1:3]], [True, True])
+
+    def test_poll_ignores_hosts_outside_the_io_run(self):
+        # A host outside the I/O run never writes a marker, so it must not hold the poll open.
+        orch = _ContainerFakeOrch(hosts=['n0', 'n1', 'n2', 'n3'])
+        bench = MoriBenchmark(orch, _mori_dict(master_addr='n0'))
+        _, log_paths = bench.build_io_launch_cmds('case', '--x')
+        with patch('cvs.lib.mori_lib.time.monotonic', side_effect=[0, 0, 0, 700]):
+            self.assertEqual(bench.poll_io_completion(log_paths, timeout=600, interval=1), {'n0': 0, 'n1': 0})
+        self.assertEqual(len(orch.cmd_list_calls), 1)
+        self.sleep.assert_not_called()
+
+    def test_single_node_cluster_fails_without_launching(self):
+        orch = _ContainerFakeOrch(hosts=['n0'])
+        MoriBenchmark(orch, _mori_dict()).run_mori_torch_io_test()
+        self.assertEqual(len(globals.error_list), 1)
+        self.assertIn('needs 2 nodes', globals.error_list[0])
+        self.assertEqual(orch.all_commands(), [])
+
+    def test_unresolvable_io_host_fails_without_launching(self):
+        orch = _ContainerFakeOrch(hosts=['n0', 'ghost'])
+        MoriBenchmark(orch, _mori_dict()).run_mori_torch_io_test()
+        self.assertEqual(len(globals.error_list), 1)
+        self.assertIn('ghost', globals.error_list[0])
+        self.assertEqual(orch.all_commands(), [])
+
+    def test_loopback_resolution_fails_without_launching(self):
+        # On Ubuntu a node's own hostname resolves to 127.0.1.1 there; peers cannot reach that address.
+        orch = _ContainerFakeOrch(hosts=['n0', 'n1'])
+        self.dns.side_effect = lambda h: '127.0.1.1' if h == 'n0' else _fake_gethostbyname(h)
+        MoriBenchmark(orch, _mori_dict()).run_mori_torch_io_test()
+        self.assertEqual(len(globals.error_list), 1)
+        self.assertIn('127.0.1.1', globals.error_list[0])
+        self.assertEqual(orch.all_commands(), [])
 
     def test_launch_cmd_detaches_and_records_exit_code(self):
         bench = MoriBenchmark(_ContainerFakeOrch(), _mori_dict())

@@ -12,7 +12,7 @@ import pytest
 
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
 from cvs.lib import globals, mori_reporting
-from cvs.lib.mori_lib import DMESG_DATE_CMD, io_initiator
+from cvs.lib.mori_lib import DMESG_DATE_CMD, io_initiator, io_target
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders, resolve_test_config_placeholders
 
 log = globals.log
@@ -158,6 +158,7 @@ def mori_variant_config(mori_dict, orch):
         "container_image": orch.container_config.get("image") if orch.orchestrator_type == "container" else None,
         "hosts": list(orch.hosts),
         "initiator": io_initiator(mori_dict, orch),
+        "target": io_target(orch.hosts, io_initiator(mori_dict, orch)),
         # The Run Deck resolves this fixture before the container is up; mori_obj fills it in after launch.
         "mori_commit": None,
     }
