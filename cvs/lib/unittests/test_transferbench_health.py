@@ -2,6 +2,7 @@
 
 import importlib.util
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -49,8 +50,11 @@ class TestTransferBenchEnvAndCommand(unittest.TestCase):
             tb.run_transferbench(
                 orch, {'path': '/tb', 'rocm_path': '/opt/rocm', 'num_cpu_devices': 2}, 'p2p', timeout=30
             )
-        cmd = orch.exec.call_args.args[0]
+        cmd = orch.exec.call_args_list[0].args[0]
         self.assertTrue(cmd.startswith('sudo -n bash -c '))
+        stop_cmd = orch.exec.call_args_list[-1].args[0]
+        self.assertTrue(stop_cmd.startswith('sudo -n bash -c '))
+        self.assertIn('pkill -TERM -x TransferBench', stop_cmd)
 
     def test_run_transferbench_container_sudo_stays_on_docker_exec(self):
         captured = []
@@ -75,12 +79,17 @@ class TestTransferBenchEnvAndCommand(unittest.TestCase):
             tb.run_transferbench(
                 _Orch(), {'path': '/tb', 'rocm_path': '/opt/rocm', 'num_cpu_devices': 2}, 'p2p', timeout=30
             )
-        self.assertEqual(len(captured), 1)
+        self.assertEqual(len(captured), 2)
         rendered = captured[0]
         self.assertTrue(rendered.startswith('sudo -n docker exec cvs_health bash -c '))
         payload = rendered.split(' bash -c ', 1)[1]
         self.assertNotIn('sudo', payload)
         self.assertIn('TransferBench', payload)
+        stop_rendered = captured[1]
+        self.assertTrue(stop_rendered.startswith('sudo -n docker exec cvs_health bash -c '))
+        stop_payload = stop_rendered.split(' bash -c ', 1)[1]
+        self.assertNotIn('sudo', stop_payload)
+        self.assertIn('pkill -TERM -x TransferBench', stop_payload)
 
     def test_auto_detect_when_hosts_agree(self):
         orch = MagicMock()
@@ -100,6 +109,144 @@ class TestTransferBenchEnvAndCommand(unittest.TestCase):
         orch.exec.return_value = {'nodeA': '2\n', 'nodeB': '4\n'}
         env = tb.resolve_runtime_tb_env(orch, {})
         self.assertNotIn('NUM_CPU_DEVICES', env)
+
+
+class TestBuildTransferBenchStopCommand(unittest.TestCase):
+    def test_baremetal_prefix_wraps_bash(self):
+        cmd = tb.build_transferbench_stop_command('sudo -n ')
+        self.assertTrue(cmd.startswith('sudo -n bash -c '))
+
+    def test_container_has_no_sudo(self):
+        cmd = tb.build_transferbench_stop_command()
+        self.assertTrue(cmd.startswith('bash -c '))
+        self.assertNotIn('sudo', cmd)
+
+    def test_uses_exact_name_match_not_full_cmdline(self):
+        cmd = tb.build_transferbench_stop_command()
+        self.assertIn('pgrep -x TransferBench', cmd)
+        self.assertIn('pkill -TERM -x TransferBench', cmd)
+        self.assertIn('pkill -KILL -x TransferBench', cmd)
+        self.assertNotIn('-f', cmd)
+
+    def test_grace_seconds_rendered(self):
+        self.assertIn('seq 7', tb.build_transferbench_stop_command(grace_seconds=7))
+
+    def test_invalid_grace_rejected(self):
+        for value in (-1, '5; rm -rf /', True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                tb.build_transferbench_stop_command(grace_seconds=value)
+
+
+class TestStopTransferBench(unittest.TestCase):
+    def setUp(self):
+        self.orch = MagicMock()
+        self.orch.orchestrator_type = 'baremetal'
+        self.orch.sudo_prefix.return_value = 'sudo -n '
+
+    def test_reports_nothing_when_clean(self):
+        self.orch.exec.return_value = {'n1': '', 'n2': ''}
+        with patch.object(tb.log, 'warning') as warning:
+            self.assertEqual(tb.stop_transferbench(self.orch), {})
+        self.orch.exec.assert_called_once()
+        self.assertEqual(
+            self.orch.exec.call_args.kwargs,
+            {'timeout': tb._TB_STOP_GRACE_SECONDS + tb._TB_STOP_EXEC_BUFFER, 'print_console': False},
+        )
+        warning.assert_not_called()
+
+    def test_classifies_terminated_and_killed(self):
+        self.orch.exec.return_value = {
+            'n1': 'CVS_TB_STRAY: 123 \n',
+            'n2': 'CVS_TB_STRAY: 9 \nCVS_TB_KILLED\n',
+            'n3': '',
+        }
+        with self.assertLogs(tb.log, 'WARNING') as captured:
+            stopped = tb.stop_transferbench(self.orch)
+        self.assertEqual(stopped, {'n1': 'terminated', 'n2': 'killed'})
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn("{'n1': 'terminated', 'n2': 'killed'}", captured.records[0].getMessage())
+
+    def test_accepts_detailed_dict_output(self):
+        self.orch.exec.return_value = {'n1': {'output': 'CVS_TB_KILLED', 'exit_code': 0}}
+        with patch.object(tb.log, 'warning'):
+            self.assertEqual(tb.stop_transferbench(self.orch), {'n1': 'killed'})
+
+    def test_exec_exception_is_swallowed(self):
+        self.orch.exec.side_effect = RuntimeError('ssh')
+        with self.assertLogs(tb.log, 'WARNING') as captured:
+            self.assertEqual(tb.stop_transferbench(self.orch), {})
+        self.assertIn('ssh', captured.records[0].getMessage())
+
+    def test_sudo_prefix_exception_is_swallowed(self):
+        self.orch.sudo_prefix.side_effect = RuntimeError('sudo unavailable')
+        with self.assertLogs(tb.log, 'WARNING') as captured:
+            self.assertEqual(tb.stop_transferbench(self.orch), {})
+        self.orch.exec.assert_not_called()
+        self.assertIn('sudo unavailable', captured.records[0].getMessage())
+
+    def test_container_has_no_payload_sudo(self):
+        self.orch.orchestrator_type = 'container'
+        self.orch.exec.return_value = {}
+        self.assertEqual(tb.stop_transferbench(self.orch), {})
+        self.assertTrue(self.orch.exec.call_args.args[0].startswith('bash -c '))
+        self.orch.sudo_prefix.assert_not_called()
+
+
+class TestRunTransferBenchCleanup(unittest.TestCase):
+    def setUp(self):
+        self.orch = MagicMock()
+        self.orch.orchestrator_type = 'baremetal'
+        self.orch.sudo_prefix.return_value = 'sudo -n '
+        self.config = {'path': '/tb', 'rocm_path': '/opt/rocm', 'num_cpu_devices': 2}
+
+    def test_stop_runs_after_success(self):
+        result = {'n1': 'ok'}
+        self.orch.exec.return_value = result
+        with (
+            patch.object(tb, 'detect_rocm_path', return_value='/opt/rocm'),
+            patch.object(tb, 'stop_transferbench') as stop,
+        ):
+            self.assertIs(tb.run_transferbench(self.orch, self.config, 'p2p', timeout=30), result)
+        stop.assert_called_once_with(self.orch)
+
+    def test_stop_runs_when_exec_raises(self):
+        self.orch.exec.side_effect = RuntimeError('boom')
+        with (
+            patch.object(tb, 'detect_rocm_path', return_value='/opt/rocm'),
+            patch.object(tb, 'stop_transferbench') as stop,
+        ):
+            with self.assertRaises(RuntimeError):
+                tb.run_transferbench(self.orch, self.config, 'p2p', timeout=30)
+        stop.assert_called_once_with(self.orch)
+
+    def test_stop_runs_on_keyboard_interrupt(self):
+        self.orch.exec.side_effect = KeyboardInterrupt
+        with (
+            patch.object(tb, 'detect_rocm_path', return_value='/opt/rocm'),
+            patch.object(tb, 'stop_transferbench') as stop,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                tb.run_transferbench(self.orch, self.config, 'p2p', timeout=30)
+        stop.assert_called_once_with(self.orch)
+
+    def test_stop_not_inside_timed_stage(self):
+        order = []
+
+        @contextmanager
+        def stage(*_args):
+            order.append('enter')
+            try:
+                yield
+            finally:
+                order.append('exit')
+
+        with (
+            patch.object(tb, 'detect_rocm_path', return_value='/opt/rocm'),
+            patch.object(tb, 'timed_stage', side_effect=stage),
+            patch.object(tb, 'stop_transferbench', side_effect=lambda _orch: order.append('stop')),
+        ):
+            tb.run_transferbench(self.orch, self.config, 'p2p', timeout=30)
+        self.assertEqual(order, ['enter', 'exit', 'stop'])
 
 
 class TestParseTbP2pBw(unittest.TestCase):
@@ -260,8 +407,8 @@ class TestParseTbHealthcheck(unittest.TestCase):
                 timeout=30,
                 detailed=True,
             )
-        self.assertTrue(orch.exec.call_args.kwargs['detailed'])
-        self.assertFalse(orch.exec.call_args.kwargs['print_console'])
+        self.assertTrue(orch.exec.call_args_list[0].kwargs['detailed'])
+        self.assertFalse(orch.exec.call_args_list[0].kwargs['print_console'])
 
 
 if __name__ == '__main__':
