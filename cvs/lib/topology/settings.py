@@ -5,6 +5,7 @@ import json
 import os
 import re
 
+from cvs.lib import rdma_gid_lib
 from cvs.lib.transferbench import multirank, tool
 
 ENV_NICS = 'CVS_TOPO_NICS'
@@ -13,8 +14,22 @@ ENV_ROCM_PATH = 'CVS_TOPO_ROCM_PATH'
 ENV_EXPECTED_GPUS = 'CVS_TOPO_EXPECTED_GPUS'
 ENV_EXPECTED_NICS = 'CVS_TOPO_EXPECTED_NICS'
 ENV_TB_PORT = 'CVS_TOPO_TB_PORT'
-ENV_VARS = (ENV_NICS, ENV_TB_BIN, ENV_ROCM_PATH, ENV_EXPECTED_GPUS, ENV_EXPECTED_NICS, ENV_TB_PORT)
+ENV_GID_INDEX = 'CVS_TOPO_GID_INDEX'
+ENV_LAT_PORT = 'CVS_TOPO_LAT_PORT'
+ENV_VARS = (
+    ENV_NICS,
+    ENV_TB_BIN,
+    ENV_ROCM_PATH,
+    ENV_EXPECTED_GPUS,
+    ENV_EXPECTED_NICS,
+    ENV_TB_PORT,
+    ENV_GID_INDEX,
+    ENV_LAT_PORT,
+)
 DEFAULT_TB_PORT = multirank.DEFAULT_SOCKET_MASTER_PORT
+# Well clear of the ibperf suite's own perftest port range, so a latency run
+# and an ibperf run on the same cluster cannot collide on a listening socket.
+DEFAULT_LAT_PORT = 18515
 DEFAULT_CONFIG = {
     'coverage': 'auto',
     'flag_below_pct_of_median': 90,
@@ -146,10 +161,14 @@ def read_env_overrides(environ=None):
                 if not re.fullmatch(r'/[A-Za-z0-9_./+@\-]*', value):
                     raise ValueError('expected an absolute shell-safe path')
                 result[key] = value
-            elif var == ENV_TB_PORT:
+            elif var in (ENV_TB_PORT, ENV_LAT_PORT):
                 if not re.fullmatch(r'\d+', value) or not 1 <= int(value) <= 65535:
                     raise ValueError('expected port 1..65535')
                 result[key] = int(value)
+            elif var == ENV_GID_INDEX:
+                # Validated by the same function that builds the sysfs path
+                # from it, rather than by a second copy of the rule here.
+                result[key] = rdma_gid_lib.normalize_gid_index(value)
             else:
                 if not re.fullmatch(r'\d+', value) or int(value) < 1:
                     raise ValueError('expected a positive integer')

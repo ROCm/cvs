@@ -64,5 +64,11 @@ The topology suite reads these values on the CVS host. Leave them unset to use d
    * - ``CVS_TOPO_EXPECTED_NICS``
      - Positive integer
      - Backend NICs expected on every node, checked the same way. Unset, the count is detected and only compared across nodes.
+   * - ``CVS_TOPO_GID_INDEX``
+     - Non-negative integer
+     - RDMA GID index for the latency measurement. Unset, CVS picks each NIC's lowest RoCE v2 GID with an IPv4-mapped address, and names this variable for any NIC where it cannot.
+   * - ``CVS_TOPO_LAT_PORT``
+     - Port 1 to 65535
+     - Base TCP port the latency measurement's server side listens on. Default 18515.
 
 The resolved settings table in the report shows each value and its source: ``env`` when set, or ``auto (detected)`` for the expected counts.
