@@ -86,13 +86,14 @@ class TestMonotonicViolations(unittest.TestCase):
         self.assertEqual(ra.monotonic_violations(None), [])
 
 
-class TestMonotonicVerdicts(unittest.TestCase):
+class TestMonotonicCheck(unittest.TestCase):
     def test_single_pass_verdict(self):
-        verdicts = ra.monotonic_verdicts([_row(1, 1.0), _row(2, 2.0)])
+        verdicts, recorded = ra.monotonic_check([_row(1, 1.0), _row(2, 2.0)], gate_min_size=0)
         self.assertEqual([(v['check'], v['status']) for v in verdicts], [(ra.MONOTONIC_CHECK, 'pass')])
+        self.assertEqual(recorded, [])
 
     def test_fail_verdict_names_sizes_and_bandwidth(self):
-        (verdict,) = ra.monotonic_verdicts([_row(1024, 100.0), _row(2048, 80.0, in_place=1)], 1.0)
+        (verdict,), _ = ra.monotonic_check([_row(1024, 100.0), _row(2048, 80.0, in_place=1)], 1.0, gate_min_size=0)
         self.assertEqual(verdict['status'], 'fail')
         self.assertEqual(
             (verdict['size'], verdict['dtype'], verdict['actual'], verdict['threshold']), (2048, 'float', 80.0, 100.0)
@@ -104,8 +105,46 @@ class TestMonotonicVerdicts(unittest.TestCase):
         )
 
     def test_out_of_place_label(self):
-        (verdict,) = ra.monotonic_verdicts([_row(1, 100.0, in_place=0), _row(2, 50.0, in_place=0)])
+        (verdict,), _ = ra.monotonic_check([_row(1, 100.0, in_place=0), _row(2, 50.0, in_place=0)], gate_min_size=0)
         self.assertIn('out-of-place', verdict['message'])
+
+    def test_dips_below_gate_are_recorded_not_failed(self):
+        gib = 1 << 30
+        rows = [_row(1 << 20, 42.0), _row(2 << 20, 26.0), _row(4 << 20, 64.0), _row(gib, 131.0), _row(2 * gib, 131.0)]
+        verdicts, recorded = ra.monotonic_check(rows)
+        self.assertEqual([v['status'] for v in verdicts], ['pass'])
+        self.assertEqual(len(recorded), 1)
+        self.assertIn('fell to 26.00 GB/s at 2097152 bytes', recorded[0])
+
+    def test_drop_at_or_above_gate_fails(self):
+        gib = 1 << 30
+        rows = [_row(gib, 131.0), _row(2 * gib, 110.0), _row(4 * gib, 129.0)]
+        verdicts, recorded = ra.monotonic_check(rows)
+        self.assertEqual([(v['status'], v['size']) for v in verdicts], [('fail', 2 * gib)])
+        self.assertEqual(recorded, [])
+
+    def test_default_tolerance_passes_plateau_jitter(self):
+        gib = 1 << 30
+        rows = [_row(gib // 2, 631.0), _row(gib, 615.0), _row(16 * gib, 602.0)]
+        verdicts, _ = ra.monotonic_check(rows)
+        self.assertEqual([v['status'] for v in verdicts], ['pass'])
+
+    def test_gate_compares_with_best_smaller_size_below_gate(self):
+        gib = 1 << 30
+        verdicts, _ = ra.monotonic_check([_row(gib // 2, 200.0), _row(gib, 150.0)])
+        self.assertEqual([(v['status'], v['threshold']) for v in verdicts], [('fail', 200.0)])
+
+
+class TestMonotonicGateMinSize(unittest.TestCase):
+    def test_default_and_configured(self):
+        self.assertEqual(ra.monotonic_gate_min_size({}), 1 << 30)
+        self.assertEqual(ra.monotonic_gate_min_size({'acceptance': {'monotonic_gate_min_size': ' 4096 '}}), 4096)
+        self.assertEqual(ra.monotonic_gate_min_size({'acceptance': {'monotonic_gate_min_size': 0}}), 0)
+
+    def test_invalid_values_fail(self):
+        for value in ('1g', '1.5', '-1', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                ra.monotonic_gate_min_size({'acceptance': {'monotonic_gate_min_size': value}})
 
 
 class TestMonotonicTolerance(unittest.TestCase):

@@ -38,10 +38,14 @@ def _rows(name, bus_bws):
     return [{'name': name, 'size': 1 << i, 'type': 'float', 'inPlace': 1, 'busBw': bw} for i, bw in enumerate(bus_bws)]
 
 
-def _config(duration_s, collectives=('all_reduce_perf', 'all_gather_perf')):
+def _config(duration_s, collectives=('all_reduce_perf', 'all_gather_perf'), gate_min_size=0):
     return {
         'profile': 'acceptance',
-        'acceptance': {'duration_s': str(duration_s), 'monotonic_tolerance_pct': '1.0'},
+        'acceptance': {
+            'duration_s': str(duration_s),
+            'monotonic_tolerance_pct': '1.0',
+            'monotonic_gate_min_size': str(gate_min_size),
+        },
         'mpi_params': {'no_of_nodes': '2'},
         'rccl_test_params': {'rccl_collective': list(collectives)},
         'cvs_params': {'rccl_result_file': '/shared/run/rccl_result_file.json'},
@@ -136,6 +140,16 @@ class TestRcclAcceptanceSweep(unittest.TestCase):
         self.assertEqual(len(subtests.failures), 1)
         self.assertIn('all_gather_perf float in-place: bus bandwidth fell to 5.00 GB/s', subtests.failures[0])
         self.assertEqual(sum(1 for v in verdicts if v['status'] == 'fail'), 1)
+
+    def test_dips_below_gate_are_recorded_without_failing(self):
+        rows = {'all_gather_perf': _rows('all_gather_perf', [10.0, 20.0, 5.0])}
+        jobs, summary, subtests, _, verdicts = self._run(_config(300, gate_min_size=8), run_s=100.0, rows=rows)
+        self.assertEqual(summary['failed_runs'], 0)
+        self.assertEqual(subtests.failures, [])
+        self.assertEqual([v['status'] for v in verdicts if v['check'] == 'busbw_monotonic'], ['pass'] * len(jobs))
+        dips = [run['recorded_dips'] for run in summary['runs'] if run['collective'] == 'all_gather_perf']
+        self.assertTrue(dips[0])
+        self.assertIn('all_gather_perf float in-place: bus bandwidth fell to 5.00 GB/s at 4 bytes', dips[0][0])
 
     def test_empty_results_stop_the_sweep(self):
         rows = {'all_gather_perf': []}

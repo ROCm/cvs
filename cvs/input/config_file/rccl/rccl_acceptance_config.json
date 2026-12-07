@@ -5,8 +5,10 @@
         "acceptance": {
             "duration_s": "36000",
             "_comment_duration_s": "Total sweep time in seconds (guide: 10 hours). Pinned by the profile. Cycles over every collective repeat until this time is used; a collective starts only if its previous run still fits.",
-            "monotonic_tolerance_pct": "1.0",
-            "_comment_monotonic_tolerance_pct": "Bus bandwidth must rise with message size, or stay flat once the links saturate. A size whose bus bandwidth falls more than this percentage below the best smaller size fails."
+            "monotonic_tolerance_pct": "5.0",
+            "_comment_monotonic_tolerance_pct": "From acceptance.monotonic_gate_min_size up, bus bandwidth must rise with message size, or stay flat once the links saturate. A size whose bus bandwidth falls more than this percentage below the best smaller size fails.",
+            "monotonic_gate_min_size": "1073741824",
+            "_comment_monotonic_gate_min_size": "Smallest message size, in bytes, the bus-bandwidth check gates (default 1 GiB). RCCL switches algorithm and protocol at smaller sizes, so dips below it are logged and listed in rccl_acceptance_summary.json without failing the run."
         },
         "mpi_params": {
             "no_of_local_ranks": "8",

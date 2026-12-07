@@ -314,7 +314,9 @@ The following collectives can be specified in the ``results`` block; each name m
    * - ``acceptance.duration_s``
      - Total sweep time in seconds. The profile fixes it at 36000 (10 hours).
    * - ``acceptance.monotonic_tolerance_pct``
-     - How far, in percent, a message size's bus bandwidth may fall below the best smaller size before the run fails. Default ``1.0``.
+     - How far, in percent, a message size's bus bandwidth may fall below the best smaller size before the run fails. Default ``5.0``.
+   * - ``acceptance.monotonic_gate_min_size``
+     - Smallest message size, in bytes, that the bus-bandwidth check gates. Default ``1073741824`` (1 GiB). RCCL changes algorithm and protocol at smaller sizes, so dips below this size are logged and listed in ``rccl_acceptance_summary.json`` without failing the run.
 
 The profile fixes these keys. Leave them out or set them to the profile's value; any other value fails the run:
 

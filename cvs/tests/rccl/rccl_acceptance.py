@@ -77,6 +77,7 @@ def test_rccl_acceptance_sweep(orch, node_list, vpc_node_list, acceptance_config
     globals.error_list = []
     duration_s, overridden = acceptance_profile.sweep_duration(acceptance_config)
     tolerance = rccl_acceptance.monotonic_tolerance(acceptance_config)
+    gate_min_size = rccl_acceptance.monotonic_gate_min_size(acceptance_config)
     collectives = list(rccl_lib.configured_collectives(acceptance_config))
     base_result_file = _base_result_file(acceptance_config)
 
@@ -122,8 +123,11 @@ def test_rccl_acceptance_sweep(orch, node_list, vpc_node_list, acceptance_config
             schedule.record(collective, run_s)
 
             verdicts = list(job.verdicts)
+            recorded_dips = []
             if rows:
-                shape = rccl_acceptance.monotonic_verdicts(rows, tolerance)
+                shape, recorded_dips = rccl_acceptance.monotonic_check(rows, tolerance, gate_min_size)
+                for dip in recorded_dips:
+                    log.warning('%s (below the %d-byte gate; recorded, not failed)', dip, gate_min_size)
                 for verdict in shape:
                     if verdict['status'] == 'fail':
                         fail_test(verdict['message'])
@@ -144,6 +148,7 @@ def test_rccl_acceptance_sweep(orch, node_list, vpc_node_list, acceptance_config
                     'rows': len(rows or []),
                     'status': 'fail' if new_errors else 'pass',
                     'errors': list(new_errors),
+                    'recorded_dips': recorded_dips,
                 }
             )
             if not rows:

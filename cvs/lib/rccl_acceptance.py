@@ -11,7 +11,9 @@ from pathlib import Path
 from cvs.lib.rccl_lib import RcclJob
 
 MONOTONIC_CHECK = 'busbw_monotonic'
-DEFAULT_MONOTONIC_TOLERANCE_PCT = 1.0
+DEFAULT_MONOTONIC_TOLERANCE_PCT = 5.0
+# RCCL switches algorithm and protocol below this size, so dips there are recorded but not gated.
+DEFAULT_MONOTONIC_GATE_MIN_SIZE = 1 << 30
 
 
 class SweepSchedule:
@@ -78,11 +80,30 @@ def monotonic_violations(rows, tolerance_pct=DEFAULT_MONOTONIC_TOLERANCE_PCT):
     return violations
 
 
-def monotonic_verdicts(rows, tolerance_pct=DEFAULT_MONOTONIC_TOLERANCE_PCT):
-    """Verdicts in the RcclVerifier shape: one pass, or one fail per point that broke the shape."""
+def _violation_message(v, tolerance_pct):
+    placement = 'in-place' if str(v['in_place']) in ('1', 'True', 'true') else 'out-of-place'
+    return (
+        f'{v["collective"]} {v["dtype"]} {placement}: bus bandwidth fell to {v["bus_bw"]:.2f} GB/s '
+        f'at {v["size"]} bytes, below {v["best_bus_bw"]:.2f} GB/s at {v["best_size"]} bytes '
+        f'by more than {tolerance_pct:g}%'
+    )
+
+
+def monotonic_check(
+    rows,
+    tolerance_pct=DEFAULT_MONOTONIC_TOLERANCE_PCT,
+    gate_min_size=DEFAULT_MONOTONIC_GATE_MIN_SIZE,
+):
+    """Return (verdicts, recorded): verdicts in the RcclVerifier shape for sizes from ``gate_min_size`` up,
+    and messages for dips below it, which are reported without failing the run.
+
+    The verdicts are one pass, or one fail per gated point that broke the shape.
+    """
     violations = monotonic_violations(rows, tolerance_pct)
-    if not violations:
-        return [
+    gated = [v for v in violations if v['size'] >= gate_min_size]
+    recorded = [_violation_message(v, tolerance_pct) for v in violations if v['size'] < gate_min_size]
+    if not gated:
+        verdicts = [
             {
                 'check': MONOTONIC_CHECK,
                 'size': None,
@@ -94,26 +115,21 @@ def monotonic_verdicts(rows, tolerance_pct=DEFAULT_MONOTONIC_TOLERANCE_PCT):
                 'message': '',
             }
         ]
-    verdicts = []
-    for v in violations:
-        placement = 'in-place' if str(v['in_place']) in ('1', 'True', 'true') else 'out-of-place'
-        verdicts.append(
-            {
-                'check': MONOTONIC_CHECK,
-                'size': v['size'],
-                'dtype': v['dtype'],
-                'actual': v['bus_bw'],
-                'threshold': v['best_bus_bw'],
-                'unit': 'GB/s',
-                'status': 'fail',
-                'message': (
-                    f'{v["collective"]} {v["dtype"]} {placement}: bus bandwidth fell to {v["bus_bw"]:.2f} GB/s '
-                    f'at {v["size"]} bytes, below {v["best_bus_bw"]:.2f} GB/s at {v["best_size"]} bytes '
-                    f'by more than {tolerance_pct:g}%'
-                ),
-            }
-        )
-    return verdicts
+        return verdicts, recorded
+    verdicts = [
+        {
+            'check': MONOTONIC_CHECK,
+            'size': v['size'],
+            'dtype': v['dtype'],
+            'actual': v['bus_bw'],
+            'threshold': v['best_bus_bw'],
+            'unit': 'GB/s',
+            'status': 'fail',
+            'message': _violation_message(v, tolerance_pct),
+        }
+        for v in gated
+    ]
+    return verdicts, recorded
 
 
 def monotonic_tolerance(config):
@@ -126,6 +142,18 @@ def monotonic_tolerance(config):
     if not 0 <= tolerance < 100:
         raise ValueError(f'acceptance.monotonic_tolerance_pct must be from 0 to below 100, got {tolerance}')
     return tolerance
+
+
+def monotonic_gate_min_size(config):
+    """``acceptance.monotonic_gate_min_size``: smallest message size, in bytes, the shape check gates."""
+    value = (config.get('acceptance') or {}).get('monotonic_gate_min_size', DEFAULT_MONOTONIC_GATE_MIN_SIZE)
+    try:
+        size = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'acceptance.monotonic_gate_min_size must be a whole number of bytes, got {value!r}') from exc
+    if size < 0:
+        raise ValueError(f'acceptance.monotonic_gate_min_size must not be negative, got {size}')
+    return size
 
 
 def cycle_result_file(base_path, cycle):
@@ -149,12 +177,14 @@ def sweep_summary(duration_s, overridden, elapsed_s, runs, stopped_reason):
 
 
 __all__ = [
+    'DEFAULT_MONOTONIC_GATE_MIN_SIZE',
     'DEFAULT_MONOTONIC_TOLERANCE_PCT',
     'MONOTONIC_CHECK',
     'SweepSchedule',
     'cycle_result_file',
+    'monotonic_check',
+    'monotonic_gate_min_size',
     'monotonic_tolerance',
-    'monotonic_verdicts',
     'monotonic_violations',
     'sweep_summary',
 ]

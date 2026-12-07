@@ -160,7 +160,7 @@ Run the acceptance sweep
   cvs config copy rccl/rccl_acceptance_config.json --output ~/cvs_workspace/rccl/rccl_acceptance_config.json
   cvs run rccl_acceptance --cluster_file <cluster.json> --config_file ~/cvs_workspace/rccl/rccl_acceptance_config.json
 
-The sweep fails on a launch failure or hang, corrupted results, errors in the RCCL output or dmesg, or bus bandwidth that does not rise with message size (``acceptance.monotonic_tolerance_pct``). The guide's ``all_reduce`` bars are two-node figures, so they do not gate this full-cluster sweep; check them with ``rccl_perf`` or ``rccl_pairwise``.
+The sweep fails on a launch failure or hang, corrupted results, errors in the RCCL output or dmesg, or bus bandwidth that falls as message size grows from 1 GiB up (``acceptance.monotonic_tolerance_pct`` and ``acceptance.monotonic_gate_min_size``). Dips at smaller sizes are logged but do not fail the run. The guide's ``all_reduce`` bars are two-node figures, so they do not gate this full-cluster sweep; check them with ``rccl_perf`` or ``rccl_pairwise``.
 
 .. _rccl-run-managed:
 
