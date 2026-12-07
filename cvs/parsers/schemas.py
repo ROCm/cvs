@@ -2950,7 +2950,10 @@ class PreflightNodeSmokeConfig(BaseModel):
         default="",
         description="Comma-separated CLI tools that must exist in PATH (empty = warn only)",
     )
-    nccl_socket_ifname: str = Field(default="", description="NCCL_SOCKET_IFNAME override for node_smoke")
+    nccl_socket_ifname: str = Field(
+        default="",
+        description="NCCL_SOCKET_IFNAME for node_smoke Tier 2; required on nodes with more than one IP interface (empty logs a warning when tier2_perf is true unless cluster env_vars sets it)",
+    )
     gloo_socket_ifname: str = Field(
         default="", description="GLOO_SOCKET_IFNAME override (defaults to nccl_socket_ifname)"
     )
