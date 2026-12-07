@@ -27,6 +27,12 @@ from cvs.lib.preflight.primus_cleanup import (
 )
 
 
+SWEEP_TOOLS = ("bash", "grep", "sed", "seq")
+NEEDS_SWEEP_TOOLS = unittest.skipUnless(
+    all(shutil.which(tool) for tool in SWEEP_TOOLS), f"needs {', '.join(SWEEP_TOOLS)} on PATH"
+)
+
+
 class FakeProcTree:
     """A directory laid out like /proc: ``<pid>/environ`` holds NUL-separated entries."""
 
@@ -123,6 +129,7 @@ class TestBuildPrimusCleanupCommand(unittest.TestCase):
         self.assertIn("/some/root/[0-9]*/environ", build_primus_cleanup_command(proc_root="/some/root"))
 
 
+@NEEDS_SWEEP_TOOLS
 class TestSweepAgainstFakeProcessTree(unittest.TestCase):
     def setUp(self):
         self.tree = FakeProcTree()

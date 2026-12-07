@@ -378,6 +378,13 @@ class TestRemoteTier3Cleanup(unittest.TestCase):
             self.assertIn(primus_run_env_export(), _remote_command(rank))
 
 
+REMOTE_COMMAND_TOOLS = ("bash", "timeout", "seq", "sleep", "env")
+NEEDS_REMOTE_COMMAND_TOOLS = unittest.skipUnless(
+    all(shutil.which(tool) for tool in REMOTE_COMMAND_TOOLS),
+    f"needs {', '.join(REMOTE_COMMAND_TOOLS)} on PATH (coreutils timeout)",
+)
+
+
 class FakePrimusCheckout:
     """A Primus checkout whose ``runner/primus-cli`` is a script of the test's choosing.
 
@@ -470,6 +477,7 @@ CLI_LEAVES_WORKER = (
 CLI_HANGS_WITH_WORKER = CLI_LEAVES_WORKER.replace("exit 0\n", "exec sleep 60\n")
 
 
+@NEEDS_REMOTE_COMMAND_TOOLS
 class TestRemoteCommandUnderBash(unittest.TestCase):
     def _checkout(self, cli_body):
         checkout = FakePrimusCheckout(cli_body)
