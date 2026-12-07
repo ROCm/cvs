@@ -2,7 +2,7 @@
 
 import json
 
-from cvs.lib.topology import nic_reporting
+from cvs.lib.topology import nic_reporting, proximity_reporting
 from cvs.lib.topology.pairing import format_ratio
 from cvs.lib.topology.rails import rail_label
 
@@ -35,7 +35,16 @@ def pairing_table(pairing):
 
 
 def build_topology_json(
-    settings, inventory, pairing, reachability, rails=None, nic_ipv4=None, links=None, nic_bandwidth=None
+    settings,
+    inventory,
+    pairing,
+    reachability,
+    rails=None,
+    nic_ipv4=None,
+    links=None,
+    nic_bandwidth=None,
+    proximity=None,
+    traceroutes=None,
 ):
     """Return the stable topology report document."""
     nodes = {}
@@ -95,6 +104,11 @@ def build_topology_json(
         'gpu_nic_pairing': pairing_doc,
         'rail_validation': rail_doc,
         'nic_bandwidth': nic_bandwidth,
+        'proximity': proximity,
+        'traceroutes': [
+            {'src_node': s[0], 'src_nic': s[1], 'dst_node': d[0], 'dst_nic': d[1], **entry}
+            for (s, d), entry in sorted((traceroutes or {}).items())
+        ],
         'nic_ipv4': nic_ipv4 or {},
         'scaleup_admission': SCALEUP_NOTE,
     }
@@ -276,4 +290,9 @@ def build_topology_deck(state, cluster_dict):
         # nic_reporting owns how a pair is graded against the median and what
         # an unmeasured node is told to say.
         nic_reporting.record_results(deck, **bandwidth)
+    nearness = state.get('proximity')
+    if nearness:
+        proximity_reporting.record_results(deck, **nearness)
+        tables['proximity_groups'] = proximity_reporting.group_table(nearness['result'])
+        tables['proximity_summary'] = proximity_reporting.summary_table(nearness['result'])
     return deck

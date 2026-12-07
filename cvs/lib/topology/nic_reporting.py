@@ -30,30 +30,54 @@ def cell_label(node, nic):
     return f'{node}:{nic}'
 
 
-def build_heatmap(name, rows, cols, values, threshold, row_label='', col_label='', scale='graded'):
+def build_heatmap(
+    name,
+    rows,
+    cols,
+    values,
+    threshold,
+    row_label='',
+    col_label='',
+    scale='graded',
+    unit=UNIT,
+    direction='higher',
+    hover=None,
+):
     """Assemble one heatmap, rejecting a grid whose shape does not line up.
 
     Grids published through ``_meta`` skip the dataset builder's validation, so
     the shape is checked here instead of silently rendering a ragged table.
+    That applies to ``hover`` too: a hover row of the wrong width would put one
+    cell's text on another, which is worse than showing none.
+
+    ``unit`` and ``direction`` default to the bandwidth matrix's own, so a
+    caller measuring something else -- switch hops, where fewer is better --
+    says so rather than being described in percent of a median.
     """
     if not rows or not cols:
         return None
     if len(values) != len(rows) or any(not isinstance(row, list) or len(row) != len(cols) for row in values):
         raise ValueError(f'heatmap {name!r} is {len(values)}x? but needs {len(rows)}x{len(cols)}')
+    if hover is not None and (
+        len(hover) != len(rows) or any(not isinstance(row, list) or len(row) != len(cols) for row in hover)
+    ):
+        raise ValueError(f'heatmap {name!r} hover is {len(hover)}x? but needs {len(rows)}x{len(cols)}')
     heat = {
         'name': name,
-        'unit': UNIT,
+        'unit': unit,
         'rows': [str(row) for row in rows],
         'cols': [str(col) for col in cols],
         'values': values,
         'threshold': threshold,
-        'direction': 'higher',
+        'direction': direction,
         'scale': scale,
     }
     if row_label:
         heat['row_label'] = row_label
     if col_label:
         heat['col_label'] = col_label
+    if hover is not None:
+        heat['hover'] = [['' if cell is None else str(cell) for cell in row] for row in hover]
     return heat
 
 

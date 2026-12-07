@@ -11,6 +11,8 @@ from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.utils_lib import *
 from cvs.lib.topology import inventory as topo_inventory
 from cvs.lib.topology import nic_matrix, nic_ports, nic_runner
+from cvs.lib.topology import proximity as topo_proximity
+from cvs.lib.topology import proximity_runner
 from cvs.lib.topology import pairing as topo_pairing
 from cvs.lib.topology import report as topo_report
 from cvs.lib.topology import rails as topo_rails
@@ -399,6 +401,231 @@ def test_nic_bandwidth(orch, topology_inventory, topology_state, config_dict, cl
     update_test_result()
 
 
+def _rail_by_endpoint(rails):
+    """Map each (node, NIC) to the switch LLDP found it on.
+
+    This is the calibration the whole estimate rests on: a pair whose two NICs
+    report the same chassis is plugged into one switch, so it crosses exactly
+    one and needs no inferring.
+    """
+    endpoints = {}
+    for node, record in ((rails or {}).get('nodes') or {}).items():
+        for nic, wire in (record.get('wiring') or {}).items():
+            if wire.get('rail'):
+                endpoints[(node, nic)] = wire['rail']
+    return endpoints
+
+
+def _ipv4_by_endpoint(nic_ipv4):
+    """Map each (node, NIC) to its IPv4 address, skipping NICs without one."""
+    return {
+        (node, nic): entry['ipv4']
+        for node, by_nic in (nic_ipv4 or {}).items()
+        for nic, entry in by_nic.items()
+        if entry.get('ipv4')
+    }
+
+
+def _proximity_pairs(by_node, rail_by_endpoint, coverage, switch_by_node):
+    """Cross-node NIC pairs to measure, deduplicated and sampled if quick.
+
+    The ordered pairs PR3 builds for bandwidth are halved here: ib_write_lat
+    reports one number for a pair, so measuring both directions would spend
+    twice the time for the same value.
+
+    Quick coverage also samples. Its two reference nodes are the only sources,
+    so every pair competes for their NICs and the run serializes on them: a
+    256-node cluster would need thousands of rounds. Sampling keeps every
+    same-leaf pair, because those are the baseline, and takes as many
+    cross-leaf pairs again so the tiers above it still have members.
+    """
+    inventory = {
+        node: [{'nic': nic['nic'], 'index': nic.get('index'), 'gpu': nic.get('gpu')} for nic in nics]
+        for node, nics in by_node.items()
+    }
+    ordered = nic_matrix.build_pairs(inventory, coverage=coverage, switch_by_node=switch_by_node)
+    seen = {}
+    for pair in ordered:
+        src = (pair['src_node'], pair['src_nic'])
+        dst = (pair['dst_node'], pair['dst_nic'])
+        seen.setdefault(topo_proximity.pair_key(src, dst), {'src': src, 'dst': dst})
+    pairs = list(seen.values())
+    effective = nic_matrix.resolve_coverage(coverage, len(by_node))[0]
+    if effective != nic_matrix.COVERAGE_QUICK:
+        return pairs
+    return _sample_pairs(pairs, rail_by_endpoint)
+
+
+def _sample_pairs(pairs, rail_by_endpoint):
+    """Keep every same-leaf pair and an equal number of cross-leaf ones."""
+    by_nodes = {}
+    for pair in pairs:
+        by_nodes.setdefault(tuple(sorted((pair['src'][0], pair['dst'][0]))), []).append(pair)
+    kept = []
+    for members in by_nodes.values():
+        anchors = [p for p in members if topo_proximity.is_same_leaf(p['src'], p['dst'], rail_by_endpoint)]
+        others = [p for p in members if p not in anchors]
+        kept.extend(anchors)
+        kept.extend(others[: max(len(anchors), 1)])
+    return kept
+
+
+def test_proximity(orch, topology_state, config_dict, cluster_dict, env_overrides, lifecycle):
+    """Estimate how many switches separate node pairs, and group close nodes."""
+    globals.error_list = []
+    with timed_stage(lifecycle, 'proximity'):
+        rails = topology_state.get('rails') or {}
+        nodes = sorted(orch.all.reachable_hosts)
+        node_failures = {}
+        skipped_by_node = {}
+        result = None
+
+        def record_failure(node, message):
+            node_failures.setdefault(node, []).append(message)
+            fail_test(f'{node} {message}')
+
+        try:
+            if not rails:
+                result = topo_proximity.infer({}, {}, nodes=nodes)
+                pytest.skip('test_rail_validation did not run, so no LLDP switch map is available')
+            if rails['mode'] != 'multi_switch':
+                # One switch means every pair is 1 hop by construction, so a
+                # latency run would spend the time to confirm the wiring.
+                # Scoped to the nodes LLDP actually wired: claiming 1 hop for
+                # a node whose neighbours were never read would state a fact
+                # nothing established.
+                wired = sorted(node for node, record in rails['nodes'].items() if record.get('wiring'))
+                reason = (
+                    f'LLDP found {"no switch" if rails["mode"] == "none" else "one switch"}, '
+                    'so every node pair is 1 hop and no latency was measured'
+                )
+                result = topo_proximity.single_switch_result(wired)
+                for node in sorted(set(nodes) - set(wired)):
+                    skipped_by_node[node] = 'no LLDP neighbour was read for this node'
+                pytest.skip(reason)
+
+            by_node, excluded_by_node, discovery_failures, out_of_scope, _port = _addressable_nics(
+                orch, topology_state.get('inventory')
+            )
+            # A node CVS could not discover was never validated. Reporting it
+            # as not-applicable and passing on the strength of the other
+            # nodes would certify a cluster part of which was never tested --
+            # the same rule test_nic_bandwidth applies to the same inputs.
+            for node, why in sorted(discovery_failures.items()):
+                record_failure(node, f'was not validated: {why}')
+            # The one benign category: no edit to that node could clear it,
+            # and the override is doing what it was set to do.
+            for node in sorted(out_of_scope):
+                skipped_by_node[node] = 'not in scope: no NIC matches CVS_TOPO_NICS'
+            if len(by_node) < 2:
+                result = topo_proximity.infer({}, {}, nodes=nodes)
+                if node_failures:
+                    update_test_result()
+                    return
+                pytest.skip(f'proximity needs addressable backend NICs on at least 2 nodes, found {len(by_node)}')
+
+            binary_by_node, binary_failures = proximity_runner.discover_binary(
+                orch, username=cluster_dict.get('username')
+            )
+            usable = {node: nics for node, nics in by_node.items() if node in binary_by_node}
+            if len(usable) < 2:
+                # Missing everywhere is an unmet prerequisite, like lldpd for
+                # rail validation, so the stage skips rather than failing a
+                # cluster for a tool CVS does not install.
+                result = topo_proximity.infer({}, {}, nodes=nodes)
+                for node, why in sorted(binary_failures.items()):
+                    if node in by_node:
+                        skipped_by_node[node] = why
+                if node_failures:
+                    update_test_result()
+                    return
+                pytest.skip(f'{proximity_runner.BINARY} is available on fewer than 2 nodes; install perftest')
+            # Missing on only some nodes is different: the rest are about to
+            # be measured, and passing while one node sits out would report a
+            # cluster nobody checked all of.
+            for node, why in sorted(binary_failures.items()):
+                if node in by_node:
+                    record_failure(node, why)
+
+            rail_by_endpoint = _rail_by_endpoint(rails)
+            ipv4_by_endpoint = _ipv4_by_endpoint(topology_state.get('nic_ipv4'))
+            devices = {nic['nic'] for nics in usable.values() for nic in nics}
+            gid_by_node, gid_errors = topo_inventory.infer_gid_indices(
+                proximity_runner.collect_gid_tables(orch, devices),
+                {node: [nic['nic'] for nic in nics] for node, nics in usable.items()},
+                env_overrides.get('GID_INDEX'),
+            )
+            for node, errors in sorted(gid_errors.items()):
+                for error in errors:
+                    log.warning('%s', error)
+
+            pairs = _proximity_pairs(usable, rail_by_endpoint, config_dict['coverage'], _switch_by_node(rails))
+            tclass = nic_matrix.resolve_traffic_class(config_dict['traffic_class'], cluster_dict.get('env_vars'))
+            latencies, problems = proximity_runner.run_latency(
+                orch,
+                pairs,
+                binary_by_node,
+                gid_by_node,
+                ipv4_by_endpoint,
+                traffic_class=tclass,
+                tclass_supported=proximity_runner.probe_tclass_support(orch, binary_by_node),
+                base_port=env_overrides.get('LAT_PORT'),
+            )
+            for problem in problems:
+                log.warning('reduced coverage: %s', problem)
+            if config_dict['traceroute']:
+                traced, dropped = proximity_runner.select_traceroute_pairs(pairs)
+                if dropped:
+                    log.warning(
+                        'traceroute covers %d of %d node pairs; the rest were left out to bound the run',
+                        len(traced),
+                        len(traced) + dropped,
+                    )
+                topology_state['proximity_traceroutes'] = proximity_runner.collect_traceroutes(
+                    orch, traced, ipv4_by_endpoint
+                )
+
+            result = topo_proximity.infer(latencies, rail_by_endpoint, nodes=sorted(usable))
+            measured = {node for pair in (result['node_hops'] or {}) for node in pair}
+            detail = '; '.join(problems) if problems else 'it contributed no measurable NIC pair'
+            for node in sorted(set(usable) - measured):
+                node_failures.setdefault(node, []).append(f'was not measured: {detail}')
+                fail_test(f'{node} was not measured: {detail}')
+            if not latencies:
+                fail_test(f'no latency was measured: {detail}')
+            for message in topo_proximity.describe_findings(result):
+                fail_test(message)
+            for node in proximity_runner.survivors(orch):
+                fail_test(f'{node}: an {proximity_runner.BINARY} process outlived the run')
+        finally:
+            # Published on every exit, including the skips above: the deck and
+            # topology.json are the only record of which nodes went untested,
+            # and a run that stopped early is when that record matters most.
+            try:
+                if result is None:
+                    result = topo_proximity.infer({}, {}, nodes=nodes)
+                topology_state['proximity'] = {
+                    'result': result,
+                    'node_failures': node_failures,
+                    'skipped_by_node': skipped_by_node,
+                }
+                topology_state['proximity_json'] = topo_proximity.to_topology_json(
+                    result,
+                    node_failures=node_failures,
+                    meta={
+                        'coverage': config_dict['coverage'],
+                        'traceroute': config_dict['traceroute'],
+                        'message_bytes': proximity_runner.MESSAGE_BYTES,
+                        'iterations': proximity_runner.ITERATIONS,
+                        'signal': proximity_runner.SIGNAL_COLUMN,
+                        'skipped': {node: why for node, why in sorted(skipped_by_node.items())},
+                    },
+                )
+            except Exception as exc:
+                log.warning('the proximity results could not be recorded: %s', exc)
+    update_test_result()
+
+
 def test_generate_topology_report(request, config_dict, env_overrides, topology_state, lifecycle):
     with timed_stage(lifecycle, 'report'):
         settings = topo_settings.resolve_settings(config_dict, env_overrides, topology_state.get('inventory'))
@@ -415,6 +642,8 @@ def test_generate_topology_report(request, config_dict, env_overrides, topology_
             nic_ipv4=topology_state.get('nic_ipv4'),
             links=topology_state.get('links'),
             nic_bandwidth=topology_state.get('nic_bandwidth_json'),
+            proximity=topology_state.get('proximity_json'),
+            traceroutes=topology_state.get('proximity_traceroutes'),
         )
         path = os.path.join(tempfile.mkdtemp(prefix='cvs_topology_'), 'topology.json')
         topo_report.write_topology_json(doc, path)
