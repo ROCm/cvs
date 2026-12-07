@@ -11,7 +11,7 @@ import time
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, linux_utils
-from cvs.lib.preflight import host_readiness_base, host_readiness_checks
+from cvs.lib.platform import host_readiness_base, host_readiness_checks
 from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.rocm_plib import *
@@ -817,7 +817,7 @@ def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict
         )
         pytest.skip(skip_reason)
 
-    check = host_readiness_checks.build_check(check_id, orch, settings, config_dict)
+    check = host_readiness_checks.build_check(check_id, orch, settings)
     with timed_stage(lifecycle, check_id):
         results = check.run()
     failed = _report_host_readiness(check, results)

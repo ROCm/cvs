@@ -192,7 +192,7 @@ The following parameters are available in the platform configuration file. Set e
 Host readiness parameters
 =========================
 
-The ``host_readiness`` object inside ``host`` configures the host readiness tests described in :ref:`platform-host-readiness`. It ships with working defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test. A ``host_readiness`` or section key that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key. A section name that is not listed here is ignored with a warning.
+The ``host_readiness`` object inside ``host`` configures the host readiness tests described in :ref:`platform-host-readiness`. It ships with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test. A ``host_readiness`` or section key that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key. A section name that is not listed here is ignored with a warning.
 
 .. dropdown:: ``host.host_readiness``
 
@@ -244,7 +244,7 @@ Common fields
      - Description
    * - ``required``
      - ``pci=realloc=off``, ``pci=bfsort``, ``iommu=pt``, ``numa_balancing=disable``, ``modprobe.blacklist=amdgpu``
-     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter, and options given on separate arguments (``pci=realloc=off pci=bfsort``) are added together. A ``numa_balancing`` token (``disable`` or ``0``, ``enable`` or ``1``) is also compared with ``/proc/sys/kernel/numa_balancing``, whether it is listed here or in ``required_intel`` or ``required_amd``
+     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter, and options given on separate arguments (``pci=realloc=off pci=bfsort``) are combined. When the same parameter or option is given more than once, the last one applies and a warning is recorded, so ``pci=realloc=off pci=realloc=on`` does not satisfy ``pci=realloc=off``. A ``numa_balancing`` token (``disable`` or ``0``, ``enable`` or ``1``) is judged from ``/proc/sys/kernel/numa_balancing``, whether it is listed here or in ``required_intel`` or ``required_amd``: a node in the wrong state fails, and a node in the right state without the token on its command line, for example one tuned with ``sysctl``, passes with a warning
    * - ``required_intel``
      - ``["intel_iommu=on"]``
      - Extra required tokens, applied only on Intel CPUs. If the CPU vendor cannot be read from ``/proc/cpuinfo`` or is neither Intel nor AMD, a node fails with an error while either vendor list is not empty; set both to ``[]`` to skip them
@@ -253,9 +253,11 @@ Common fields
      - Extra required tokens, applied only on AMD CPUs, for example ``["amd_iommu=on"]``
    * - ``forbidden``
      - ``[]``
-     - Tokens that must not be present. A ``numa_balancing=enable`` or ``numa_balancing=disable`` token also fails a node whose ``/proc/sys/kernel/numa_balancing`` is in that state
+     - Tokens that must not be present. A ``numa_balancing=enable`` or ``numa_balancing=disable`` token is judged from ``/proc/sys/kernel/numa_balancing`` and fails a node in that state
    * - ``drift_ignore``
-     - ``BOOT_IMAGE``, ``root``, ``resume`` and other per-node keys
+     - ``BOOT_IMAGE``, ``BOOTIF``, ``ip``, ``root``, ``resume`` and other per-node keys
      - Command line keys left out of the drift comparison. Setting it replaces the list
 
-With ``modprobe.blacklist=amdgpu`` required, a node whose ``amdgpu`` driver is not loaded (``initstate`` ``live``) is an error in both ``fail`` and ``warn`` mode.
+The default ``required`` list is the AMD host readiness list of kernel parameters for GPU nodes. Remove a token your platform does not need.
+
+When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``required`` asks for it, a node whose ``amdgpu`` driver is not loaded (``initstate`` is not ``live``) is an error in both ``fail`` and ``warn`` mode: the blacklist is only safe when something loads the driver after boot.

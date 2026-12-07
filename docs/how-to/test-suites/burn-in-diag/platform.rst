@@ -28,7 +28,7 @@ Set up config
    - ``nic_link_interfaces``
    - ``backend_nic_count``
 
-3. Review the ``host.host_readiness`` block. It has no ``<changeme>`` values and works as shipped, so edit it only to change a threshold or to turn a check off. See :ref:`platform-host-readiness`.
+3. Review the ``host.host_readiness`` block. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list of kernel parameters, so a node missing one of them fails; remove a token your platform does not need, or turn the check off. See :ref:`platform-host-readiness`.
 
 For the complete field reference and expected-value format, see :doc:`/reference/configuration-files/burn-in-diag/platform`.
 

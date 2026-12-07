@@ -1,0 +1,24 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+Map each host readiness test to its config section and build its check from the
+validated section.
+'''
+
+from cvs.lib import host_configs_rundeck
+from cvs.lib.platform.host_kernel_params import KernelParamsCheck
+
+HOST_READINESS_CHECKS = {
+    host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', KernelParamsCheck),
+}
+
+
+def section_of(check_id):
+    return HOST_READINESS_CHECKS[check_id][0]
+
+
+def build_check(check_id, orch, settings):
+    return HOST_READINESS_CHECKS[check_id][1](orch, settings)

@@ -39,9 +39,13 @@ class TestSectionDefaults(unittest.TestCase):
 
     def test_documented_defaults(self):
         kernel = HostKernelParamsConfig()
-        self.assertEqual(kernel.required[:3], ['pci=realloc=off', 'pci=bfsort', 'iommu=pt'])
+        self.assertEqual(
+            kernel.required,
+            ['pci=realloc=off', 'pci=bfsort', 'iommu=pt', 'numa_balancing=disable', 'modprobe.blacklist=amdgpu'],
+        )
         self.assertEqual(kernel.required_intel, ['intel_iommu=on'])
-        self.assertIn('BOOT_IMAGE', kernel.drift_ignore)
+        for key in ('BOOT_IMAGE', 'BOOTIF', 'ip', 'root'):
+            self.assertIn(key, kernel.drift_ignore)
 
     def test_defaults_are_not_shared_between_instances(self):
         first, second = HostKernelParamsConfig(), HostKernelParamsConfig()

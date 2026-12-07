@@ -82,11 +82,12 @@
                "on_mismatch": "fail",
                "drift": "warn",
                "required": ["pci=realloc=off", "pci=bfsort", "iommu=pt", "numa_balancing=disable", "modprobe.blacklist=amdgpu"],
+               "_comment_required": "The AMD host readiness acceptance list. Remove a token your platform does not need. numa_balancing is judged from /proc/sys/kernel/numa_balancing, so a node that turned it off with sysctl passes with a warning.",
                "required_intel": ["intel_iommu=on"],
                "required_amd": [],
                "_comment_required_amd": "For example [\"amd_iommu=on\"]. Applied only on AMD CPUs.",
                "forbidden": [],
-               "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
+               "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, BOOTIF, ip, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
            }
        }
     }

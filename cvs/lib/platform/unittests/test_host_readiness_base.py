@@ -1,9 +1,10 @@
 '''Unit tests for the shared host readiness base: markers, failure rules, config sections and aggregation.'''
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from cvs.lib.preflight.host_readiness_base import (
+from cvs.lib.platform.host_readiness_base import (
     HostReadinessCheck,
     count_summary,
     first_marker,
@@ -142,8 +143,8 @@ class TestSectionSettings(unittest.TestCase):
 class _EchoCheck(HostReadinessCheck):
     label = 'Echo'
 
-    def __init__(self, orch, signatures=None, **kwargs):
-        super().__init__(orch, **kwargs)
+    def __init__(self, orch, signatures=None, **settings):
+        super().__init__(orch, SimpleNamespace(**{'on_mismatch': 'fail', **settings}))
         self.signatures = signatures or {}
 
     def build_command(self):
@@ -195,7 +196,7 @@ class TestRun(unittest.TestCase):
         results = _EchoCheck(self._orch({'n1': 'ok'})).run()
         self.assertEqual(list(results), ['n1'])
 
-    def test_drift_is_off_by_default_and_runs_when_enabled(self):
+    def test_drift_is_off_for_a_section_without_it_and_runs_when_enabled(self):
         signatures = {'n1': {'x': 1}, 'n2': {'x': 1}, 'n3': {'x': 2}}
         outputs = {'n1': 'ok', 'n2': 'ok', 'n3': 'ok'}
         off = _EchoCheck(self._orch(outputs), signatures=signatures).run()
@@ -207,21 +208,23 @@ class TestRun(unittest.TestCase):
         self.assertEqual(failed['n3']['status'], 'FAIL')
         self.assertEqual(failed['n1']['status'], 'PASS')
 
-    def test_drift_groups_follow_group_of(self):
-        signatures = {'a1': {'x': 1}, 'a2': {'x': 1}, 'b1': {'x': 2}}
-        outputs = {node: 'ok' for node in signatures}
+    def test_single_node_gets_a_drift_note_instead_of_a_comparison(self):
+        results = _EchoCheck(self._orch({'n1': 'ok'}), signatures={'n1': {'x': 1}}, drift='warn').run()
+        self.assertEqual(results['n1']['warnings'], [])
+        self.assertEqual(results['n1']['details']['drift'], 'Drift not checked: n1 is the only node in the cluster')
 
-        def group_of(node, product):
-            return node[0]
+    def test_nodes_without_a_signature_are_left_out_of_drift(self):
+        signatures = {'n1': {'x': 1}, 'n2': {'x': 1}}
+        results = _EchoCheck(
+            self._orch({'n1': 'ok', 'n2': 'ok', 'n3': 'ok'}), signatures=signatures, drift='warn'
+        ).run()
+        self.assertEqual([result['warnings'] for result in results.values()], [[], [], []])
 
-        results = _EchoCheck(self._orch(outputs), signatures=signatures, drift='warn', group_of=group_of).run()
-        self.assertEqual([node for node, result in results.items() if result['warnings']], [])
-        self.assertEqual(results['b1']['details']['drift'], 'Drift not checked: b1 is the only node in profile b')
-
-    def test_results_are_kept_on_the_check(self):
-        check = _EchoCheck(self._orch({'n1': 'ok'}))
+    def test_settings_and_results_are_kept_on_the_check(self):
+        check = _EchoCheck(self._orch({'n1': 'ok'}), on_mismatch='warn')
         results = check.run()
-        self.assertIs(check.get_results(), results)
+        self.assertIs(check.results, results)
+        self.assertEqual((check.on_mismatch, check.drift), ('warn', 'off'))
 
 
 if __name__ == '__main__':

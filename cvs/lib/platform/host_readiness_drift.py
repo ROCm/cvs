@@ -26,26 +26,12 @@ def format_value(value):
     return str(value)
 
 
-def _same(first, second, tolerance):
-    numeric = (int, float)
-    if (
-        tolerance
-        and isinstance(first, numeric)
-        and isinstance(second, numeric)
-        and not isinstance(first, bool)
-        and not isinstance(second, bool)
-        and first
-    ):
-        return abs(first - second) <= abs(first) * tolerance
-    return first == second
-
-
-def _buckets(values, tolerance):
+def _buckets(values):
     '''Group nodes by value. Return ``[[value, [node, ...]], ...]``, largest first.'''
     buckets = []
     for node, value in values.items():
         for bucket in buckets:
-            if _same(bucket[0], value, tolerance):
+            if bucket[0] == value:
                 bucket[1].append(node)
                 break
         else:
@@ -54,12 +40,11 @@ def _buckets(values, tolerance):
     return buckets
 
 
-def group_drift(signatures, scope, tolerances=None):
+def group_drift(signatures, scope):
     '''Compare the signatures of the nodes in one group.
 
     ``signatures`` is ``{node: {field: value}}``; a field a node lacks counts as absent.
-    ``scope`` is the phrase that names the group, for example ``in profile gpu-a``.
-    ``tolerances`` maps a field to the relative difference that still counts as equal.
+    ``scope`` is the phrase that names the group, for example ``in the cluster``.
 
     Return ``({node: [message, ...]}, note)``. ``note`` is set when the group has one
     node and nothing was compared.
@@ -68,7 +53,6 @@ def group_drift(signatures, scope, tolerances=None):
     total = len(nodes)
     if total < 2:
         return {}, f'Drift not checked: {nodes[0]} is the only node {scope}'
-    tolerances = tolerances or {}
     fields = []
     for node in nodes:
         for field in signatures[node]:
@@ -77,7 +61,7 @@ def group_drift(signatures, scope, tolerances=None):
     messages = {}
     for field in fields:
         values = {node: signatures[node].get(field) for node in nodes}
-        buckets = _buckets(values, tolerances.get(field))
+        buckets = _buckets(values)
         if len(buckets) < 2:
             continue
         reference, reference_nodes = buckets[0]

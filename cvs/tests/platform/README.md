@@ -4,7 +4,7 @@ The host check scripts, which can validate anything on host side like new model 
 
 # Host readiness checks
 
-Host readiness tests check that each node is configured for a GPU workload: `test_host_kernel_params`. They read the `host.host_readiness` block of the same `host_config.json`; a missing or disabled section skips its test, while a section set to `null` fails it. Probes are in `cvs/lib/preflight/host_*.py`, and each test is wired through `_run_host_readiness` in `host_configs_cvs.py`.
+Host readiness tests check that each node is configured for a GPU workload: `test_host_kernel_params`. They read the `host.host_readiness` block of the same `host_config.json`; a missing or disabled section skips its test, while a section set to `null` fails it. Probes are in `cvs/lib/platform/host_*.py`, and each test is wired through `_run_host_readiness` in `host_configs_cvs.py`.
 
 To run only these:
 

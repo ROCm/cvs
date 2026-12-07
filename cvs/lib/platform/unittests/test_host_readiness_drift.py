@@ -2,7 +2,7 @@
 
 import unittest
 
-from cvs.lib.preflight.host_readiness_drift import format_value, group_drift
+from cvs.lib.platform.host_readiness_drift import format_value, group_drift
 
 
 def _nodes(count, **fields):
@@ -13,10 +13,10 @@ class TestGroupDrift(unittest.TestCase):
     def test_majority_value_is_the_reference(self):
         signatures = _nodes(16, **{'DIMM count': 24})
         signatures['n07'] = {'DIMM count': 22}
-        messages, note = group_drift(signatures, 'in profile gpu-a')
+        messages, note = group_drift(signatures, 'in the cluster')
         self.assertEqual(note, '')
         self.assertEqual(list(messages), ['n07'])
-        self.assertEqual(messages['n07'], ['DIMM count 22 differs from 15/16 nodes in profile gpu-a (24)'])
+        self.assertEqual(messages['n07'], ['DIMM count 22 differs from 15/16 nodes in the cluster (24)'])
 
     def test_no_majority_lists_the_values_on_every_node(self):
         signatures = {'a': {'CPU cores': 128}, 'b': {'CPU cores': 96}}
@@ -30,9 +30,9 @@ class TestGroupDrift(unittest.TestCase):
         self.assertEqual(sorted(messages), ['a', 'b', 'c', 'd'])
 
     def test_single_node_group_is_skipped_with_a_note(self):
-        messages, note = group_drift({'solo': {'x': 1}}, 'in profile storage')
+        messages, note = group_drift({'solo': {'x': 1}}, 'in the cluster')
         self.assertEqual(messages, {})
-        self.assertEqual(note, 'Drift not checked: solo is the only node in profile storage')
+        self.assertEqual(note, 'Drift not checked: solo is the only node in the cluster')
 
     def test_a_field_set_on_some_nodes_and_absent_on_others_counts(self):
         signatures = {'a': {}, 'b': {}, 'c': {'Environment variable HIP_VISIBLE_DEVICES': '0'}}
@@ -46,16 +46,6 @@ class TestGroupDrift(unittest.TestCase):
     def test_equal_signatures_report_nothing(self):
         messages, note = group_drift(_nodes(4, **{'x': [1, 2]}), 'in the cluster')
         self.assertEqual((messages, note), ({}, ''))
-
-    def test_tolerance_treats_a_small_relative_difference_as_equal(self):
-        signatures = {'a': {'MemTotal': 1000.0}, 'b': {'MemTotal': 995.0}, 'c': {'MemTotal': 1003.0}}
-        messages, _ = group_drift(signatures, 'in the cluster', {'MemTotal': 0.01})
-        self.assertEqual(messages, {})
-
-    def test_tolerance_still_flags_a_large_difference(self):
-        signatures = {'a': {'MemTotal': 1000.0}, 'b': {'MemTotal': 1000.0}, 'c': {'MemTotal': 900.0}}
-        messages, _ = group_drift(signatures, 'in the cluster', {'MemTotal': 0.01})
-        self.assertEqual(list(messages), ['c'])
 
     def test_one_node_can_differ_on_several_fields(self):
         signatures = _nodes(3, **{'CPU sockets': 2, 'CPU cores': 128})

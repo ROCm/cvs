@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import MagicMock
 
 from cvs.lib import host_configs_rundeck
-from cvs.lib.preflight.host_kernel_params import KernelParamsCheck
-from cvs.lib.preflight.host_readiness_base import section_settings
-from cvs.lib.preflight.host_readiness_checks import HOST_READINESS_CHECKS, build_check, section_of
+from cvs.lib.platform.host_kernel_params import KernelParamsCheck
+from cvs.lib.platform.host_readiness_base import section_settings
+from cvs.lib.platform.host_readiness_checks import HOST_READINESS_CHECKS, build_check, section_of
 
 EXPECTED = {
     host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', KernelParamsCheck),
@@ -18,7 +18,7 @@ def _build(check_id, section=None, config=None):
     config.setdefault('host_readiness', {})
     config['host_readiness'].setdefault(section_of(check_id), section or {})
     settings, _ = section_settings(config, section_of(check_id))
-    return build_check(check_id, MagicMock(), settings, config)
+    return build_check(check_id, MagicMock(), settings)
 
 
 class TestRegistry(unittest.TestCase):
@@ -43,10 +43,11 @@ class TestRegistry(unittest.TestCase):
         )
         self.assertEqual((check.required, check.on_mismatch, check.drift), (['iommu=pt'], 'warn', 'fail'))
 
-
-class TestDriftGroups(unittest.TestCase):
-    def test_drift_compares_the_whole_cluster_as_one_group(self):
-        self.assertIsNone(_build(host_configs_rundeck.HOST_KERNEL_PARAMS).group_of('n1', ''))
+    def test_an_empty_section_gets_the_schema_defaults(self):
+        check = _build(host_configs_rundeck.HOST_KERNEL_PARAMS)
+        self.assertEqual((check.on_mismatch, check.drift), ('fail', 'warn'))
+        self.assertIn('iommu=pt', check.required)
+        self.assertEqual(check.required_intel, ['intel_iommu=on'])
 
 
 if __name__ == '__main__':

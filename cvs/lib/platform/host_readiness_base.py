@@ -20,8 +20,7 @@ Every check sends one probe per node through ``orch.all.exec``. The probe prints
 import re
 
 from cvs.lib import globals
-from cvs.lib.preflight.base import PreflightCheck
-from cvs.lib.preflight.host_readiness_drift import DRIFT_FAIL, DRIFT_OFF, DRIFT_WARN, group_drift
+from cvs.lib.platform.host_readiness_drift import DRIFT_FAIL, DRIFT_OFF, DRIFT_WARN, group_drift
 from cvs.parsers.schemas import HOST_READINESS_SECTION_MODELS, ValidationError, validation_problem_lines
 
 log = globals.log
@@ -116,7 +115,7 @@ def section_settings(config_dict, section):
 
 
 def unknown_sections(config_dict):
-    '''Names under ``host_readiness`` that are not one of the six sections.'''
+    '''Names under ``host_readiness`` that are not a known section.'''
     readiness = (config_dict or {}).get('host_readiness')
     if not isinstance(readiness, dict):
         return []
@@ -131,23 +130,23 @@ def count_summary(results):
     return passed, total, warned
 
 
-class HostReadinessCheck(PreflightCheck):
+class HostReadinessCheck:
     '''One probe per node, one result per node.
 
-    Subclasses set ``label`` and implement ``build_command`` and ``evaluate_node``.
-    A check that compares nodes with their peers also sets ``found['signature']`` to
-    ``{field: value}`` and names the group of each node through ``group_of``.
+    ``settings`` is the validated config section, so its defaults live only in the schema.
+    Subclasses set ``label`` and implement ``build_command`` and ``evaluate_node``. A check
+    that compares nodes with their peers also sets ``found['signature']`` to ``{field: value}``.
     '''
 
     label = 'Host readiness'
     probe_timeout = 120
-    drift_tolerances = {}
 
-    def __init__(self, orch, on_mismatch=ON_MISMATCH_FAIL, drift=DRIFT_OFF, group_of=None, config_dict=None):
-        super().__init__(orch, config_dict)
-        self.on_mismatch = on_mismatch
-        self.drift = drift
-        self.group_of = group_of or (lambda node, product_name: None)
+    def __init__(self, orch, settings):
+        self.orch = orch
+        self.settings = settings
+        self.on_mismatch = settings.on_mismatch
+        self.drift = getattr(settings, 'drift', DRIFT_OFF)
+        self.results = {}
 
     def build_command(self):
         raise NotImplementedError
@@ -157,9 +156,6 @@ class HostReadinessCheck(PreflightCheck):
 
     def collect(self):
         return self.orch.all.exec(self.build_command(), timeout=self.probe_timeout, print_console=False)
-
-    def finish(self, results):
-        '''Hook run after the results are final, for example to export files.'''
 
     def unreachable(self, node):
         found = new_found()
@@ -172,21 +168,14 @@ class HostReadinessCheck(PreflightCheck):
         return found
 
     def drift_findings(self, founds):
-        '''Return ``{node: [message, ...]}``, and put a note on nodes whose group was too small to compare.'''
-        groups = {}
-        for node, found in founds.items():
-            if found['signature'] is None:
-                continue
-            product = found['details'].get('product_name')
-            groups.setdefault(self.group_of(node, product), {})[node] = found['signature']
-        messages = {}
-        for label, signatures in groups.items():
-            scope = 'in the cluster' if label is None else f'in profile {label}'
-            group_messages, note = group_drift(signatures, scope, self.drift_tolerances)
-            messages.update(group_messages)
-            if note:
-                for node in signatures:
-                    founds[node]['details']['drift'] = note
+        '''Return ``{node: [message, ...]}``, and put a note on the node when it was the only one to compare.'''
+        signatures = {node: found['signature'] for node, found in founds.items() if found['signature'] is not None}
+        if not signatures:
+            return {}
+        messages, note = group_drift(signatures, 'in the cluster')
+        if note:
+            for node in signatures:
+                founds[node]['details']['drift'] = note
         return messages
 
     def run(self):
@@ -204,5 +193,4 @@ class HostReadinessCheck(PreflightCheck):
             node: node_result(found, self.on_mismatch, drift_messages.get(node, ()), self.drift)
             for node, found in founds.items()
         }
-        self.finish(self.results)
         return self.results

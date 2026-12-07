@@ -254,10 +254,8 @@ _TUNED_CMDLINE = (
 )
 
 
-def _kernel_probe(cmdline=_TUNED_CMDLINE, product='Helios 8x'):
-    return (
-        f'CMDLINE={cmdline}\nCPU_VENDOR=GenuineIntel\nNUMA_BALANCING=0\nAMDGPU_INITSTATE=live\nPRODUCT_NAME={product}\n'
-    )
+def _kernel_probe(cmdline=_TUNED_CMDLINE):
+    return f'CMDLINE={cmdline}\nCPU_VENDOR=GenuineIntel\nNUMA_BALANCING=0\nAMDGPU_INITSTATE=live\n'
 
 
 def _readiness_config(section, **settings):
