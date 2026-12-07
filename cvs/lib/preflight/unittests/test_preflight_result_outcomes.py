@@ -195,6 +195,26 @@ class TestTimedPreflightChecksSurfaceOutcomes(unittest.TestCase):
             preflight_checks.test_node_smoke_tier2(MagicMock(), {})
         self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
 
+    def test_node_smoke_tier2_disabled_stays_a_skip(self):
+        preflight_checks.preflight_results['node_smoke_tier1'] = {
+            'tier2_perf': False,
+            'node_results': {'node0': {'status': 'PASS', 'node_payload': {}}},
+        }
+        with self.assertRaises(pytest.skip.Exception) as ctx:
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertIn('tier2_perf=false', str(ctx.exception))
+        self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
+
+    def test_node_smoke_tier2_absent_metrics_stays_a_skip(self):
+        preflight_checks.preflight_results['node_smoke_tier1'] = {
+            'tier2_perf': True,
+            'node_results': {'node0': {'status': 'PASS', 'node_payload': {}}},
+        }
+        with self.assertRaises(pytest.skip.Exception) as ctx:
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertIn('no Tier 2 metrics', str(ctx.exception))
+        self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
+
     def test_decorated_check_records_stage_when_failing(self):
         @preflight_checks._timed_stage(preflight_checks.GID_CONSISTENCY)
         def check(lifecycle=None):
