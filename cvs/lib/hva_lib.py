@@ -293,6 +293,16 @@ def verbs_pairs(hosts):
     return pairs
 
 
+def verbs_pair_waves(hosts):
+    '''Group disjoint pairs, deferring the odd last node until the first node is free.'''
+    pairs = verbs_pairs(hosts)
+    if not pairs:
+        return []
+    if len(pairs) > 1 and pairs[-1][-1] == pairs[0][0]:
+        return [pairs[:-1], pairs[-1:]]
+    return [pairs]
+
+
 def node_address(cluster_dict, node):
     '''Address other nodes use to reach ``node``: its vpc_ip, else the node key.'''
     info = ((cluster_dict or {}).get('node_dict') or {}).get(node) or {}

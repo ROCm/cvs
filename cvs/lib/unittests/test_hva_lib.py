@@ -279,6 +279,16 @@ class TestDescribeTest(unittest.TestCase):
 
 
 class TestVerbsPairs(unittest.TestCase):
+    def test_wave_boundaries(self):
+        for hosts, expected in (
+            ([], []),
+            (['a'], [[('a',)]]),
+            (list('abcd'), [[('a', 'b'), ('c', 'd')]]),
+            (list('abcde'), [[('a', 'b'), ('c', 'd')], [('e', 'a')]]),
+        ):
+            with self.subTest(hosts=hosts):
+                self.assertEqual(hva_lib.verbs_pair_waves(hosts), expected)
+
     def test_single_node(self):
         self.assertEqual(hva_lib.verbs_pairs(['n1']), [('n1',)])
 

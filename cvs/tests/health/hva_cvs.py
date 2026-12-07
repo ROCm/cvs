@@ -138,38 +138,58 @@ def test_hva_hip(orch, config_dict, cluster_dict, rocm_paths, hva_res_dict, life
     update_test_result()
 
 
+def _run_verbs_wave(orch, pairs, config_dict, cluster_dict, rocm_paths, timeout):
+    commands = {}
+    runs = {}
+    for pair in pairs:
+        launcher = pair[0]
+        if len(pair) == 2 and rocm_paths[launcher] != rocm_paths[pair[1]]:
+            peer = pair[1]
+            runs[launcher] = {
+                'error': f'Verbs ranks need the same ROCm path: {launcher}={rocm_paths[launcher]}, '
+                f'{peer}={rocm_paths[peer]}'
+            }
+            continue
+        hosts = [hva_lib.node_address(cluster_dict, node) for node in pair] if len(pair) == 2 else None
+        commands[launcher] = hva_lib.run_cmd(
+            config_dict['path'],
+            rocm_paths[launcher],
+            'verbs/*',
+            'verbs',
+            ranks=2,
+            hosts=hosts,
+            launch_timeout=timeout - 60 if timeout > 120 else timeout,
+            **_run_kwargs(config_dict),
+        )
+    if not commands:
+        return runs
+    if len(commands) == 1:
+        launcher, cmd = next(iter(commands.items()))
+        outputs = orch.exec(cmd, hosts=[launcher], timeout=timeout, print_console=False)
+    else:
+        # exec_cmd_list fans out in orch.hosts order. Peer ranks are started by their launchers.
+        cmds = [commands.get(node, 'true') for node in orch.hosts]
+        outputs = orch.exec_cmd_list(cmds, timeout=timeout, print_console=False)
+    for launcher in commands:
+        runs[launcher] = hva_lib.parse_run_output(outputs.get(launcher, ''))
+    return runs
+
+
 def test_hva_verbs(orch, config_dict, cluster_dict, rocm_paths, hva_res_dict, lifecycle):
     globals.error_list = []
     log.info('Testcase Run hva Verbs tests')
     timeout = int(config_dict.get('verbs_timeout') or _DEFAULT_VERBS_TIMEOUT)
     node_runs = {}
     with timed_stage(lifecycle, 'verbs'):
-        for pair in hva_lib.verbs_pairs(orch.hosts):
-            launcher = pair[0]
-            peer = pair[1] if len(pair) > 1 else None
-            label = f'Verbs with {peer}' if peer else 'Verbs (2 local ranks)'
-            if peer and rocm_paths[launcher] != rocm_paths[peer]:
-                parsed = {
-                    'error': f'Verbs ranks need the same ROCm path: {launcher}={rocm_paths[launcher]}, '
-                    f'{peer}={rocm_paths[peer]}'
-                }
-            else:
-                hosts = [hva_lib.node_address(cluster_dict, node) for node in pair] if peer else None
-                cmd = hva_lib.run_cmd(
-                    config_dict['path'],
-                    rocm_paths[launcher],
-                    'verbs/*',
-                    'verbs',
-                    ranks=2,
-                    hosts=hosts,
-                    launch_timeout=timeout - 60 if timeout > 120 else timeout,
-                    **_run_kwargs(config_dict),
-                )
-                out_dict = orch.exec(cmd, hosts=[launcher], timeout=timeout, print_console=False)
-                parsed = hva_lib.parse_run_output(out_dict.get(launcher, ''))
-            _check_run(launcher, parsed, label)
-            node_runs[launcher] = (parsed, peer)
-            if peer and (peer not in node_runs or not hva_lib.verdict(parsed)['passed']):
-                node_runs[peer] = (parsed, launcher)
+        for wave in hva_lib.verbs_pair_waves(orch.hosts):
+            runs = _run_verbs_wave(orch, wave, config_dict, cluster_dict, rocm_paths, timeout)
+            for pair in wave:
+                launcher = pair[0]
+                peer = pair[1] if len(pair) > 1 else None
+                parsed = runs[launcher]
+                _check_run(launcher, parsed, f'Verbs with {peer}' if peer else 'Verbs (2 local ranks)')
+                node_runs[launcher] = (parsed, peer)
+                if peer and (peer not in node_runs or not hva_lib.verdict(parsed)['passed']):
+                    node_runs[peer] = (parsed, launcher)
     _capture_rundeck(hva_res_dict, cluster_dict, 'verbs', node_runs)
     update_test_result()

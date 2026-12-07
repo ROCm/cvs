@@ -146,17 +146,6 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
                     "fail_regex_pattern": "\\[ERROR\\s*\\]|RVS-ERROR"
                 }
             ]
-        },
-        "hip_verbs_acceptance":
-        {
-            "path": "/home/{user-id}/INSTALL/hip-verbs-acceptance",
-            "git_url": "https://github.com/ROCm/hip-verbs-acceptance.git",
-            "git_tag": "v0.1.1",
-            "rocm_path": "",
-            "policy": "",
-            "allow_known_failures": true,
-            "hip_timeout": 1800,
-            "verbs_timeout": 1800
         }
 
     }
@@ -433,7 +422,7 @@ RVS configuration parameters and their defaults are listed below.
 HIP/Verbs Acceptance
 --------------------
 
-HIP/Verbs Acceptance configuration parameters live in the ``hip_verbs_acceptance`` block. Their defaults are listed below.
+The dedicated ``health/hip_verbs_config.json`` file contains the ``hip_verbs_acceptance`` block used by both HVA suites. Their defaults are listed below.
 
 .. list-table::
    :widths: 3 3 5

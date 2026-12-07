@@ -53,3 +53,23 @@ class TestHipRuntimeSelection(unittest.TestCase):
         self.assertEqual(
             {node: record['status'] for node, record in nodes.items()}, {'n1': 'fail', 'n2': 'pass', 'n3': 'fail'}
         )
+
+    def test_disjoint_launchers_share_a_batch_before_the_odd_pair(self):
+        self.orch.hosts = list('abcde')
+        paths = dict.fromkeys(self.orch.hosts, '/opt/rocm')
+        passed = 'HVA_EXIT=0\n===HVA_REPORT_BEGIN===\n{"tests":[{"status":"pass"}]}\n===HVA_REPORT_END===\n'
+        self.orch.exec_cmd_list.return_value = {'a': passed, 'c': passed}
+        self.orch.exec.return_value = {'e': ''}
+        with self.assertRaisesRegex(pytest.fail.Exception, 'did not run'):
+            hva_cvs.test_hva_verbs(self.orch, self.config, {}, paths, self.results, self.lifecycle)
+        batch, tail = self.orch.method_calls
+        self.assertEqual(batch[0], 'exec_cmd_list')
+        cmd_a, idle_b, cmd_c, idle_d, idle_e = batch.args[0]
+        self.assertIn('-hosts a,b', cmd_a)
+        self.assertIn('-hosts c,d', cmd_c)
+        self.assertEqual([idle_b, idle_d, idle_e], ['true'] * 3)
+        self.assertEqual(tail[0], 'exec')
+        self.assertEqual(tail.kwargs['hosts'], ['e'])
+        self.assertIn('-hosts e,a', tail.args[0])
+        states = {node: entry['status'] for node, entry in self.results['groups']['verbs']['nodes'].items()}
+        self.assertEqual(states, {'a': 'fail', 'b': 'pass', 'c': 'pass', 'd': 'pass', 'e': 'fail'})
