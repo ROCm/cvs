@@ -100,7 +100,8 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
     try:
         pair_config = dict(config_dict)
         pair_config['mpi_params'] = mpi_params_pair
-        # Flat results.<test_name>.bus_bw thresholds aren't rank-count scoped; retain named references only.
+        # Flat results.<test_name> thresholds aren't rank-count scoped; keep named references, and let a missing
+        # rank key warn instead of failing, since pairwise_min_bw is this suite's own gate.
         reference_namespaces = (*rccl_lib.NIC_TYPES, rccl_lib.SCALE_OUT, rccl_lib.SCALE_UP)
         pair_config['results'] = {
             key: value for key, value in config_dict.get('results', {}).items() if key in reference_namespaces
@@ -111,6 +112,7 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
             pair_config,
             node_pair_mgmt,
             node_pair_vpc,
+            require_reference=False,
         )
         result_dict = job.run_perf()
         log.info('Pairwise result for %s: %s', phase_label, result_dict)
@@ -192,7 +194,8 @@ def _is_pairwise_pass(result_dict, clean_run, min_bw_gbps, require_bw_check):
 
     require_bw_check=False reproduces bash's Phase 1 semantics (clean exit
     only, no pairwise_min_bw gate). With verify_bus_bw on, clean_run is already
-    False when the NIC/rank results entry fails. require_bw_check=True
+    False when a configured NIC/rank results entry is not met; a sub-run whose
+    rank count has no entry is not gated on bus bandwidth. require_bw_check=True
     reproduces bash's Phase 2 semantics (clean exit AND BusBW >= MIN_BW).
     min_bw_gbps <= 0 always skips the pairwise_min_bw comparison.
     """

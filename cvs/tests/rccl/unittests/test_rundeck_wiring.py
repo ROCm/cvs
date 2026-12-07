@@ -185,6 +185,7 @@ class TestRundeckWiring(unittest.TestCase):
             rccl_pairwise.run_pairwise_rccl(None, ["v0", "v1"], ["n0", "n1"], config, "Phase1 n0 <-> n1")
         passed_config = from_config.call_args.args[2]
         self.assertEqual(passed_config["results"], {"ainic": config["results"]["ainic"]})
+        self.assertIs(from_config.call_args.kwargs["require_reference"], False)
         self.assertEqual(config["results"]["all_reduce_perf"], {"bus_bw": {"1024": "100"}})
 
     def test_pairwise_report_failure_does_not_repeat_previous_test_failures(self):
