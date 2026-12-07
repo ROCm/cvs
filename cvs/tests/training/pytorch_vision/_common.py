@@ -56,6 +56,38 @@ def run_scoped_container(container, run_id):
     return scoped
 
 
+_LIFECYCLE_ORDER = {
+    "test_stage_dataset": -1,
+    "test_launch_container": 0,
+    "test_support_matrix_gate": 1,
+    "test_verify_environment": 2,
+    "test_real_data_smoke": 3,
+    "test_training": 4,
+    "test_rocal_overhead_comparisons": 5,
+    "test_metric": 6,
+    "test_loss_curve": 7,
+    "test_convergence": 8,
+    "test_print_results_table": 9,
+    "test_teardown": 10,
+}
+
+
+def order_suite_items(items, suite_dir):
+    """Put this suite's tests in lifecycle order and leave every other test where it is.
+
+    pytest hands a conftest hook the whole session's items, so sorting all of them
+    would move another module's launch and teardown around its own setup.
+    """
+    suite_dir = _Path(suite_dir).resolve()
+    slots = [index for index, item in enumerate(items) if _Path(str(item.path)).resolve().parent == suite_dir]
+    ordered = sorted(
+        (items[index] for index in slots),
+        key=lambda item: _LIFECYCLE_ORDER.get(item.originalname or item.name.split("[")[0], 99),
+    )
+    for slot, item in zip(slots, ordered):
+        items[slot] = item
+
+
 def _mode(variant_config):
     """ "distributed" or "single" - used in report titles and artifact names."""
     return "distributed" if variant_config.training.distributed else "single"
