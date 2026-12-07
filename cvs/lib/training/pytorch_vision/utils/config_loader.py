@@ -1,14 +1,21 @@
 """Typed configuration for the PyTorch Vision training suite."""
 
 import re
+import warnings
 from collections import Counter
 
-from pydantic import Field, create_model, field_validator, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, create_model, field_validator, model_validator
 
-from cvs.lib.training.pytorch_vision.utils.metrics import QUALITY_METRICS, TRAIN_5K_LOSS_STEPS
+from cvs.lib.training.pytorch_vision.utils.metrics import (
+    GATED_METRICS,
+    METRIC_PREFIX,
+    METRIC_UNITS,
+    QUALITY_METRICS,
+    TRAIN_5K_LOSS_STEPS,
+)
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Forbid, substitute_config
 from cvs.lib.utils.placeholders import find_placeholders
-from cvs.parsers.schemas import _printable_key
+from cvs.parsers.schemas import FiniteNumber, _printable_key
 
 
 _ALLOWED_GPU_NAMES = ("MI300X", "MI325X", "MI355X")
@@ -538,12 +545,86 @@ def _variant_validate_dataset_staging(self):
     return self
 
 
+def _variant_validate_threshold_coverage(self):
+    spec_problems = []
+    for cell, specs in sorted(self.thresholds.items()):
+        if not isinstance(specs, dict):
+            spec_problems.append(f"{cell}: must map metric names to threshold specs")
+            continue
+        for metric, spec in sorted(specs.items()):
+            if not metric.startswith(METRIC_PREFIX) or metric[len(METRIC_PREFIX) :] not in METRIC_UNITS:
+                spec_problems.append(f"{cell}: unknown metric {metric!r}")
+                continue
+            problem = _spec_problem(spec)
+            if problem:
+                spec_problems.append(f"{cell} {metric}: {problem}")
+    # Always an error: these are typos, and a gate that silently vanishes defeats the suite.
+    if spec_problems:
+        raise ValueError("invalid threshold specs: " + "; ".join(spec_problems))
+
+    expected = set(self.expected_cells())
+    present = set(self.thresholds)
+    problems = []
+
+    missing_cells = sorted(expected - present)
+    extra_cells = sorted(present - expected)
+    if missing_cells:
+        problems.append(f"sweep cells with no threshold entry: {missing_cells}")
+    if extra_cells:
+        problems.append(f"threshold keys matching no sweep cell: {extra_cells}")
+
+    missing_metrics = {}
+    required_names = set(GATED_METRICS)
+    if self.training.run_mode == "train_to_accuracy":
+        required_names.update(
+            {
+                "top1_accuracy_pct",
+                "top5_accuracy_pct",
+                "eval_completed",
+                "eval_sample_count",
+                "loss_decreased",
+                "steps_to_target",
+                "time_to_target_seconds",
+                "learning_rate_initial",
+                "learning_rate_final",
+                "data_loader_images_per_sec",
+                "codecarbon_tracking_active",
+            }
+        )
+    required = [f"training.{name}" for name in sorted(required_names)]
+    for cell in sorted(expected & present):
+        absent = [name for name in required if name not in (self.thresholds.get(cell) or {})]
+        if absent:
+            missing_metrics[cell] = absent
+    if missing_metrics:
+        problems.append(f"cells missing gated-metric specs: {missing_metrics}")
+    if self.training.run_mode == "train_to_accuracy":
+        expected_accuracy = {
+            "training.top1_accuracy_pct": self.training.accuracy.target_top1_pct,
+            "training.top5_accuracy_pct": self.training.accuracy.target_top5_pct,
+        }
+        for cell in sorted(expected & present):
+            cell_thresholds = self.thresholds.get(cell) or {}
+            for metric, target in expected_accuracy.items():
+                spec = cell_thresholds.get(metric) or {}
+                if spec.get("kind") != "min" or spec.get("value") != target:
+                    problems.append(f"{cell} {metric} must be a min gate matching configured target {target}")
+
+    if problems:
+        message = "threshold.json does not match the PyTorch Vision sweep; " + "; ".join(problems)
+        if self.enforce_thresholds:
+            raise ValueError(message)
+        warnings.warn(f"{message} (enforce_thresholds=false -> record-only)", stacklevel=3)
+    return self
+
+
 VisionVariantConfig = create_model(
     "VisionVariantConfig",
     __base__=_VisionVariantConfigMethods,
     __validators__={
         "_uppercase_gpu_name": field_validator('gpu_name')(classmethod(_variant_uppercase_gpu_name)),
         "_validate_dataset_staging": model_validator(mode="after")(_variant_validate_dataset_staging),
+        "_validate_threshold_coverage": model_validator(mode="after")(_variant_validate_threshold_coverage),
     },
     framework=(str, Field(pattern=r"^(pytorch_vision_training)$")),
     gpu_name=(str, ...),
@@ -557,9 +638,124 @@ def _check_no_changeme(raw):
         raise ValueError(f"replace <changeme> with the value for your setup in {', '.join(found)}")
 
 
+def resolve_node_thresholds(thresholds, num_nodes):
+    """Select each spec's ``by_nodes`` entry for this cluster's node count.
+
+    Throughput falls as nodes are added, so one cell can carry a bound per
+    topology: ``{"kind": "min", "by_nodes": {"2": {"value": 4000}}}``. The
+    entry for ``num_nodes`` is merged over the spec's other fields. A node
+    count with no entry keeps the spec's own ``value`` if it has one and is
+    otherwise record-only, so an uncalibrated topology never gates on another
+    topology's numbers.
+    """
+    resolved = {}
+    for cell, specs in thresholds.items():
+        if not isinstance(specs, dict):
+            resolved[cell] = specs
+            continue
+        resolved[cell] = {}
+        for metric, spec in specs.items():
+            if not isinstance(spec, dict) or "by_nodes" not in spec:
+                resolved[cell][metric] = spec
+                continue
+            by_nodes = spec["by_nodes"]
+            # Lookup below uses str(num_nodes), so "02" would validate yet never match.
+            if not isinstance(by_nodes, dict) or not all(
+                isinstance(key, str) and re.fullmatch(r"[1-9][0-9]*", key) and isinstance(entry, dict)
+                for key, entry in by_nodes.items()
+            ):
+                raise ValueError(
+                    f"{cell} {metric}: by_nodes must map canonical node counts (1, 2, 16; no leading zeros) "
+                    "to threshold specs"
+                )
+            for key, entry in by_nodes.items():
+                problem = _spec_field_problem(entry)
+                if problem:
+                    raise ValueError(f"{cell} {metric}: by_nodes[{key}] {problem}")
+            merged = {key: value for key, value in spec.items() if key != "by_nodes"}
+            # The spec's own fields are checked on every topology, before the record-only
+            # fallback below can replace them: a misspelled default ("vaule") must fail
+            # here, not turn the gate off on a node count with no by_nodes entry.
+            problem = _spec_field_problem(merged)
+            if problem:
+                raise ValueError(f"{cell} {metric}: {problem}")
+            if str(num_nodes) in by_nodes:
+                # A listed topology must be complete: a typo in its bound has to fail
+                # validation, not quietly turn the gate off.
+                merged.update(by_nodes[str(num_nodes)])
+            elif "value" not in merged and merged.get("kind") != "info":
+                merged = {"kind": "info"}
+            resolved[cell][metric] = merged
+    return resolved
+
+
+_SPEC_KINDS = ("info", "min", "max", "max_ms", "min_tok_s", "within", "min_ratio")
+_SPEC_FIELDS = ("kind", "value", "tolerance_pct", "reference")
+_SPEC_REQUIRES = {
+    "min": ("value",),
+    "max": ("value",),
+    "max_ms": ("value",),
+    "min_tok_s": ("value",),
+    "within": ("value", "tolerance_pct"),
+    "min_ratio": ("value", "reference"),
+}
+
+
+_FINITE_NUMBER = TypeAdapter(FiniteNumber)
+
+
+def _is_number(value):
+    try:
+        _FINITE_NUMBER.validate_python(value)
+    except ValidationError:
+        return False
+    return True
+
+
+def _spec_field_problem(spec):
+    """Problem with the fields a spec (or a by_nodes entry) sets, or None."""
+    if not isinstance(spec, dict):
+        return "must be an object"
+    unknown = sorted(set(spec) - set(_SPEC_FIELDS))
+    if unknown:
+        return f"has unknown field(s) {unknown}; expected some of {list(_SPEC_FIELDS)}"
+    for field in ("value", "tolerance_pct"):
+        if field in spec and not _is_number(spec[field]):
+            return f"{field} must be a number, got {spec[field]!r}"
+    if "tolerance_pct" in spec and float(spec["tolerance_pct"]) < 0:
+        return f"tolerance_pct must not be negative, got {spec['tolerance_pct']!r}"
+    if "kind" in spec and spec["kind"] not in _SPEC_KINDS:
+        return f"has unknown kind {spec['kind']!r}; expected one of {list(_SPEC_KINDS)}"
+    if "reference" in spec:
+        reference = spec["reference"]
+        if not (isinstance(reference, str) and reference):
+            return "reference must be a metric name"
+        # Verdicts look the reference up in the artifact's training.* actuals, so a name
+        # outside the registry could never be satisfied and would fail every run.
+        short = reference[len(METRIC_PREFIX) :] if reference.startswith(METRIC_PREFIX) else None
+        if short not in METRIC_UNITS:
+            return f"reference {reference!r} is not a registered training metric (use training.<name>)"
+    return None
+
+
+def _spec_problem(spec):
+    """Problem with a fully resolved spec, or None."""
+    problem = _spec_field_problem(spec)
+    if problem:
+        return problem
+    kind = spec.get("kind")
+    if kind is None:
+        return "has no kind"
+    absent = [field for field in _SPEC_REQUIRES.get(kind, ()) if field not in spec]
+    if absent:
+        return f"kind {kind!r} needs {absent}"
+    return None
+
+
 def load_vision_variant(config_path, cluster_dict):
     """Load, substitute, and validate a PyTorch Vision config/threshold pair."""
     raw, thresholds = substitute_config(config_path, cluster_dict)
     _check_no_changeme(raw)
-    raw["thresholds"] = thresholds
+    num_nodes = len((cluster_dict or {}).get("node_dict") or {}) or 1
+    raw["thresholds"] = resolve_node_thresholds(thresholds, num_nodes)
     return VisionVariantConfig(**raw)
