@@ -75,8 +75,10 @@ _NOT_IMPLEMENTED_FIELDS = (
     ("accuracy.quant_parity", ()),
     ("accuracy.mtp_quality", ()),
 )
+# One threshold file serves a model's single, distributed and disaggregated
+# configs, so its NIAH bars load in every mode; only a config's custom_eval
+# entries run them.
 _NOT_IMPLEMENTED_THRESHOLD_SECTIONS = (
-    ("custom_eval", ("disaggregated",)),
     ("quant_parity", ()),
     ("mtp_quality", ()),
 )
