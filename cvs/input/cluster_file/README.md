@@ -68,6 +68,7 @@ and `exclude_default_security_opts`.
 | `ipc` | str | `"host"` | `--ipc` mode. `host` enables cross-process IPC required for RDMA. |
 | `privileged` | bool | `true` | `--privileged`. Required for device passthrough and RDMA. |
 | `volumes` | list | `[]` (appended) | `host:container[:ro]` mounts. The container always also receives `/home/$user/.ssh:/host_ssh` injected by the orchestrator. |
+| `mount_host_ssh` | bool | `true` | Set to `false` to leave the launch user's `~/.ssh` out of the container. Only a workload that never starts the in-container `sshd` (a single-node run) can do this; multi-node MPI needs the keys. |
 | `devices` | list | `["/dev/kfd","/dev/dri"]` (appended) | Device passthroughs. CVS also passes through each device node under `/dev/infiniband`, discovered on each host at launch; a host without `/dev/infiniband` gets none. Listed `/dev/infiniband` entries are left to that discovery. |
 | `cap_add` | list | `["SYS_PTRACE","IPC_LOCK","SYS_ADMIN"]` (appended) | Linux capabilities. |
 | `exclude_default_caps` | list | `[]` | Default `cap_add` entries to drop, for example `["SYS_ADMIN"]`, for sites whose container policy denies them. Entries you list in `cap_add` are not affected. |

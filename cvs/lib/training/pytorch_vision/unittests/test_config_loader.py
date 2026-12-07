@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 import warnings
@@ -162,6 +163,20 @@ class TestVisionConfigLoader(unittest.TestCase):
         config["training"]["sweeps"][0]["label"] = "cell-w1"
         with self.assertRaisesRegex(ValueError, "names and labels must be distinct"):
             self._load(config=config)
+
+    def test_the_log_bind_follows_a_non_default_log_dir(self):
+        from cvs.lib.utils.config_loader import substitute_config
+
+        config = _config()
+        config["paths"]["log_dir"] = "/shared/project/LOGS"
+        config["container"]["runtime"]["args"]["volumes"] = ["{paths.log_dir}:{paths.log_dir}"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "w1_config.json"
+        path.write_text(json.dumps(config))
+        (Path(tmp.name) / "w1_threshold.json").write_text(json.dumps(_thresholds()))
+        raw, _ = substitute_config(path, {"username": "tester"})
+        self.assertEqual(raw["container"]["runtime"]["args"]["volumes"], ["/shared/project/LOGS:/shared/project/LOGS"])
 
     def test_threshold_tolerance_and_reference_are_checked_at_load(self):
         bad_specs = (
@@ -444,6 +459,60 @@ class TestVisionConfigLoader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "container.image"):
             self._load(config=config)
 
+    def test_shipped_samples_load_once_placeholders_are_filled(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for path in samples.glob("*_threshold.json"):
+            (root / path.name).write_text(path.read_text())
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        for path in configs:
+            raw = path.read_text()
+            filled = root / path.name
+            filled.write_text(re.sub(r"<changeme[^\"]*>", "/filled", raw))
+            nodes = 2 if '"distributed": true' in raw else 1
+            cluster = {"username": "tester", "node_dict": {f"10.0.0.{i}": {} for i in range(nodes)}}
+            with self.subTest(config=path.name):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    load_vision_variant(filled, cluster)
+
+    def test_the_shipped_smoke_container_receives_only_the_dataset_and_the_log_directory(self):
+        from unittest import mock
+
+        from cvs.core.orchestrators.container import ContainerOrchestrator
+        from cvs.core.orchestrators.factory import OrchestratorConfig
+
+        sample = (
+            Path(__file__).resolve().parents[4]
+            / "input"
+            / "config_file"
+            / "training"
+            / "pytorch_vision"
+            / "mi325x_pytorch_vision_resnet50_single_smoke_config.json"
+        )
+        container = json.loads(re.sub(r"<changeme[^\"]*>", "/imagenet", sample.read_text()))["container"]
+        config = OrchestratorConfig(
+            orchestrator="container",
+            node_dict={"10.0.0.1": {}},
+            username="tester",
+            priv_key_file="/dev/null",
+            password=None,
+            head_node_dict={"mgmt_ip": "10.0.0.1"},
+            container=container,
+        )
+        with (
+            mock.patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle"),
+            mock.patch("cvs.core.orchestrators.container.RuntimeFactory"),
+        ):
+            volumes = ContainerOrchestrator(mock.MagicMock(), config).get_volumes()
+        self.assertEqual(len(volumes), 2)
+        self.assertEqual([v for v in volumes if v.endswith(":ro")], ["/imagenet:/datasets/imagenet-1k:ro"])
+        self.assertFalse([v for v in volumes if ".ssh" in v or "host_ssh" in v])
+        self.assertFalse(container["runtime"]["args"]["privileged"])
+
     def test_rejects_the_removed_checkpoint_loss_tolerance_setting(self):
         config = _config()
         config["training"]["checkpoint_loss_tolerance"] = 1e-5
@@ -461,6 +530,25 @@ class TestVisionConfigLoader(unittest.TestCase):
         config["paths"]["models_dir"] = "<changeme-imagenet-host-path>"
         with self.assertRaisesRegex(ValueError, r"paths\.models_dir"):
             self._load(config=config)
+
+    def test_shipped_samples_name_every_unfilled_field(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        for path in configs:
+            raw = path.read_text()
+            if "<changeme" not in raw:
+                continue
+            with self.subTest(config=path.name):
+                with self.assertRaises(ValueError) as caught:
+                    load_vision_variant(path, cluster)
+                message = str(caught.exception)
+                self.assertIn("<changeme", message)
+                self.assertIn("paths.models_dir", message)
+                if '"distributed": true' in raw:
+                    for field in ("NCCL_IB_HCA", "NCCL_IB_GID_INDEX", "NCCL_SOCKET_IFNAME"):
+                        self.assertIn(field, message)
 
     def _task_config(self, task="detection"):
         config = _config()

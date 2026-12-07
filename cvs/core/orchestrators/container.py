@@ -152,14 +152,22 @@ class ContainerOrchestrator(BaremetalOrchestrator):
 
         user = getpass.getuser()
 
-        # Start with dynamic user-specific mounts (from original command)
-        volumes = [
-            f"/home/{user}/.ssh:/host_ssh"  # SSH keys for multinode
-        ]
-
-        # Merge with config.json runtime args
         runtime_config = self.container_config.get('runtime', {})
         runtime_args = runtime_config.get('args', {})
+
+        # The launch user's SSH directory exists so in-container sshd can reach peer
+        # ranks on other nodes. A workload that never starts sshd (a single-node run)
+        # sets runtime.args.mount_host_ssh=false so the image does not receive the
+        # operator's keys.
+        volumes = []
+        mount_host_ssh = runtime_args.get('mount_host_ssh', True)
+        # A string such as "false" is truthy, so it would silently mount the keys.
+        if not isinstance(mount_host_ssh, bool):
+            raise ValueError(f"runtime.args.mount_host_ssh must be a JSON boolean, got {mount_host_ssh!r}")
+        if mount_host_ssh:
+            volumes.append(f"/home/{user}/.ssh:/host_ssh")  # SSH keys for multinode
+
+        # Merge with config.json runtime args
         config_volumes = runtime_args.get('volumes', [])
         volumes.extend(config_volumes)
 

@@ -593,6 +593,41 @@ class TestDefaultExclusions(unittest.TestCase):
         self.assertEqual(orch.get_security_opts(), ["seccomp=unconfined", "label=disable"])
 
 
+class TestHostSshMount(unittest.TestCase):
+    """runtime.args.mount_host_ssh=false keeps the operator's SSH keys out of the container."""
+
+    def setUp(self):
+        for target in (
+            "cvs.core.orchestrators.baremetal.MultiProcessParallelHandle",
+            "cvs.core.orchestrators.container.RuntimeFactory",
+        ):
+            p = patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _volumes(self, **runtime_args):
+        return ContainerOrchestrator(MagicMock(), _make_orch_config(runtime_args=runtime_args)).get_volumes()
+
+    def test_the_ssh_directory_is_mounted_by_default(self):
+        volumes = self._volumes(volumes=["/data:/data:ro"])
+        self.assertEqual(len([v for v in volumes if v.endswith(":/host_ssh")]), 1)
+        self.assertIn("/data:/data:ro", volumes)
+
+    def test_the_ssh_directory_can_be_left_out_and_explicit_volumes_stay(self):
+        self.assertEqual(
+            self._volumes(mount_host_ssh=False, volumes=["/data:/data:ro", "/logs:/logs"]),
+            ["/data:/data:ro", "/logs:/logs"],
+        )
+
+    def test_an_explicit_true_keeps_the_multinode_mount(self):
+        self.assertTrue(any(v.endswith(":/host_ssh") for v in self._volumes(mount_host_ssh=True)))
+
+    def test_a_string_false_is_rejected_instead_of_mounting_the_keys(self):
+        for value in ("false", "0", 0, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "must be a JSON boolean"):
+                self._volumes(mount_host_ssh=value)
+
+
 class TestInfinibandDeviceExpansion(unittest.TestCase):
     """ib_device_expansion() as the host shell expands it in the `docker run` line.
 
