@@ -323,6 +323,8 @@ class TestAortaJob(unittest.TestCase):
     def test_ranks_per_node_precedence(self):
         self.raw["multi_node"] = {"master_port": 29500}
         self.assertEqual(self.job().ranks_per_node, 2)
+        self.raw["multi_node"]["nproc_per_node"] = 0
+        self.assertEqual(self.job().ranks_per_node, 2)
         self.raw["multi_node"]["nproc_per_node"] = 4
         job = self.job()
         self.assertEqual(job.ranks_per_node, 4)

@@ -157,7 +157,7 @@ class AortaJob:
 
     @property
     def ranks_per_node(self):
-        """Ranks launched on each node: nproc_per_node when set, else gpus_per_node."""
+        """Ranks per node: nproc_per_node=0 selects gpus_per_node."""
         return self.config.multi_node.nproc_per_node or self.config.gpus_per_node
 
     def get_artifact(self, name):
