@@ -123,7 +123,7 @@ def parse_gpu_metrics(raw: list) -> dict:
     activity_counts: dict[str, int] = {k: 0 for k in activity_keys}
     vram_sums: dict[str, int | None] = {k: None for k in vram_keys}
     energy_sum: float | None = None
-    max_used_vram: int | None = None
+    max_used_vram = None
 
     for entry in raw:
         usage = parse_usage(entry)
