@@ -338,10 +338,10 @@ A proxy on the first prefill host listens on ``server_params.port``. It runs eac
 request on the prefill instance and sends it on to the decode instance together with
 the KV-cache transfer parameters the prefill instance returned. The benchmark client and
 the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
-named by ``server_params.kv_connector``, either ``MooncakeConnector`` (the shipped
-default, which needs ``mooncake-transfer-engine`` in the container image) or
-``MoRIIOConnector`` (which needs ``amd_mori``, and vLLM v0.34.0 or newer for
-DeepSeek-V4). ``NixlConnector`` is not supported.
+named by ``server_params.kv_connector``: ``NixlConnector`` (the shipped default, which
+needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`` (which
+needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4) or ``MooncakeConnector``
+(which needs ``mooncake-transfer-engine``).
 
 Copy the DeepSeek-V4-Flash pair and replace the placeholders as for the distributed
 file:

@@ -338,8 +338,13 @@ class TestDisaggregationKeys(unittest.TestCase):
             "ports clash between roles": disagg_config(prefill_port=8300, decode_port=8300),
             "harness flag in role args": disagg_config(prefill_engine_args={"port": 9}),
             "false flag in role args": disagg_config(decode_engine_args={"enforce_eager": False}),
-            "nixl connector": disagg_config(kv_connector="NixlConnector"),
             "unknown connector": disagg_config(kv_connector="LMCacheConnectorV1"),
+            "nixl side channel clashes with a role port": disagg_config(
+                kv_connector="NixlConnector", side_channel_port=8100
+            ),
+            "nixl side channel clashes with the proxy": disagg_config(
+                kv_connector="NixlConnector", side_channel_port=8888
+            ),
             "moriio managed option": disagg_config(kv_connector_extra_config={"proxy_ip": "10.0.0.1"}),
             "moriio ports clash": disagg_config(handshake_port=8100),
             "moriio ping port clashes with the proxy": disagg_config(proxy_ping_port=8888),
@@ -347,6 +352,16 @@ class TestDisaggregationKeys(unittest.TestCase):
         for name, raw in bad.items():
             with self.subTest(name=name):
                 self.assertTrue(problems(raw))
+
+    def test_nixl_connector_and_side_channel_port_are_kept(self):
+        raw = disagg_config(kv_connector="NixlConnector", side_channel_port=5700)
+        self.assertEqual(problems(raw), [])
+        server = validate(raw).server_params
+        self.assertEqual((server.kv_connector, server.side_channel_port), ("NixlConnector", 5700))
+        self.assertEqual(validate(new_config()).server_params.side_channel_port, 5600)
+
+    def test_side_channel_port_only_matters_for_nixl(self):
+        self.assertEqual(problems(disagg_config(side_channel_port=8100)), [])
 
     def test_mooncake_may_set_the_options_moriio_manages(self):
         raw = disagg_config(
@@ -363,9 +378,7 @@ class TestDisaggregationKeys(unittest.TestCase):
         }.items():
             with self.subTest(where=where):
                 self.assertEqual(problems(raw), [])
-                with self.assertRaisesRegex(
-                    ValueError, f"{where} sets kv_transfer_config.*NixlConnector is not supported"
-                ):
+                with self.assertRaisesRegex(ValueError, f"{where} sets kv_transfer_config.*Remove it from {where}"):
                     validate(raw).check_disaggregation_connector()
 
     def test_config_without_kv_transfer_config_passes_the_suite_check(self):
@@ -376,13 +389,17 @@ class TestDisaggregationKeys(unittest.TestCase):
         bound_disagg_config(["a"], ["b"]).check_disaggregation_connector()
         for prefill, decode, named in ((["a", "b"], ["c"], "prefill"), (["a"], ["b", "c"], "decode")):
             with self.subTest(named=named):
-                with self.assertRaisesRegex(ValueError, f"the {named} role spans several hosts.*MooncakeConnector"):
+                with self.assertRaisesRegex(
+                    ValueError, f"the {named} role spans several hosts.*MooncakeConnector or NixlConnector"
+                ):
                     bound_disagg_config(prefill, decode).check_disaggregation_connector()
         with self.assertRaisesRegex(ValueError, "the prefill and decode role spans"):
             bound_disagg_config(["a", "b"], ["c", "d"]).check_disaggregation_connector()
 
-    def test_mooncake_serves_roles_over_several_hosts(self):
-        bound_disagg_config(["a", "b"], ["c", "d"], kv_connector="MooncakeConnector").check_disaggregation_connector()
+    def test_mooncake_and_nixl_serve_roles_over_several_hosts(self):
+        for connector in ("MooncakeConnector", "NixlConnector"):
+            with self.subTest(connector=connector):
+                bound_disagg_config(["a", "b"], ["c", "d"], kv_connector=connector).check_disaggregation_connector()
 
     def test_prefill_nnodes_is_accepted(self):
         raw = new_config(server_params={"model": "m", "tp": 8, "prefill_nnodes": 1})

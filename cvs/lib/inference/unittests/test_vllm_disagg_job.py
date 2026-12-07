@@ -148,6 +148,19 @@ class TestKvTransferConfig(unittest.TestCase):
         moriio = load_config(connector="MoRIIOConnector").server_params
         self.assertEqual(vllm_disagg_job.role_env(moriio, "prefill"), {})
 
+    def test_nixl_sets_only_the_connector_and_role(self):
+        server = load_config().server_params
+        self.assertEqual(server.kv_connector, "NixlConnector")
+        self.assertEqual(
+            vllm_disagg_job.kv_transfer_config(server, "decode", PREFILL),
+            {"kv_connector": "NixlConnector", "kv_role": "kv_consumer"},
+        )
+
+    def test_both_nixl_roles_get_the_side_channel_port(self):
+        server = load_config().server_params
+        for role in ("prefill", "decode"):
+            self.assertEqual(vllm_disagg_job.role_env(server, role), {"VLLM_NIXL_SIDE_CHANNEL_PORT": "5600"}, role)
+
 
 class TestVllmDisaggJobSetup(unittest.TestCase):
     def test_requires_a_disaggregated_topology(self):
@@ -255,7 +268,27 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
             launches = commands_for(orch, host, "vllm serve")
             self.assertEqual(len(launches), 1, host)
             self.assertIn(f"--port {port}", launches[0])
-            self.assertIn("MooncakeConnector", launches[0])
+            self.assertIn("NixlConnector", launches[0])
+
+    def test_each_nixl_role_advertises_its_own_host_as_the_side_channel(self):
+        orch = FakeOrch(hosts=[PREFILL, DECODE])
+        job = new_job(orch)
+        job.build_server_cmd()
+        job.start_server()
+        for host in (PREFILL, DECODE):
+            launch = commands_for(orch, host, "vllm serve")[0]
+            self.assertIn(f"export VLLM_NIXL_SIDE_CHANNEL_HOST={host}", launch)
+            self.assertIn("VLLM_NIXL_SIDE_CHANNEL_PORT=5600", " ".join(commands_for(orch, host, "server_env_script")))
+
+    def test_other_connectors_launch_without_a_side_channel_host(self):
+        for connector in ("MoRIIOConnector", "MooncakeConnector"):
+            with self.subTest(connector=connector):
+                orch = FakeOrch(hosts=[PREFILL, DECODE])
+                job = new_job(orch, config=load_config(connector=connector))
+                job.build_server_cmd()
+                job.start_server()
+                for host in (PREFILL, DECODE):
+                    self.assertNotIn("NIXL", commands_for(orch, host, "vllm serve")[0])
 
     def test_each_role_can_be_launched_on_its_own(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])
@@ -325,6 +358,16 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
         launch = commands_for(orch, PREFILL, "base64 -d")[0]
         self.assertIn("--connector MooncakeConnector", launch)
         self.assertIn("--bootstrap-port 8998", launch)
+        self.assertNotIn("--ping-port", launch)
+
+    def test_the_nixl_proxy_gets_no_connector_port(self):
+        orch = ScriptedOrch([PREFILL, DECODE])
+        job = new_job(orch)
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            job.wait_ready()
+        launch = commands_for(orch, PREFILL, "base64 -d")[0]
+        self.assertIn("--connector NixlConnector", launch)
+        self.assertNotIn("--bootstrap-port", launch)
         self.assertNotIn("--ping-port", launch)
 
     def test_wait_ready_times_out_without_starting_the_proxy(self):

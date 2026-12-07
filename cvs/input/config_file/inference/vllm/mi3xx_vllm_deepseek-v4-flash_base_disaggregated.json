@@ -57,12 +57,12 @@
       },
       "_comment": "Docker runtime and launch arguments applied on every participating node."
     },
-    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (MoRIIOConnector needs amd_mori and, for this checkpoint's sparse MLA KV cache, vLLM v0.34.0 or newer; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
+    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (NixlConnector needs the ROCm NIXL package with UCX; MoRIIOConnector needs amd_mori and, for this checkpoint's sparse MLA KV cache, vLLM v0.34.0 or newer; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
     "_comment_gpu_arch": "These backend settings follow the MI325X (gfx942) distributed config; revalidate them before using another GPU architecture."
   },
   "server_params": {
     "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in prefill_engine_args or decode_engine_args. CVS writes each role's kv_transfer_config from kv_connector, so do not set kv_transfer_config in engine_args.",
-    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_connector is MoRIIOConnector or MooncakeConnector. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
+    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_connector is NixlConnector, MoRIIOConnector or MooncakeConnector. NixlConnector serves each instance's side channel from side_channel_port. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
     "_comment_roles": "The first half of the cluster hosts serves prefill and the second half serves decode; set prefill_nnodes for an uneven split. tp, pp, dp and ep apply to each instance, so tp is the GPU count of one role and the cell keys carry it.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
     "model": "/models/DeepSeek-V4-Flash-Base",
@@ -79,7 +79,7 @@
       "moe_backend": "triton",
       "enable_chunked_prefill": true
     },
-    "kv_connector": "MooncakeConnector",
+    "kv_connector": "NixlConnector",
     "kv_connector_extra_config": {},
     "prefill_port": 8100,
     "decode_port": 8200,
@@ -94,7 +94,8 @@
     "bootstrap_port": 8998,
     "proxy_ping_port": 36367,
     "handshake_port": 6301,
-    "notify_port": 61005
+    "notify_port": 61005,
+    "side_channel_port": 5600
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",

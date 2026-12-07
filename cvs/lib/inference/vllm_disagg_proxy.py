@@ -17,6 +17,8 @@ use the request flow of vLLM's reference proxies:
 - MoRIIOConnector: both instances register with the proxy over ZMQ. The request ID
   carries both instances' handshake addresses. In WRITE mode the two requests go out
   together; in READ mode the decode request waits for the prefill reply.
+- NixlConnector: the decode request waits for the prefill reply and carries the
+  ``kv_transfer_params`` it returned, which name the blocks the decode instance pulls.
 
     python3 vllm_disagg_proxy.py --connector MooncakeConnector --port 8888 \\
         --prefill-url http://prefill-host:8100 --decode-url http://decode-host:8200 \\
@@ -24,9 +26,11 @@ use the request flow of vLLM's reference proxies:
     python3 vllm_disagg_proxy.py --connector MoRIIOConnector --port 8888 \\
         --prefill-url http://prefill-host:8100 --decode-url http://decode-host:8200 \\
         --ping-port 36367
+    python3 vllm_disagg_proxy.py --connector NixlConnector --port 8888 \\
+        --prefill-url http://prefill-host:8100 --decode-url http://decode-host:8200
 
-``GET /health`` is 200 only while both instances answer (and, for each connector,
-the bootstrap server answers or both instances have registered),
+``GET /health`` is 200 only while both instances answer (and, for Mooncake, the
+bootstrap server answers; for MoRIIO, both instances have registered),
 ``GET /v1/models`` is answered by the decode instance, and ``GET /metrics`` by the
 prefill instance.
 '''
@@ -42,7 +46,8 @@ from pathlib import Path
 
 MOONCAKE = "MooncakeConnector"
 MORIIO = "MoRIIOConnector"
-CONNECTORS = (MOONCAKE, MORIIO)
+NIXL = "NixlConnector"
+CONNECTORS = (MOONCAKE, MORIIO, NIXL)
 COMPLETION_PATHS = ("/v1/completions", "/v1/chat/completions")
 _MAX_REQUEST_BYTES = 256 * 1024 * 1024
 MORIIO_TRANSFER_PREFIX = "tx"
@@ -96,6 +101,30 @@ def mooncake_decode_request(body, transfer_id, bootstrap_addr, engine_id):
         "remote_engine_id": engine_id,
         "transfer_id": transfer_id,
     }
+    return request
+
+
+def nixl_prefill_request(body):
+    request = single_token_request(body)
+    request["kv_transfer_params"] = {
+        "do_remote_decode": True,
+        "do_remote_prefill": False,
+        "remote_engine_id": None,
+        "remote_block_ids": None,
+        "remote_host": None,
+        "remote_port": None,
+    }
+    return request
+
+
+def nixl_decode_request(body, prefill_reply):
+    """The original request, carrying the ``kv_transfer_params`` the prefill reply returned."""
+    reported = (prefill_reply or {}).get("kv_transfer_params")
+    # Without them the decode instance would quietly recompute the prompt itself.
+    if not reported:
+        raise ValueError("the prefill reply carries no kv_transfer_params")
+    request = dict(body)
+    request["kv_transfer_params"] = reported
     return request
 
 
@@ -277,7 +306,17 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
             needs_reply=read_mode,
         )
 
-    make_plan = mooncake_plan if connector == MOONCAKE else moriio_plan
+    async def nixl_plan(session, request, body):
+        headers = upstream_headers(request, uuid.uuid4().hex, None)
+        return Plan(
+            prefill_body=nixl_prefill_request(body),
+            prefill_headers=headers,
+            decode_body=lambda reply: nixl_decode_request(body, reply),
+            decode_headers=headers,
+            needs_reply=True,
+        )
+
+    make_plan = {MOONCAKE: mooncake_plan, MORIIO: moriio_plan, NIXL: nixl_plan}[connector]
 
     async def post_json(session, url, body, headers):
         async with session.post(url, json=body, headers=headers) as upstream:
@@ -374,7 +413,7 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
             except (ClientError, KeyError, ValueError):
                 states["bootstrap"] = False
             healthy = healthy and states["bootstrap"]
-        else:
+        elif connector == MORIIO:
             states["registered"] = all(instance is not None for instance in registry.pair())
             healthy = healthy and states["registered"]
         return web.json_response(states, status=200 if healthy else 503)

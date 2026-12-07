@@ -21,7 +21,7 @@ import shlex
 import time
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import MOONCAKE_CONNECTOR, MORIIO_CONNECTOR
+from cvs.lib.inference.utils.vllm_config_loader import MOONCAKE_CONNECTOR, MORIIO_CONNECTOR, NIXL_CONNECTOR
 from cvs.lib.inference.vllm_disagg_proxy import proxy_script
 from cvs.lib.inference.vllm_job import VllmJob
 from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
@@ -58,6 +58,8 @@ def role_env(server, role):
     """The server environment one role needs for ``server.kv_connector``."""
     if server.kv_connector == MOONCAKE_CONNECTOR and role == "prefill":
         return {"VLLM_MOONCAKE_BOOTSTRAP_PORT": str(server.bootstrap_port)}
+    if server.kv_connector == NIXL_CONNECTOR:
+        return {"VLLM_NIXL_SIDE_CHANNEL_PORT": str(server.side_channel_port)}
     return {}
 
 
@@ -85,6 +87,12 @@ class _RoleJob(VllmJob):
         super().__init__(**kwargs)
         self.role = role
         self.server_env = dict(server_env)
+
+    def _launch_env(self, host):
+        # The other role connects to this address, so it must be the host's own and not vLLM's localhost default.
+        if self.variant.server_params.kv_connector == NIXL_CONNECTOR:
+            return {"VLLM_NIXL_SIDE_CHANNEL_HOST": host}
+        return {}
 
 
 class VllmDisaggJob:
@@ -268,7 +276,7 @@ class VllmDisaggJob:
         ]
         if self.connector == MOONCAKE_CONNECTOR:
             args += ["--bootstrap-port", self.bootstrap_port]
-        else:
+        elif self.connector == MORIIO_CONNECTOR:
             args += ["--ping-port", self.ping_port]
         serve_cmd = " ".join(shlex.quote(str(arg)) for arg in args)
         launch = (

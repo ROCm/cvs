@@ -69,6 +69,37 @@ class TestMooncakeRequests(unittest.TestCase):
         self.assertNotIn("kv_transfer_params", body)
 
 
+class TestNixlRequests(unittest.TestCase):
+    def test_prefill_request_parks_the_kv_cache_for_a_remote_decode(self):
+        request = vllm_disagg_proxy.nixl_prefill_request({"prompt": "hi", "max_tokens": 128, "stream": True})
+        self.assertEqual((request["max_tokens"], request["stream"]), (1, False))
+        self.assertEqual(
+            request["kv_transfer_params"],
+            {
+                "do_remote_decode": True,
+                "do_remote_prefill": False,
+                "remote_engine_id": None,
+                "remote_block_ids": None,
+                "remote_host": None,
+                "remote_port": None,
+            },
+        )
+
+    def test_decode_request_carries_what_the_prefill_reported(self):
+        reported = {"remote_engine_id": "engine-0", "remote_block_ids": [1, 2], "remote_host": "10.0.0.1"}
+        body = {"prompt": "hi", "max_tokens": 128, "stream": True}
+        request = vllm_disagg_proxy.nixl_decode_request(body, {"kv_transfer_params": reported})
+        self.assertEqual(request["kv_transfer_params"], reported)
+        self.assertEqual((request["max_tokens"], request["stream"]), (128, True))
+        self.assertNotIn("kv_transfer_params", body)
+
+    def test_a_prefill_reply_without_transfer_params_is_an_error(self):
+        for reply in (None, {}, {"kv_transfer_params": None}, {"kv_transfer_params": {}}):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(ValueError, "no kv_transfer_params"):
+                    vllm_disagg_proxy.nixl_decode_request({"prompt": "hi"}, reply)
+
+
 class TestMoriioRequests(unittest.TestCase):
     def test_request_id_carries_both_handshake_addresses(self):
         request_id = vllm_disagg_proxy.moriio_request_id(PREFILL, DECODE, "a" * 32)
@@ -195,7 +226,6 @@ class TestProxyScript(unittest.TestCase):
 
     def test_proxy_speaks_the_connectors_the_config_allows(self):
         self.assertEqual(set(vllm_disagg_proxy.CONNECTORS), set(DISAGG_KV_CONNECTORS))
-        self.assertNotIn("Nixl", vllm_disagg_proxy.proxy_script())
 
 
 if __name__ == "__main__":
