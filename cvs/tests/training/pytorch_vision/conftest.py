@@ -203,6 +203,8 @@ def pytest_runtest_makereport(item, call):
     if report.when != "call":
         return
     if _nodeid_test_name(report.nodeid) == _METRIC_TEST_NAME:
+        # Every metric row links to the one shared metric-results page written by
+        # test_print_results_table, next to its own per-test log link.
         extras = getattr(report, "extras", [])
         if report.outcome != "skipped":
             mgr = getattr(item.config, "_html_report_manager", None)
@@ -221,15 +223,7 @@ def pytest_runtest_makereport(item, call):
     rows = getattr(current, "report", {}).get(item.nodeid) if current else None
     artifacts = getattr(current, "artifacts", {}).get(item.nodeid) if current else None
 
-    # Every metric row also links to the one shared metric-results page written
-    # by test_print_results_table, alongside its own per-test log link.
-    metric_link = None
-    if (item.originalname or "") == "test_metric":
-        mgr = getattr(item.config, "_html_report_manager", None)
-        if mgr is not None and getattr(mgr, "is_enabled", False):
-            metric_link = f"{mgr._test_html_dir}/metric_results.html"
-
-    if not rows and not artifacts and not metric_link:
+    if not rows and not artifacts:
         return
     try:
         import pytest_html
@@ -237,9 +231,6 @@ def pytest_runtest_makereport(item, call):
         return
 
     extras = getattr(report, "extras", [])
-
-    if metric_link:
-        extras.append(pytest_html.extras.url(metric_link, name="Metric Results"))
 
     if rows:
         body = "".join(f"<tr><td>{label}</td><td>{value:.3f}</td><td>{unit}</td></tr>" for label, value, unit in rows)
