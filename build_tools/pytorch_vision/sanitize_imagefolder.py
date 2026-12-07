@@ -11,15 +11,20 @@ side longer than 8000 pixels overruns that buffer and segfaults inside
 libjpeg. ImageNet-1k train has one such file (9331x2105, class index 718).
 
 The scan reads only file headers. With ``--fix`` each flagged file is copied
-to ``--backup-dir`` (same relative path) and rewritten in place as an RGB JPEG.
+to ``--backup-dir`` (same relative path) and rewritten in place as an RGB JPEG,
+encoded from the file as it is now. A backup already there with different
+contents belongs to another dataset or an earlier repair, so the run stops before
+changing any image; use a backup directory per dataset root.
 
 usage:
     python sanitize_imagefolder.py <dataset root> [--fix --backup-dir DIR] [--workers N]
 """
 
 import argparse
+import filecmp
 import os
 import shutil
+import sys
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -73,18 +78,40 @@ def _files(root):
                     yield item.path
 
 
+def _backup_path(path, root, backup_dir):
+    return Path(backup_dir) / Path(path).relative_to(root)
+
+
+def _backup_collisions(flagged, root, backup_dir):
+    """Backups that exist and do not hold the flagged file's current contents."""
+    collisions = []
+    for path in flagged:
+        backup = _backup_path(path, root, backup_dir)
+        if backup.exists() and not filecmp.cmp(path, backup, shallow=False):
+            collisions.append(str(backup))
+    return collisions
+
+
 def _reencode(path, root, backup_dir):
     from PIL import Image
 
-    backup = Path(backup_dir) / Path(path).relative_to(root)
+    backup = _backup_path(path, root, backup_dir)
     backup.parent.mkdir(parents=True, exist_ok=True)
+    # Encode from the input itself, never from a backup that may predate it.
+    with Image.open(path) as image:
+        image = image.convert("RGB")
+    if max(image.size) > MAX_SIDE:
+        image.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
     if not backup.exists():
         shutil.copy2(path, backup)
-    with Image.open(backup) as image:
-        image = image.convert("RGB")
-        if max(image.size) > MAX_SIDE:
-            image.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
-        image.save(path, format="JPEG", quality=95)
+    # Replace atomically so an interrupted run leaves either the old file or the new one.
+    temporary = Path(path).with_name(f".{Path(path).name}.sanitizing")
+    try:
+        image.save(temporary, format="JPEG", quality=95)
+        shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main():
@@ -105,6 +132,15 @@ def main():
             if problem:
                 flagged.append(path)
                 print(f"{problem} {path}", flush=True)
+    if args.fix:
+        collisions = _backup_collisions(flagged, args.root, args.backup_dir)
+        if collisions:
+            print(
+                "refusing to --fix: these backups already hold different contents, so --backup-dir "
+                f"was used for another dataset or an earlier repair: {collisions}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
     for path in flagged if args.fix else []:
         _reencode(path, args.root, args.backup_dir)
         print(f"fixed {path}", flush=True)

@@ -476,7 +476,9 @@ Prerequisites
   through any profile long enough to decode that file. Run
   ``build_tools/pytorch_vision/sanitize_imagefolder.py <root>`` once to find
   such files, and add ``--fix --backup-dir <dir>`` to re-encode them as RGB
-  JPEGs with the originals kept. On the CVS copy it flagged that single file;
+  JPEGs with the originals kept. Use a separate ``--backup-dir`` for each
+  dataset root: the run stops before changing any image if a backup already
+  there holds different contents. On the CVS copy it flagged that single file;
   its 86 JPEGs with very large metadata segments decode correctly and are left
   alone.
 - No side may exceed 8000 pixels. rocAL decodes into a buffer of at most
