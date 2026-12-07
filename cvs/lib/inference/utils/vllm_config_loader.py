@@ -40,7 +40,15 @@ from cvs.parsers.schemas import (
 
 # Server flags the vLLM job writes itself from the shared fields and the vllm block.
 _HARNESS_SERVER_FLAGS = frozenset(
-    {"headless", "tensor_parallel_size", "pipeline_parallel_size", "max_model_len", "distributed_executor_backend"}
+    {
+        "headless",
+        "tensor_parallel_size",
+        "pipeline_parallel_size",
+        "data_parallel_size",
+        "enable_expert_parallel",
+        "max_model_len",
+        "distributed_executor_backend",
+    }
 )
 # Client flags that take false: the job always sends --ignore-eos unless told not to.
 _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
@@ -48,8 +56,6 @@ _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
 _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations", "client_poll_wait_s"})
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
-    "server_params.dp",
-    "server_params.ep",
     "server_params.prefill_nnodes",
     "server_params.long_context",
     "benchmark_params.scaling_baseline_output_throughput",
@@ -95,6 +101,14 @@ def _check_vllm(self):
         threshold_sections=_UNREPORTED_THRESHOLD_SECTIONS,
     )
     check_not_implemented("vLLM", names)
+
+    if server.dp > 1:
+        if not server.ep:
+            raise ValueError("server_params.dp > 1 requires server_params.ep=true")
+        if server.pp != 1 or self.vllm.distributed_executor_backend != "mp":
+            raise ValueError(
+                "server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp"
+            )
 
     check_flags(server.engine_args, "server_params.engine_args", _HARNESS_SERVER_FLAGS)
     refuse_false(server.engine_args, "server_params.engine_args")

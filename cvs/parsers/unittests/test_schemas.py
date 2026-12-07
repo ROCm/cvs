@@ -312,6 +312,15 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
                 self.assertEqual(len(lines), 1, lines)
                 self.assertIn(expected, lines[0])
 
+    def test_dp_must_divide_tp(self):
+        raw = inference_config()
+        raw["server_params"]["dp"] = 4
+        self.assertEqual(problems(raw), [])
+        raw["server_params"]["dp"] = 3
+        lines = problems(raw)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("tp must be a multiple of dp, got tp=8 dp=3", lines[0])
+
     def test_rejected_sweep_key_not_printed(self):
         raw = inference_config()
         raw["sweeps"][SECRET] = {}

@@ -68,6 +68,18 @@ class TestVllmMetricReportHook(unittest.TestCase):
             ],
         )
 
+    def test_wide_ep_mori_runs_after_launch_and_before_teardown(self):
+        names = ["test_teardown", "test_wide_ep_mori", "test_discover_topology", "test_launch_container"]
+        items = [SimpleNamespace(originalname=name, name=name) for name in names]
+
+        with mock.patch.object(vllm_conftest, "validate_vllm_execution_mode"):
+            vllm_conftest.pytest_collection_modifyitems(SimpleNamespace(), items)
+
+        self.assertEqual(
+            [item.originalname for item in items],
+            ["test_launch_container", "test_wide_ep_mori", "test_discover_topology", "test_teardown"],
+        )
+
     def test_makereport_attaches_and_stamps_metric_panel(self):
         nodeid = 'cvs/tests/inference/vllm/vllm_single.py::test_vllm_inference[cell]'
         item = SimpleNamespace(nodeid=nodeid, stash=_FakeStash())
