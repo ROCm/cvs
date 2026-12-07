@@ -126,6 +126,17 @@ class TestContainerOrchestrator(unittest.TestCase):
         runtime.exec_cmd_list.assert_not_called()
         runtime.exec_on_head.assert_not_called()
 
+    def test_a_failed_teardown_keeps_the_container_id_for_a_retry(self):
+        orch, runtime = self._make(lifetime="per_run")
+        orch.container_id = "cvs_iter_test"
+        runtime.teardown_containers.return_value = False
+        self.assertFalse(orch.teardown_containers())
+        self.assertEqual(orch.container_id, "cvs_iter_test")
+        runtime.teardown_containers.return_value = True
+        self.assertTrue(orch.teardown_containers())
+        self.assertIsNone(orch.container_id)
+        self.assertEqual(runtime.teardown_containers.call_args_list[-1].args, ("cvs_iter_test",))
+
     def test_exec_on_head_raises_after_teardown(self):
         orch, runtime = self._make(lifetime="per_run")
         orch.container_id = "cvs_iter_test"

@@ -640,7 +640,10 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         self.log.info("Tearing down containers...")
         self.log.info(f"Stopping containers: {self.container_id}")
         success = self.runtime.teardown_containers(self.container_id)
-        self.container_id = None
+        # Keep the id after a failed removal, so a retry targets the same container
+        # rather than reporting success for one that is still running.
+        if success:
+            self.container_id = None
         return success
 
     @staticmethod
