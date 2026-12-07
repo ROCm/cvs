@@ -15,7 +15,7 @@ Tests performed (in order):
 1. test_launch_container          - Launch the vLLM container on every node
 2. test_setup_sshd                - Always skipped; vLLM needs no in-container sshd
 3. test_support_matrix_gate       - Stop on a framework/model the GPU arch or ROCm does not support
-4. test_wide_ep_mori              - Wide-EP only: check amd_mori on every node, install the pinned version if missing
+4. test_wide_ep_mori              - Wide-EP only: check every node's container can import mori
 5. test_discover_topology         - Check each role's GPUs per node and resolve the IB HCAs across nodes
 6. test_model_fetch               - Verify every node's model cache has weights
 7. test_openai_compatible_smoke   - Short-lived prefill, decode and proxy answer the OpenAI-compatible API
@@ -50,7 +50,7 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def test_wide_ep_mori(orch, variant_config, lifecycle, request):
-    """With wide-EP enabled, check amd_mori is installed on every node and install the pinned version when missing."""
+    """With wide-EP enabled, check every node's container can import mori."""
     return _common.wide_ep_mori(orch, variant_config, lifecycle, request)
 
 
