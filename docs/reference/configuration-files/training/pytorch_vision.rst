@@ -34,8 +34,14 @@ Files live in ``cvs/input/config_file/training/pytorch_vision/`` and are named
      - The same target on four nodes with the large-batch recipe
    * - ``mi325x_pytorch_vision_resnet50_single_synthetic_config.json``
      - Synthetic on-GPU input; measures model, optimizer, and DDP without storage
+   * - ``mi325x_pytorch_vision_resnet50_single_precision-parity_config.json``
+     - Ten-step FP32 against BF16 comparison on one fixed synthetic batch
+   * - ``mi325x_pytorch_vision_resnet50_distributed_smoke_config.json``
+     - Multi-node real-data smoke check
    * - ``mi325x_pytorch_vision_resnet50_distributed_perf_config.json``
      - Multi-node scaling pair for the single-node MBS=128 GPU-standard cell
+   * - ``mi325x_pytorch_vision_resnet50_distributed_train5k_config.json``
+     - Multi-node 5,000-step loss-curve and accuracy profile
 
 Top-level fields
 ================
@@ -87,7 +93,10 @@ Training block
   tensor storage.
 - ``zero_init_residual``: starts the last BatchNorm scale of every residual
   block at zero (Goyal et al., 2017), which large-batch ResNet training relies
-  on. Torchvision ResNets on the native harness only; default ``false``.
+  on. Torchvision ResNets on the native harness only; default ``false``. The
+  four-node target-accuracy config sets it, with ``label_smoothing`` 0.1 and
+  ``learning_rate`` 3.2 (Goyal et al., 2017); the single-node profile keeps the
+  plain recipe, which already passes at its batch size.
 - ``label_smoothing``: cross-entropy label smoothing for the training loss, in
   ``[0, 1)``. The reported validation loss stays plain cross-entropy. Native
   harness only; default ``0``.
@@ -101,6 +110,15 @@ Training block
   ROCm PyTorch image (and the rocAL image built on it) or
   ``rocm/frameworks-internal``. The frameworks-internal tags ship torch and
   torchvision and do not ship a trainer, so they use ``staged``.
+- ``sweep_repeats``, ``sweep_order_seed``: sweeps in a profile read the same
+  ImageNet shards back to back, so a sweep's position decides how warm the page
+  cache is, and loader-bound sweeps move with it. With ``sweep_repeats`` above
+  1 (default 1, the shipped perf profiles use 3), every enabled sweep runs once
+  per round in an order reshuffled by ``sweep_order_seed``, and the suite
+  reports the median throughput and step time. Checks take the worst repeat:
+  a checkpoint round trip that fails in one repeat fails the sweep, and peak
+  memory and the checkpoint deltas are the largest any repeat produced. A sweep
+  that fails is reported on its own row and drops out of later rounds.
 - ``timeout_s``: hard ``torchrun`` timeout.
 - ``startup_timeout_s``, ``startup_retries``: NCCL startup (init and one
   all-reduce) must finish within ``startup_timeout_s`` (default 300). A launch
@@ -156,7 +174,12 @@ Training block
   staged to ``<destination>-<run id>`` and deleted in ``test_teardown``. Left
   off, the copy keeps ``destination`` and stays for later runs, which reuse it
   while its manifest (paths, sizes, modification times, directory names) still
-  matches the source.
+  matches the source; a change that keeps both size and modification time is
+  not detected. Concurrent runs on a node share that one copy, so do not change
+  the source while a run is reading it. ``/dev/shm`` holds the copy in RAM
+  (about 146 GB for ImageNet-1k) and a reboot clears it; use node-local NVMe on
+  smaller nodes. A destination that holds files CVS did not stage is left
+  untouched and the run fails instead.
 - ``env_vars``: exported only for the training process. ``NNODES`` and
   ``NODE_RANK`` are overwritten per node by the launcher.
 - ``error_patterns``: named regular expressions checked against every node's
@@ -179,15 +202,11 @@ Sweep fields
   mode a sweep above 1 needs an enabled GA=1 sweep with the same global
   batch, which ``gradient_accumulation_overhead_pct`` is measured against.
   Other modes use it alone, for example to keep the global batch fixed
-  across node counts for scale parity. On the HF Trainer harness with
-  FSDP, gradients stay unsharded between microbatches, so peak memory
-  grows by about the model's full gradient size: Qwen2.5-VL-72B went from
-  about 58 GB to 190 GB per GPU at GA=2.
+  across node counts for scale parity.
 - ``training_flops_per_image``: forward+backward FLOPs used for TFLOPS/s/GPU.
   ResNet-50 uses 4.1 GMAC forward x two FLOPs per multiply-add x three for
-  training = 24.6 GFLOP/image; ViT-B/16 uses 16.85 GMAC = 101.1 GFLOP/image.
-  Both were measured in-container with ``torch.utils.flop_counter``, so the
-  convention is consistent across workloads.
+  training = 24.6 GFLOP/image, measured in-container with
+  ``torch.utils.flop_counter``.
 - ``data_mode``: ``synthetic`` or ``rocal``.
 - ``dataset_path``: container-visible ImageNet root for rocAL.
 - ``rocal_device``: ``cpu`` or ``gpu``.
@@ -235,6 +254,62 @@ nondeterminism instead, so the loss delta is bounded at 0.01 and the parameter
 deltas are recorded. Storage and fabric behaviour affect throughput, so
 recalibrate on the target filesystem and fabric before relying on the shipped
 bounds elsewhere.
+
+.. _pytorch-vision-metrics:
+
+Metrics and verdicts
+====================
+
+Each ``test_metric[sweep]`` compares every parsed metric against its spec in the
+sweep's threshold cell. Every metric is checked even after one fails; the test
+then fails once, listing every failure.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Status
+     - Meaning
+   * - PASS
+     - the value satisfies the threshold
+   * - FAIL
+     - the value violates the threshold
+   * - RECORD
+     - no threshold, an ``info`` threshold, or ``enforce_thresholds`` is false:
+       the value is logged, not gated
+
+A metric the run did not produce is skipped, unless the threshold file gates it
+(any kind other than ``info``) or the run mode requires it, which fails the
+test. With ``enforce_thresholds`` on, a gated metric with no threshold also
+fails. A threshold file must name only metrics the suite registers (the list below is
+not exhaustive) and give each spec
+a ``kind`` and, for every kind except ``info``, a numeric ``value``; a
+misspelled metric or field fails at load, naming the cell and metric.
+
+Metrics include, in the ``training.*`` namespace: ``images_per_sec``,
+``images_per_sec_per_gpu``, ``tflops_per_sec_per_gpu``, ``mfu_pct``,
+``step_time_ms_{mean,p50,p95}``, ``peak_memory_{allocated,reserved,used}_mb``,
+``data_loader_images_per_sec``, ``checkpoint_{save,load}_seconds``,
+``checkpoint_state_match``, ``checkpoint_loss_delta``,
+``gradient_accumulation_overhead_pct``, ``augmentation_overhead_pct``,
+``rocal_cpu_overhead_pct``, ``loss_{initial,final}``,
+``loss_step_{100,500,1000,5000}``, ``top1_accuracy_pct``,
+``top5_accuracy_pct``, ``eval_loss``, ``eval_sample_count``,
+``eval_label_classes_observed``, ``convergence_{step,time_seconds}``,
+``energy_kwh``, ``images_per_kwh``, ``scaling_efficiency_pct`` and
+``precision_parity_{loss,grad_norm}_delta_pct``.
+
+``images_per_sec`` covers training only: evaluation passes inside the measured
+window are subtracted. Every evaluation counts the images per class and fails
+on a label outside ``[0, num_classes)``, because a correct sample total cannot
+show a scrambled label mapping. The full-evaluation profiles gate
+``eval_label_classes_observed`` at 1000; smoke profiles cap evaluation with
+``eval_steps`` and record it instead.
+
+The precision-parity profile trains ten steps twice from the same seed on one
+fixed synthetic batch, once in FP32 and once under BF16 autocast, and reports
+the mean per-step relative difference of loss and gradient norm. Both values
+are recorded rather than gated, because no accepted bound exists yet.
 
 Adding a sweep
 ==============

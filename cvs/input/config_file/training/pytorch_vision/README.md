@@ -4,7 +4,7 @@ The documentation for the PyTorch Vision **configuration and threshold files**
 lives in the CVS docs and is the single source of truth:
 
 * **Configuration & threshold reference:** docs/reference/configuration-files/training/pytorch_vision.rst
-* **Running the suites (lifecycle, metrics, reports):** docs/how-to/test-suites/training/pytorch_vision.rst
+* **Running the suites:** docs/how-to/test-suites/training/pytorch_vision.rst
 
 The config files and their sibling `_threshold.json` files live in this
 directory, named
