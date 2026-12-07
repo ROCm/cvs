@@ -552,9 +552,11 @@ the node's 120 CPUs.
 
 ``training.dataset_staging`` makes that local copy part of the run. When it is
 enabled, ``test_stage_dataset`` copies the ``source`` directory to
-``destination`` on every node in parallel, verifies the copy's file count and
-total bytes against the source, and the container mounts the copy in place of
-the source volume:
+``destination`` on every node in parallel, verifies the copy against a manifest
+of the source, and the container mounts the copy in place of the source volume.
+The manifest lists every file's relative path, size and modification time and
+every directory name, so a file moved to another class, replaced by one of the
+same size, or an added empty class directory all count as a change:
 
 .. code-block:: json
 
@@ -565,19 +567,26 @@ the source volume:
    }
 
 ImageNet-1k (1,331,476 files, 154 GB) copied into ``/dev/shm`` in 57 seconds
-on an MI325X node, plus about 40 seconds to summarise the source. A later run
-finds the verified copy and reuses it after the same summary, so the copy is
-paid once per node until the source changes. A destination that holds files
-CVS did not stage is left untouched and the run fails instead.
+on an MI325X node. Building its manifest takes under a minute. A later run
+builds the same manifest, finds a copy whose marker matches it and reuses the
+copy, so the copy is paid once per node until the source changes. The copy keeps
+modification times, which is what lets it be checked against the same manifest.
+A change that keeps both the size and the modification time, such as
+``rsync -t`` over a file of equal length, is not detected. A destination that
+holds files CVS did not stage is left untouched and the run fails instead.
 
 ``/dev/shm`` holds the copy in RAM: about 146 GB of each 3 TB MI325X node,
 alongside about 100 GB used by a training run, and the nodes have no swap. On
-smaller or shared nodes point ``destination`` at local NVMe. The copy stays
-after the run so later runs can reuse it; set ``remove_after_run: true`` to
-delete it in ``test_teardown`` instead, at the cost of copying again next
-time. A reboot clears ``/dev/shm``. The W1 and W2 perf, train-5k, and
-target-accuracy configs enable staging, and they share one destination, so a
-node holds a single copy. Other ImageNet profiles can add the same block where
+smaller or shared nodes point ``destination`` at local NVMe. By default the copy
+stays after the run so later runs can reuse it. Concurrent runs on a node share
+that one copy, so do not change the source while a run is reading it. Set
+``remove_after_run: true`` for a disposable copy: it goes in its own
+``<destination>-<run id>`` directory, so removing it in ``test_teardown`` can
+never delete files another run is reading, at the cost of copying again next
+time. A run that dies before teardown removes its per-run copy when the
+container fixture is torn down. A reboot clears ``/dev/shm``. The W1 and W2
+perf, train-5k, and target-accuracy configs enable staging, and they share one
+destination, so a node holds a single copy. Other ImageNet profiles can add the same block where
 storage is the bottleneck; a loader bound by CPU decode gains little from it.
 
 

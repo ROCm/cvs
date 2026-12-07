@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess  # nosec B404 # fixed argv, no untrusted input
 import tempfile
@@ -6,7 +7,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from cvs.lib.training.pytorch_vision.staging import remove_staged_dataset, stage_dataset, staged_container
+from cvs.lib.training.pytorch_vision.staging import (
+    effective_destination,
+    remove_staged_dataset,
+    stage_dataset,
+    staged_container,
+)
 from cvs.lib.training.pytorch_vision.unittests.test_config_loader import _config, _thresholds
 from cvs.lib.training.pytorch_vision.utils.config_loader import load_vision_variant
 
@@ -24,9 +30,14 @@ class _LocalHosts:
         return {"node0": {"output": done.stdout + done.stderr, "exit_code": done.returncode}}
 
 
-def _staging(source, destination, enabled=True):
+def _staging(source, destination, enabled=True, remove_after_run=False):
     return SimpleNamespace(
-        enabled=enabled, source=str(source), destination=str(destination), parallel_copies=4, timeout_s=60
+        enabled=enabled,
+        source=str(source),
+        destination=str(destination),
+        parallel_copies=4,
+        timeout_s=60,
+        remove_after_run=remove_after_run,
     )
 
 
@@ -67,6 +78,30 @@ class TestStageDataset(unittest.TestCase):
         self.assertIn("CVS_STAGE copied 7 files", self._stage())
         self.assertTrue((self.destination / "val/0001/d.JPEG").is_file())
 
+    def test_recopies_when_a_file_moves_to_another_class(self):
+        self._stage()
+        (self.source / "train/0002").joinpath("a.JPEG").write_bytes((self.source / "train/0001/a.JPEG").read_bytes())
+        (self.source / "train/0001/a.JPEG").unlink()
+        self.assertIn("CVS_STAGE copied 6 files", self._stage())
+        self.assertTrue((self.destination / "train/0002/a.JPEG").is_file())
+        self.assertFalse((self.destination / "train/0001/a.JPEG").exists())
+
+    def test_recopies_when_a_file_is_replaced_by_one_of_the_same_size(self):
+        self._stage()
+        target = self.source / "train/0002/b.JPEG"
+        size = target.stat().st_size
+        target.write_bytes(b"z" * size)
+        stat = target.stat()
+        os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        self.assertIn("CVS_STAGE copied 6 files", self._stage())
+        self.assertEqual((self.destination / "train/0002/b.JPEG").read_bytes(), b"z" * size)
+
+    def test_recopies_when_an_empty_class_directory_appears(self):
+        self._stage()
+        (self.source / "train/0003").mkdir()
+        self.assertIn("CVS_STAGE copied 6 files", self._stage())
+        self.assertTrue((self.destination / "train/0003").is_dir())
+
     def test_resumes_over_an_interrupted_copy(self):
         self.destination.mkdir(parents=True)
         (self.destination / ".cvs_staging").touch()
@@ -80,6 +115,21 @@ class TestStageDataset(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not created by CVS dataset staging"):
             self._stage()
         self.assertEqual((self.destination / "keep.txt").read_text(), "user data")
+
+    def test_kept_copy_is_shared_across_runs(self):
+        staging = _staging(self.source, self.destination)
+        self.assertIn("CVS_STAGE copied", stage_dataset(self.hosts, ["node0"], staging, "a")["node0"])
+        self.assertIn("CVS_STAGE reused", stage_dataset(self.hosts, ["node0"], staging, "b")["node0"])
+
+    def test_disposable_copy_survives_another_runs_cleanup(self):
+        staging = _staging(self.source, self.destination, remove_after_run=True)
+        stage_dataset(self.hosts, ["node0"], staging, "a")
+        self.assertIn("CVS_STAGE copied", stage_dataset(self.hosts, ["node0"], staging, "b")["node0"])
+        remove_staged_dataset(self.hosts, ["node0"], staging, "a")
+        reader = Path(effective_destination(staging, "b"))
+        self.assertEqual((reader / "train/0002/b.JPEG").read_bytes(), b"b.JPEG" * 100)
+        self.assertTrue((reader / ".cvs_staged").is_file())
+        self.assertFalse(Path(effective_destination(staging, "a")).exists())
 
     def test_removes_a_staged_copy_after_the_run(self):
         self._stage()
@@ -114,6 +164,12 @@ class TestStagedContainer(unittest.TestCase):
             ["/home/u:/home/u", "/dev/shm/cvs-imagenet:/datasets/imagenet-1k:ro"],  # nosec B108 # path on the target host or a fixture string, not a local temp file
         )
         self.assertEqual(container["runtime"]["args"]["volumes"][1], "/weka/imagenet/:/datasets/imagenet-1k:ro")
+
+    def test_disposable_copy_is_mounted_from_its_per_run_directory(self):
+        container = {"runtime": {"args": {"volumes": ["/weka/imagenet:/datasets/imagenet-1k:ro"]}}}
+        staging = _staging("/weka/imagenet", "/dev/shm/cvs-imagenet", remove_after_run=True)  # nosec B108 # path on the target host or a fixture string, not a local temp file
+        staged = staged_container(container, staging, "abc123")
+        self.assertEqual(staged["runtime"]["args"]["volumes"], ["/dev/shm/cvs-imagenet-abc123:/datasets/imagenet-1k:ro"])  # nosec B108 # path on the target host or a fixture string, not a local temp file
 
     def test_disabled_staging_keeps_the_container_spec(self):
         container = {"runtime": {"args": {"volumes": ["/weka/imagenet:/datasets/imagenet-1k:ro"]}}}

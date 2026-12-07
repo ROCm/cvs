@@ -20,7 +20,7 @@ from cvs.lib.report.benchmark_metric_registry import (
     stamp_benchmark_metric_rows_on_report,
 )
 from cvs.lib.report.render.perf_metric_table import render_benchmark_metrics_html
-from cvs.lib.training.pytorch_vision.staging import staged_container
+from cvs.lib.training.pytorch_vision.staging import remove_staged_dataset, staged_container
 from cvs.lib.training.pytorch_vision.utils.config_loader import (
     load_vision_variant,
     validate_sweep_selector,
@@ -176,6 +176,13 @@ def orch(cluster_dict, variant_config, lifecycle):
     if not lifecycle.torn_down:
         log.info("PyTorch Vision leak guard: tearing down container")
         orchestrator.teardown_containers()
+        staging = variant_config.training.dataset_staging
+        # A per-run copy is named for this process, so nothing else would ever remove it.
+        if staging.enabled and staging.remove_after_run:
+            try:
+                remove_staged_dataset(orchestrator.all, orchestrator.hosts, staging)
+            except Exception as exc:
+                log.warning("PyTorch Vision leak guard: staged dataset was not removed: %s", exc)
 
 
 def pytest_collection_modifyitems(items):
