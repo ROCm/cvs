@@ -40,7 +40,7 @@
         "ipc": "host",
         "privileged": true,
         "shm_size": "128G",
-        "_comment_models_mount": "Replace the models-mount <changeme> entry with the host directory that holds the weights, mounted at /root/models, as _volumes_example shows.",
+        "_comment_models_mount": "Replace the models-mount placeholder in volumes with the host directory that holds the weights, mounted at /root/models, as _volumes_example shows.",
         "volumes": [
           "/home/{user-id}:/home/{user-id}",
           "<changeme>",
