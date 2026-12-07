@@ -408,7 +408,7 @@ class FakePrimusCheckout:
         cli = os.path.join(self.root, "runner", "primus-cli")
         with open(cli, "w") as handle:
             handle.write('#!/bin/bash\nprintf \'%s\\n\' "$@" > "$FAKE_ARGS"\nenv > "$FAKE_ENV"\n' + cli_body)
-        os.chmod(cli, 0o755)
+        os.chmod(cli, 0o700)
 
     def command(self, rank, remote_timeout_sec=None):
         return build_remote_preflight_info_command(
