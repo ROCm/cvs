@@ -111,7 +111,7 @@ class TestIsDisaggregated(unittest.TestCase):
 
 class TestKvTransferConfig(unittest.TestCase):
     def test_moriio_keeps_user_options_and_sets_the_managed_ones(self):
-        server = load_config().server_params
+        server = load_config(connector="MoRIIOConnector").server_params
         server.kv_connector_extra_config = {"read_mode": True, "backend": "rdma"}
         config = vllm_disagg_job.kv_transfer_config(server, "decode", PREFILL)
         self.assertEqual(config["kv_role"], "kv_consumer")
@@ -145,7 +145,7 @@ class TestKvTransferConfig(unittest.TestCase):
         mooncake = load_config(connector="MooncakeConnector").server_params
         self.assertEqual(vllm_disagg_job.role_env(mooncake, "prefill"), {"VLLM_MOONCAKE_BOOTSTRAP_PORT": "8998"})
         self.assertEqual(vllm_disagg_job.role_env(mooncake, "decode"), {})
-        moriio = load_config().server_params
+        moriio = load_config(connector="MoRIIOConnector").server_params
         self.assertEqual(vllm_disagg_job.role_env(moriio, "prefill"), {})
 
 
@@ -184,7 +184,7 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         self.assertIn("--max-num-batched-tokens 512", decode)
 
     def test_each_role_gets_its_own_kv_transfer_config(self):
-        job = new_job()
+        job = new_job(config=load_config(connector="MoRIIOConnector"))
         for role, kv_role, host, port in (
             (job.prefill, "kv_producer", PREFILL, "8100"),
             (job.decode, "kv_consumer", DECODE, "8200"),
@@ -255,7 +255,7 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
             launches = commands_for(orch, host, "vllm serve")
             self.assertEqual(len(launches), 1, host)
             self.assertIn(f"--port {port}", launches[0])
-            self.assertIn("MoRIIOConnector", launches[0])
+            self.assertIn("MooncakeConnector", launches[0])
 
     def test_each_role_can_be_launched_on_its_own(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])
@@ -289,7 +289,7 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
 
     def test_moriio_sets_no_connector_environment(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])
-        new_job(orch).build_server_cmd()
+        new_job(orch, config=load_config(connector="MoRIIOConnector")).build_server_cmd()
         for host in (PREFILL, DECODE):
             self.assertNotIn("MOONCAKE", " ".join(commands_for(orch, host, "server_env_script")))
 
@@ -303,7 +303,7 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
 
     def test_wait_ready_starts_the_proxy_on_the_head_after_both_roles_are_up(self):
         orch = ScriptedOrch([PREFILL, DECODE])
-        job = new_job(orch)
+        job = new_job(orch, config=load_config(connector="MoRIIOConnector"))
         with mock.patch.object(vllm_disagg_job.time, "sleep"):
             job.wait_ready()
         launches = commands_for(orch, PREFILL, "base64 -d")
