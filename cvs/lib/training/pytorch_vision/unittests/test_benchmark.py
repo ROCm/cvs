@@ -10,32 +10,28 @@ try:
 
     from cvs.lib.training.pytorch_vision import benchmark
     from cvs.lib.training.pytorch_vision.benchmark import (
-        _build_lr_scheduler,
-        _next_rocal_batches,
-        _rocal_batches_per_epoch,
         _accuracy_from_totals,
+        _build_lr_scheduler,
         _eval_ranks,
         _evaluation_meets_convergence_target,
         _exact_eval_batch_size,
         _evaluation_meets_stop_target,
+        _next_rocal_batches,
+        _rocal_batches_per_epoch,
         _scorecard_milestone_metrics,
-        _wait_for_all_ranks,
-        _wait_for_rank0,
     )
 except ModuleNotFoundError:
     torch = None
     benchmark = None
-    _build_lr_scheduler = None
-    _next_rocal_batches = None
-    _rocal_batches_per_epoch = None
     _accuracy_from_totals = None
+    _build_lr_scheduler = None
     _eval_ranks = None
     _evaluation_meets_convergence_target = None
-    _exact_eval_batch_size = None
     _evaluation_meets_stop_target = None
+    _next_rocal_batches = None
+    _rocal_batches_per_epoch = None
     _scorecard_milestone_metrics = None
-    _wait_for_all_ranks = None
-    _wait_for_rank0 = None
+    _exact_eval_batch_size = None
 
 
 @unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
@@ -372,6 +368,19 @@ class TestEvalRanks(unittest.TestCase):
 
     def test_no_sample_count_keeps_every_rank(self):
         self.assertEqual(_eval_ranks(0, 8), 8)
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestWarmupMarker(unittest.TestCase):
+    def test_rank_zero_prints_the_marker_the_launcher_reads(self):
+        from cvs.lib.training.pytorch_vision.job import WARMUP_OK
+
+        self.assertEqual(benchmark.WARMUP_OK, WARMUP_OK)
+        printed = []
+        with mock.patch("builtins.print", side_effect=lambda text, **_: printed.append(text)):
+            benchmark._mark_warmup_done(1)
+            benchmark._mark_warmup_done(0)
+        self.assertEqual(printed, [WARMUP_OK])
 
 
 @unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
