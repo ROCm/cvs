@@ -1,6 +1,7 @@
 """Run identity and cleanup of the PyTorch Vision suite lifecycle."""
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -85,7 +86,6 @@ def _variant(remove_after_run=True):
     return SimpleNamespace(training=SimpleNamespace(dataset_staging=staging))
 
 
-@unittest.skipIf(_common is None, "_common.py needs the full suite environment")
 class TestCleanupIsRetryable(unittest.TestCase):
     REQUEST = SimpleNamespace(node=SimpleNamespace(nodeid="teardown"))
 
@@ -215,6 +215,45 @@ class TestLeakGuardKeepsTheDatasetWhileAContainerMayUseIt(unittest.TestCase):
             _common.release_leaked_resources(orch, variant, lifecycle)
         self.assertEqual(removal.call_count, 1)
         self.assertTrue(lifecycle.container_removed and lifecycle.dataset_removed)
+
+
+def _item(directory, name):
+    return SimpleNamespace(path=Path(directory) / "suite.py", name=name, originalname=name.split("[")[0])
+
+
+class TestSuiteOrdering(unittest.TestCase):
+    def test_other_modules_keep_their_positions_and_order(self):
+        vision, other = "/repo/cvs/tests/training/pytorch_vision", "/repo/cvs/tests/network/peer"
+        items = [
+            _item(vision, "test_teardown"),
+            _item(other, "test_setup"),
+            _item(vision, "test_training[a]"),
+            _item(other, "test_launch_container"),
+            _item(vision, "test_launch_container"),
+            _item(other, "test_teardown"),
+        ]
+        untouched = [(index, item) for index, item in enumerate(items) if item.path.parent != Path(vision)]
+        _common.order_suite_items(items, vision)
+        self.assertEqual(
+            [item.name for item in items if item.path.parent == Path(vision)],
+            ["test_launch_container", "test_training[a]", "test_teardown"],
+        )
+        for index, item in untouched:
+            self.assertIs(items[index], item)
+        self.assertEqual(
+            [item.name for item in items if item.path.parent != Path(vision)],
+            [
+                "test_setup",
+                "test_launch_container",
+                "test_teardown",
+            ],
+        )
+
+    def test_unknown_tests_sort_after_the_lifecycle(self):
+        vision = "/repo/cvs/tests/training/pytorch_vision"
+        items = [_item(vision, "test_extra"), _item(vision, "test_teardown"), _item(vision, "test_stage_dataset")]
+        _common.order_suite_items(items, vision)
+        self.assertEqual([item.name for item in items], ["test_stage_dataset", "test_teardown", "test_extra"])
 
 
 if __name__ == "__main__":
