@@ -435,6 +435,19 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("accuracy.quant_parity.reference_config_stem:"))
 
+    def test_niah_enable_thinking_takes_a_bool(self):
+        for value in (None, True, False):
+            with self.subTest(value=value):
+                niah = {"type": "niah", "id": "niah_8k", "isl": 8192}
+                if value is not None:
+                    niah["enable_thinking"] = value
+                config = InferenceVariantConfig.model_validate(inference_config(accuracy={"custom_eval": [niah]}))
+                self.assertIs(config.accuracy.custom_eval[0].enable_thinking, value)
+        niah = {"type": "niah", "id": "niah_8k", "isl": 8192, "enable_thinking": "false"}
+        lines = problems(inference_config(accuracy={"custom_eval": [niah]}))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("enable_thinking", lines[0])
+
 
 class TestValidateConfigFileErrors(unittest.TestCase):
     def test_validate_config_file_errors_without_values(self):

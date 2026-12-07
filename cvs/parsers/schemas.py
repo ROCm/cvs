@@ -1784,6 +1784,7 @@ NiahEval = create_model(
     osl=(PositiveInt, 32),
     num_prompts=(PositiveInt, 8),
     seed=(int, 42),
+    enable_thinking=(Optional[StrictBool], None),
 )
 
 QuantParityConfig = create_model(
