@@ -571,10 +571,10 @@ def _check_no_changeme(node: Any, path: str = "", offenders=None) -> None:
     elif isinstance(node, list):
         for index, value in enumerate(node):
             _check_no_changeme(value, f"{path}[{index}]", offenders)
-    elif isinstance(node, str) and "<changeme>" in node:
+    elif isinstance(node, str) and "<changeme" in node:
         offenders.append(path)
     if not path and offenders:
-        raise ValueError(f"config has unfilled placeholder '<changeme>' in: {', '.join(offenders)}")
+        raise ValueError(f"config has unfilled '<changeme...>' placeholder in: {', '.join(offenders)}")
 
 
 def resolve_node_thresholds(thresholds, num_nodes):

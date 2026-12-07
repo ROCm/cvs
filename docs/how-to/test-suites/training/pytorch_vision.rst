@@ -227,9 +227,12 @@ Before training, the suite copies that host library over the copy baked into
 the container and opens every rail. The baked provider does not match the TW
 kernel, and the provider alone segfaults against the image's older
 ``libibverbs``. The data path is all eight rails (``NCCL_IB_HCA=rdma0``
-through ``rdma7``, RoCE GID 3). ``eno0`` is only the TCP bootstrap. These
-nodes share that layout, so the values are set in the distributed configs
-rather than left as placeholders.
+through ``rdma7``, RoCE GID 3). ``eno0`` is only the TCP bootstrap. Those
+values, and the two host library paths, belong to one site's NICs, so the
+distributed samples ship ``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``,
+``NCCL_SOCKET_IFNAME`` and both mounts as ``<changeme>`` placeholders and the
+config does not load until you replace them. ``rdma0`` through ``rdma7``, GID 3
+and ``eno0`` are the values of the Broadcom Thor2 nodes this was measured on.
 
 ``NCCL_DMABUF_ENABLE`` stays ``0``. With it set to ``1``, four-node ResNet-50
 runs on these nodes segfaulted inside ``libdrm_amdgpu`` while RCCL registered

@@ -309,6 +309,31 @@ class TestVisionConfigLoader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "container.image"):
             self._load(config=config)
 
+    def test_rejects_named_changeme_placeholder(self):
+        config = _config()
+        config["paths"]["models_dir"] = "<changeme-imagenet-host-path>"
+        with self.assertRaisesRegex(ValueError, r"paths\.models_dir"):
+            self._load(config=config)
+
+    def test_shipped_samples_name_every_unfilled_field(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        for path in configs:
+            raw = path.read_text()
+            if "<changeme" not in raw:
+                continue
+            with self.subTest(config=path.name):
+                with self.assertRaises(ValueError) as caught:
+                    load_vision_variant(path, cluster)
+                message = str(caught.exception)
+                self.assertIn("<changeme", message)
+                self.assertIn("paths.models_dir", message)
+                if '"distributed": true' in raw:
+                    for field in ("NCCL_IB_HCA", "NCCL_IB_GID_INDEX", "NCCL_SOCKET_IFNAME"):
+                        self.assertIn(field, message)
+
     def _task_config(self, task="detection"):
         config = _config()
         config["training"].update({"harness": "task", "task": task})

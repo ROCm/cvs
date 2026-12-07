@@ -13,3 +13,9 @@ directory, named
 Replace `<changeme-imagenet-host-path>` with an ImageNet root laid out as
 `train/<label>/*.JPEG` and `val/<label>/*.JPEG` before use. For distributed
 runs that path must resolve identically on every node.
+
+The distributed configs also ship `NCCL_IB_HCA`, `NCCL_IB_GID_INDEX`,
+`NCCL_SOCKET_IFNAME` and the two host verbs library mounts
+(`<changeme-host-rdma-provider-lib>`, `<changeme-host-libibverbs>`) as
+`<changeme>` placeholders, because they depend on your cluster's NICs. Any
+remaining `<changeme...>` marker stops the run at config load.
