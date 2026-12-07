@@ -15,7 +15,7 @@ Overview
 
 The suites drive a vision training job inside a container on one or more
 cluster nodes, then parse the rank-zero result artifact to produce metrics and
-verdicts. The shipped configs cover these scorecard workloads:
+verdicts. The shipped configs cover this scorecard workload:
 
 .. list-table::
    :header-rows: 1
@@ -30,53 +30,21 @@ verdicts. The shipped configs cover these scorecard workloads:
      - ``native``
      - smoke, perf, train-5k, to-accuracy (W1 one node, W2 four nodes),
        precision-parity (W1)
-   * - W3
-     - ViT-B/16 on ImageNet-1k
-     - ``native``
-     - smoke, perf, train-5k
-   * - W4
-     - DETR-ResNet-50 on COCO 2017
-     - ``task`` (detection)
-     - smoke, perf, finetune
-   * - W5
-     - Vision Mamba (Vim-S) on ImageNet-1k
-     - ``native`` (``mamba`` backend)
-     - smoke, perf, train-5k
-   * - W6
-     - ViT-base-patch16-224 on ImageNet-1k, HF ``Trainer`` + FSDP
-     - ``hf_trainer``
-     - smoke, perf, train-5k, FSDP strategies
-   * - W7
-     - ResNet-18 on CIFAR-10, one GPU
-     - ``native``
-     - smoke, one epoch, perf
-   * - W8
-     - ViT-base fine-tune on Food-101
-     - ``native`` (``transformers`` backend)
-     - smoke, perf, finetune
-   * - W9
-     - SegFormer-B0 on ADE20K
-     - ``task`` (segmentation)
-     - smoke, perf, train-5k
-   * - W10
-     - Qwen2.5-VL-7B multimodal SFT on ChartQA, one node
-     - ``task`` (vlm_sft)
-     - smoke, perf, finetune
-   * - W11
-     - Qwen2.5-VL-72B multimodal SFT on ChartQA, multi-node
-     - ``task`` (vlm_sft)
-     - smoke (1N reference and multi-node), perf, finetune, scale-parity
 
-They provide:
+The trainer also implements the ``hf_trainer`` and ``task`` harnesses and the
+Vision Mamba and Hugging Face model builders that later scorecard workloads use.
+Their configs are not part of this release.
+
+The suites provide:
 
 #. **Config-selected workload** — the model, FLOPs/image, optimizer, and
    scorecard workload id all come from the config, so the same suite code
-   serves every row above without modification.
+   serves every workload without modification.
 #. **Three training harnesses** — ``training.harness`` selects ``native`` (our
    own DDP loop with rocAL input), ``hf_trainer`` (HuggingFace Trainer with
-   FSDP, W6), or ``task`` (detection, segmentation, and multimodal SFT loops,
-   W4/W9-W11). All emit the same result artifact so their scorecard rows stay
-   comparable.
+   FSDP), or ``task`` (detection, segmentation, and multimodal SFT loops). All
+   emit the same result artifact so their scorecard rows stay comparable. The
+   shipped ResNet-50 configs use ``native``.
 #. **Two suites** — ``pytorch_vision_single`` (one node) and
    ``pytorch_vision_distributed`` (two or more nodes, one ``torchrun`` rank
    group per node).
@@ -302,7 +270,7 @@ reference run, and the distributed run reports
 Both keys must be set together.
 
 The reference must train on the same global batch, or the delta measures the
-batch change instead of the node count. The W11 scale-parity profile runs the
+batch change instead of the node count. A scale-parity run compares the
 finetune recipe on four nodes against the same recipe on two nodes with
 ``gradient_accumulation_steps`` 2, which keeps the per-GPU batch at 1. Changing
 the per-GPU batch instead also changes padding and loss weighting.
@@ -448,9 +416,9 @@ nears zero. Synthetic sweeps have no validation split, so non-perf profiles
 made only of synthetic sweeps run without evaluation.
 
 Task workloads replace Top-1/Top-5 with their own quality metric:
-``map_50_95`` and ``map_50`` (W4, COCO), ``miou_pct`` and
-``pixel_accuracy_pct`` (W9, ADE20K), and ``vlm_benchmark_score`` (W10/W11,
-ChartQA relaxed accuracy). Multimodal runs add ``multimodal_samples_per_sec``
+``map_50_95`` and ``map_50`` (detection), ``miou_pct`` and
+``pixel_accuracy_pct`` (segmentation), and ``vlm_benchmark_score`` (multimodal
+SFT, ChartQA relaxed accuracy). Multimodal runs add ``multimodal_samples_per_sec``
 and ``tokens_per_sec``, and report TFLOPS from ``6 x parameters x tokens``.
 The quality metric is required whenever the profile evaluates, so a run that
 silently skips evaluation fails rather than passing without it.
@@ -514,13 +482,6 @@ Prerequisites
   file (9331x2105, class index 718); the sanitizer flags it as ``oversize`` and
   ``--fix`` shrinks it to fit. After both fixes every training image passed two
   random-crop passes through the training pipeline without a fault.
-- The W4-W11 data and weights live under one host directory, mounted at
-  ``/datasets/cvs_vision`` and set through the
-  ``<changeme-cvs-vision-host-path>`` placeholder. It holds the HuggingFace cache
-  (``hub/``) and the prepared datasets: ``cifar10/`` and ``food101/`` as
-  ImageFolder trees, ``coco/`` (``train2017``, ``val2017``, ``annotations``),
-  and ``ade20k/ADEChallengeData2016``. Runs set ``HF_HUB_OFFLINE=1``, so every
-  model must already be in the cache.
 
 See also :doc:`/how-to/run-tests/index` for common ``cvs run`` flags and
 workflow, and
@@ -532,13 +493,10 @@ FSDP sharding strategy
 
 ``training.fsdp_strategy`` selects ``full_shard`` (the default, parameters
 spread over every rank) or ``hybrid_shard`` (shard within a node, replicate
-across nodes). The choice depends on the cross-node fabric. Before the
-distributed configs pinned NCCL to the 400G rails, four-node W6 measured 11,616
-images/s with ``full_shard`` against 24,059 with ``hybrid_shard``, because
-``full_shard``'s cross-node all-gathers cost more than the added parallelism.
-On the eight 400G RoCE rails the gap is 3-5%: 32,440 against 33,450 to 34,150. ``hybrid_shard`` stays the faster choice for a model
+across nodes) for the ``hf_trainer`` harness. The choice depends on the
+cross-node fabric: ``full_shard``'s cross-node all-gathers can cost more than
+the added parallelism, and ``hybrid_shard`` stays the faster choice for a model
 that fits in one node's memory.
-
 
 Sweep ordering and page-cache warming
 =====================================
@@ -557,9 +515,7 @@ are not trustworthy as measured: W2's accumulation, augmentation, and CPU-decode
 overhead rows came out negative, implying the more expensive configuration was
 faster. Treat them as unreliable rather than as results.
 
-Compute-bound profiles are far less exposed. W3's five sweeps spread about 19%
-against W2's 190%, and its overhead rows are plausible (1.65% accumulation,
-9.64% CPU decode, 3.39% heavy augmentation).
+Compute-bound profiles, where storage is not the bottleneck, are far less exposed.
 
 ``training.sweep_repeats`` addresses this. With a value above 1 the suite runs
 every enabled sweep once per round, reshuffling the order each round with
@@ -619,102 +575,8 @@ delete it in ``test_teardown`` instead, at the cost of copying again next
 time. A reboot clears ``/dev/shm``. The W1 and W2 perf, train-5k, and
 target-accuracy configs enable staging, and they share one destination, so a
 node holds a single copy. Other ImageNet profiles can add the same block where
-storage is the bottleneck; W6's ``ImageFolder`` loader is bound by CPU decode
-and gained 2-4%, so its configs leave staging off.
+storage is the bottleneck; a loader bound by CPU decode gains little from it.
 
-
-The ``hf_trainer`` harness (W6)
-===============================
-
-W6 runs ViT-base-patch16-224 through the HuggingFace ``Trainer`` with FSDP
-rather than our own DDP loop. It differs from W3 in more than node count:
-
-* **Image** — ``transformers``, ``accelerate``, and ``datasets`` are not in the
-  rocAL image. W6 uses ``cvs/pytorch-vision-hf``, built by
-  ``build_tools/pytorch_vision/Dockerfile.hf-7.2.4`` on top of the rocAL image
-  so both harnesses share one ROCm/PyTorch baseline.
-* **Data** — ``Trainer`` builds its own ``DataLoader`` from a torchvision
-  ``ImageFolder``, so the rocAL pipeline is not used. The data loader
-  throughput row is filled by timing that loader in isolation instead.
-* **Sharding** — FSDP with ``transformer_layer_cls_to_wrap=["ViTLayer"]``,
-  replacing the parameter replication DDP performs in W1-W3.
-* **Checkpoints** — FSDP shards parameters, so save/resume parity is verified
-  against a gathered ``FULL_STATE_DICT`` rather than each rank's local shard.
-* **Weights** — ``sweep.pretrained`` selects the initialization. The smoke
-  profile loads ``google/vit-base-patch16-224`` and reports real accuracy from
-  the first step; the perf and ``train_5k`` profiles train the same
-  architecture from scratch so the loss curve, loss milestones, and convergence
-  rows carry information and stay comparable with W3. Fine-tuning a converged
-  checkpoint makes those rows meaningless, which is why they are split across
-  profiles rather than taken from a single run.
-
-``full_shard`` spreads the 86M-parameter model across every rank, so its
-scaling depends on cross-node all-gather bandwidth. See
-`FSDP sharding strategy`_ for the ``hybrid_shard`` comparison.
-
-Because ``Trainer`` owns the loop, it also owns the optimizer and LR schedule.
-The ``training.lr_schedule`` block and the learning-rate trajectory assertion
-apply to the ``native`` harness only; for W6 the scheduler actually used is
-recorded in the artifact as ``hf_lr_scheduler_type``.
-
-
-The ``task`` harness (W4, W9, W10, W11)
-=======================================
-
-Detection, segmentation, and multimodal SFT do not fit a classification loop,
-so ``training.harness: task`` with ``training.task`` set to ``detection``,
-``segmentation``, or ``vlm_sft`` runs them through ``tasks.py``, staged next to
-the benchmark script. Each task owns its dataset, collate, loss, and
-evaluation; the harness owns everything the scorecard compares across
-workloads: warmup, the timed window, gradient accumulation, the loss curve and
-milestones, CodeCarbon, the checkpoint round trip, and the result artifact.
-These sweeps use ``data_mode: dataset`` and ``backend: transformers``, and
-``training.task_options`` carries the per-task settings below.
-
-* **W4 DETR** — ``facebook/detr-resnet-50`` on COCO train2017 with DDP. The
-  evaluation runs ``post_process_object_detection`` on each rank's slice of
-  val2017 and scores the gathered detections with ``pycocotools`` on rank
-  zero. ``pad_multiple`` rounds each batch's padded canvas up to a bucket, and
-  the configs set ``MIOPEN_FIND_MODE=FAST``: DETR batches change shape every
-  step, and a MIOpen kernel search per new shape otherwise dominated the run.
-  The smoke profile measured 44.1 mAP@0.5:0.95 on 200 val images, against
-  42.0 published for this checkpoint on the full set.
-* **W9 SegFormer** — ADE20K with ``reduce_labels`` (background is ignored).
-  Training uses random scale, flip, and 512 crops; evaluation resizes to the
-  crop and upsamples the logits. Smoke loads the ADE-fine-tuned checkpoint,
-  while perf and train-5k start from the ImageNet ``nvidia/mit-b0`` encoder.
-* **W10/W11 Qwen2.5-VL** — ChartQA SFT under FSDP with activation
-  checkpointing. Rank zero loads the weights and the other ranks build an
-  empty model, so the 72B checkpoint is read once per node rather than once
-  per GPU. Prompt tokens are masked from the loss. Evaluation reports the
-  validation loss and ChartQA relaxed accuracy (5% numeric tolerance) from
-  batched ``generate`` with ``synced_gpus``. ``max_pixels`` caps the image
-  tokens; at the shipped 401,408 the 7B model scored 73.4 on a 64-sample smoke
-  evaluation, below the published figure, which uses a much higher image
-  resolution.
-
-The ``finetune`` run mode covers W4, W8, W10, and W11: an accuracy-phase run
-from a pretrained checkpoint with evaluation required and the loss curve
-recorded, but without the 5,000-step milestone rows of ``train_5k``.
-
-Vision Mamba and HF backbones on the native harness
-===================================================
-
-W5 and W8 use the native rocAL loop with a different model builder.
-``model: vim_small`` with ``backend: mamba`` builds Vision Mamba (bidirectional
-selective scan, middle class token) and, with ``task_options.pretrained_file``,
-loads ``hustvl/Vim-small-midclstok``. The smoke profile reproduces the
-checkpoint's accuracy: 80.35% Top-1 on the full ImageNet validation set against
-80.5% published. ``sweep.model_id`` with ``backend: transformers`` wraps any HF
-image classifier; W8 sets ``task_options.input_normalization: half`` because
-the ViT checkpoints were trained on inputs scaled to ``[-1, 1]``.
-
-Both need the task image, ``cvs/pytorch-vision-tasks``, built by
-``build_tools/pytorch_vision/Dockerfile.tasks-7.2.4`` on top of the HF image. It
-adds timm, pycocotools, and ``mamba_ssm`` from upstream main. The last release
-does not build on ROCm 7, and ``MAMBA_KEEP_CUDA_BUILD`` keeps the Mamba-1
-``selective_scan`` kernel Vision Mamba needs. ``HIP_ARCHITECTURES`` must be set
-because ``docker build`` has no GPU to probe.
 
 Measured on MI325X (8 GPUs per node)
 =====================================
@@ -730,25 +592,6 @@ Single node, one run of the primary sweep unless noted:
   at epoch 81 after 3,371 seconds at 32,678 images/s, 58 minutes for the whole
   run. Smoke of the pretrained weights is a separate profile and scores the
   published checkpoint.
-* **W3** train-5k from scratch: 27.13% Top-1 at 11,190 images/s.
-* **W4** smoke 44.14 mAP@0.5:0.95 (200 images) at 40.7 images/s; perf 76.6
-  images/s at batch 4 and 54.4 at batch 2; a short fine-tune scored 39.96 mAP.
-* **W5** smoke 80.35% Top-1 on the full validation set. Perf about 2,000-2,360
-  images/s. Train-5k from scratch: 43.84% Top-1 at 2,356 images/s.
-* **W6** single-node perf: 9,724 and 9,522 images/s on the two standard sweeps,
-  6,123 images/s with heavy augmentation. A staged copy moved these by 2-4%
-  (9,872, 9,886, and 6,292), so the W6 configs read the shared filesystem.
-* **W7** one epoch: 40.45% Top-1. Perf 11,600-13,000 images/s on one GPU's
-  worth of the node measurement.
-* **W8** fine-tune: 88.17% Top-1 (target 85) at 10,100 images/s. Smoke of the
-  fresh 101-way head after 10 steps was 6.68% Top-1 with 250 images in every class.
-* **W9** smoke 28.07 mIoU and 80.21% pixel accuracy at 1,553 images/s. Perf
-  1,978 and 1,681 images/s. Train-5k from the ImageNet encoder: 25.84 mIoU at
-  1,726 images/s.
-* **W10** smoke ChartQA relaxed accuracy 73.4 on 64 samples, 8.84 samples/s
-  and 4,599 tokens/s. Perf 10.1 samples/s (5,235 tokens/s) and 7.9 samples/s.
-  Fine-tune scored 75.6.
-* **W11** single-node smoke: 1.78 samples/s, 898 tokens/s.
 
 Four nodes, DMA-BUF registration off, every distributed profile passing:
 
@@ -761,17 +604,8 @@ Four nodes, DMA-BUF registration off, every distributed profile passing:
   To-accuracy: 75.66% Top-1 and 92.70% Top-5 at epoch 81, converged after
   1,043 seconds at 111,523 images/s (85.3% of four times W1's to-accuracy
   rate, 0.19 points below its Top-1), 18 minutes for the whole run.
-* **W6** perf: 32,740 and 33,970 images/s on the standard sweeps (85.8% and
-  89.0% of four times the single-node reference) and 22,800 with heavy
-  augmentation. ``full_shard`` held 32,440 images/s on all three of its sweeps
-  and ``hybrid_shard`` 33,450 to 34,150. Train-5k reached 32.35% Top-1 at
-  30,078 images/s (78.8%).
-* **W11** smoke: 7.17 samples/s, 3,739 tokens/s, ChartQA relaxed accuracy 78.1
-  on the smoke sample. Perf: 9.42 samples/s (4,892 tokens/s) and 4.04
-  samples/s. Fine-tune: 6.54 samples/s, 3,395 tokens/s, ChartQA 73.0.
 
 Two nodes, four runs of every distributed profile across two node pairs:
 training throughput varied by under 2% between runs. W2 train-5k ranged from
-39.45% to 47.66% Top-1, W6 train-5k held 25.7%, and W11 fine-tune scored
-ChartQA 80.08 at 4.06 samples/s. These runs and three more at four nodes set
-the shipped ``by_nodes`` gates.
+39.45% to 47.66% Top-1. These runs and three more at four nodes set the shipped
+``by_nodes`` gates.

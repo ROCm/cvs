@@ -36,12 +36,6 @@ Files live in ``cvs/input/config_file/training/pytorch_vision/`` and are named
      - Synthetic on-GPU input; measures model, optimizer, and DDP without storage
    * - ``mi325x_pytorch_vision_resnet50_distributed_perf_config.json``
      - Multi-node scaling pair for the single-node MBS=128 GPU-standard cell
-   * - ``mi325x_pytorch_vision_vit-b-16_single_smoke_config.json``
-     - W3 ViT-B/16 smoke check
-   * - ``mi325x_pytorch_vision_vit-b-16_single_perf_config.json``
-     - W3 ViT-B/16 50-step performance sweeps
-   * - ``mi325x_pytorch_vision_vit-b-16_single_train5k_config.json``
-     - W3 ViT-B/16 5,000-step loss-curve and accuracy profile
 
 Top-level fields
 ================
@@ -60,7 +54,7 @@ Top-level fields
 Training block
 ==============
 
-- ``workload``: scorecard workload id (``W1`` ResNet-50, ``W3`` ViT-B/16, ...).
+- ``workload``: scorecard workload id (``W1`` ResNet-50 on one node, ``W2`` ResNet-50 on several nodes).
   Recorded in the result artifact and cross-checked on parse, so a result
   cannot be attributed to the wrong scorecard row. It also scopes the staged
   script path, letting two workloads share a host without colliding.
