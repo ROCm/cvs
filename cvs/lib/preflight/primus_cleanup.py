@@ -38,18 +38,21 @@ def primus_run_env_export():
     return f"export {RUN_ID_ENV}={primus_run_id()}"
 
 
-def build_primus_cleanup_command():
+def build_primus_cleanup_command(proc_root="/proc"):
     """Build the remote command that kills the Primus processes launched by this run.
 
     The match is on the whole ``NAME=value`` environment entry, read from
-    ``/proc/<pid>/environ``.  The running shell is never matched because the ID is
-    only in its arguments, not in its environment.
+    ``<proc_root>/<pid>/environ``.  The running shell is never matched because the
+    ID is only in its arguments, not in its environment.  ``proc_root`` is
+    ``/proc`` on the nodes; it is a parameter so the command can be exercised
+    against a fake process tree.
 
     The command always exits 0.  Processes that survive every attempt are reported
     by printing ``INCOMPLETE_MARKER`` followed by their PIDs.
     """
     entry = shlex.quote(f"{RUN_ID_ENV}={primus_run_id()}")
-    scan = f"grep -lsaxzF {entry} /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3"
+    root = shlex.quote(proc_root)
+    scan = f"grep -lsaxzF {entry} {root}/[0-9]*/environ 2>/dev/null | sed -e 's#/environ$##' -e 's#.*/##'"
     return (
         f"for attempt in $(seq 1 {_SWEEP_ATTEMPTS}); do "
         f"pids=$({scan}); "

@@ -1,7 +1,10 @@
 """Unit tests for Primus Tier 3 preflight info integration."""
 
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -333,7 +336,7 @@ class TestTier3RemoteTimeout(unittest.TestCase):
     def test_command_runs_primus_under_timeout_for_every_rank(self):
         for rank in (0, 1):
             cmd = _remote_command(rank, remote_timeout_sec=580)
-            self.assertIn("timeout -k 5 580 /home/testuser/Primus/runner/primus-cli direct", cmd)
+            self.assertIn("timeout --foreground -k 5 580 /home/testuser/Primus/runner/primus-cli direct", cmd)
             self.assertIn("CVS_TIER3_REMOTE_TIMEOUT:580", cmd)
             self.assertIn("$rc -eq 124", cmd)
             self.assertIn("$rc -eq 137", cmd)
@@ -341,18 +344,8 @@ class TestTier3RemoteTimeout(unittest.TestCase):
     def test_command_without_remote_timeout_is_unbounded(self):
         for rank in (0, 1):
             cmd = _remote_command(rank)
-            self.assertNotIn("timeout -k", cmd)
+            self.assertNotIn("timeout ", cmd)
             self.assertNotIn("CVS_TIER3_REMOTE_TIMEOUT", cmd)
-
-    def test_timeout_marker_precedes_report_on_rank_zero(self):
-        cmd = _remote_command(0, remote_timeout_sec=580)
-        self.assertLess(cmd.index("CVS_TIER3_REMOTE_TIMEOUT"), cmd.index(_REPORT_BEGIN))
-        self.assertTrue(cmd.endswith("exit $rc"))
-
-    def test_exit_status_is_preserved_on_every_rank(self):
-        for rank in (0, 1):
-            self.assertTrue(_remote_command(rank, remote_timeout_sec=580).endswith("; exit $rc"))
-            self.assertTrue(_remote_command(rank).endswith("; exit $rc"))
 
     def test_parse_remote_timeout_marker_is_failure_even_with_status_line(self):
         output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\nCVS_TIER3_REMOTE_TIMEOUT:580\n"
@@ -374,7 +367,7 @@ class TestTier3RemoteTimeout(unittest.TestCase):
 
         results = Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
 
-        self.assertIn("timeout -k 5 100 ", phdl.exec_cmd_list.call_args[0][0][0])
+        self.assertIn("timeout --foreground -k 5 100 ", phdl.exec_cmd_list.call_args[0][0][0])
         self.assertEqual(results["status"], "FAIL")
         self.assertEqual(results["failed_nodes"], ["node0"])
 
@@ -384,23 +377,194 @@ class TestRemoteTier3Cleanup(unittest.TestCase):
         for rank in (0, 1):
             self.assertIn(primus_run_env_export(), _remote_command(rank))
 
-    def test_trap_reaps_children_on_exit_for_every_rank(self):
+
+class FakePrimusCheckout:
+    """A Primus checkout whose ``runner/primus-cli`` is a script of the test's choosing.
+
+    The directory name contains a space so a quoting mistake in the generated command
+    fails the run.  The script records its arguments and environment, and a report is
+    already in the dump directory, as Primus would have left it.
+    """
+
+    REPORT_TEXT = "# Cluster report\nall hosts healthy\n"
+
+    def __init__(self, cli_body):
+        self.root = tempfile.mkdtemp(prefix="fake primus ")
+        os.makedirs(os.path.join(self.root, "runner"))
+        self.dump = os.path.join(self.root, "dump dir")
+        os.makedirs(self.dump)
+        with open(os.path.join(self.dump, "tier3_info.md"), "w") as handle:
+            handle.write(self.REPORT_TEXT)
+        self.args_file = os.path.join(self.root, "args.txt")
+        self.env_file = os.path.join(self.root, "env.txt")
+        self.reaped_file = os.path.join(self.root, "reaped.txt")
+        cli = os.path.join(self.root, "runner", "primus-cli")
+        with open(cli, "w") as handle:
+            handle.write('#!/bin/bash\nprintf \'%s\\n\' "$@" > "$FAKE_ARGS"\nenv > "$FAKE_ENV"\n' + cli_body)
+        os.chmod(cli, 0o755)
+
+    def command(self, rank, remote_timeout_sec=None):
+        return build_remote_preflight_info_command(
+            primus_dir=self.root,
+            venv_activate=os.path.join(self.root, "venv", "bin", "activate"),
+            node_rank=rank,
+            nnodes=2,
+            master_addr="node0",
+            master_port=1234,
+            gpus_per_node=8,
+            dump_path=self.dump,
+            preflight_flags="--host --gpu --network",
+            report_file_name="tier3_info",
+            remote_timeout_sec=remote_timeout_sec,
+        )
+
+    def run(self, rank, remote_timeout_sec=None):
+        """Run the generated command under bash, as the SSH session would.
+
+        It gets its own session because the command's exit trap signals its whole
+        process group.
+        """
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "FAKE_ARGS": self.args_file,
+            "FAKE_ENV": self.env_file,
+            "FAKE_REAPED": self.reaped_file,
+        }
+        return subprocess.run(
+            ["bash", "-c", self.command(rank, remote_timeout_sec)],
+            capture_output=True,
+            text=True,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def recorded_args(self):
+        with open(self.args_file) as handle:
+            return handle.read().splitlines()
+
+    def recorded_env(self):
+        with open(self.env_file) as handle:
+            return handle.read().splitlines()
+
+    def cleanup(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+CLI_PASSES = 'echo "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS"\nexit 0\n'
+CLI_FAILS = 'echo "[Primus:Preflight] checks=host,gpu,network host=node0 status=FAIL"\nexit 3\n'
+# Prints a partial status line, then stays up long past any timeout, as a hung rendezvous does.
+CLI_HANGS = 'echo "[Primus:Preflight] checks=host host=node0 status=WARN"\nexec sleep 60\n'
+# Leaves a background worker holding the output pipe, like a torchrun child that
+# outlives its launcher.  The launcher waits until the worker has installed its
+# handler, which records that it was signalled.  Both loops give up after a few
+# seconds so a missing signal fails the test instead of hanging it.
+CLI_LEAVES_WORKER = (
+    'bash -c \'trap "echo reaped > \\"$FAKE_REAPED\\"; exit 0" TERM; touch "$FAKE_REAPED.ready"; '
+    "for i in $(seq 1 50); do sleep 0.1; done' &\n"
+    'for i in $(seq 1 50); do [ -e "$FAKE_REAPED.ready" ] && break; sleep 0.1; done\n'
+    'echo "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS"\n'
+    "exit 0\n"
+)
+# A launcher that hangs while a worker it started is still running.
+CLI_HANGS_WITH_WORKER = CLI_LEAVES_WORKER.replace("exit 0\n", "exec sleep 60\n")
+
+
+class TestRemoteCommandUnderBash(unittest.TestCase):
+    def _checkout(self, cli_body):
+        checkout = FakePrimusCheckout(cli_body)
+        self.addCleanup(checkout.cleanup)
+        return checkout
+
+    def test_success_exits_zero_and_prints_status_and_report_on_rank_zero(self):
+        checkout = self._checkout(CLI_PASSES)
+
+        result = checkout.run(rank=0, remote_timeout_sec=30)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("CVS_TIER3_REMOTE_TIMEOUT", result.stdout)
+        parsed = parse_preflight_info_output(result.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertIn("all hosts healthy", parsed["report_markdown"])
+
+    def test_launches_primus_with_flags_and_distributed_environment(self):
+        checkout = self._checkout(CLI_PASSES)
+
+        checkout.run(rank=1, remote_timeout_sec=30)
+
+        self.assertEqual(checkout.recorded_args(), ["direct", "--", "preflight", "--host", "--gpu", "--network"])
+        env = checkout.recorded_env()
+        for expected in ("NNODES=2", "NODE_RANK=1", "MASTER_ADDR=node0", "MASTER_PORT=1234", "GPUS_PER_NODE=8"):
+            self.assertIn(expected, env)
+        self.assertIn(primus_run_env_export().replace("export ", ""), env)
+
+    def test_failing_primus_exit_status_and_output_are_preserved(self):
+        checkout = self._checkout(CLI_FAILS)
+
+        result = checkout.run(rank=0, remote_timeout_sec=30)
+
+        self.assertEqual(result.returncode, 3)
+        self.assertNotIn("CVS_TIER3_REMOTE_TIMEOUT", result.stdout)
+        self.assertEqual(parse_preflight_info_output(result.stdout)["status"], "FAIL")
+        self.assertIn(_REPORT_BEGIN, result.stdout)
+
+    def test_hung_primus_is_stopped_and_marked_with_report_after_the_marker(self):
+        checkout = self._checkout(CLI_HANGS)
+
+        result = checkout.run(rank=0, remote_timeout_sec=1)
+
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("CVS_TIER3_REMOTE_TIMEOUT:1", result.stdout)
+        self.assertLess(result.stdout.index("CVS_TIER3_REMOTE_TIMEOUT"), result.stdout.index(_REPORT_BEGIN))
+        self.assertIn(_REPORT_END, result.stdout)
+        parsed = parse_preflight_info_output(result.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(any("1s" in reason for reason in parsed["fail_reasons"]))
+
+    def test_only_rank_zero_prints_the_report(self):
+        for cli_body in (CLI_PASSES, CLI_FAILS):
+            checkout = self._checkout(cli_body)
+
+            result = checkout.run(rank=1, remote_timeout_sec=30)
+
+            self.assertNotIn(_REPORT_BEGIN, result.stdout)
+            self.assertNotIn("all hosts healthy", result.stdout)
+
+    def test_hung_non_report_rank_still_exits_with_the_timeout_status(self):
+        checkout = self._checkout(CLI_HANGS)
+
+        result = checkout.run(rank=1, remote_timeout_sec=1)
+
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("CVS_TIER3_REMOTE_TIMEOUT:1", result.stdout)
+        self.assertNotIn(_REPORT_BEGIN, result.stdout)
+
+    def test_without_a_remote_timeout_the_exit_status_is_still_preserved(self):
+        for cli_body, expected in ((CLI_PASSES, 0), (CLI_FAILS, 3)):
+            checkout = self._checkout(cli_body)
+
+            result = checkout.run(rank=0)
+
+            self.assertEqual(result.returncode, expected)
+            self.assertNotIn("CVS_TIER3_REMOTE_TIMEOUT", result.stdout)
+
+    def test_worker_of_a_hung_launcher_is_signalled_after_the_timeout(self):
+        checkout = self._checkout(CLI_HANGS_WITH_WORKER)
+
+        result = checkout.run(rank=0, remote_timeout_sec=1)
+
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("CVS_TIER3_REMOTE_TIMEOUT:1", result.stdout)
+        self.assertTrue(os.path.exists(checkout.reaped_file), "worker was not signalled")
+
+    def test_worker_left_running_by_the_launcher_is_signalled_on_exit(self):
         for rank in (0, 1):
-            cmd = build_remote_preflight_info_command(
-                primus_dir="/home/testuser/Primus",
-                venv_activate="/home/testuser/envs/preflight/.venv/bin/activate",
-                node_rank=rank,
-                nnodes=2,
-                master_addr="node0",
-                master_port=1234,
-                gpus_per_node=8,
-                dump_path=f"{TMP}/preflight/tier3_info",
-                preflight_flags="--host --gpu --network",
-                report_file_name="tier3_info",
-            )
-            self.assertTrue(cmd.startswith("trap "))
-            self.assertIn("kill -TERM 0", cmd)
-            self.assertIn("exit $rc", cmd)
+            checkout = self._checkout(CLI_LEAVES_WORKER)
+
+            result = checkout.run(rank=rank, remote_timeout_sec=30)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.path.exists(checkout.reaped_file), f"rank {rank}: worker was not signalled")
 
 
 if __name__ == "__main__":

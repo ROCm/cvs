@@ -144,9 +144,12 @@ def build_remote_preflight_info_command(
 ) -> str:
     """Build the remote shell command for one node's Tier 3 preflight run.
 
-    With ``remote_timeout_sec`` the Primus launch runs under coreutils ``timeout``,
-    which signals its whole process group on expiry and prints
-    ``_REMOTE_TIMEOUT_MARKER`` so the cause shows up in the output.
+    With ``remote_timeout_sec`` the Primus launch runs under coreutils ``timeout``
+    and ``_REMOTE_TIMEOUT_MARKER`` is printed on expiry so the cause shows up in the
+    output.  ``--foreground`` keeps the launch in this shell's process group:
+    ``timeout`` would otherwise start a group of its own, which the exit trap below
+    could not reach.  On expiry only the launcher is signalled, and the trap then
+    signals the workers it left behind.
     """
     primus_q = shlex.quote(primus_dir)
     venv_q = shlex.quote(venv_activate)
@@ -182,7 +185,7 @@ def build_remote_preflight_info_command(
 
     steps = []
     if remote_timeout_sec:
-        run_cmd = f"timeout -k {_REMOTE_KILL_AFTER_SEC} {int(remote_timeout_sec)} {run_cmd}"
+        run_cmd = f"timeout --foreground -k {_REMOTE_KILL_AFTER_SEC} {int(remote_timeout_sec)} {run_cmd}"
         steps.append(
             f"if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then echo '{_REMOTE_TIMEOUT_MARKER}{int(remote_timeout_sec)}'; fi"
         )

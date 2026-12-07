@@ -1,8 +1,15 @@
-"""Unit tests for the Primus process sweep shared by the Node Smoke tiers."""
+"""Unit tests for the Primus process sweep shared by the Node Smoke tiers.
+
+The sweep is a shell command.  It is run here against a fake process tree in a
+temporary directory with ``kill`` replaced by a shell function, so no real process
+is started or signalled and the result does not depend on scheduling.
+"""
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -19,27 +26,80 @@ from cvs.lib.preflight.primus_cleanup import (
     primus_run_id,
 )
 
-NEEDS_PROC = unittest.skipUnless(os.path.isdir("/proc/self"), "needs a Linux /proc")
+
+class FakeProcTree:
+    """A directory laid out like /proc: ``<pid>/environ`` holds NUL-separated entries."""
+
+    def __init__(self):
+        self.root = tempfile.mkdtemp(prefix="fake_proc_")
+        self.kill_log = os.path.join(self.root, "kill.log")
+
+    def add(self, pid, *entries):
+        os.makedirs(os.path.join(self.root, str(pid)), exist_ok=True)
+        with open(os.path.join(self.root, str(pid), "environ"), "wb") as handle:
+            handle.write(b"".join(entry.encode() + b"\0" for entry in entries))
+
+    def remove(self, pid):
+        shutil.rmtree(os.path.join(self.root, str(pid)), ignore_errors=True)
+
+    def pids(self):
+        return sorted(int(name) for name in os.listdir(self.root) if name.isdigit())
+
+    def killed(self):
+        if not os.path.exists(self.kill_log):
+            return []
+        with open(self.kill_log) as handle:
+            return [line.split() for line in handle.read().splitlines()]
+
+    def run_sweep(self, kill_function, extra_env=None):
+        """Run the sweep with ``kill`` replaced by ``kill_function`` (shell source)."""
+        env = {"PATH": os.environ.get("PATH", ""), "FAKE_PROC": self.root, "KILL_LOG": self.kill_log}
+        env.update(extra_env or {})
+        with patch.object(primus_cleanup, "_SETTLE_SEC", 0):
+            command = build_primus_cleanup_command(proc_root=self.root)
+        return subprocess.run(
+            ["bash", "-c", f"{kill_function}\n{command}"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def cleanup(self):
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
-def _tagged_env(run_id):
-    env = {key: value for key, value in os.environ.items() if key != RUN_ID_ENV}
-    if run_id is not None:
-        env[RUN_ID_ENV] = run_id
-    return env
+# Logs the PIDs it is asked to kill and makes them disappear, as a SIGKILL would.
+KILL_REMOVES_PROCESS = r"""
+kill() {
+  shift
+  echo "$@" >> "$KILL_LOG"
+  for pid in "$@"; do rm -rf "$FAKE_PROC/$pid"; done
+}
+"""
+
+# Same, and the first kill also lets the launcher fork one more tagged worker (PID 900)
+# that was not in the list just scanned.
+KILL_WHILE_LAUNCHER_FORKS = r"""
+kill() {
+  shift
+  echo "$@" >> "$KILL_LOG"
+  for pid in "$@"; do rm -rf "$FAKE_PROC/$pid"; done
+  if [ ! -e "$FAKE_PROC/.forked" ]; then
+    touch "$FAKE_PROC/.forked"
+    mkdir "$FAKE_PROC/900"
+    printf '%s\0' "$FORKED_ENTRY" > "$FAKE_PROC/900/environ"
+  fi
+}
+"""
+
+KILL_DOES_NOTHING = r"""
+kill() { shift; echo "$@" >> "$KILL_LOG"; }
+"""
 
 
-def _spawn_sleeper(run_id=None):
-    return subprocess.Popen(["sleep", "60"], env=_tagged_env(run_id))
-
-
-def _run_sweep(prefix=""):
-    return subprocess.run(
-        ["bash", "-c", prefix + build_primus_cleanup_command()],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+def _mine():
+    return f"{RUN_ID_ENV}={primus_run_id()}"
 
 
 class TestRunId(unittest.TestCase):
@@ -54,65 +114,80 @@ class TestRunId(unittest.TestCase):
 class TestBuildPrimusCleanupCommand(unittest.TestCase):
     def test_matches_on_this_runs_environment_entry_only(self):
         cmd = build_primus_cleanup_command()
-        self.assertIn(f"{RUN_ID_ENV}={primus_run_id()}", cmd)
+        self.assertIn(_mine(), cmd)
         self.assertIn("/proc/[0-9]*/environ", cmd)
         self.assertNotIn("pkill", cmd)
         self.assertTrue(cmd.endswith("; true"))
 
-    @NEEDS_PROC
+    def test_scan_root_is_configurable(self):
+        self.assertIn("/some/root/[0-9]*/environ", build_primus_cleanup_command(proc_root="/some/root"))
+
+
+class TestSweepAgainstFakeProcessTree(unittest.TestCase):
+    def setUp(self):
+        self.tree = FakeProcTree()
+        self.addCleanup(self.tree.cleanup)
+
     def test_kills_only_processes_launched_by_this_run(self):
-        mine = _spawn_sleeper(primus_run_id())
-        other_run = _spawn_sleeper("0" * 32)
-        untagged = _spawn_sleeper()
-        self.addCleanup(lambda: [p.kill() or p.wait() for p in (mine, other_run, untagged)])
+        self.tree.add(100, "PATH=/bin", _mine())
+        self.tree.add(101, "PATH=/bin", f"{RUN_ID_ENV}={'0' * 32}")
+        self.tree.add(102, "PATH=/bin")
+        self.tree.add(103, f"{RUN_ID_ENV}={primus_run_id()}extra")
+        self.tree.add(104, f"X{RUN_ID_ENV}={primus_run_id()}")
 
-        result = _run_sweep()
+        result = self.tree.run_sweep(KILL_REMOVES_PROCESS)
 
-        self.assertEqual(mine.wait(timeout=5), -9)
-        self.assertIsNone(other_run.poll())
-        self.assertIsNone(untagged.poll())
+        self.assertEqual(self.tree.killed(), [["100"]])
+        self.assertEqual(self.tree.pids(), [101, 102, 103, 104])
         self.assertNotIn(INCOMPLETE_MARKER, result.stdout)
 
-    @NEEDS_PROC
-    def test_sweep_succeeds_quietly_when_nothing_is_running(self):
-        result = _run_sweep()
+    def test_kills_every_tagged_process_in_one_pass(self):
+        for pid in (10, 11, 12):
+            self.tree.add(pid, _mine())
+        self.tree.add(13, "PATH=/bin")
+
+        self.tree.run_sweep(KILL_REMOVES_PROCESS)
+
+        self.assertEqual(self.tree.killed(), [["10", "11", "12"]])
+        self.assertEqual(self.tree.pids(), [13])
+
+    def test_quiet_and_signals_nothing_when_nothing_is_tagged(self):
+        self.tree.add(102, "PATH=/bin")
+
+        result = self.tree.run_sweep(KILL_REMOVES_PROCESS)
 
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr, "")
+        self.assertEqual(self.tree.killed(), [])
 
-    @NEEDS_PROC
-    def test_kills_workers_forked_while_the_sweep_is_running(self):
-        spawner = subprocess.Popen(
-            ["bash", "-c", "while true; do sleep 60 & sleep 0.02; done"],
-            env=_tagged_env(primus_run_id()),
-        )
-        self.addCleanup(lambda: spawner.kill() or spawner.wait())
-        self.addCleanup(_run_sweep)
+    def test_ignores_entries_that_are_not_process_directories(self):
+        self.tree.add(100, _mine())
+        os.makedirs(os.path.join(self.tree.root, "self"))
+        with open(os.path.join(self.tree.root, "self", "environ"), "wb") as handle:
+            handle.write(_mine().encode() + b"\0")
 
-        result = _run_sweep()
+        self.tree.run_sweep(KILL_REMOVES_PROCESS)
 
-        self.assertEqual(spawner.wait(timeout=5), -9)
+        self.assertEqual(self.tree.killed(), [["100"]])
+
+    def test_rescans_and_kills_a_worker_forked_during_the_sweep(self):
+        self.tree.add(100, _mine())
+
+        result = self.tree.run_sweep(KILL_WHILE_LAUNCHER_FORKS, extra_env={"FORKED_ENTRY": _mine()})
+
+        self.assertEqual(self.tree.killed(), [["100"], ["900"]])
+        self.assertEqual(self.tree.pids(), [])
         self.assertNotIn(INCOMPLETE_MARKER, result.stdout)
-        leftover = subprocess.run(
-            ["bash", "-c", f"grep -lsaxzF '{RUN_ID_ENV}={primus_run_id()}' /proc/[0-9]*/environ"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(leftover.stdout.strip(), "")
 
-    @NEEDS_PROC
     def test_reports_pids_that_survive_every_attempt(self):
-        survivor = _spawn_sleeper(primus_run_id())
-        self.addCleanup(lambda: survivor.kill() or survivor.wait())
+        self.tree.add(100, _mine())
+        self.tree.add(101, _mine())
 
-        with (
-            patch.object(primus_cleanup, "_SWEEP_ATTEMPTS", 2),
-            patch.object(primus_cleanup, "_SETTLE_SEC", 0.1),
-        ):
-            result = _run_sweep(prefix="kill() { :; }; ")
+        with patch.object(primus_cleanup, "_SWEEP_ATTEMPTS", 2):
+            result = self.tree.run_sweep(KILL_DOES_NOTHING)
 
-        self.assertIn(f"{INCOMPLETE_MARKER}{survivor.pid}", result.stdout)
-        self.assertIsNone(survivor.poll())
+        self.assertEqual(self.tree.killed(), [["100", "101"], ["100", "101"]])
+        self.assertIn(f"{INCOMPLETE_MARKER}100 101", result.stdout)
 
 
 def _ok(output=""):
