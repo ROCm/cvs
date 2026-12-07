@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The health sample config installs TransferBench `v1.71.01` (was `v1.67.00`), which fixes timing and DMA measurement errors in the older release. TransferBench results can differ from earlier runs; configs that set `transferbench.git_tag` keep their version.
 - The ibperf sample config sets `gid_index` to `"auto"` (was `"3"`, which is empty on AINIC NICs). Configs copied from the 0.3.0 sample keep `"3"`; set `"auto"` or your NICs' index.
 - The ibperf sample config sweeps up to 8 MiB (`msg_size_list` ends at 8388608), so a run takes longer, and no longer ships `expected_results` placeholders; set `expected_results` for the per-size thresholds you want. Its `path_bars` gate `ib_write_bw` only when `verify_bw` is on.
+- `cvs run atom` reads the shared inference config names, as vLLM does: `server_params`, `benchmark_params`, `timeouts`, `accuracy` and `thresholds`, plus an `atom` block for `driver`; the multinode master is the first host in the cluster file. There is no `gpu_arch` field: the Run Deck takes the GPU from the `{gpu}_atom_*` config file name, and the results table leaves its GPU column blank. A config that sets something ATOM does not run yet fails at load with a not-implemented error naming each field.
 
 ### Fixed
 
@@ -77,13 +78,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
-- The old vLLM and SGLang config keys are deprecated in favor of the shared inference config names in the vLLM and SGLang configuration references. A 0.3.0 vLLM or SGLang config and its threshold file still load with one warning naming each old key; its wait and poll settings become the `timeouts` totals.
-- The old ATOM config keys are deprecated in favor of the shared inference config names. A 0.3.0 ATOM config and its threshold file still load with one warning naming each old key.
+- The old vLLM, SGLang and ATOM config keys are deprecated in favor of the shared inference config names in the vLLM, SGLang and ATOM configuration references. A 0.3.0 vLLM, SGLang or ATOM config, including the ATOM `params`, `roles` and `profiles` layout, and its threshold file still load with one warning naming each old key; its wait and poll settings become the `timeouts` totals.
 
 ### Removed
 
 - SGLang no longer loads configs older than 0.3.0 (a top-level `config` or `container_image`, or a 0.2.x `server_params` without `tensor_parallelism`); rewrite them from a shipped sample. A 0.3.0 SGLang config that sets a disaggregated role port, `backend`, `data_set_name`, a NIAH timeout or an lm-eval `tolerance_frac` to anything but its default fails at load, naming the key; remove the key.
 - An ATOM config that sets `benchmark_params.reuse_server_across_sweep` to `false`, `platform.gpu_metrics_poll` to `false`, or `functional.api_smoke` or `functional.health_check` to `false` fails at load and names the key. The job now always reuses the server across the sweep and always runs these checks, including the kernel-log scan, so delete the key or set it to the value it always ran with. `platform.dmesg_scan` is dropped at either value.
+- `cvs run atom` no longer takes `--config_profile` and fails when `CVS_CONFIG_PROFILE` is set. Give each profile its own config file; a 0.3.0 config with `profiles` runs its `default_profile` and warns.
 
 
 ## [0.3.0] - 2026-11-02

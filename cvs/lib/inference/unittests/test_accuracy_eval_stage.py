@@ -21,9 +21,8 @@ from unittest import mock
 
 import pytest
 
-from cvs.lib.inference.atom.atom_config_loader import AtomVariantConfig, placeholder_gated_threshold_cell
+from cvs.lib.inference.atom.atom_config_loader import REQUIRED_METRICS, AtomConfig
 from cvs.lib.inference.utils import inference_suite_lifecycle as lifecycle_mod
-from cvs.lib.inference.utils.inferencing_config_loader import Run, SeqCombo, Sweep
 from cvs.lib.utils.verdict import ThresholdViolation
 from cvs.parsers.schemas import InferenceVariantConfig
 
@@ -32,9 +31,8 @@ def _variant_config(tasks=(), task_thresholds=None, enforce_thresholds=True):
     return SimpleNamespace(
         lm_eval_tasks=lambda: list(tasks),
         lm_eval_thresholds=lambda task_id: (task_thresholds or {}).get(task_id, {}),
-        params=SimpleNamespace(base_url="http://0.0.0.0", port_no="8000"),
+        server_params=SimpleNamespace(port=8000, model="meta-llama/Llama-3-8b"),
         paths=SimpleNamespace(log_dir="/logs"),
-        model=SimpleNamespace(id="meta-llama/Llama-3-8b"),
         enforce_thresholds=enforce_thresholds,
     )
 
@@ -227,20 +225,20 @@ class TestAccuracyEvalRun(unittest.TestCase):
 
 def _atom_variant(threshold_spec):
     cell = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16"
-    return AtomVariantConfig(
-        schema_version=1,
-        framework="atom",
-        gpu_arch="mi3xx",
-        paths={"shared_fs": "/fs", "models_dir": "/fs/models", "log_dir": "/logs", "hf_token_file": "/fs/.hf"},
-        model={"id": "openai/gpt-oss-120b", "remote": 0, "precision": "bf16"},
-        container={"name": "c", "image": "img", "runtime": {"name": "docker", "args": {}}},
-        params={"tensor_parallelism": "8"},
-        sweep=Sweep(
-            sequence_combinations=[SeqCombo(name="short", isl="1024", osl="1024")],
-            runs=[Run(combo="short", concurrency=16)],
-        ),
-        accuracy={"tasks": [{"id": "mmlu", "task": "mmlu"}, {"id": "gsm8k", "task": "gsm8k"}]},
-        thresholds={cell: placeholder_gated_threshold_cell(), "accuracy": {"mmlu": {"mmlu.acc__none": threshold_spec}}},
+    return AtomConfig.model_validate(
+        {
+            "paths": {"shared_fs": "/fs", "models_dir": "/fs/models", "log_dir": "/logs", "hf_token_file": "/fs/.hf"},
+            "container": {"name": "c", "image": "img"},
+            "server_params": {"model": "openai/gpt-oss-120b", "tp": 8},
+            "benchmark_params": {"num_prompts": 16},
+            "sweeps": {cell: {}},
+            "runs": [cell],
+            "accuracy": {"lm_eval": {"tasks": [{"id": "mmlu", "task": "mmlu"}, {"id": "gsm8k", "task": "gsm8k"}]}},
+            "thresholds": {
+                cell: {metric: {"kind": "info", "value": 0} for metric in REQUIRED_METRICS},
+                "accuracy": {"lm_eval": {"mmlu": {"mmlu.acc__none": threshold_spec}}},
+            },
+        }
     )
 
 

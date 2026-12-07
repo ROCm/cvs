@@ -53,7 +53,6 @@ from cvs.lib.utils.verdict import evaluate_all
 
 log = globals.log
 
-FETCH_POLL_COUNT = 80
 FETCH_POLL_WAIT_S = 30
 FETCH_PRESENCE_RETRIES = 5
 
@@ -71,10 +70,10 @@ class InferenceLifecycle:
 
 
 def sweep_cell_result_key(variant_config, seq_combo, isl, osl, concurrency):
-    """Canonical ``inf_res_dict`` key for one sweep cell."""
+    """Canonical ``inf_res_dict`` key for one sweep cell; the GPU slot is empty, as in the vLLM suites."""
     return (
-        variant_config.model.id,
-        variant_config.gpu_arch,
+        variant_config.model_id,
+        "",
         isl,
         osl,
         seq_combo.get("name", "default"),
@@ -129,50 +128,20 @@ def test_model_fetch(orch, variant_config, lifecycle, request):
     if not models_dir:
         pytest.skip("paths.models_dir unset; cannot locate/verify the HF cache")
 
-    remote = getattr(variant_config.model, "remote", 0)
     t = time.monotonic()
     orch.exec(f"mkdir -p {shlex.quote(models_dir)}")
 
-    if not remote:
-        final = 0
-        for it in range(FETCH_PRESENCE_RETRIES):
-            cur = du_bytes(orch, models_dir)
-            if cur is None:
-                lifecycle.failed = True
-                pytest.fail(f"could not measure model cache size under {models_dir} (du error)")
-            final = cur
-            log.info("[fetch presence %d] size=%.1fGB", it, final / 1e9)
-            if final > 0:
-                break
-            time.sleep(FETCH_POLL_WAIT_S)
-    else:
-        fetch = (
-            f"HF_HUB_CACHE={shlex.quote(models_dir)} "
-            f"nohup hf download {shlex.quote(variant_config.model.id)} "
-            f"> /tmp/hf_fetch.log 2>&1 &"
-        )
-        orch.exec("bash -c " + shlex.quote(fetch))
-        prev = -1
-        stable = 0
-        final = du_bytes(orch, models_dir)
-        if final is None:
+    final = 0
+    for it in range(FETCH_PRESENCE_RETRIES):
+        cur = du_bytes(orch, models_dir)
+        if cur is None:
             lifecycle.failed = True
             pytest.fail(f"could not measure model cache size under {models_dir} (du error)")
-        for it in range(FETCH_POLL_COUNT):
-            cur = du_bytes(orch, models_dir)
-            if cur is None:
-                lifecycle.failed = True
-                pytest.fail(f"could not measure model cache size under {models_dir} (du error)")
-            final = cur
-            log.info("[fetch poll %d] size=%.1fGB", it, cur / 1e9)
-            if cur > 0 and cur == prev:
-                stable += 1
-                if stable >= 2:
-                    break
-            else:
-                stable = 0
-            prev = cur
-            time.sleep(FETCH_POLL_WAIT_S)
+        final = cur
+        log.info("[fetch presence %d] size=%.1fGB", it, final / 1e9)
+        if final > 0:
+            break
+        time.sleep(FETCH_POLL_WAIT_S)
 
     lifecycle.record(request.node.nodeid, "model_fetch", time.monotonic() - t)
     lifecycle.record(request.node.nodeid, "model_size", final / 1e9, "GB")
@@ -206,12 +175,8 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
     if task is None:
         pytest.skip(f"accuracy task {accuracy_task!r} not present in accuracy.tasks")
 
-    if hasattr(variant_config, "server_params"):
-        base_url = f"http://0.0.0.0:{variant_config.server_params.port}"
-        model_id = variant_config.server_params.model
-    else:
-        base_url = f"{variant_config.params.base_url}:{variant_config.params.port_no}"
-        model_id = variant_config.model.id
+    base_url = f"http://0.0.0.0:{variant_config.server_params.port}"
+    model_id = variant_config.server_params.model
     output_dir = f"{variant_config.paths.log_dir}/accuracy"
 
     t = time.monotonic()
