@@ -49,10 +49,12 @@ class ScriptedOrch(FakeOrch):
         return {}
 
 
-def load_config(**server_overrides):
+def load_config(connector=None, **server_overrides):
     with tempfile.TemporaryDirectory() as tmp:
         config = load_variant(write_filled_config(SHIPPED, tmp), {"username": "u"}, warn=False)
     config.server_params.engine_args = {**config.server_params.engine_args, **server_overrides}
+    if connector is not None:
+        config.server_params.kv_connector = connector
     topology = resolve_vllm_topology("disaggregated", config, [PREFILL, DECODE])
     config.bind_effective_topology(topology, suite="disaggregated")
     return config
@@ -107,6 +109,46 @@ class TestIsDisaggregated(unittest.TestCase):
         self.assertFalse(is_disaggregated(object()))
 
 
+class TestKvTransferConfig(unittest.TestCase):
+    def test_moriio_keeps_user_options_and_sets_the_managed_ones(self):
+        server = load_config().server_params
+        server.kv_connector_extra_config = {"read_mode": True, "backend": "rdma"}
+        config = vllm_disagg_job.kv_transfer_config(server, "decode", PREFILL)
+        self.assertEqual(config["kv_role"], "kv_consumer")
+        self.assertEqual(
+            config["kv_connector_extra_config"],
+            {
+                "read_mode": True,
+                "backend": "rdma",
+                "proxy_ip": PREFILL,
+                "proxy_ping_port": "36367",
+                "http_port": "8200",
+                "handshake_port": "6301",
+                "notify_port": "61005",
+            },
+        )
+
+    def test_mooncake_sets_only_the_connector_and_role_without_options(self):
+        server = load_config(connector="MooncakeConnector").server_params
+        self.assertEqual(
+            vllm_disagg_job.kv_transfer_config(server, "prefill", PREFILL),
+            {"kv_connector": "MooncakeConnector", "kv_role": "kv_producer"},
+        )
+
+    def test_mooncake_passes_user_options_through(self):
+        server = load_config(connector="MooncakeConnector").server_params
+        server.kv_connector_extra_config = {"num_workers": 4}
+        config = vllm_disagg_job.kv_transfer_config(server, "decode", PREFILL)
+        self.assertEqual(config["kv_connector_extra_config"], {"num_workers": 4})
+
+    def test_only_the_mooncake_prefill_role_has_connector_environment(self):
+        mooncake = load_config(connector="MooncakeConnector").server_params
+        self.assertEqual(vllm_disagg_job.role_env(mooncake, "prefill"), {"VLLM_MOONCAKE_BOOTSTRAP_PORT": "8998"})
+        self.assertEqual(vllm_disagg_job.role_env(mooncake, "decode"), {})
+        moriio = load_config().server_params
+        self.assertEqual(vllm_disagg_job.role_env(moriio, "prefill"), {})
+
+
 class TestVllmDisaggJobSetup(unittest.TestCase):
     def test_requires_a_disaggregated_topology(self):
         config = load_config()
@@ -133,11 +175,6 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         for argv in (prefill, decode):
             self.assertIn("--tensor-parallel-size 8", argv)
             self.assertIn("--max-model-len 2056", argv)
-            self.assertIn(
-                "--kv-transfer-config "
-                + json.dumps(job.variant.server_params.engine_args["kv_transfer_config"], separators=(",", ":")),
-                argv,
-            )
             self.assertIn("--kv-cache-dtype fp8_e4m3", argv)
         self.assertIn("--port 8100", prefill)
         self.assertIn("--max-num-seqs 64", prefill)
@@ -146,10 +183,33 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         self.assertIn("--max-num-seqs 256", decode)
         self.assertIn("--max-num-batched-tokens 512", decode)
 
+    def test_each_role_gets_its_own_kv_transfer_config(self):
+        job = new_job()
+        for role, kv_role, host, port in (
+            (job.prefill, "kv_producer", PREFILL, "8100"),
+            (job.decode, "kv_consumer", DECODE, "8200"),
+        ):
+            expected = {
+                "kv_connector": "MoRIIOConnector",
+                "kv_role": kv_role,
+                "kv_connector_extra_config": {
+                    "proxy_ip": PREFILL,
+                    "proxy_ping_port": "36367",
+                    "http_port": port,
+                    "handshake_port": "6301",
+                    "notify_port": "61005",
+                },
+            }
+            self.assertEqual(role.variant.server_params.engine_args["kv_transfer_config"], expected, host)
+            self.assertIn(
+                "--kv-transfer-config " + json.dumps(expected, separators=(",", ":")), " ".join(role._server_argv(0))
+            )
+
     def test_roles_do_not_change_the_shared_variant(self):
         job = new_job()
         self.assertEqual(job.variant.server_params.port, 8888)
         self.assertNotIn("max_num_seqs", job.variant.server_params.engine_args)
+        self.assertNotIn("kv_transfer_config", job.variant.server_params.engine_args)
 
     def test_client_divides_throughput_by_both_roles_gpus(self):
         job = new_job()
@@ -162,7 +222,7 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         self.assertEqual(base, new_job().server_signature())
 
         config = load_config()
-        config.disaggregation.decode.engine_args = {"max_num_seqs": 512}
+        config.server_params.decode_engine_args = {"max_num_seqs": 512}
         self.assertNotEqual(base, new_job(config=config).server_signature())
 
         config = load_config()
@@ -186,7 +246,7 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
         self.assertTrue(commands_for(orch, PREFILL, "mkdir -p"))
         self.assertFalse(commands_for(orch, DECODE, "proxy"))
 
-    def test_each_role_launches_with_its_own_nixl_side_channel(self):
+    def test_each_role_launches_on_its_own_host_and_port(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])
         job = new_job(orch)
         job.build_server_cmd()
@@ -194,10 +254,23 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
         for host, port in ((PREFILL, "8100"), (DECODE, "8200")):
             launches = commands_for(orch, host, "vllm serve")
             self.assertEqual(len(launches), 1, host)
-            self.assertIn(f"VLLM_NIXL_SIDE_CHANNEL_HOST={host}", launches[0])
             self.assertIn(f"--port {port}", launches[0])
-        env_scripts = " ".join(commands_for(orch, PREFILL, "server_env_script"))
-        self.assertIn("VLLM_NIXL_SIDE_CHANNEL_PORT=5600", env_scripts)
+            self.assertIn("MoRIIOConnector", launches[0])
+
+    def test_mooncake_prefill_sets_the_bootstrap_port_and_decode_sets_none(self):
+        orch = FakeOrch(hosts=[PREFILL, DECODE])
+        job = new_job(orch, config=load_config(connector="MooncakeConnector"))
+        job.build_server_cmd()
+        prefill_env = " ".join(commands_for(orch, PREFILL, "server_env_script"))
+        decode_env = " ".join(commands_for(orch, DECODE, "server_env_script"))
+        self.assertIn("VLLM_MOONCAKE_BOOTSTRAP_PORT=8998", prefill_env)
+        self.assertNotIn("MOONCAKE", decode_env)
+
+    def test_moriio_sets_no_connector_environment(self):
+        orch = FakeOrch(hosts=[PREFILL, DECODE])
+        new_job(orch).build_server_cmd()
+        for host in (PREFILL, DECODE):
+            self.assertNotIn("MOONCAKE", " ".join(commands_for(orch, host, "server_env_script")))
 
     def test_is_ready_needs_both_roles(self):
         job = new_job()
@@ -214,11 +287,24 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
             job.wait_ready()
         launches = commands_for(orch, PREFILL, "base64 -d")
         self.assertEqual(len(launches), 1)
+        self.assertIn("--connector MoRIIOConnector", launches[0])
         self.assertIn("--port 8888", launches[0])
         self.assertIn(f"--prefill-url http://{PREFILL}:8100", launches[0])
         self.assertIn(f"--decode-url http://{DECODE}:8200", launches[0])
+        self.assertIn("--ping-port 36367", launches[0])
+        self.assertNotIn("--bootstrap-port", launches[0])
         self.assertFalse(commands_for(orch, DECODE, "base64 -d"))
         self.assertTrue(commands_for(orch, PREFILL, "/health"))
+
+    def test_the_mooncake_proxy_gets_the_bootstrap_port(self):
+        orch = ScriptedOrch([PREFILL, DECODE])
+        job = new_job(orch, config=load_config(connector="MooncakeConnector"))
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            job.wait_ready()
+        launch = commands_for(orch, PREFILL, "base64 -d")[0]
+        self.assertIn("--connector MooncakeConnector", launch)
+        self.assertIn("--bootstrap-port 8998", launch)
+        self.assertNotIn("--ping-port", launch)
 
     def test_wait_ready_times_out_without_starting_the_proxy(self):
         orch = ScriptedOrch([PREFILL, DECODE], ready=False)

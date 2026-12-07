@@ -21,6 +21,7 @@ import shlex
 import time
 
 from cvs.lib import globals
+from cvs.lib.inference.utils.vllm_config_loader import MOONCAKE_CONNECTOR, MORIIO_CONNECTOR
 from cvs.lib.inference.vllm_disagg_proxy import proxy_script
 from cvs.lib.inference.vllm_job import VllmJob
 from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
@@ -28,11 +29,36 @@ from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVl
 log = globals.log
 
 PROXY_SCRIPT_NAME = "vllm_disagg_proxy.py"
+KV_ROLES = {"prefill": "kv_producer", "decode": "kv_consumer"}
 
 
 def is_disaggregated(variant):
     """True when the variant is bound to the disaggregated suite."""
     return getattr(variant, "_suite", "") == "disaggregated"
+
+
+def kv_transfer_config(server, role, proxy_host):
+    """The ``--kv-transfer-config`` of one role for ``server.kv_connector``; ``proxy_host`` is the proxy's host."""
+    extra = dict(server.kv_connector_extra_config)
+    if server.kv_connector == MORIIO_CONNECTOR:
+        extra.update(
+            proxy_ip=proxy_host,
+            proxy_ping_port=str(server.proxy_ping_port),
+            http_port=str(getattr(server, f"{role}_port")),
+            handshake_port=str(server.handshake_port),
+            notify_port=str(server.notify_port),
+        )
+    config = {"kv_connector": server.kv_connector, "kv_role": KV_ROLES[role]}
+    if extra:
+        config["kv_connector_extra_config"] = extra
+    return config
+
+
+def role_env(server, role):
+    """The server environment one role needs for ``server.kv_connector``."""
+    if server.kv_connector == MOONCAKE_CONNECTOR and role == "prefill":
+        return {"VLLM_MOONCAKE_BOOTSTRAP_PORT": str(server.bootstrap_port)}
+    return {}
 
 
 class ScopedOrch:
@@ -55,14 +81,10 @@ class ScopedOrch:
 class _RoleJob(VllmJob):
     """The ``vllm serve`` instance of one role."""
 
-    def __init__(self, role, side_channel_port, **kwargs):
+    def __init__(self, role, server_env, **kwargs):
         super().__init__(**kwargs)
         self.role = role
-        self.server_env = {"VLLM_NIXL_SIDE_CHANNEL_PORT": str(side_channel_port)}
-
-    def _launch_env(self, host):
-        # The other role connects to this address, so it must be the host's own and not a loopback default.
-        return {"VLLM_NIXL_SIDE_CHANNEL_HOST": host}
+        self.server_env = dict(server_env)
 
 
 class VllmDisaggJob:
@@ -104,26 +126,34 @@ class VllmDisaggJob:
             "benchmark_params": benchmark_params,
             "ib_hcas": ib_hcas,
         }
-        block = variant.disaggregation
-        self.prefill = self._role_job("prefill", block.prefill, topology.prefill, block, log_subdir, common)
-        self.decode = self._role_job("decode", block.decode, topology.decode, block, log_subdir, common)
+        server = variant.server_params
+        self.connector = server.kv_connector
+        self.bootstrap_port = server.bootstrap_port
+        self.ping_port = server.proxy_ping_port
+        self.prefill = self._role_job("prefill", topology.prefill, log_subdir, common)
+        self.decode = self._role_job("decode", topology.decode, log_subdir, common)
         self.client = self._client_job(log_subdir, common)
 
-        self.prefill_url = f"http://{topology.prefill.hosts[0]}:{block.prefill.port}"
-        self.decode_url = f"http://{topology.decode.hosts[0]}:{block.decode.port}"
+        self.prefill_url = f"http://{topology.prefill.hosts[0]}:{server.prefill_port}"
+        self.decode_url = f"http://{topology.decode.hosts[0]}:{server.decode_port}"
         proxy_dir = f"{variant.paths.log_dir}/{log_subdir}/proxy"
         self.proxy_script_path = f"{proxy_dir}/{PROXY_SCRIPT_NAME}"
         self.proxy_log = f"{proxy_dir}/proxy.log"
         self.proxy_pid_file = f"{proxy_dir}/proxy.pid"
 
-    def _role_job(self, name, role, role_topology, block, log_subdir, common):
+    def _role_job(self, name, role_topology, log_subdir, common):
+        server = self.variant.server_params
         role_variant = self.variant.model_copy(deep=True)
-        role_variant.server_params.port = role.port
-        role_variant.server_params.engine_args = {**role_variant.server_params.engine_args, **role.engine_args}
+        role_variant.server_params.port = getattr(server, f"{name}_port")
+        role_variant.server_params.engine_args = {
+            **role_variant.server_params.engine_args,
+            **getattr(server, f"{name}_engine_args"),
+            "kv_transfer_config": kv_transfer_config(server, name, self.head),
+        }
         role_variant.bind_effective_topology(role_topology, suite=role_topology.mode)
         return _RoleJob(
             role=name,
-            side_channel_port=block.side_channel_port,
+            server_env=role_env(server, name),
             orch=ScopedOrch(self.orch, role_topology.hosts),
             variant=role_variant,
             log_subdir=f"{log_subdir}/{name}",
@@ -211,19 +241,23 @@ class VllmDisaggJob:
 
     def _start_proxy(self):
         encoded = base64.b64encode(proxy_script().encode("utf-8")).decode("ascii")
-        serve_cmd = " ".join(
-            shlex.quote(str(arg))
-            for arg in (
-                "python3",
-                self.proxy_script_path,
-                "--port",
-                self.port_no,
-                "--prefill-url",
-                self.prefill_url,
-                "--decode-url",
-                self.decode_url,
-            )
-        )
+        args = [
+            "python3",
+            self.proxy_script_path,
+            "--connector",
+            self.connector,
+            "--port",
+            self.port_no,
+            "--prefill-url",
+            self.prefill_url,
+            "--decode-url",
+            self.decode_url,
+        ]
+        if self.connector == MOONCAKE_CONNECTOR:
+            args += ["--bootstrap-port", self.bootstrap_port]
+        else:
+            args += ["--ping-port", self.ping_port]
+        serve_cmd = " ".join(shlex.quote(str(arg)) for arg in args)
         launch = (
             f"echo {shlex.quote(encoded)} | base64 -d > {shlex.quote(self.proxy_script_path)} && "
             f"{{ nohup {serve_cmd} < /dev/null > {shlex.quote(self.proxy_log)} 2>&1 & "

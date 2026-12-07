@@ -3,6 +3,8 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from cvs.lib.inference.utils.vllm_config_loader import DISAGG_SERVER_FIELDS
+
 
 @dataclass(frozen=True)
 class EffectiveVllmTopology:
@@ -107,8 +109,10 @@ def _resolve_disaggregated_topology(variant, hosts):
 def _reject_disaggregation_fields(variant):
     if getattr(variant.server_params, "prefill_nnodes", None) is not None:
         raise ValueError("server_params.prefill_nnodes applies only to the vllm_disagg_distributed suite")
-    if "disaggregation" in getattr(variant, "model_fields_set", ()):
-        raise ValueError("the disaggregation block applies only to the vllm_disagg_distributed suite")
+    explicit = set(getattr(variant.server_params, "model_fields_set", ()))
+    disagg = sorted(explicit & DISAGG_SERVER_FIELDS)
+    if disagg:
+        raise ValueError(f"server_params {disagg} apply only to the vllm_disagg_distributed suite")
 
 
 def _resolve_group(mode, variant, hosts):

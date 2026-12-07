@@ -410,10 +410,6 @@ class VllmJob:
             for rank, host in enumerate(self.hosts):
                 self._launch_server(rank, host)
 
-    def _launch_env(self, host):
-        """Environment for the server launched on ``host``, for values the shared env script cannot hold."""
-        return {}
-
     def _launch_server(self, rank, host):
         """Start vllm serve for one rank in the background and record its PID.
 
@@ -423,8 +419,7 @@ class VllmJob:
         rank_log = shlex.quote(self._rank_log(rank))
         pid_file = shlex.quote(self._rank_pid_file(rank))
         serve_cmd = " ".join(shlex.quote(str(a)) for a in self._server_argv(rank))
-        host_env = "".join(f"export {k}={shlex.quote(str(v))} && " for k, v in self._launch_env(host).items())
-        inner = f"source /tmp/server_env_script.sh && {host_env}{{ nohup {serve_cmd} < /dev/null > {rank_log} 2>&1 & echo $! > {pid_file}; }}"
+        inner = f"source /tmp/server_env_script.sh && {{ nohup {serve_cmd} < /dev/null > {rank_log} 2>&1 & echo $! > {pid_file}; }}"
         for attempt in range(1, self._launch_retries + 2):
             out = self.orch.exec("bash -c " + shlex.quote(inner), hosts=[host], detailed=True)
             lost = None

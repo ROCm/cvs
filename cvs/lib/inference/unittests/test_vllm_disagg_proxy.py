@@ -1,48 +1,185 @@
 import unittest
 
 from cvs.lib.inference import vllm_disagg_proxy
+from cvs.lib.inference.utils.vllm_config_loader import DISAGG_KV_CONNECTORS
+
+PREFILL = {
+    "zmq_address": "host:10.0.0.1,handshake:6301,notify:61005",
+    "http_address": "10.0.0.1:8100",
+    "dp_size": 1,
+    "tp_size": 8,
+    "transfer_mode": "WRITE",
+}
+DECODE = {
+    "zmq_address": "host:10.0.0.2,handshake:6301,notify:61005",
+    "http_address": "10.0.0.2:8200",
+    "dp_size": 1,
+    "tp_size": 4,
+    "transfer_mode": "WRITE",
+}
 
 
-class TestPrefillRequest(unittest.TestCase):
-    def test_runs_one_token_without_streaming_and_parks_the_kv_cache(self):
+class TestSingleTokenRequest(unittest.TestCase):
+    def test_runs_one_token_without_streaming(self):
         body = {"model": "m", "prompt": "hi", "max_tokens": 128, "stream": True, "stream_options": {"x": 1}}
-        request = vllm_disagg_proxy.prefill_request(body)
+        request = vllm_disagg_proxy.single_token_request(body)
         self.assertEqual((request["max_tokens"], request["stream"]), (1, False))
         self.assertNotIn("stream_options", request)
-        self.assertTrue(request["kv_transfer_params"]["do_remote_decode"])
-        self.assertFalse(request["kv_transfer_params"]["do_remote_prefill"])
         self.assertEqual(request["prompt"], "hi")
 
     def test_chat_token_limit_and_minimum_are_adjusted(self):
-        request = vllm_disagg_proxy.prefill_request(
+        request = vllm_disagg_proxy.single_token_request(
             {"messages": [], "max_completion_tokens": 64, "min_tokens": 64, "max_tokens": 64}
         )
         self.assertEqual(request["max_completion_tokens"], 1)
         self.assertNotIn("min_tokens", request)
 
     def test_only_sets_max_completion_tokens_when_the_request_has_it(self):
-        self.assertNotIn("max_completion_tokens", vllm_disagg_proxy.prefill_request({"prompt": "hi"}))
+        self.assertNotIn("max_completion_tokens", vllm_disagg_proxy.single_token_request({"prompt": "hi"}))
 
     def test_does_not_modify_the_original_body(self):
         body = {"prompt": "hi", "max_tokens": 128, "stream": True}
-        vllm_disagg_proxy.prefill_request(body)
+        vllm_disagg_proxy.single_token_request(body)
         self.assertEqual(body, {"prompt": "hi", "max_tokens": 128, "stream": True})
 
 
-class TestDecodeRequest(unittest.TestCase):
-    def test_carries_the_prefill_transfer_params_and_keeps_the_request(self):
+class TestMooncakeRequests(unittest.TestCase):
+    def test_prefill_request_parks_the_kv_cache_for_a_remote_decode(self):
+        request = vllm_disagg_proxy.mooncake_prefill_request({"prompt": "hi", "max_tokens": 128}, "xfer-1")
+        self.assertEqual(request["max_tokens"], 1)
+        self.assertEqual(
+            request["kv_transfer_params"],
+            {"do_remote_decode": True, "do_remote_prefill": False, "transfer_id": "xfer-1"},
+        )
+
+    def test_decode_request_names_the_prefill_bootstrap_server_and_engine(self):
         body = {"prompt": "hi", "max_tokens": 128, "stream": True}
-        params = {"do_remote_prefill": True, "remote_host": "10.0.0.1", "remote_port": 5600}
-        request = vllm_disagg_proxy.decode_request(body, {"kv_transfer_params": params, "choices": []})
-        self.assertEqual(request["kv_transfer_params"], params)
+        request = vllm_disagg_proxy.mooncake_decode_request(body, "xfer-1", "http://10.0.0.1:8998", "engine-0")
+        self.assertEqual(
+            request["kv_transfer_params"],
+            {
+                "do_remote_decode": False,
+                "do_remote_prefill": True,
+                "remote_bootstrap_addr": "http://10.0.0.1:8998",
+                "remote_engine_id": "engine-0",
+                "transfer_id": "xfer-1",
+            },
+        )
         self.assertEqual((request["max_tokens"], request["stream"]), (128, True))
         self.assertNotIn("kv_transfer_params", body)
 
-    def test_request_is_unchanged_when_the_prefill_returned_no_params(self):
-        body = {"prompt": "hi"}
-        for response in ({}, {"kv_transfer_params": None}, None):
-            with self.subTest(response=response):
-                self.assertEqual(vllm_disagg_proxy.decode_request(body, response), body)
+
+class TestMoriioRequests(unittest.TestCase):
+    def test_request_id_carries_both_handshake_addresses(self):
+        request_id = vllm_disagg_proxy.moriio_request_id(PREFILL, DECODE, "a" * 32)
+        self.assertEqual(
+            request_id,
+            "___prefill_addr_host:10.0.0.1,handshake:6301,notify:61005"
+            "___decode_addr_host:10.0.0.2,handshake:6301,notify:61005_" + "a" * 32,
+        )
+
+    def test_prefill_request_names_the_decode_parallelism(self):
+        request = vllm_disagg_proxy.moriio_prefill_request({"prompt": "hi", "max_tokens": 128}, DECODE, "tx-1")
+        self.assertEqual(request["max_tokens"], 1)
+        self.assertEqual(
+            request["kv_transfer_params"],
+            {
+                "do_remote_decode": True,
+                "do_remote_prefill": False,
+                "remote_engine_id": None,
+                "remote_block_ids": None,
+                "remote_dp_size": 1,
+                "remote_tp_size": 4,
+                "transfer_id": "tx-1",
+            },
+        )
+
+    def test_write_mode_decode_request_leaves_the_blocks_to_the_connector(self):
+        body = {"prompt": "hi", "max_tokens": 128}
+        request = vllm_disagg_proxy.moriio_decode_request(body, PREFILL, "tx-1", None)
+        self.assertEqual(
+            request["kv_transfer_params"],
+            {
+                "do_remote_decode": False,
+                "do_remote_prefill": True,
+                "remote_engine_id": None,
+                "remote_block_ids": None,
+                "transfer_id": "tx-1",
+                "remote_dp_size": 1,
+                "remote_tp_size": 8,
+            },
+        )
+        self.assertEqual(request["max_tokens"], 127)
+        self.assertEqual(body["max_tokens"], 128)
+
+    def test_decode_request_pins_the_prefill_data_parallel_rank(self):
+        request = vllm_disagg_proxy.moriio_decode_request({"prompt": "hi"}, PREFILL, "tx-1", 3)
+        self.assertEqual(request["kv_transfer_params"]["remote_dp_rank"], 3)
+
+    def test_the_first_token_comes_off_the_chat_limit_when_there_is_one(self):
+        request = vllm_disagg_proxy.moriio_decode_request(
+            {"messages": [], "max_completion_tokens": 64, "max_tokens": 64}, PREFILL, "tx-1", None
+        )
+        self.assertEqual((request["max_completion_tokens"], request["max_tokens"]), (63, 64))
+
+    def test_a_request_without_a_limit_keeps_none(self):
+        request = vllm_disagg_proxy.moriio_decode_request({"prompt": "hi"}, PREFILL, "tx-1", None)
+        self.assertNotIn("max_tokens", request)
+        self.assertNotIn("max_completion_tokens", request)
+
+    def test_read_mode_decode_request_takes_the_blocks_the_prefill_reported(self):
+        reply = {
+            "kv_transfer_params": {
+                "remote_engine_id": "engine-0",
+                "remote_block_ids": [[1, 2]],
+                "transfer_id": "tx-from-prefill",
+                "tp_size": 8,
+            }
+        }
+        request = vllm_disagg_proxy.moriio_decode_request({"prompt": "hi"}, PREFILL, "tx-1", None, reply)
+        params = request["kv_transfer_params"]
+        self.assertEqual(
+            (params["remote_engine_id"], params["remote_block_ids"], params["transfer_id"], params["tp_size"]),
+            ("engine-0", [[1, 2]], "tx-from-prefill", 8),
+        )
+
+    def test_read_mode_without_reported_blocks_is_an_error(self):
+        for reply in ({}, {"kv_transfer_params": None}):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(ValueError, "no kv_transfer_params"):
+                    vllm_disagg_proxy.moriio_decode_request({"prompt": "hi"}, PREFILL, "tx-1", None, reply)
+
+
+class TestMoriioRegistry(unittest.TestCase):
+    def test_instances_register_by_role(self):
+        registry = vllm_disagg_proxy.MoriioRegistry()
+        self.assertEqual(registry.pair(), (None, None))
+        self.assertTrue(registry.register({"type": "P", **PREFILL}))
+        self.assertEqual(registry.pair()[1], None)
+        self.assertTrue(registry.register({"type": "D", **DECODE}))
+        prefill, decode = registry.pair()
+        self.assertEqual((prefill["tp_size"], decode["tp_size"]), (8, 4))
+        self.assertEqual(prefill["zmq_address"], PREFILL["zmq_address"])
+
+    def test_registering_again_replaces_the_instance(self):
+        registry = vllm_disagg_proxy.MoriioRegistry()
+        registry.register({"type": "P", **PREFILL})
+        registry.register({"type": "P", **{**PREFILL, "transfer_mode": "READ"}})
+        self.assertEqual(registry.pair()[0]["transfer_mode"], "READ")
+
+    def test_invalid_messages_are_ignored(self):
+        registry = vllm_disagg_proxy.MoriioRegistry()
+        missing_key = {"type": "P", **{k: v for k, v in PREFILL.items() if k != "transfer_mode"}}
+        for name, message in {
+            "hello": {"type": "HELLO"},
+            "unknown role": {"type": "X", **PREFILL},
+            "missing key": missing_key,
+            "not a map": ["P"],
+            "none": None,
+        }.items():
+            with self.subTest(name=name):
+                self.assertFalse(registry.register(message))
+        self.assertEqual(registry.pair(), (None, None))
 
 
 class TestProxyScript(unittest.TestCase):
@@ -55,6 +192,10 @@ class TestProxyScript(unittest.TestCase):
     def test_script_imports_nothing_from_cvs(self):
         self.assertNotIn("from cvs", vllm_disagg_proxy.proxy_script())
         self.assertNotIn("import cvs", vllm_disagg_proxy.proxy_script())
+
+    def test_proxy_speaks_the_connectors_the_config_allows(self):
+        self.assertEqual(set(vllm_disagg_proxy.CONNECTORS), set(DISAGG_KV_CONNECTORS))
+        self.assertNotIn("Nixl", vllm_disagg_proxy.proxy_script())
 
 
 if __name__ == "__main__":

@@ -329,12 +329,13 @@ service, so a role with more than one host needs ``server_params.pp`` greater th
 A proxy on the first prefill host listens on ``server_params.port``. It runs each
 request on the prefill instance and sends it on to the decode instance together with
 the KV-cache transfer parameters the prefill instance returned. The benchmark client and
-the accuracy tasks talk to the proxy. The instances move the KV cache with the
-``NixlConnector``, so the container image must provide NIXL for vLLM.
+the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
+named by ``server_params.kv_connector``, either ``MoRIIOConnector`` (the shipped default,
+which needs ``amd_mori`` in the container image) or ``MooncakeConnector`` (which needs
+``mooncake-transfer-engine``). ``NixlConnector`` is not supported.
 
 Copy the DeepSeek-V4-Flash pair and replace the placeholders as for the distributed
-file. This file also needs ``container.env.UCX_NET_DEVICES``, the UCX devices for NIXL
-transfers between the roles:
+file:
 
 .. code:: bash
 
@@ -347,11 +348,13 @@ transfers between the roles:
     --cluster_file /tmp/cvs/cluster.json \
     --config_file /tmp/cvs/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
 
-``server_params.engine_args`` applies to both instances and must set
-``kv_transfer_config`` with ``kv_connector`` ``NixlConnector``. The ``disaggregation``
-block gives each role its own ``port`` and ``engine_args``, for example a larger
-``max_num_seqs`` on decode, and sets the NIXL ``side_channel_port``. Its field meanings
-are in :doc:`/reference/configuration-files/inference/vllm`. The shipped file is
+``server_params.engine_args`` applies to both instances and must not set
+``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_connector``.
+The disaggregated keys sit in ``server_params`` beside the shared fields.
+``server_params.prefill_port`` and ``decode_port`` give each role its own port,
+``prefill_engine_args`` and ``decode_engine_args`` add role-specific options, for example
+a larger ``max_num_seqs`` on decode. Field meanings are in
+:doc:`/reference/configuration-files/inference/vllm`. The shipped file is
 a starting point whose engine arguments were not validated on hardware; tune them for your
 image and fabric. The threshold file holds zeros, like the other shipped vLLM files.
 

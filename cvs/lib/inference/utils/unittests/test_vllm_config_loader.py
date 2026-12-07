@@ -27,7 +27,7 @@ from cvs.lib.inference.utils.vllm_metrics import METRICS_BY_NAME
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
 from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.inference.vllm_job import VllmJob
-from cvs.lib.inference.vllm_topology import EffectiveVllmTopology
+from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS, validation_problem_lines
 from cvs.unittests.support import FAKE_CRED, write_filled_config
 
@@ -284,67 +284,105 @@ class TestVllmConfigModel(unittest.TestCase):
                         load_variant(path, {}, warn=False)
 
 
-NIXL = {"kv_connector": "NixlConnector", "kv_role": "kv_both"}
-
-
-def disagg_config(engine_args=None, **disaggregation):
+def disagg_config(engine_args=None, **server_extra):
     raw = new_config()
-    raw["server_params"]["engine_args"] = {"kv_transfer_config": NIXL, **(engine_args or {})}
-    raw["disaggregation"] = disaggregation
+    raw["server_params"]["engine_args"] = dict(engine_args or {})
+    raw["server_params"].update(server_extra)
     return raw
 
 
-class TestDisaggregationBlock(unittest.TestCase):
-    def test_defaults_when_block_is_absent(self):
-        block = validate(new_config()).disaggregation
-        self.assertEqual((block.prefill.port, block.decode.port, block.side_channel_port), (8100, 8200, 5600))
-        self.assertEqual(block.prefill.engine_args, {})
+def bound_disagg_config(prefill_hosts, decode_hosts, **server_extra):
+    config = validate(disagg_config(**server_extra))
+    config.bind_effective_topology(
+        EffectiveDisaggTopology(
+            prefill=EffectiveVllmTopology("distributed", tuple(prefill_hosts), 1),
+            decode=EffectiveVllmTopology("distributed", tuple(decode_hosts), 1),
+        ),
+        suite="disaggregated",
+    )
+    return config
 
-    def test_valid_block_keeps_role_engine_args(self):
+
+class TestDisaggregationKeys(unittest.TestCase):
+    def test_defaults_when_keys_are_absent(self):
+        server = validate(new_config()).server_params
+        self.assertEqual((server.prefill_port, server.decode_port), (8100, 8200))
+        self.assertEqual((server.kv_connector, server.kv_connector_extra_config), ("MoRIIOConnector", {}))
+        self.assertEqual(
+            (server.bootstrap_port, server.proxy_ping_port, server.handshake_port, server.notify_port),
+            (8998, 36367, 6301, 61005),
+        )
+        self.assertEqual(server.prefill_engine_args, {})
+
+    def test_valid_keys_are_kept(self):
         raw = disagg_config(
-            prefill={"port": 9100, "engine_args": {"max_num_seqs": 64}},
-            decode={"engine_args": {"max_num_seqs": 256}},
-            side_channel_port=6000,
+            prefill_port=9100,
+            prefill_engine_args={"max_num_seqs": 64},
+            decode_engine_args={"max_num_seqs": 256},
+            kv_connector="MooncakeConnector",
+            kv_connector_extra_config={"num_workers": 4},
+            bootstrap_port=9000,
         )
         self.assertEqual(problems(raw), [])
-        block = validate(raw).disaggregation
-        self.assertEqual((block.prefill.port, block.decode.port, block.side_channel_port), (9100, 8200, 6000))
-        self.assertEqual(block.decode.engine_args, {"max_num_seqs": 256})
+        server = validate(raw).server_params
+        self.assertEqual((server.prefill_port, server.decode_port), (9100, 8200))
+        self.assertEqual(server.decode_engine_args, {"max_num_seqs": 256})
+        self.assertEqual(
+            (server.kv_connector, server.kv_connector_extra_config, server.bootstrap_port),
+            ("MooncakeConnector", {"num_workers": 4}, 9000),
+        )
 
-    def test_comment_keys_are_dropped(self):
-        raw = disagg_config(_comment="why", prefill={"_comment": "role"})
-        self.assertEqual(problems(raw), [])
-
-    def test_invalid_blocks_are_rejected(self):
+    def test_invalid_keys_are_rejected(self):
         bad = {
-            "port clash with proxy": disagg_config(prefill={"port": 8888}),
-            "ports clash between roles": disagg_config(prefill={"port": 8300}, decode={"port": 8300}),
-            "harness flag in role args": disagg_config(prefill={"engine_args": {"port": 9}}),
-            "false flag in role args": disagg_config(decode={"engine_args": {"enforce_eager": False}}),
-            "unknown disaggregation key": disagg_config(unexpected=1),
+            "port clash with proxy": disagg_config(prefill_port=8888),
+            "ports clash between roles": disagg_config(prefill_port=8300, decode_port=8300),
+            "harness flag in role args": disagg_config(prefill_engine_args={"port": 9}),
+            "false flag in role args": disagg_config(decode_engine_args={"enforce_eager": False}),
+            "nixl connector": disagg_config(kv_connector="NixlConnector"),
+            "unknown connector": disagg_config(kv_connector="LMCacheConnectorV1"),
+            "moriio managed option": disagg_config(kv_connector_extra_config={"proxy_ip": "10.0.0.1"}),
+            "moriio ports clash": disagg_config(handshake_port=8100),
+            "moriio ping port clashes with the proxy": disagg_config(proxy_ping_port=8888),
         }
         for name, raw in bad.items():
             with self.subTest(name=name):
                 self.assertTrue(problems(raw))
 
-    def test_nixl_connector_is_required_by_the_suite_not_at_load(self):
-        missing = disagg_config()
-        del missing["server_params"]["engine_args"]["kv_transfer_config"]
-        other = disagg_config(engine_args={"kv_transfer_config": {"kv_connector": "LMCacheConnectorV1"}})
-        for name, raw in {"missing": missing, "other connector": other, "no block": new_config()}.items():
-            with self.subTest(name=name):
+    def test_mooncake_may_set_the_options_moriio_manages(self):
+        raw = disagg_config(
+            kv_connector="MooncakeConnector", kv_connector_extra_config={"proxy_ip": "x"}, handshake_port=8100
+        )
+        self.assertEqual(problems(raw), [])
+
+    def test_kv_transfer_config_in_engine_args_is_refused_by_the_suite_not_at_load(self):
+        transfer = {"kv_transfer_config": {"kv_connector": "NixlConnector", "kv_role": "kv_both"}}
+        for where, raw in {
+            "server_params.engine_args": disagg_config(engine_args=transfer),
+            "server_params.prefill_engine_args": disagg_config(prefill_engine_args=transfer),
+            "server_params.decode_engine_args": disagg_config(decode_engine_args=transfer),
+        }.items():
+            with self.subTest(where=where):
                 self.assertEqual(problems(raw), [])
-                with self.assertRaisesRegex(ValueError, "prefill role needs kv_transfer_config.*NixlConnector"):
+                with self.assertRaisesRegex(
+                    ValueError, f"{where} sets kv_transfer_config.*NixlConnector is not supported"
+                ):
                     validate(raw).check_disaggregation_connector()
 
-    def test_connector_may_come_from_either_level(self):
-        validate(disagg_config()).check_disaggregation_connector()
-        role_level = disagg_config(prefill={"engine_args": {"kv_transfer_config": NIXL}})
-        del role_level["server_params"]["engine_args"]["kv_transfer_config"]
-        with self.assertRaisesRegex(ValueError, "decode role"):
-            validate(role_level).check_disaggregation_connector()
-        role_level["disaggregation"]["decode"] = {"engine_args": {"kv_transfer_config": NIXL}}
-        validate(role_level).check_disaggregation_connector()
+    def test_config_without_kv_transfer_config_passes_the_suite_check(self):
+        for raw in (disagg_config(), disagg_config(kv_connector="MooncakeConnector"), new_config()):
+            validate(raw).check_disaggregation_connector()
+
+    def test_moriio_serves_one_host_per_role(self):
+        bound_disagg_config(["a"], ["b"]).check_disaggregation_connector()
+        for prefill, decode, named in ((["a", "b"], ["c"], "prefill"), (["a"], ["b", "c"], "decode")):
+            with self.subTest(named=named):
+                with self.assertRaisesRegex(ValueError, f"the {named} role spans several hosts.*MooncakeConnector"):
+                    bound_disagg_config(prefill, decode).check_disaggregation_connector()
+        with self.assertRaisesRegex(ValueError, "the prefill and decode role spans"):
+            bound_disagg_config(["a", "b"], ["c", "d"]).check_disaggregation_connector()
+
+    def test_mooncake_serves_roles_over_several_hosts(self):
+        bound_disagg_config(["a", "b"], ["c", "d"], kv_connector="MooncakeConnector").check_disaggregation_connector()
 
     def test_prefill_nnodes_is_accepted(self):
         raw = new_config(server_params={"model": "m", "tp": 8, "prefill_nnodes": 1})

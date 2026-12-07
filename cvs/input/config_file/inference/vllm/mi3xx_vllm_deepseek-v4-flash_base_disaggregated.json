@@ -1,5 +1,5 @@
 {
-  "_comment": "MI3xx disaggregated prefill/decode serving workload: one prefill instance and one decode instance, each TP8 on its own eight-GPU node, with the KV cache moved between them by the NIXL connector. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+  "_comment": "MI3xx disaggregated prefill/decode serving workload: one prefill instance and one decode instance, each TP8 on its own eight-GPU node, with the KV cache moved between them by the connector that server_params.kv_connector names. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
   "hf_id": "deepseek-ai/DeepSeek-V4-Flash-Base",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_deepseek-v4-flash_base_disaggregated_threshold.json",
@@ -15,10 +15,8 @@
     "lifetime": "per_run",
     "name": "vllm_deepseek-v4-flash_base_disaggregated_mi3xx",
     "image": "<changeme>",
-    "_comment_ucx": "UCX_NET_DEVICES lists the RDMA devices and ports the NIXL UCX backend moves the KV cache over, as device:port pairs, for example rdma0:1,rdma1:1. Pick the devices that reach the other role's nodes; inspect ibv_devinfo inside the container.",
     "_comment_socket_interfaces": "A role that spans more than one host also needs NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME set together: NCCL_SOCKET_IFNAME is the Linux netdev of the selected RNICs, and the other two generally use the frontend or control-plane NIC. With NCCL_IB_HCA set here, CVS does not discover the HCAs.",
     "env": {
-      "UCX_NET_DEVICES": "<changeme>",
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
       "NCCL_DEBUG": "ERROR",
       "VLLM_ROCM_USE_AITER": "1",
@@ -57,11 +55,12 @@
       },
       "_comment": "Docker runtime and launch arguments applied on every participating node."
     },
-    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the NIXL KV connector and the selected backends; options and checkpoint support are version dependent.",
+    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (MoRIIOConnector needs amd_mori; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
     "_comment_gpu_arch": "These backend settings follow the MI325X (gfx942) distributed config; revalidate them before using another GPU architecture."
   },
   "server_params": {
-    "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in disaggregation.<role>.engine_args.",
+    "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in prefill_engine_args or decode_engine_args. CVS writes each role's kv_transfer_config from kv_connector, so do not set kv_transfer_config in engine_args.",
+    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_connector is MoRIIOConnector or MooncakeConnector. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
     "_comment_roles": "The first half of the cluster hosts serves prefill and the second half serves decode; set prefill_nnodes for an uneven split. tp, pp, dp and ep apply to each instance, so tp is the GPU count of one role and the cell keys carry it.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
     "model": "<changeme>",
@@ -76,30 +75,24 @@
       "gpu_memory_utilization": 0.85,
       "tokenizer_mode": "deepseek_v4",
       "moe_backend": "triton",
-      "enable_chunked_prefill": true,
-      "kv_transfer_config": {
-        "kv_connector": "NixlConnector",
-        "kv_role": "kv_both"
-      }
-    }
-  },
-  "disaggregation": {
-    "_comment": "port is each instance's vllm serve port; the benchmark client and accuracy tasks use server_params.port, which the proxy on the first prefill host serves. side_channel_port is the first port of the NIXL handshake channel on every node.",
-    "prefill": {
-      "port": 8100,
-      "engine_args": {
-        "max_num_seqs": 64,
-        "max_num_batched_tokens": 8192
-      }
+      "enable_chunked_prefill": true
     },
-    "decode": {
-      "port": 8200,
-      "engine_args": {
-        "max_num_seqs": 256,
-        "max_num_batched_tokens": 512
-      }
+    "kv_connector": "MoRIIOConnector",
+    "kv_connector_extra_config": {},
+    "prefill_port": 8100,
+    "decode_port": 8200,
+    "prefill_engine_args": {
+      "max_num_seqs": 64,
+      "max_num_batched_tokens": 8192
     },
-    "side_channel_port": 5600
+    "decode_engine_args": {
+      "max_num_seqs": 256,
+      "max_num_batched_tokens": 512
+    },
+    "bootstrap_port": 8998,
+    "proxy_ping_port": 36367,
+    "handshake_port": 6301,
+    "notify_port": 61005
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",

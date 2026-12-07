@@ -7,8 +7,12 @@ from cvs.lib.inference.vllm_topology import build_vllm_targets, resolve_vllm_top
 
 def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1, prefill_nnodes=None, disaggregation=False):
     return SimpleNamespace(
-        server_params=SimpleNamespace(pp=int(pp), dp=dp, prefill_nnodes=prefill_nnodes),
-        model_fields_set={"disaggregation"} if disaggregation else set(),
+        server_params=SimpleNamespace(
+            pp=int(pp),
+            dp=dp,
+            prefill_nnodes=prefill_nnodes,
+            model_fields_set={"prefill_port"} if disaggregation else set(),
+        ),
         vllm=SimpleNamespace(distributed_executor_backend="ray" if ray else "mp"),
         ib_netdev=ib_netdev,
         container=SimpleNamespace(env=dict(env or {})),
@@ -139,6 +143,6 @@ class TestVllmDisaggregatedTopology(unittest.TestCase):
             with self.subTest(mode=mode, field="prefill_nnodes"):
                 with self.assertRaisesRegex(ValueError, "prefill_nnodes"):
                     resolve_vllm_topology(mode, _variant(prefill_nnodes=1), ["node0"])
-            with self.subTest(mode=mode, field="disaggregation"):
-                with self.assertRaisesRegex(ValueError, "disaggregation block"):
+            with self.subTest(mode=mode, field="prefill_port"):
+                with self.assertRaisesRegex(ValueError, "apply only to the vllm_disagg_distributed suite"):
                     resolve_vllm_topology(mode, _variant(disaggregation=True), ["node0"])
