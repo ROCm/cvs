@@ -71,33 +71,38 @@ class TestWideEpGpuFailures(unittest.TestCase):
         self.assertIn("torch", failures[0])
 
 
-class TestMoriCheckCmd(unittest.TestCase):
-    def test_imports_mori_from_root_without_installing(self):
-        argv = shlex.split(vllm_wide_ep.MORI_CHECK_CMD)
-        self.assertEqual(argv[:2], ["bash", "-c"])
-        script = argv[2]
-        self.assertIn("cd /", script)
-        self.assertIn("import mori", script)
-        self.assertNotIn("pip", script)
+class TestMoriEnsureCmd(unittest.TestCase):
+    @staticmethod
+    def _script():
+        argv = shlex.split(vllm_wide_ep.MORI_ENSURE_CMD)
+        return argv[0], argv[1], argv[2]
+
+    def test_checks_distribution_first_then_installs_pinned_version(self):
+        shell, flag, script = self._script()
+        self.assertEqual((shell, flag), ("bash", "-c"))
+        self.assertIn('m.version("amd_mori")', script)
+        self.assertIn("python3 -m pip install '" + vllm_wide_ep.MORI_REQUIREMENT + "'", script)
+        self.assertIn(vllm_wide_ep.MORI_VERSION_MARKER, script)
+        self.assertLess(script.index("m.version("), script.index("pip install"))
 
 
 class TestMoriFailures(unittest.TestCase):
-    _OK = {"output": "", "exit_code": 0}
+    _OK = {"output": "MORI_INSTALL=present\nMORI_VERSION=0.1\n", "exit_code": 0}
 
     def test_no_failures_when_every_node_imports_mori(self):
-        self.assertEqual(vllm_wide_ep.mori_failures({"node-a": self._OK, "node-b": self._OK}), [])
+        out = {"node-a": self._OK, "node-b": {"output": "MORI_INSTALL=attempted\nMORI_VERSION=unknown", "exit_code": 0}}
+        self.assertEqual(vllm_wide_ep.mori_failures(out), [])
 
-    def test_nonzero_exit_fails_the_node_and_points_at_the_image(self):
-        bad = {"output": "ModuleNotFoundError: No module named 'mori'", "exit_code": 1}
+    def test_nonzero_exit_fails_the_node(self):
+        bad = {"output": "ERROR: No matching distribution\nModuleNotFoundError: No module named 'mori'", "exit_code": 1}
         failures = vllm_wide_ep.mori_failures({"node-a": self._OK, "node-b": bad})
         self.assertEqual(len(failures), 1)
         self.assertIn("node-b", failures[0])
-        self.assertIn("mori is not importable", failures[0])
-        self.assertIn("the image must ship the amd_mori package", failures[0])
-        self.assertIn("No module named 'mori'", failures[0])
+        self.assertIn("No matching distribution", failures[0])
 
-    def test_missing_exit_code_fails_the_node(self):
-        self.assertEqual(len(vllm_wide_ep.mori_failures({"node-a": {"output": ""}})), 1)
+    def test_missing_version_line_fails_even_with_zero_exit(self):
+        failures = vllm_wide_ep.mori_failures({"node-a": {"output": "MORI_INSTALL=present", "exit_code": 0}})
+        self.assertEqual(len(failures), 1)
 
     def test_empty_result_has_no_failures(self):
         self.assertEqual(vllm_wide_ep.mori_failures({}), [])
