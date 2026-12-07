@@ -57,8 +57,10 @@ def config_dict(pytestconfig, cluster_dict):
     ibperf_lib.configured_sweep_mode(d)
     ibperf_lib.configured_nic_link_speed(d)
     path_bars = ibperf_lib.resolve_path_bars(d)
-    for path in ibperf_lib.find_unused_path_bars(path_bars, path_types):
-        log.warning('path_bars.%s is not in path_type_list %s and will not be checked', path, path_types)
+    # Without an explicit path_type_list only the default path runs, so the other shipped bars are not a mistake.
+    if 'path_type_list' in d:
+        for path in ibperf_lib.find_unused_path_bars(path_bars, path_types):
+            log.warning('path_bars.%s is not in path_type_list %s and will not be checked', path, path_types)
     log.debug('Ibperf config: %s', d)
     return d
 

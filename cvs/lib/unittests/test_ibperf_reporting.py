@@ -328,6 +328,24 @@ class TestPathGate(unittest.TestCase):
         self.assertEqual(store["groups"][RUN_STATUS_GROUP]["nodes"][label], {"status": "fail"})
         self.assertEqual(_payload(store)["overall_status"], "fail")
 
+    def test_instances_with_no_bar_or_speed_are_listed_as_failed(self):
+        store = _paths_store(verify="True")
+        record_path_gate(
+            store,
+            "ib_write_bw",
+            "loopback",
+            "8",
+            [
+                {**self.VERDICT, "speed": 200000, "bar": None, "ok": False},
+                {**self.VERDICT, "instance": 1, "speed": None, "bar": None, "ok": False},
+            ],
+        )
+        rows = store["_meta"]["path_gates"]["rows"]
+        self.assertEqual(
+            [(row[5], row[8], row[9]) for row in rows], [("200G", "none", "fail"), ("unreadable", "none", "fail")]
+        )
+        self.assertEqual(_payload(store)["overall_status"], "fail")
+
     def test_no_verdicts_records_nothing(self):
         store = _paths_store()
         record_path_gate(store, "ib_write_bw", "loopback", "8", None)

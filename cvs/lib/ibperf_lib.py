@@ -1206,9 +1206,12 @@ def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_
         instance_speeds (dict): ``{node: {instance: link speed in Mb/s or None}}``.
         path_bars (dict): ``{path_type: {link speed in Mb/s: min Gbps}}`` from ``resolve_path_bars``.
 
+    A path with bars fails an instance whose NIC speed has no bar, or whose speed cannot be read with no
+    ``nic_link_speed`` fallback, instead of skipping it.
+
     Returns:
-        list of dict: One verdict per gated instance, or None when the path has no bars. Each verdict has
-        node, instance, speed, bar, peak, size and ok.
+        list of dict: One verdict per instance, or None when the path has no bars. Each verdict has
+        node, instance, speed, bar (None when no bar matched), peak, size and ok.
     """
     bars = (path_bars or {}).get(path_type)
     if not bars:
@@ -1239,7 +1242,23 @@ def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_
         speed = (instance_speeds.get(node) or {}).get(instance)
         bar = bars.get(speed)
         if bar is None:
-            log.info('No %s bar for a %s Mb/s NIC (node %s GPU %s); not gated', path_type, speed, node, instance)
+            # A link that trained down, or whose speed cannot be read, must not slip past the gate.
+            if speed is None:
+                reason = 'its link speed could not be read and nic_link_speed is not set'
+            else:
+                reason = f'no {path_type} bar for a {speed} Mb/s NIC (path_bars has {sorted(bars)})'
+            fail_test(f'{bw_test} {path_type} qp={qp_count} on node {node} GPU {instance}: {reason}')
+            verdicts.append(
+                {
+                    'node': node,
+                    'instance': instance,
+                    'speed': speed,
+                    'bar': None,
+                    'peak': peak,
+                    'size': size,
+                    'ok': False,
+                }
+            )
             continue
         ok = peak >= bar
         if not ok:

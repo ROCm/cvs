@@ -194,6 +194,7 @@ class TestSampleConfigPathSurface(unittest.TestCase):
             self.config = json.load(config_file)['ibperf']
 
     def test_sample_path_surface_resolves(self):
+        self.assertNotIn('path_type_list', self.config)
         self.assertEqual(ibperf_lib.configured_path_types(self.config), ['gpu_switch_gpu'])
         self.assertEqual(ibperf_lib.configured_nic_link_speed(self.config), 400000)
         self.assertEqual(
@@ -2726,11 +2727,18 @@ class TestVerifyPathPeakBw(unittest.TestCase):
                 self.assertIsNone(verdicts)
                 mock_fail.assert_not_called()
 
-    def test_speed_without_a_bar_is_skipped_not_failed(self):
+    def test_speed_without_a_bar_fails_so_a_degraded_link_cannot_pass(self):
         results = {2: {'n1': {0: {'bw': '1'}, 1: {'bw': '1'}}}}
-        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: 200000, 1: None}})
-        self.assertEqual(verdicts, [])
-        mock_fail.assert_not_called()
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: 200000, 1: 400000}})
+        self.assertEqual([(v['instance'], v['bar'], v['ok']) for v in verdicts], [(0, None, False), (1, 390.0, False)])
+        messages = [c.args[0] for c in mock_fail.call_args_list]
+        self.assertIn('node n1 GPU 0: no loopback bar for a 200000 Mb/s NIC (path_bars has [400000])', messages[0])
+
+    def test_unreadable_speed_without_a_fallback_fails(self):
+        results = {2: {'n1': {0: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: None}})
+        self.assertEqual([(v['speed'], v['bar'], v['ok']) for v in verdicts], [(None, None, False)])
+        self.assertIn('link speed could not be read and nic_link_speed is not set', mock_fail.call_args.args[0])
 
     def test_no_results_fails(self):
         verdicts, mock_fail = self._verify({})

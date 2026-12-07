@@ -41,7 +41,6 @@ The suite reads the ``ibperf`` object. The shipped file is ``input/config_file/i
           "port_no": "1516",
           "duration": "10",
           "sweep_mode": "list",
-          "path_type_list": [ "gpu_switch_gpu" ],
           "nic_link_speed": "400000",
           "path_bars": {
             "loopback": { "400000": "390" },
@@ -217,10 +216,10 @@ Path types and path bars
    * - ``nic_switch_nic``
      - NIC to switch to NIC between a node pair, with no GPU memory (no ``--use_rocm``).
    * - ``loopback``
-     - GPU to its adjacent NIC on one node. Each node runs its own server on host memory and a client on the adjacent GPU, against ``127.0.0.1``, so no pairing is needed. With only ``loopback`` listed, a single node is enough. With other paths too, ``loopback`` runs on every cluster node, and the other paths still run on the paired nodes only.
+     - GPU to its adjacent NIC on one node. Each node runs its own server on host memory and a client on the adjacent GPU, against ``127.0.0.1``, so no pairing is needed. With only ``loopback`` listed, ``ib_perf_bw_test`` forms no node pairs, but ``install_ibperf_tools`` still needs at least two nodes in the cluster file. With other paths too, ``loopback`` runs on every cluster node, and the other paths still run on the paired nodes only.
 
-``path_bars.<path_type>.<link speed in Mb/s>`` is the minimum ``ib_write_bw`` bandwidth in Gbps. With ``verify_bw`` on, a GPU instance passes when its highest average bandwidth over the sweep reaches the bar, as in the acceptance guide ("at some point during the test"). It is not the value at the largest size. With ``-s`` runs the peak is taken across the sizes of one QP count, so each QP count must reach the bar. A path or NIC speed with no entry is recorded but not gated and logs ``not gated``. Only ``ib_write_bw`` is gated; the other tests run every path and report without a bar. A bad path type, speed or bar value fails at config load, and a bar for a path that ``path_type_list`` does not run logs a warning.
+``path_bars.<path_type>.<link speed in Mb/s>`` is the minimum ``ib_write_bw`` bandwidth in Gbps. With ``verify_bw`` on, a GPU instance passes when its highest average bandwidth over the sweep reaches the bar, as in the acceptance guide ("at some point during the test"). It is not the value at the largest size. With ``-s`` runs the peak is taken across the sizes of one QP count, so each QP count must reach the bar. A path with no entry is recorded but not gated and logs ``not gated``. On a path that has bars, a GPU instance whose NIC speed has no entry fails, so a link that trained down to a lower speed cannot pass; so does an instance whose speed cannot be read when ``nic_link_speed`` is unset. Only ``ib_write_bw`` is gated; the other tests run every path and report without a bar. A bad path type, speed or bar value fails at config load, and, when ``path_type_list`` is set, a bar for a path it does not run logs a warning.
 
-The link speed of each NIC is read from ``/sys/class/net/<iface>/speed`` on the NIC the GPU instance runs on; ``nic_link_speed`` is used when that cannot be read. A failing instance reports ``peak <value> Gbps (at msg_size <size>) is below the <bar> Gbps bar for a <speed> Mb/s NIC``, with the node and GPU index. The Run Deck lists every gated instance under Path bars.
+The link speed of each NIC is read from ``/sys/class/net/<iface>/speed`` on the NIC the GPU instance runs on; ``nic_link_speed`` is used when that cannot be read, and it is the speed the NIC is expected to run at. A failing instance reports ``peak <value> Gbps (at msg_size <size>) is below the <bar> Gbps bar for a <speed> Mb/s NIC``, with the node and GPU index. The Run Deck lists every gated instance under Path bars.
 
 Runs under ``loopback`` are one per GPU and NIC pair on each node. Loopback keeps the guide's ``-b`` bidirectional flag.

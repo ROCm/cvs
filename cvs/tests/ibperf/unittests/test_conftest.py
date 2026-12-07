@@ -148,6 +148,10 @@ class TestConfigDictPathSurface(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'nic_link_speed'):
             self._load(nic_link_speed='400G')
 
+    def test_shipped_bars_for_other_paths_do_not_warn_without_path_type_list(self):
+        with self.assertNoLogs(conftest.log, level='WARNING'):
+            self._load(path_bars={'loopback': {'400000': '390'}, 'gpu_switch_gpu': {'400000': '770'}})
+
     def test_invalid_sweep_mode_fails_at_load(self):
         with self.assertRaisesRegex(ValueError, 'sweep_mode'):
             self._load(sweep_mode='everything')

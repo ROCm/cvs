@@ -362,10 +362,10 @@ class _Deck:
                         qp,
                         self.name(verdict["node"]),
                         verdict["instance"],
-                        f"{verdict['speed'] // 1000}G",
+                        f"{verdict['speed'] // 1000}G" if verdict["speed"] else "unreadable",
                         round(verdict["peak"], 2),
                         _tick(verdict["size"]),
-                        f"{verdict['bar']:g}",
+                        "none" if verdict["bar"] is None else f"{verdict['bar']:g}",
                         "pass" if verdict["ok"] else "fail",
                     ]
                 )

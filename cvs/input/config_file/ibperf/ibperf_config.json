@@ -37,8 +37,6 @@
        "_comment_verify_bw": "String \"True\" or \"False\". True: fail a GPU that misses its expected_results threshold, for bandwidth and latency. False: record results without gating.",
        "sweep_mode": "list",
        "_comment_sweep_mode": "list (default): one perftest -s run per msg_size_list entry, each bandwidth run lasting duration seconds. all: one perftest -a run per test and path that walks every size from 2 B to 8 MiB (duration, msg_size_list are not used for it).",
-       "path_type_list": [ "gpu_switch_gpu" ],
-       "_comment_path_type_list": "Path types to run, each reported separately: loopback (GPU to adjacent NIC on one node, 127.0.0.1), nic_switch_nic (NIC to switch to NIC across a node pair, no GPU memory), gpu_switch_gpu (GPU to switch to GPU across a node pair). Omit the key to run gpu_switch_gpu only.",
        "nic_link_speed": "400000",
        "_comment_nic_link_speed": "Fallback NIC link speed in Mb/s, used to pick the path_bars entry when the speed cannot be read from /sys/class/net/<iface>/speed. 400000 is 400 Gb/s.",
        "path_bars": {
