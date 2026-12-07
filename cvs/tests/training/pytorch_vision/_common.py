@@ -465,8 +465,9 @@ def metric(  # noqa: PLR0913
         name = f"training.{metric_name}"
         unit = METRIC_UNITS.get(metric_name, "-")
         spec = cell_thresholds.get(name)
+        info_only = isinstance(spec, dict) and spec.get("kind") == "info"
         if name not in actuals:
-            if name in cell_thresholds:
+            if spec is not None and not info_only:
                 reason = f"declared metric was not produced for {cell}: {name}"
             elif metric_name in required:
                 reason = f"required metric was not produced: {name}"
@@ -479,7 +480,6 @@ def metric(  # noqa: PLR0913
 
         value = actuals[name]
         log.info("%s %s=%s %s", host, name, value, unit)
-        info_only = isinstance(spec, dict) and spec.get("kind") == "info"
         if not enforce or spec is None or info_only:
             _record_metric_row(metric_rows, label, name, spec, value, unit, "RECORD")
             if enforce and spec is None and metric_name in GATED_METRICS:

@@ -412,7 +412,8 @@ checked even after one fails; the test then fails once, listing every failure.
      - no threshold, an ``info`` threshold, or ``enforce_thresholds`` is false — value logged, not gated
 
 A metric the run did not produce shows as skipped, unless the threshold file
-declares it or the run mode requires it, which fails the test. With
+gates it (any kind other than ``info``) or the run mode requires it, which
+fails the test. With
 ``enforce_thresholds`` on, a gated metric with no threshold also fails.
 
 Metrics surfaced (namespace ``training.*``): ``images_per_sec``,
