@@ -563,7 +563,7 @@ def tier2_runner_outcome(rows):
     """
     if any(row_is_failure(row) for row in rows):
         return 'fail'
-    if rows and not rows_were_measured(rows):
+    if not rows_were_measured(rows):
         return 'skip'
     return 'pass'
 

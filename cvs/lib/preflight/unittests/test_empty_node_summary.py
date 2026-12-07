@@ -53,6 +53,12 @@ class TestEmptyNodeSetIsNotAPass(unittest.TestCase):
         self.assertEqual(self.generator._summarize_connectivity_results(pairs)['status'], 'ERROR')
         self.assertEqual(self.generator._summarize_ssh_connectivity_results(pairs)['status'], 'ERROR')
 
+    def test_nodes_without_tier2_metrics_are_skipped_not_passed(self):
+        tier2 = {'tier2_perf': True, 'node_results': {'node0': {'status': 'PASS', 'node_payload': {}}}}
+        summary = self.generator._summarize_node_smoke_tier2_results(tier2)
+        self.assertEqual(summary['status'], 'SKIPPED')
+        self.assertIn('no Tier 2 metrics', summary['summary'])
+
     def test_measured_results_still_pass(self):
         tier1 = {'node_results': {'node0': {'status': 'PASS'}}, 'failed_nodes': [], 'unknown_nodes': []}
         tier1_summary = self.generator._summarize_node_smoke_tier1_results(tier1)
