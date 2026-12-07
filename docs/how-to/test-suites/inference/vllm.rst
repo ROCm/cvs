@@ -223,8 +223,8 @@ row. The row names correspond to the test functions:
        inter-container sshd.
    * - ``test_wide_ep_mori``
      - ``vllm_distributed`` only. Check that every node's container can
-       import ``mori``. Skipped unless wide-EP is on. See
-       :ref:`vllm-wide-ep-run`.
+       import ``mori``.
+       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
        count on every node, on one host too.
