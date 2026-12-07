@@ -11,7 +11,7 @@ try:
 except ImportError:
     Image = None
 
-_MODULE = Path(__file__).resolve().parents[5] / "build_tools" / "pytorch_vision" / "sanitize_imagefolder.py"
+_MODULE = Path(__file__).resolve().parents[1] / "pytorch_vision" / "sanitize_imagefolder.py"
 _spec = importlib.util.spec_from_file_location("sanitize_imagefolder", _MODULE)
 sanitize = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sanitize)

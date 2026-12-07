@@ -4,10 +4,11 @@ import re
 import warnings
 from collections import Counter
 
-from pydantic import Field, create_model, field_validator, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, create_model, field_validator, model_validator
 
 from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS, METRIC_PREFIX, METRIC_UNITS, QUALITY_METRICS
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Forbid, substitute_config
+from cvs.parsers.schemas import FiniteNumber, _changeme_paths
 
 
 _ALLOWED_GPU_NAMES = ("MI300X", "MI325X", "MI355X")
@@ -629,19 +630,10 @@ VisionVariantConfig = create_model(
 )
 
 
-def _check_no_changeme(node, path="", offenders=None):
-    if offenders is None:
-        offenders = []
-    if isinstance(node, dict):
-        for key, value in node.items():
-            _check_no_changeme(value, f"{path}.{key}" if path else key, offenders)
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            _check_no_changeme(value, f"{path}[{index}]", offenders)
-    elif isinstance(node, str) and "<changeme" in node:
-        offenders.append(path)
-    if not path and offenders:
-        raise ValueError(f"config has unfilled '<changeme...>' placeholder in: {', '.join(offenders)}")
+def _check_no_changeme(raw):
+    found = [path.lstrip(".") for path in _changeme_paths(raw, "")]
+    if found:
+        raise ValueError(f"replace <changeme> with the value for your setup in {', '.join(found)}")
 
 
 def resolve_node_thresholds(thresholds, num_nodes):
@@ -696,8 +688,15 @@ _SPEC_REQUIRES = {
 }
 
 
+_FINITE_NUMBER = TypeAdapter(FiniteNumber)
+
+
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+    try:
+        _FINITE_NUMBER.validate_python(value)
+    except ValidationError:
+        return False
+    return True
 
 
 def _spec_field_problem(spec):

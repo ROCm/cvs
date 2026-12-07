@@ -284,15 +284,6 @@ def throughput_overhead_pct(baseline_images_per_sec, candidate_images_per_sec):
     return (baseline / candidate - 1.0) * 100.0
 
 
-def accuracy_from_counts(top1_correct, top5_correct, sample_count):
-    """Convert globally summed correct/sample counts into percentages."""
-    if sample_count <= 0:
-        raise ValueError("distributed accuracy requires a positive sample count")
-    if not 0 <= top1_correct <= top5_correct <= sample_count:
-        raise ValueError("distributed accuracy counts must satisfy 0 <= top1 <= top5 <= samples")
-    return 100.0 * top1_correct / sample_count, 100.0 * top5_correct / sample_count
-
-
 def loss_curve_decreased(losses, minimum_points=2):
     """Return whether the least-squares loss slope is finite and negative."""
     if len(losses) < minimum_points:
@@ -305,57 +296,6 @@ def loss_curve_decreased(losses, minimum_points=2):
     numerator = sum((index - x_mean) * (value - y_mean) for index, value in enumerate(values))
     denominator = sum((index - x_mean) ** 2 for index in range(len(values)))
     return denominator > 0 and numerator / denominator < 0
-
-
-def convergence_point(
-    evaluations,
-    target_top1_pct=None,
-    target_eval_loss=None,
-    loss_series=None,
-    target_train_loss=None,
-):
-    """First (step, elapsed seconds) at which every configured target holds.
-
-    Follows the same definition as
-    ``cvs.lib.training.jaxmaxtext``'s ``compute_convergence``: a target is a
-    threshold the run must cross, an unset target is simply not a criterion, and
-    a target that is never reached yields ``None`` rather than a partial
-    result - so an uncalibrated target can neither gate nor mislead.
-
-    Two granularities are supported, mirroring their ``target_metric`` choice:
-
-    - ``target_train_loss`` is checked against every sampled training step, so
-      convergence is measurable in a short run and without evaluation at all.
-    - ``target_top1_pct`` and ``target_eval_loss`` are checked against
-      evaluation records, which only exist at eval cadence.
-
-    When targets of both kinds are configured, convergence is the later of the
-    two points, because every configured criterion has to hold simultaneously.
-    """
-    eval_point = None
-    if target_top1_pct is not None or target_eval_loss is not None:
-        for item in evaluations or []:
-            top1_ok = target_top1_pct is None or item.get("top1_accuracy_pct", -math.inf) >= target_top1_pct
-            loss_ok = target_eval_loss is None or item.get("eval_loss", math.inf) <= target_eval_loss
-            if top1_ok and loss_ok:
-                eval_point = (int(item["step"]), float(item["time_seconds"]))
-                break
-        if eval_point is None:
-            return None
-
-    train_point = None
-    if target_train_loss is not None:
-        for item in loss_series or []:
-            if item.get("loss", math.inf) <= target_train_loss:
-                train_point = (int(item["step"]), float(item["time_seconds"]))
-                break
-        if train_point is None:
-            return None
-
-    candidates = [p for p in (eval_point, train_point) if p is not None]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda p: p[0])
 
 
 def codecarbon_tracking_active(payload, expected_gpus):

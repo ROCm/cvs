@@ -3,9 +3,7 @@ import unittest
 from cvs.lib.training.pytorch_vision.utils.metrics import (
     compute_scaling_efficiency,
     ARTIFACT_METRICS,
-    accuracy_from_counts,
     codecarbon_tracking_active,
-    convergence_point,
     gradient_accumulation_overhead_pct,
     loss_curve_decreased,
     parse_codecarbon_metrics,
@@ -79,24 +77,8 @@ class TestTrainingMetrics(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "candidate"):
             throughput_overhead_pct(1000.0, 0.0)
 
-    def test_distributed_accuracy_uses_summed_counts(self):
-        self.assertEqual(accuracy_from_counts(7, 9, 10), (70.0, 90.0))
-
-    def test_distributed_accuracy_rejects_invalid_counts(self):
-        with self.assertRaisesRegex(ValueError, "0 <= top1"):
-            accuracy_from_counts(9, 8, 10)
-
-    def test_loss_curve_and_convergence(self):
+    def test_loss_curve_decreases(self):
         self.assertTrue(loss_curve_decreased([5.0, 4.5, 4.0]))
-        point = convergence_point(
-            [
-                {"step": 100, "time_seconds": 10, "top1_accuracy_pct": 60, "eval_loss": 2.0},
-                {"step": 200, "time_seconds": 20, "top1_accuracy_pct": 70, "eval_loss": 1.5},
-            ],
-            target_top1_pct=65,
-            target_eval_loss=1.6,
-        )
-        self.assertEqual(point, (200, 20.0))
 
     def test_required_metrics_are_mode_aware(self):
         perf = required_metrics_for_run("perf", "synthetic")
@@ -179,46 +161,6 @@ class TestScalingEfficiency(unittest.TestCase):
     def test_missing_node_counts_are_record_only(self):
         self.assertIsNone(compute_scaling_efficiency(20000.0, 0, 10000.0, 1))
         self.assertIsNone(compute_scaling_efficiency(20000.0, 2, 10000.0, 0))
-
-
-class TestConvergenceSemantics(unittest.TestCase):
-    """Matches cvs.lib.training.jaxmaxtext's compute_convergence definition."""
-
-    EVALS = [
-        {"step": 1252, "top1_accuracy_pct": 2.1, "eval_loss": 9.9, "time_seconds": 160.0},
-        {"step": 2504, "top1_accuracy_pct": 4.2, "eval_loss": 9.4, "time_seconds": 317.0},
-        {"step": 5000, "top1_accuracy_pct": 6.5, "eval_loss": 9.0, "time_seconds": 615.0},
-    ]
-    SERIES = [
-        {"step": 100, "loss": 6.9, "time_seconds": 12.0},
-        {"step": 1000, "loss": 4.9, "time_seconds": 120.0},
-        {"step": 5000, "loss": 2.5, "time_seconds": 610.0},
-    ]
-
-    def test_no_target_is_not_a_criterion(self):
-        self.assertIsNone(convergence_point(self.EVALS))
-
-    def test_train_loss_target_needs_no_evaluations(self):
-        """The point of adopting the jax train-loss target: convergence becomes
-        measurable in a short run with eval disabled entirely."""
-        self.assertEqual(convergence_point([], loss_series=self.SERIES, target_train_loss=5.0), (1000, 120.0))
-
-    def test_eval_loss_target_uses_eval_cadence(self):
-        self.assertEqual(convergence_point(self.EVALS, target_eval_loss=9.5), (2504, 317.0))
-
-    def test_top1_target_uses_eval_cadence(self):
-        self.assertEqual(convergence_point(self.EVALS, target_top1_pct=4.0), (2504, 317.0))
-
-    def test_all_configured_targets_must_hold_so_the_later_point_wins(self):
-        point = convergence_point(self.EVALS, target_eval_loss=9.5, loss_series=self.SERIES, target_train_loss=2.6)
-        self.assertEqual(point, (5000, 610.0))
-
-    def test_unreached_target_yields_nothing_rather_than_a_partial_result(self):
-        self.assertIsNone(convergence_point(self.EVALS, target_top1_pct=75.5))
-        self.assertIsNone(convergence_point([], loss_series=self.SERIES, target_train_loss=0.1))
-        self.assertIsNone(
-            convergence_point(self.EVALS, target_eval_loss=9.5, loss_series=self.SERIES, target_train_loss=0.1)
-        )
 
 
 class TestTierMetricSpecs(unittest.TestCase):

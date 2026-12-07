@@ -10,6 +10,7 @@ try:
     from cvs.lib.training.pytorch_vision import benchmark, tasks
     from cvs.lib.training.pytorch_vision.benchmark import (
         _HFStepTimer,
+        _accuracy_from_totals,
         _build_lr_scheduler,
         _eval_ranks,
         _evaluation_meets_convergence_target,
@@ -23,6 +24,7 @@ except ModuleNotFoundError:
     torch = None
     benchmark = None
     tasks = None
+    _accuracy_from_totals = None
     _build_lr_scheduler = None
     _eval_ranks = None
     _evaluation_meets_convergence_target = None
@@ -76,6 +78,15 @@ class TestLearningRateSchedule(unittest.TestCase):
         scheduler = _build_lr_scheduler(optimizer, args, steps_per_epoch=None)
         self._advance(optimizer, scheduler, 5)
         self.assertEqual(optimizer.param_groups[0]["lr"], 1.0)
+
+    def test_distributed_accuracy_uses_summed_counts(self):
+        self.assertEqual(_accuracy_from_totals(7, 9, 10), (70.0, 90.0))
+
+    def test_distributed_accuracy_rejects_invalid_totals(self):
+        with self.assertRaisesRegex(ValueError, "invalid distributed accuracy totals"):
+            _accuracy_from_totals(9, 8, 10)
+        with self.assertRaisesRegex(ValueError, "no samples"):
+            _accuracy_from_totals(0, 0, 0)
 
     def test_convergence_target_uses_accuracy_and_optional_loss(self):
         args = SimpleNamespace(
