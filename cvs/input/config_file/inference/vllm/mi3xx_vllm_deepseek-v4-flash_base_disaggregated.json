@@ -18,6 +18,10 @@
     "_comment_socket_interfaces": "A role that spans more than one host also needs NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME set together: NCCL_SOCKET_IFNAME is the Linux netdev of the selected RNICs, and the other two generally use the frontend or control-plane NIC. With NCCL_IB_HCA set here, CVS does not discover the HCAs.",
     "env": {
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
+      "NCCL_SOCKET_IFNAME": "<changeme>",
+      "GLOO_SOCKET_IFNAME": "<changeme>",
+      "TP_SOCKET_IFNAME": "<changeme>",
+      "NCCL_IB_GID_INDEX": "<changeme>",
       "NCCL_DEBUG": "ERROR",
       "VLLM_ROCM_USE_AITER": "1",
       "VLLM_ROCM_USE_AITER_MHA": "0",
