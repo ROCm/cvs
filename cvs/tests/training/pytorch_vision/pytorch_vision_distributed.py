@@ -12,7 +12,7 @@ Tests performed (in order):
 5. test_real_data_smoke[sweep]        - rocAL smoke profiles only: short real-data run
 6. test_training[sweep]               - Run one training sweep across all nodes
 7. test_rocal_overhead_comparisons    - Require the rocAL CPU/GPU and augmentation baselines
-8. test_metric[sweep-metric]          - Validate each metric against its threshold
+8. test_metric[sweep]                 - Validate every metric against its threshold
 9. test_loss_curve[sweep]             - Render the loss curve and check it decreases
 10. test_convergence[sweep]            - Steps/time to the configured accuracy target
 11. test_print_results_table          - Console tables + metric-results HTML
@@ -91,12 +91,10 @@ def test_rocal_overhead_comparisons(variant_config, training_results):
     return _common.rocal_overhead_comparisons(variant_config, training_results)
 
 
-def test_metric(  # noqa: PLR0913
-    sweep_name, metric, variant_config, training_results, metric_rows, lifecycle, request
-):
-    """One row per (sweep, metric): assert the parsed value against the sweep's
-    threshold cell and record PASS / FAIL / RECORD."""
-    return _common.metric(sweep_name, metric, variant_config, training_results, metric_rows, lifecycle, request)
+def test_metric(sweep_name, variant_config, training_results, metric_rows, lifecycle, request):
+    """One row per sweep: check every metric against the sweep's threshold cell and
+    record each verdict (PASS / FAIL / RECORD / skip) in a collapsible panel."""
+    return _common.metric(sweep_name, variant_config, training_results, metric_rows, lifecycle, request)
 
 
 def test_loss_curve(  # noqa: PLR0913

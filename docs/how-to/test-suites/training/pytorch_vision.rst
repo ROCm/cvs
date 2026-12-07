@@ -147,8 +147,7 @@ parametrization and all fixtures and hooks live in ``conftest.py``.
 Test lifecycle (report rows)
 ============================
 
-Tests run in this pinned order. ``[sweep]`` = one row per enabled sweep;
-``[sweep-metric]`` = one row per metric per sweep.
+Tests run in this pinned order. ``[sweep]`` = one row per enabled sweep.
 
 .. list-table::
    :header-rows: 1
@@ -187,9 +186,9 @@ Tests run in this pinned order. ``[sweep]`` = one row per enabled sweep;
      - once
      - Require a GPU-standard baseline for every CPU-decode and heavy-augmentation sweep
    * - 8
-     - ``test_metric[sweep-metric]``
-     - per sweep x metric
-     - Threshold PASS/FAIL per metric
+     - ``test_metric[sweep]``
+     - per sweep
+     - Threshold verdict for every metric, shown as a collapsible per-metric panel
    * - 9
      - ``test_loss_curve[sweep]``
      - per sweep
@@ -393,8 +392,11 @@ value without gating it.
 Metrics and PASS/FAIL
 =====================
 
-Each ``test_metric[sweep-metric]`` compares the parsed metric against its
-threshold spec in the sweep's cell of the threshold file and reports one of:
+Each ``test_metric[sweep]`` compares every parsed metric against its threshold
+spec in the sweep's cell of the threshold file. The pytest HTML report shows the
+per-metric verdicts in a collapsible panel under that row, and the sweep's
+``metric_results.html`` lists them as one of the statuses below. Every metric is
+checked even after one fails; the test then fails once, listing every failure.
 
 .. list-table::
    :header-rows: 1
@@ -407,7 +409,11 @@ threshold spec in the sweep's cell of the threshold file and reports one of:
    * - FAIL
      - value violates the threshold
    * - RECORD
-     - no threshold, or ``enforce_thresholds`` is false — value logged, not gated
+     - no threshold, an ``info`` threshold, or ``enforce_thresholds`` is false — value logged, not gated
+
+A metric the run did not produce shows as skipped, unless the threshold file
+declares it or the run mode requires it, which fails the test. With
+``enforce_thresholds`` on, a gated metric with no threshold also fails.
 
 Metrics surfaced (namespace ``training.*``): ``images_per_sec``,
 ``images_per_sec_per_gpu``, ``tflops_per_sec_per_gpu``, ``mfu_pct``,
