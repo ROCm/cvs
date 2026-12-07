@@ -52,18 +52,30 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - ``test_model_fetch``
      - Stage model weights.
    * - 6
-     - ``test_openai_compatible_smoke``
-     - Short-lived server; verifies the OpenAI-compatible API answers.
+     - ``test_launch_prefill_servers``
+     - ``vllm_disagg_distributed`` only. Launch the prefill instance for the first benchmark cell.
    * - 7
+     - ``test_launch_decode_servers``
+     - ``vllm_disagg_distributed`` only. Launch the decode instance.
+   * - 8
+     - ``test_poll_for_server_ready``
+     - ``vllm_disagg_distributed`` only. Wait until both instances answer.
+   * - 9
+     - ``test_launch_proxy_router``
+     - ``vllm_disagg_distributed`` only. Start the proxy on the first prefill host.
+   * - 10
+     - ``test_openai_compatible_smoke``
+     - Short-lived server; verifies the OpenAI-compatible API answers. ``vllm_disagg_distributed`` checks the live proxy instead.
+   * - 11
      - ``test_vllm_inference``
      - Run one benchmark cell (parametrized per sweep run) and verify its metrics; configured threshold gates are listed as subtests.
-   * - 8
+   * - 12
      - ``test_accuracy_eval``
      - lm-eval accuracy tasks, if any are configured.
-   * - 9
+   * - 13
      - ``test_print_results_table``
      - Console + report summary table.
-   * - 10
+   * - 14
      - ``test_teardown``
      - Stop the server and tear down the container.
 
@@ -638,8 +650,9 @@ Disaggregated prefill and decode
 
 ``vllm_disagg_distributed`` runs one prefill instance and one decode instance on
 separate host groups, behind a proxy on ``server_params.port``. Each instance takes
-the shared ``server_params`` (``tp``, ``pp``, ``dp``, ``ep`` and ``engine_args``)
-and then the ``disaggregation`` block for its role.
+the shared ``server_params`` (``tp``, ``pp``, ``dp``, ``ep`` and ``engine_args``).
+The disaggregated keys below sit beside them in ``server_params``, the same flat layout
+SGLang uses for its disaggregated keys.
 
 .. list-table::
    :widths: 3 2 5
@@ -653,25 +666,43 @@ and then the ``disaggregation`` block for its role.
      - Hosts in the prefill group, taken from the front of the host list. Null splits
        the hosts in half and needs an even host count. It must leave at least one host
        for each role. Other suites reject it.
-   * - ``disaggregation.prefill.port``, ``disaggregation.decode.port``
+   * - ``server_params.kv_connector``
+     - ``MoRIIOConnector``
+     - KV-cache transfer connector for both roles: ``MoRIIOConnector`` or
+       ``MooncakeConnector``. ``NixlConnector`` is not supported. CVS writes each role's
+       ``kv_transfer_config`` from this key, so ``kv_transfer_config`` in any
+       ``engine_args`` field is rejected.
+   * - ``server_params.kv_connector_extra_config``
+     - ``{}``
+     - Connector options, written under ``kv_connector_extra_config``. MoRIIOConnector
+       manages ``proxy_ip``, ``proxy_ping_port``, ``http_port``, ``handshake_port`` and
+       ``notify_port`` itself, so set those with the flat keys instead.
+   * - ``server_params.prefill_port``, ``server_params.decode_port``
      - ``8100``, ``8200``
      - ``vllm serve`` port of each instance. The two ports and ``server_params.port``
        must differ.
-   * - ``disaggregation.prefill.engine_args``, ``disaggregation.decode.engine_args``
+   * - ``server_params.prefill_engine_args``, ``server_params.decode_engine_args``
      - ``{}``
      - Role-specific ``vllm serve`` options, merged over ``server_params.engine_args``
        and flattened the same way. They cannot name a shared field or a flag CVS sets
        itself.
-   * - ``disaggregation.side_channel_port``
-     - ``5600``
-     - NIXL side-channel port (``VLLM_NIXL_SIDE_CHANNEL_PORT``) of each instance. Each
-       instance's ``VLLM_NIXL_SIDE_CHANNEL_HOST`` is set to its first host.
+   * - ``server_params.bootstrap_port``
+     - ``8998``
+     - MooncakeConnector only: bootstrap server port of the prefill instance.
+   * - ``server_params.proxy_ping_port``
+     - ``36367``
+     - MoRIIOConnector only: port on the proxy where each instance registers its
+       address.
+   * - ``server_params.handshake_port``, ``server_params.notify_port``
+     - ``6301``, ``61005``
+     - MoRIIOConnector only: first handshake and notify ports of each instance. Each
+       node uses these base ports for its connector handshake.
 
-``server_params.engine_args`` or the role ``engine_args`` must set ``kv_transfer_config``
-with ``kv_connector`` ``NixlConnector``. The suite checks this before it starts a
-container. A role with more than one host follows the multi-host rules in
-:ref:`vllm-backends`, and ``test_discover_topology`` checks the GPU count of every host. Cells run through the proxy, so the cell key
-describes one instance and throughput per GPU divides by the GPUs of both.
+The suite checks the connector settings before it starts a container: MoRIIOConnector
+requires each role to run on one host, while MooncakeConnector allows several. A role with
+more than one host follows the multi-host rules in :ref:`vllm-backends`, and
+``test_discover_topology`` checks the GPU count of every host. Cells run through the proxy,
+so the cell key describes one instance and throughput per GPU divides by the GPUs of both.
 
 Environment variables: two mechanisms
 -------------------------------------

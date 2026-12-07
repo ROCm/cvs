@@ -257,6 +257,27 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
             self.assertIn(f"--port {port}", launches[0])
             self.assertIn("MoRIIOConnector", launches[0])
 
+    def test_each_role_can_be_launched_on_its_own(self):
+        orch = FakeOrch(hosts=[PREFILL, DECODE])
+        job = new_job(orch)
+        job.build_server_cmd()
+        job.start_prefill()
+        self.assertEqual(len(commands_for(orch, PREFILL, "vllm serve")), 1)
+        self.assertEqual(commands_for(orch, DECODE, "vllm serve"), [])
+        job.start_decode()
+        self.assertEqual(len(commands_for(orch, DECODE, "vllm serve")), 1)
+        self.assertEqual(len(commands_for(orch, PREFILL, "vllm serve")), 1)
+
+    def test_servers_become_ready_before_the_proxy_is_started(self):
+        orch = ScriptedOrch([PREFILL, DECODE])
+        job = new_job(orch)
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            job.wait_servers_ready()
+            self.assertEqual(commands_for(orch, PREFILL, "base64 -d"), [])
+            job.start_proxy()
+        self.assertEqual(len(commands_for(orch, PREFILL, "base64 -d")), 1)
+        self.assertTrue(commands_for(orch, PREFILL, "/health"))
+
     def test_mooncake_prefill_sets_the_bootstrap_port_and_decode_sets_none(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])
         job = new_job(orch, config=load_config(connector="MooncakeConnector"))

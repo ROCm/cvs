@@ -4,7 +4,7 @@ The orchestrator hosts split in two: the first `server_params.prefill_nnodes`
 hosts (half of them when it is null) serve the prefill instance and the rest
 serve the decode instance. A proxy on the first prefill host takes the client
 requests, runs each prompt on the prefill instance and hands the KV cache to the
-decode instance over the configured `kv_transfer_config` connector.
+decode instance over the `server_params.kv_connector` connector.
 
 Run:
   cvs run vllm_disagg_distributed \\
@@ -18,14 +18,19 @@ Tests performed (in order):
 4. test_wide_ep_mori              - Wide-EP only: check every node's container can import mori
 5. test_discover_topology         - Check each role's GPUs per node and resolve the IB HCAs across nodes
 6. test_model_fetch               - Verify every node's model cache has weights
-7. test_openai_compatible_smoke   - Short-lived prefill, decode and proxy answer the OpenAI-compatible API
-8. test_vllm_inference[cell]      - Benchmark one sweep cell through the proxy and verify its metrics
-9. test_accuracy_eval[task]       - lm-eval accuracy tasks, if configured
-10. test_print_results_table      - Console summary table
-11. test_teardown                 - Tear the containers down
+7. test_launch_prefill_servers    - Launch the prefill instance on the prefill hosts
+8. test_launch_decode_servers     - Launch the decode instance on the decode hosts
+9. test_poll_for_server_ready     - Wait for both instances to answer
+10. test_launch_proxy_router      - Launch the proxy on the first prefill host
+11. test_openai_compatible_smoke  - The OpenAI-compatible API answers through the proxy
+12. test_vllm_inference[cell]     - Benchmark one sweep cell through the proxy and verify its metrics
+13. test_accuracy_eval[task]      - lm-eval accuracy tasks, if configured
+14. test_print_results_table      - Console summary table
+15. test_teardown                 - Tear the containers down
 
-Cells are parametrized from the config's `runs`; the shared stage logic lives
-in _common.py.
+The launch stages start the servers of the first cell; later cells reuse them
+while their server signature matches and restart all three otherwise. Cells are
+parametrized from the config's `runs`; the shared stage logic lives in _common.py.
 '''
 
 from cvs.lib.inference.utils import inference_suite_lifecycle
@@ -64,9 +69,29 @@ def test_model_fetch(orch, variant_config, lifecycle, request):
     return _common.model_fetch(orch, variant_config, lifecycle, request)
 
 
-def test_openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, request):
-    """Start short-lived prefill and decode servers and a proxy, and check the OpenAI-compatible endpoints answer."""
-    return _common.openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, request)
+def test_launch_prefill_servers(orch, variant_config, vllm_targets, lifecycle, request):
+    """Launch the prefill instance of the first sweep cell on the prefill hosts."""
+    return _common.launch_prefill_servers(orch, variant_config, lifecycle, request)
+
+
+def test_launch_decode_servers(lifecycle, request):
+    """Launch the decode instance on the decode hosts."""
+    return _common.launch_decode_servers(lifecycle, request)
+
+
+def test_poll_for_server_ready(orch, lifecycle, request):
+    """Wait for the prefill and decode instances to answer."""
+    return _common.poll_for_server_ready(orch, lifecycle, request)
+
+
+def test_launch_proxy_router(lifecycle, request):
+    """Launch the proxy on the first prefill host and wait until it is healthy."""
+    return _common.launch_proxy_router(lifecycle, request)
+
+
+def test_openai_compatible_smoke(lifecycle, request):
+    """Check the OpenAI-compatible endpoints answer through the live proxy."""
+    return _common.disagg_openai_smoke(lifecycle, request)
 
 
 def test_vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecycle, request, subtests):

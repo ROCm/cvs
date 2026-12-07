@@ -46,11 +46,15 @@ STAGE_RANK = {
     "test_wide_ep_mori": 3,
     "test_discover_topology": 4,
     "test_model_fetch": 5,
-    "test_openai_compatible_smoke": 6,
-    VLLM_INFERENCE_TEST: 7,
-    "test_accuracy_eval": 8,
-    "test_print_results_table": 9,
-    "test_teardown": 10,
+    "test_launch_prefill_servers": 6,
+    "test_launch_decode_servers": 7,
+    "test_poll_for_server_ready": 8,
+    "test_launch_proxy_router": 9,
+    "test_openai_compatible_smoke": 10,
+    VLLM_INFERENCE_TEST: 11,
+    "test_accuracy_eval": 12,
+    "test_print_results_table": 13,
+    "test_teardown": 14,
 }
 
 
@@ -126,6 +130,8 @@ class _Lifecycle:
         self.live_server_job = None
         self.model_load_s = None
         self.model_load_memory_mb = None
+        self.launch_started = None
+        self.launch_gpu_before = {}
 
     def record(self, nodeid, label, value, unit="s"):
         self.report.setdefault(nodeid, []).append((label, value, unit))

@@ -68,6 +68,9 @@
       "container_launch",
       "topology_discovery",
       "model_fetch",
+      "prefill_launch",
+      "decode_launch",
+      "proxy_router_launch",
       "openai_smoke",
       "server_ready",
       "teardown"

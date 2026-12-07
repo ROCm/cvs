@@ -308,6 +308,104 @@ def openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, reque
     log.info("OpenAI-compatible smoke results:\n%s", "\n".join(summary))
 
 
+def _cell_job(orch, variant_config, run, lifecycle):
+    return _new_job(
+        orch,
+        variant_config,
+        isl=run.cell.isl,
+        osl=run.cell.osl,
+        concurrency=run.cell.concurrency,
+        num_prompts=run.benchmark_params["num_prompts"],
+        benchmark_params=run.benchmark_params,
+        ib_hcas=getattr(lifecycle, "ib_hcas", []),
+    )
+
+
+def _launched_job(lifecycle):
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    job = getattr(lifecycle, "live_server_job", None)
+    if job is None:
+        pytest.skip("no disaggregated servers were launched")
+    return job
+
+
+def _run_launch_step(lifecycle, request, label, step):
+    started = time.monotonic()
+    try:
+        step()
+    except Exception:
+        lifecycle.failed = True
+        job = getattr(lifecycle, "live_server_job", None)
+        _clear_live_server(lifecycle)
+        if job is not None:
+            job.dump_server_log()
+        raise
+    lifecycle.record(request.node.nodeid, label, time.monotonic() - started)
+
+
+def launch_prefill_servers(orch, variant_config, lifecycle, request):
+    """Launch the prefill instance for the first sweep cell; later cells with the same server signature reuse it."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    runs = variant_config.resolved_runs()
+    if not runs:
+        pytest.skip("the config has no runs")
+    _clear_live_server(lifecycle)
+    job = _cell_job(orch, variant_config, runs[0], lifecycle)
+    lifecycle.live_server_job = job
+
+    def step():
+        job.stop_server()
+        job.build_server_cmd()
+        lifecycle.launch_gpu_before = _gpu_snap(orch)
+        lifecycle.launch_started = time.monotonic()
+        job.start_prefill()
+
+    _run_launch_step(lifecycle, request, "prefill_launch", step)
+
+
+def launch_decode_servers(lifecycle, request):
+    job = _launched_job(lifecycle)
+    _run_launch_step(lifecycle, request, "decode_launch", job.start_decode)
+
+
+def poll_for_server_ready(orch, lifecycle, request):
+    """Wait for both instances to answer, and record the model load time and memory from the prefill launch on."""
+    job = _launched_job(lifecycle)
+
+    def step():
+        job.wait_servers_ready()
+        elapsed = time.monotonic() - lifecycle.launch_started
+        load_s, load_mb = _load_measurements(lifecycle.launch_gpu_before, _gpu_snap(orch), elapsed)
+        lifecycle.model_load_s = load_s
+        lifecycle.model_load_memory_mb = load_mb
+
+    _run_launch_step(lifecycle, request, "server_ready", step)
+
+
+def launch_proxy_router(lifecycle, request):
+    job = _launched_job(lifecycle)
+
+    def step():
+        job.start_proxy()
+        lifecycle.live_server_sig = job.server_signature()
+
+    _run_launch_step(lifecycle, request, "proxy_router_launch", step)
+
+
+def disagg_openai_smoke(lifecycle, request):
+    """Check the OpenAI-compatible endpoints answer through the live proxy."""
+    job = _launched_job(lifecycle)
+    summary = []
+
+    def step():
+        summary.extend(job.probe_openai_endpoints())
+
+    _run_launch_step(lifecycle, request, "openai_smoke", step)
+    log.info("OpenAI-compatible smoke results:\n%s", "\n".join(summary))
+
+
 def vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecycle, request, subtests):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
@@ -318,16 +416,7 @@ def vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecy
     load_mb = None
     poll_readings = []
     try:
-        job = _new_job(
-            orch,
-            variant_config,
-            isl=isl,
-            osl=osl,
-            concurrency=run.cell.concurrency,
-            num_prompts=run.benchmark_params["num_prompts"],
-            benchmark_params=run.benchmark_params,
-            ib_hcas=getattr(lifecycle, "ib_hcas", []),
-        )
+        job = _cell_job(orch, variant_config, run, lifecycle)
         signature = job.server_signature()
         measurements = _live_server_measurements(lifecycle, signature)
         if measurements is not None:

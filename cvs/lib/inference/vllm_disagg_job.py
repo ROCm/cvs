@@ -205,13 +205,24 @@ class VllmDisaggJob:
 
     def start_server(self):
         """Launch both instances; ``wait_ready`` starts the proxy once they are up."""
+        self.start_prefill()
+        self.start_decode()
+
+    def start_prefill(self):
         self.prefill.start_server()
+
+    def start_decode(self):
         self.decode.start_server()
 
     def is_ready(self):
         return self.prefill.is_ready() and self.decode.is_ready()
 
     def wait_ready(self):
+        self.wait_servers_ready()
+        self.start_proxy()
+
+    def wait_servers_ready(self):
+        """Wait for the prefill and decode instances to answer, failing early when either dies."""
         roles = (self.prefill, self.decode)
         log.info("waiting %ds for server logs to materialise", self.prefill._precheck_wait)
         time.sleep(self.prefill._precheck_wait)
@@ -236,6 +247,8 @@ class VllmDisaggJob:
         else:
             raise RuntimeError("vllm prefill and decode servers did not become ready before timeout")
 
+    def start_proxy(self):
+        """Launch the proxy on the first prefill host and wait until it reports healthy."""
         self._start_proxy()
         self._wait_proxy_healthy()
 

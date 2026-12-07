@@ -231,8 +231,16 @@ row. The row names correspond to the test functions:
    * - ``test_model_fetch``
      - Verify that ``paths.models_dir`` (``/models`` in the packaged file)
        contains bytes inside the container.
+   * - ``test_launch_prefill_servers``, ``test_launch_decode_servers``
+     - ``vllm_disagg_distributed`` only. Launch the prefill and decode instances
+       for the first benchmark cell.
+   * - ``test_poll_for_server_ready``
+     - ``vllm_disagg_distributed`` only. Wait until both instances answer.
+   * - ``test_launch_proxy_router``
+     - ``vllm_disagg_distributed`` only. Start the proxy on the first prefill host.
    * - ``test_openai_compatible_smoke``
-     - Short-lived server; the OpenAI-compatible API must respond.
+     - Short-lived server; the OpenAI-compatible API must respond. In
+       ``vllm_disagg_distributed``, the API must respond through the live proxy.
    * - ``test_vllm_inference[<cell>]``
      - One benchmark cell. ``<cell>`` is the canonical key, for example
        ``ISL=1024,OSL=1024,TP=8,PP=1,CONC=16``.

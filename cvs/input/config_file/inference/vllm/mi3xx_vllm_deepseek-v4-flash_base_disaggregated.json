@@ -59,7 +59,7 @@
       },
       "_comment": "Docker runtime and launch arguments applied on every participating node."
     },
-    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (MoRIIOConnector needs amd_mori; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
+    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (MoRIIOConnector needs amd_mori and, for this checkpoint's sparse MLA KV cache, vLLM v0.34.0 or newer; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
     "_comment_gpu_arch": "These backend settings follow the MI325X (gfx942) distributed config; revalidate them before using another GPU architecture."
   },
   "server_params": {
