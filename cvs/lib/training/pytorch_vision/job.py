@@ -3,6 +3,8 @@
 import base64
 import gzip
 import json
+import math
+import os
 import re
 import shlex
 import time
@@ -10,10 +12,18 @@ import uuid
 from pathlib import Path
 
 from cvs.lib import globals
+from cvs.lib.training.pytorch_vision.utils.metrics import (
+    compute_scaling_efficiency,
+    codecarbon_tracking_active,
+    parse_codecarbon_metrics,
+    to_training_metrics,
+)
+from cvs.lib.utils.gpu import agg_readings, start_gpu_poller, stop_and_collect_gpu_poller
 
 
 log = globals.log
 
+_RUN_ENV = "CVS_PTV_RUN_ID"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Printed by benchmark once warmup ends, and with the metrics on success.
 WARMUP_OK = "PYTORCH_VISION_WARMUP_OK"
@@ -131,6 +141,8 @@ class PyTorchVisionJob:
         self.checkpoint_path = f"{checkpoint_root}/checkpoint.pt"
         self.training_start_time = None
         self._dmesg_window = None
+        # Kernel-log findings of failed start attempts that were relaunched, by attempt.
+        self.dmesg_findings = {}
         self.monitor_metrics = {}
         self.run_elapsed_seconds = None
 
@@ -456,6 +468,9 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
             # single-node NNODES/NODE_RANK from training.env_vars.
             "NNODES": str(self.num_nodes),
             "NODE_RANK": str(node_rank),
+            # Every process this launch starts inherits it, whatever its command
+            # line; cleanup finds the launch's processes by it.
+            _RUN_ENV: self.run_id,
         }
         export_lines = []
         for name, value in exports.items():
@@ -475,6 +490,380 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
 
     def log_path(self, node_rank=0):
         return f"{self.output_dir}/training.node{node_rank}.log"
+
+    def run_benchmark(self):
+        if not self.variant.training.enabled:
+            raise RuntimeError("this PyTorch Vision profile is disabled")
+        retries = self.variant.training.startup_retries
+        started = time.monotonic()
+        result = None
+        launched = False
+        readings = None
+        telemetry_error = None
+        try:
+            for attempt in range(retries + 1):
+                # Each attempt is judged on its own kernel log and measured by its own
+                # poller, so a failed start's GPU errors and memory samples are neither
+                # lost behind a successful relaunch nor pooled into its peak.
+                self._open_dmesg_window(attempt + 1)
+                # Every node is polled so a distributed run reports the busiest GPU in
+                # the cluster. 5 s keeps an 8-hour run to a few thousand amd-smi reads
+                # on nodes that are being measured.
+                poller = start_gpu_poller(
+                    self.orch,
+                    self._poller_id(attempt + 1),
+                    poll_interval_s=5.0,
+                    nodes=list(self.orch.hosts) if self.variant.training.distributed else None,
+                    hard_cap_s=self.variant.training.timeout_s + 120,
+                )
+                started = time.monotonic()
+                try:
+                    result = self._launch()
+                finally:
+                    self.run_elapsed_seconds = time.monotonic() - started
+                    readings, telemetry_error = self._collect_telemetry(poller)
+                if attempt == retries or not self._failed_before_measuring(result):
+                    break
+                self._keep_failed_start(attempt + 1)
+                log.warning(
+                    "%s: launch ended before warmup finished on attempt %d; relaunching",
+                    self.sweep_name,
+                    attempt + 1,
+                )
+            self.startup_retries_used = attempt
+            launched = True
+        finally:
+            # Decided before telemetry is read: inside the except block below,
+            # the active exception would be the telemetry failure itself.
+            primary_failed = not launched or self._launch_failure(result) is not None
+            try:
+                if telemetry_error is not None:
+                    raise telemetry_error
+                self._set_monitor_metrics(readings)
+            except Exception:
+                if not primary_failed:
+                    raise
+                log.warning("AMD-SMI telemetry unusable for %s; preserving the primary error", self.sweep_name)
+        self._require_success(result, f"run PyTorch Vision sweep {self.sweep_name}")
+
+    def _poller_id(self, attempt):
+        # Unique per job and attempt: the poller's process marker and /tmp files come
+        # from this id, so two runs of one sweep in a reused container never share or
+        # stop each other's poller. The trailing underscore keeps "a1_" from matching
+        # inside "a10_".
+        return f"{self.sweep.label}_{self.run_id}_a{attempt}_"
+
+    def _collect_telemetry(self, poller):
+        """Stop the poller and return ``(readings, error)``; collection never raises.
+
+        A parsing failure is returned so the caller can decide, once it knows whether
+        the launch itself failed, whether the telemetry error or the launch error wins.
+        """
+        try:
+            return stop_and_collect_gpu_poller(self.orch, poller), None
+        except Exception as exc:
+            return None, exc
+
+    def _launch_failure(self, result):
+        try:
+            self._require_success(result, f"run PyTorch Vision sweep {self.sweep_name}")
+        except RuntimeError as exc:
+            return exc
+        return None
+
+    def _launch(self):
+        timeout = self.variant.training.timeout_s + 60
+        if self.variant.training.distributed:
+            # cmd_list[i] runs on hosts[i], which is the only way each node
+            # can receive its own --node-rank. This path has no `detailed`
+            # option, so per-host exit codes are unavailable; a failed rank
+            # is caught by the training-log scan and by parse_results,
+            # which rejects a missing or malformed artifact.
+            return self.orch.exec_cmd_list(
+                [self.build_command(node_rank=i) for i in range(self.num_nodes)],
+                timeout=timeout,
+            )
+        return self.orch.exec(self.build_command(), timeout=timeout, detailed=True)
+
+    @staticmethod
+    def _failed_before_measuring(result):
+        """True when the launch ended before the measured window began.
+
+        Warmup is where FSDP and the HF Trainer create their remaining
+        communicators, and the libdrm_amdgpu segfault that breaks NCCL starts
+        lands there too. Rank 0 prints WARMUP_OK as the measured window opens,
+        so a failure inside that window is never relaunched.
+        """
+        outputs = [_output_text(host_result) for host_result in (result or {}).values()]
+        return bool(outputs) and not any(WARMUP_OK in text or RUN_OK in text for text in outputs)
+
+    def _check_measured_steps(self, raw, metrics, host):
+        """A fixed-step artifact must report the steps it was asked to run.
+
+        A shorter run is accepted only when it was stopped on purpose: by convergence,
+        which must have recorded the step that reached the target, or by the duration cap.
+        """
+        training = self.variant.training
+        completed = raw.get("completed_steps")
+        requested = training.steps
+        if isinstance(completed, bool) or not isinstance(completed, int) or not 0 < completed <= requested:
+            raise RuntimeError(
+                f"invalid {self.workload} measured steps on {host}: completed_steps={completed!r}, requested {requested}"
+            )
+        if completed == requested:
+            return
+        stopped_on_target = training.convergence.stop_when_reached and "training.steps_to_target" in metrics
+        if not (stopped_on_target or training.max_duration_seconds is not None):
+            raise RuntimeError(
+                f"{self.workload} run on {host} completed {completed} of {requested} steps with no early stop configured"
+            )
+
+    def _keep_failed_start(self, attempt):
+        """Stop leftover ranks, scan the failed attempt's kernel log and keep its logs for the report."""
+        self.stop_training_processes()
+        # The next attempt opens a new window; scanning this one now keeps a GPU
+        # error from the failed start from disappearing behind a successful relaunch.
+        # Errors are recorded through the shared test-failure list, and the findings
+        # stay on the job for the report.
+        self.dmesg_findings[attempt] = self._dmesg_window.close_and_scan()
+        for node_rank in range(self.num_nodes):
+            source = self.log_path(node_rank)
+            target = f"{self.output_dir}/startup_failure{attempt}.node{node_rank}.log"
+            # The move succeeds when the source is gone afterwards, so a host that loses the
+            # race to archive a shared file, another host having moved it first, is not a failure.
+            result = self.orch.exec(
+                f"if [ -f {shlex.quote(source)} ]; then "
+                f"mv -f {shlex.quote(source)} {shlex.quote(target)} 2>/dev/null || [ ! -f {shlex.quote(source)} ]; fi",
+                timeout=30,
+                detailed=True,
+                print_console=False,
+            )
+            # The next attempt reuses this log name, so an unarchived log would be overwritten.
+            self._require_success(result, f"archive the log of failed start {attempt}")
+
+    def _set_monitor_metrics(self, readings):
+        if not readings:
+            raise RuntimeError("AMD-SMI memory tracking produced no valid samples")
+        aggregated = agg_readings(readings)
+        peak_used = aggregated.get("peak_gpu_memory_per_device_mb")
+        if peak_used is None:
+            raise RuntimeError("AMD-SMI memory tracking did not report per-device used memory")
+        # gpu.py labels VRAM readings MB (taken as MiB here); report GiB, as TorchTitan does.
+        self.monitor_metrics = {"training.peak_memory_used_gb": peak_used / 1024.0}
+
+    def _open_dmesg_window(self, attempt):
+        from cvs.lib.verify_lib import DmesgWindow
+
+        # Markers rather than `date`: dmesg's ISO clock drifts seconds ahead of
+        # wall time with uptime, which put a failed start's crash inside the
+        # relaunch's clock window.
+        label = f"PyTorch Vision {self.sweep_name} {os.path.basename(self.output_dir)} attempt {attempt}"
+        handle = getattr(self.orch, "all", None)
+        if handle is None or not hasattr(handle, "exec"):
+            raise RuntimeError("container orchestrator does not expose a host execution handle")
+        self._dmesg_window = DmesgWindow(_BoundedHostHandle(handle, self.orch.hosts), label, use_markers=True)
+        self._dmesg_window.open()
+        self.training_start_time = self._dmesg_window.start_time
+
+    def scan_dmesg_for_errors(self):
+        if self._dmesg_window is None:
+            raise RuntimeError("cannot verify dmesg without a training start marker")
+        self._dmesg_window.close_and_scan()
+
+    def verify_training_log(self):
+        patterns = self.variant.training.error_patterns
+        if not patterns:
+            return
+        result = self.orch.exec(
+            f"cat {self.log_glob}",
+            timeout=30,
+            detailed=True,
+            print_console=False,
+        )
+        self._require_success(result, f"read training log for {self.sweep_name}")
+        matches = {}
+        for host, host_result in result.items():
+            text = _output_text(host_result)
+            found = [name for name, pattern in patterns.items() if re.search(pattern, text, re.IGNORECASE)]
+            if found:
+                matches[host] = found
+        if matches:
+            raise RuntimeError(f"training log matched configured failure patterns: {matches}")
+
+    def parse_results(self):
+        result = self.orch.exec(
+            f"cat {shlex.quote(self.result_path)}",
+            timeout=30,
+            detailed=True,
+            print_console=False,
+        )
+        self._require_success(result, f"read result artifact for {self.sweep_name}")
+
+        parsed = {}
+        for host, host_result in result.items():
+            text = _output_text(host_result).strip()
+            if not text:
+                raise RuntimeError(f"empty result artifact on {host}: {self.result_path}")
+            try:
+                raw = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"invalid result artifact on {host}: {self.result_path}") from exc
+            expected_metadata = {
+                "workload": self.workload,
+                "model": self.sweep.model,
+                "backend": self.sweep.backend,
+                "precision": self.sweep.precision,
+                "image_size": self.sweep.image_size,
+                "batch_size_per_gpu": self.sweep.batch_size,
+                "gradient_accumulation_steps": self.sweep.gradient_accumulation_steps,
+                # Both scale with the cluster: one config must be able to run
+                # on any node count, so these are derived rather than declared.
+                "effective_global_batch_size": (
+                    self.sweep.batch_size
+                    * self.sweep.gradient_accumulation_steps
+                    * self.variant.training.gpus_per_node
+                    * self.num_nodes
+                ),
+                "world_size": self.variant.training.gpus_per_node * self.num_nodes,
+                "phase": self.variant.training.phase,
+                "run_mode": self.variant.training.run_mode,
+                "synthetic_data": self.sweep.data_mode == "synthetic",
+                "data_mode": self.sweep.data_mode,
+                "rocal_device": self.sweep.rocal_device,
+                "augmentation": self.sweep.augmentation,
+                "lr_schedule": {
+                    "name": self.variant.training.lr_schedule.name,
+                    "warmup_epochs": self.variant.training.lr_schedule.warmup_epochs,
+                    "milestones_epochs": self.variant.training.lr_schedule.milestones_epochs,
+                    "gamma": self.variant.training.lr_schedule.gamma,
+                },
+            }
+            mismatches = {
+                key: {"expected": expected, "actual": raw.get(key)}
+                for key, expected in expected_metadata.items()
+                if raw.get(key) != expected
+            }
+            if mismatches:
+                raise RuntimeError(f"unexpected {self.workload} result metadata on {host}: {mismatches}")
+            metrics = to_training_metrics(raw)
+            if self.variant.training.max_epochs is None:
+                self._check_measured_steps(raw, metrics, host)
+            expected_epochs = self.variant.training.max_epochs
+            completed_epochs_raw = raw.get("completed_epochs")
+            if expected_epochs is not None:
+                if self.variant.training.run_mode == "train_to_accuracy":
+                    if not isinstance(completed_epochs_raw, int) or not 0 < completed_epochs_raw <= expected_epochs:
+                        raise RuntimeError(
+                            f"invalid target-accuracy {self.workload} run length on {host}: "
+                            f"cap {expected_epochs} epochs, completed {completed_epochs_raw}"
+                        )
+                elif completed_epochs_raw != expected_epochs:
+                    raise RuntimeError(
+                        f"incomplete epoch-based {self.workload} run on {host}: "
+                        f"expected {expected_epochs} epochs, completed {completed_epochs_raw}"
+                    )
+            if expected_epochs is not None:
+                samples_per_rank = int(raw.get("samples_per_rank_per_epoch") or 0)
+                batches_per_epoch = int(raw.get("batches_per_epoch") or 0)
+                steps_per_epoch = int(raw.get("steps_per_epoch") or 0)
+                expected_batches = math.ceil(samples_per_rank / self.sweep.batch_size)
+                expected_steps = math.ceil(expected_batches / self.sweep.gradient_accumulation_steps)
+                if samples_per_rank <= 0 or batches_per_epoch != expected_batches or steps_per_epoch != expected_steps:
+                    raise RuntimeError(
+                        f"invalid {self.workload} epoch accounting on {host}: samples_per_rank={samples_per_rank}, "
+                        f"batches={batches_per_epoch}/{expected_batches}, "
+                        f"steps={steps_per_epoch}/{expected_steps}"
+                    )
+            # The LR trajectory is derived from training.lr_schedule, which only
+            # drives the native loop. HF Trainer runs its own scheduler, so the
+            # recorded values are provenance there rather than an assertion.
+            schedule = self.variant.training.lr_schedule
+            expected_initial_lr = self.variant.training.learning_rate
+            if schedule.warmup_epochs:
+                steps_per_epoch = int(raw.get("steps_per_epoch") or 0)
+                if steps_per_epoch <= 0:
+                    raise RuntimeError(f"scheduled {self.workload} artifact has no valid steps_per_epoch on {host}")
+                expected_initial_lr /= schedule.warmup_epochs * steps_per_epoch
+            completed_epochs = int(raw.get("completed_epochs") or 0)
+            expected_final_lr = self.variant.training.learning_rate * schedule.gamma ** sum(
+                completed_epochs >= milestone for milestone in schedule.milestones_epochs
+            )
+            lr_expectations = (
+                ("training.learning_rate_initial", expected_initial_lr),
+                ("training.learning_rate_final", expected_final_lr),
+            )
+            for metric_name, expected_lr in lr_expectations:
+                actual_lr = metrics.get(metric_name)
+                if actual_lr is None or not math.isclose(actual_lr, expected_lr, rel_tol=1e-9, abs_tol=1e-12):
+                    raise RuntimeError(
+                        f"unexpected {self.workload} learning-rate trajectory on {host}: "
+                        f"{metric_name} expected {expected_lr}, got {actual_lr}"
+                    )
+            codecarbon = self.variant.training.codecarbon
+            if codecarbon.enabled:
+                payload = raw.get("codecarbon") or {}
+                gpus = self.variant.training.gpus_per_node
+                if codecarbon.required or codecarbon_tracking_active(payload, gpus):
+                    # Required tracking fails on missing evidence; active optional
+                    # tracking reports what it measured.
+                    metrics.update(parse_codecarbon_metrics(payload, gpus))
+                else:
+                    log.warning(
+                        "CodeCarbon tracking was requested but is not active on %s (%s); no energy figure is reported",
+                        host,
+                        payload.get("reason") or "AMDSMI tracking is not active",
+                    )
+            metrics.update(self.monitor_metrics)
+            energy_kwh = metrics.get("training.energy_kwh")
+            completed_steps = int(raw.get("completed_steps") or 0)
+            if energy_kwh is not None and energy_kwh > 0 and completed_steps > 0:
+                total_images = int(raw.get("processed_images") or 0)
+                if total_images <= 0:
+                    raise RuntimeError(f"{self.workload} artifact has no positive processed_images count on {host}")
+                # CodeCarbon measures rank 0's node only, while processed_images
+                # counts every rank. Scale to that node's share so images/kWh
+                # stays a per-node figure and does not read num_nodes times too
+                # efficient on a multi-node run.
+                metrics["training.images_per_kwh"] = total_images / self.num_nodes / energy_kwh
+            baseline = self.variant.scaling_baseline_for(self.sweep_name)
+            efficiency = compute_scaling_efficiency(
+                metrics.get("training.images_per_sec"),
+                self.num_nodes,
+                baseline.images_per_sec_total,
+                baseline.num_nodes,
+            )
+            if efficiency is not None:
+                metrics["training.scaling_efficiency_pct"] = efficiency
+            # Scale parity: the same quality metric measured on the reference
+            # topology, so a multi-node run shows what scaling cost in accuracy.
+            if baseline.accuracy_metric and baseline.accuracy_value is not None:
+                actual_quality = metrics.get(f"training.{baseline.accuracy_metric}")
+                if actual_quality is not None:
+                    metrics["training.scale_parity_accuracy_delta"] = actual_quality - baseline.accuracy_value
+            parsed[host] = metrics
+            # Ordered (step, loss) pairs for the loss-curve PNG. Kept off the
+            # metric dict because it is an artifact input, not a gated metric.
+            self.loss_series = [
+                (int(p["step"]), float(p["loss"]))
+                for p in (raw.get("loss_time_series") or [])
+                if p.get("step") is not None and p.get("loss") is not None
+            ]
+            self.grad_norm_series = [
+                (int(p["step"]), float(p["grad_norm"]))
+                for p in (raw.get("loss_time_series") or [])
+                if p.get("step") is not None and p.get("grad_norm") is not None
+            ]
+        return parsed
+
+    def stop_training_processes(self):
+        # Ownership is the run id every process of this launch carries in its
+        # environment (see build_command), not anything on its command line: a child
+        # that never receives ``--output`` is still ours, and an unrelated process that
+        # merely reads this run's artifact is not.
+        source = Path(__file__).with_name("stop_run.py").read_text()
+        command = f"python3 -c {shlex.quote(source)} {shlex.quote(_RUN_ENV)} {shlex.quote(self.run_id)}"
+        result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
+        self._require_success(result, f"stop PyTorch Vision processes for {self.sweep_name}")
 
     def _require_success(self, result, action):
         """Every host of this run must answer with a structured exit status of zero.
