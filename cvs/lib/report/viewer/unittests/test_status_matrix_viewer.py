@@ -50,6 +50,10 @@ class TestStatusMatrixViewer(unittest.TestCase):
             self.assertIn("loadReportData", text)
             self.assertIn("renderMetricCharts", text)
             self.assertIn("renderHeatmaps", text)
+            # There is no JS runtime here, so this only pins that the hover
+            # branch survives a template edit; the behaviour itself is proven
+            # against the Python renderer in test_status_matrix_card.
+            self.assertIn("heat.hover", text)
             self.assertIn("renderDetails", text)
             self.assertIn('id="f-node"', text)
             self.assertIn('id="f-group"', text)

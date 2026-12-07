@@ -696,8 +696,10 @@ function renderHeatmaps(matrix) {
       + (corner ? "<th class='hm-corner'>" + esc(corner) + "</th>" : "<th></th>");
     cols.forEach(col => { html += "<th>" + esc(col) + "</th>"; });
     html += "</tr></thead><tbody>";
+    const hover = Array.isArray(heat.hover) ? heat.hover : [];
     rows.forEach((rowName, index) => {
       const row = values[index] || [];
+      const hoverRow = Array.isArray(hover[index]) ? hover[index] : [];
       html += "<tr><th>" + esc(rowName) + "</th>";
       cols.forEach((_, colIndex) => {
         const value = num(row[colIndex]);
@@ -707,7 +709,10 @@ function renderHeatmaps(matrix) {
           const alpha = 0.15 + 0.6 * ((value - lo) / ((hi - lo) || 1));
           style = " style='background:rgba(107,159,255," + alpha.toFixed(2) + ")'";
         }
-        html += "<td class='" + css + "'" + style + " title='" + esc(rowName + " → " + cols[colIndex]) + "'>" + esc(fmtNum(value)) + "</td>";
+        // A second value per cell when the data carries one, appended to the
+        // axis names this tooltip already showed.
+        const note = hoverRow[colIndex] ? ": " + hoverRow[colIndex] : "";
+        html += "<td class='" + css + "'" + style + " title='" + esc(rowName + " → " + cols[colIndex] + note) + "'>" + esc(fmtNum(value)) + "</td>";
       });
       html += "</tr>";
     });

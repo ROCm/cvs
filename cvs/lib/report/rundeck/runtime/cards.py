@@ -822,16 +822,34 @@ class DeckCardRenderer:
             corner_html = f"<th class='hm-corner'>{corner}</th>"
         else:
             corner_html = "<th></th>"
+        # A second value per cell, when the data carries one. Rendered as the
+        # cell's tooltip rather than beside the number, because the grid is
+        # already as wide as the cluster. Absent hover emits no attribute at
+        # all, so a deck that does not use it is unchanged.
+        #
+        # The shape is checked here and not only in the dataset builder:
+        # build_status_matrix_datasets copies ``_meta`` through verbatim, so a
+        # cluster grid published that way reaches this renderer having been
+        # validated by nothing. A hover of the wrong width would then put one
+        # cell's text on another cell, which is worse than showing none.
+        hover = heat.get("hover")
+        if not isinstance(hover, list) or len(hover) != len(rows):
+            hover = []
+        elif any(not isinstance(row, list) or len(row) != len(cols) for row in hover):
+            hover = []
         header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
         for index, row_name in enumerate(rows):
             row_values = values[index] if index < len(values) and isinstance(values[index], list) else []
+            hover_row = hover[index] if index < len(hover) else []
             cells = []
-            for col_index, _col in enumerate(cols):
+            for col_index, col in enumerate(cols):
                 value = row_values[col_index] if col_index < len(row_values) else None
                 css, style = _heat_style(value, threshold, direction, lo, hi, heat.get("scale"))
                 shown = "—" if value is None else fmt_num(value)
-                cells.append(f"<td class='hm-cell {css}' style='{style}'>{html.escape(shown)}</td>")
+                note = str(hover_row[col_index]) if col_index < len(hover_row) else ""
+                title = f" title='{html.escape(f'{row_name} → {col}: {note}')}'" if note else ""
+                cells.append(f"<td class='hm-cell {css}' style='{style}'{title}>{html.escape(shown)}</td>")
             body.append(f"<tr><th>{html.escape(str(row_name))}</th>{''.join(cells)}</tr>")
         title = str(heat.get("name") or "heatmap")
         if heat.get("node"):
