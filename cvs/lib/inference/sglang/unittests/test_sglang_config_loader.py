@@ -516,6 +516,21 @@ class TestNiah(_Case):
         with self.assertRaisesRegex(ConfigError, "one num_prompts, seed, enable_thinking"):
             self.load(disagree, mode="disaggregated", thresholds=NEW_THRESHOLDS)
 
+    def test_old_acc_cell_gates_new_niah_entry(self):
+        config = _new_config()
+        config["server_params"]["max_model_length"] = 163840
+        config["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        config["accuracy"]["custom_eval"] = [
+            {"type": "niah", "id": "mine", "isl": 131072, "osl": 1024, "num_prompts": 6},
+            {"type": "niah", "id": "ungated", "isl": 4096, "osl": 1024, "num_prompts": 6},
+        ]
+        loaded = self.load(config, mode="disaggregated", thresholds=OLD_THRESHOLDS)
+        self.assertEqual(loaded.thresholds.accuracy.custom_eval["mine"]["pass_rate"].value, 0.9)
+        self.assertNotIn("ungated", loaded.thresholds.accuracy.custom_eval)
+        del config["accuracy"]["custom_eval"][0]
+        loaded = self.load(config, mode="disaggregated", thresholds=OLD_THRESHOLDS)
+        self.assertEqual(dict(loaded.thresholds.accuracy.custom_eval), {})
+
     def test_niah_settings_drop_at_default_else_fail(self):
         self.load(self.disagg(), mode="disaggregated")
         for key, value in (("request_timeout_sec", "60"), ("exec_timeout_sec", "60"), ("local_files_only", True)):
