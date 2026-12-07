@@ -80,12 +80,12 @@ def _sglang_suite_stem(module_name):
 
 def _use_sglang_single(request):
     """``sglang_single.py`` uses unified single-node ``SglangSingle``."""
-    return _sglang_mode(request.module) == "single"
+    return _sglang_suite_stem(getattr(request.module, "__name__", "")) == "sglang_single"
 
 
 def _use_sglang_distributed(request):
     """``sglang_distributed.py`` uses unified multi-node ``SglangDistributed``."""
-    return _sglang_mode(request.module) == "distributed"
+    return _sglang_suite_stem(getattr(request.module, "__name__", "")) == "sglang_distributed"
 
 
 def _sglang_mode(module):
