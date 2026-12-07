@@ -5,6 +5,7 @@ All rights reserved.
 Normalize Megatron ``train_res_dict`` into Run Deck cell records.
 '''
 
+import logging
 from dataclasses import replace
 
 from cvs.lib.report.cell_build import CellRecordBuilder, metric_pass, bar_pct, margin_text
@@ -12,6 +13,8 @@ from cvs.lib.training.megatron.utils.training_config_loader import (
     DEFAULT_SWEEP_NAME,
     parse_sweep_cell_key,
 )
+
+log = logging.getLogger(__name__)
 
 _HOST = "cluster"
 _SCALING_SUFFIX = "scaling_efficiency_pct"
@@ -111,9 +114,9 @@ def _training_nnodes(variant_config):
 def hide_training_scaling_efficiency(variant_config, lifecycle_report=None, suite_stem=None):
     """True for single-node Megatron / TorchTitan (no scale-out to report)."""
     stem = str(suite_stem or "")
-    if "megatron_single" in stem or "torchtitan_single" in stem:
+    if "megatron_single" in stem or "torchtitan_single" in stem or "pytorch_vision_single" in stem:
         return True
-    if "megatron_distributed" in stem or "torchtitan_distributed" in stem:
+    if "megatron_distributed" in stem or "torchtitan_distributed" in stem or "pytorch_vision_distributed" in stem:
         return False
     nodeids = " ".join(str(k) for k in (lifecycle_report or {}))
     if "megatron_single.py" in nodeids or "torchtitan_single.py" in nodeids:
@@ -240,8 +243,8 @@ def _cell_id(variant_config, sweep_name):
     if callable(cell_key):
         try:
             return cell_key(sweep_name)
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - fall back to the plain sweep name
+            log.debug("cell_key(%r) failed; using the sweep name", sweep_name, exc_info=True)
     return sweep_name
 
 
