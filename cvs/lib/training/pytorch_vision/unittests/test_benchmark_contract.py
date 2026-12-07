@@ -243,5 +243,63 @@ class TestRocalLoaderShards(unittest.TestCase):
         self.assertEqual(_loader("train").iterator.call_args.kwargs["device"], "cuda")
 
 
+def _stop_args(**overrides):
+    values = dict(
+        convergence_top1=None,
+        convergence_eval_loss=None,
+        convergence_train_loss=None,
+        target_top5=None,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _evaluation(top1=80.0, top5=95.0, eval_loss=1.0):
+    return {"top1_accuracy_pct": top1, "top5_accuracy_pct": top5, "eval_loss": eval_loss}
+
+
+def _decision(args, losses, evaluation):
+    series = [{"loss": loss} for loss in losses]
+    reached = benchmark._train_loss_target_reached(series, args)
+    return benchmark._evaluation_meets_stop_target(evaluation, args, reached)
+
+
+class TestStopDecision(unittest.TestCase):
+    ARGS = dict(convergence_top1=75.0, convergence_train_loss=2.0)
+
+    def test_evaluation_met_first_waits_for_the_training_loss(self):
+        args = _stop_args(**self.ARGS)
+        self.assertFalse(_decision(args, [3.0, 2.5], _evaluation(top1=80.0)))
+        self.assertTrue(_decision(args, [3.0, 2.5, 1.9], _evaluation(top1=80.0)))
+
+    def test_training_loss_met_first_waits_for_the_evaluation(self):
+        args = _stop_args(**self.ARGS)
+        self.assertFalse(_decision(args, [3.0, 1.9], _evaluation(top1=70.0)))
+        self.assertTrue(_decision(args, [3.0, 1.9], _evaluation(top1=76.0)))
+
+    def test_a_training_loss_that_rose_again_still_counts_as_reached(self):
+        self.assertTrue(_decision(_stop_args(**self.ARGS), [1.9, 2.4], _evaluation(top1=80.0)))
+
+    def test_a_training_loss_only_target_stops_once_the_loss_is_reached(self):
+        args = _stop_args(convergence_train_loss=2.0)
+        self.assertFalse(_decision(args, [3.0, 2.5], _evaluation()))
+        self.assertTrue(_decision(args, [3.0, 1.5], _evaluation()))
+
+    def test_top5_and_eval_loss_still_have_to_hold(self):
+        args = _stop_args(convergence_train_loss=2.0, target_top5=94.0, convergence_eval_loss=1.2)
+        self.assertFalse(_decision(args, [1.0], _evaluation(top5=93.0)))
+        self.assertFalse(_decision(args, [1.0], _evaluation(eval_loss=1.5)))
+        self.assertTrue(_decision(args, [1.0], _evaluation(top5=95.0, eval_loss=1.0)))
+
+    def test_without_a_training_loss_target_the_evaluation_alone_decides(self):
+        args = _stop_args(convergence_top1=75.0)
+        self.assertTrue(_decision(args, [], _evaluation(top1=80.0)))
+        self.assertFalse(_decision(args, [], _evaluation(top1=70.0)))
+
+    def test_the_artifact_convergence_point_does_not_wait_for_the_training_loss(self):
+        args = _stop_args(**self.ARGS)
+        self.assertTrue(benchmark._evaluation_meets_stop_target(_evaluation(top1=80.0), args))
+
+
 if __name__ == "__main__":
     unittest.main()
