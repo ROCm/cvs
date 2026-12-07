@@ -85,7 +85,6 @@ def _variant():
         peak_tflops_per_gpu=1307.4,
         checkpoint_enabled=True,
         checkpoint_keep_file=False,
-        checkpoint_loss_tolerance=1e-5,
         loss_curve=SimpleNamespace(sample_every_steps=1, minimum_points=2),
         accuracy=SimpleNamespace(target_top1_pct=None, target_top5_pct=None),
         scaling_baseline=SimpleNamespace(

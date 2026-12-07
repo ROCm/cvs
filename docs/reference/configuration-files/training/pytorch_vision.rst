@@ -118,8 +118,9 @@ Training block
   writes its own start and end markers to the kernel log, so a relaunched
   sweep is judged only on its own attempt.
 - ``peak_tflops_per_gpu``: dense-precision hardware peak used for MFU.
-- ``checkpoint_enabled``, ``checkpoint_keep_file``,
-  ``checkpoint_loss_tolerance``: save/load and resume-parity validation.
+- ``checkpoint_enabled``, ``checkpoint_keep_file``: save/load and resume-parity
+  validation. The resume-parity bound is the ``training.checkpoint_loss_delta``
+  threshold in the threshold file, the single place the tolerance is set.
 - ``loss_curve``: sampling cadence, minimum points, and decreasing-slope check.
 - ``accuracy``: explicit final Top-1 and Top-5 qualification targets.
 - ``convergence``: targets for time-to-convergence, following the same

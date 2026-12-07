@@ -123,6 +123,21 @@ class MetricVerdictTests(unittest.TestCase):
         self.assertEqual(row["status"], "pass")
         self.assertFalse(row["enforced"])
 
+    def test_checkpoint_loss_delta_gate_is_the_only_tolerance(self):
+        gated = {**_gated_thresholds(), "training.checkpoint_loss_delta": {"kind": "max", "value": 0.01}}
+        for delta, passes in ((0.0, True), (0.01, True), (0.0100001, False)):
+            nodeid = f"pytorch_vision_single.py::test_metric[delta-{delta}]"
+            with self.subTest(delta=delta):
+                results = _results(checkpoint_loss_delta=delta)
+                if passes:
+                    _run(nodeid, _variant(gated), results)
+                else:
+                    with self.assertRaises(Failed):
+                        _run(nodeid, _variant(gated), results)
+                self.assertEqual(
+                    _rows_by_metric(nodeid)["checkpoint_loss_delta"]["status"], "pass" if passes else "fail"
+                )
+
     def test_skips_when_no_results(self):
         with self.assertRaises(Skipped):
             _run("x::test_metric[s]", _variant({}), {})

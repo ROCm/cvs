@@ -59,7 +59,6 @@
     "peak_tflops_per_gpu": 1307.4,
     "checkpoint_enabled": true,
     "checkpoint_keep_file": false,
-    "checkpoint_loss_tolerance": 1e-05,
     "env_vars": {
       "NNODES": "1",
       "NODE_RANK": "0",

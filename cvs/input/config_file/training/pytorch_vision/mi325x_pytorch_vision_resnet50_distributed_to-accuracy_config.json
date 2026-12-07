@@ -85,7 +85,6 @@
     "verify_dmesg": true,
     "peak_tflops_per_gpu": 1307.4,
     "checkpoint_enabled": true,
-    "checkpoint_loss_tolerance": 1e-05,
     "loss_curve": {
       "enabled": true,
       "sample_every_steps": 100,

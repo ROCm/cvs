@@ -309,6 +309,12 @@ class TestVisionConfigLoader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "container.image"):
             self._load(config=config)
 
+    def test_rejects_the_removed_checkpoint_loss_tolerance_setting(self):
+        config = _config()
+        config["training"]["checkpoint_loss_tolerance"] = 1e-5
+        with self.assertRaisesRegex(ValueError, "checkpoint_loss_tolerance"):
+            self._load(config=config)
+
     def test_rejects_named_changeme_placeholder(self):
         config = _config()
         config["paths"]["models_dir"] = "<changeme-imagenet-host-path>"

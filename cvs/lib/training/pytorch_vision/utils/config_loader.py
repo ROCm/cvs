@@ -304,7 +304,6 @@ class VisionTrainingConfig(_Forbid):
     peak_tflops_per_gpu: float = Field(gt=0)
     checkpoint_enabled: Literal[True] = True
     checkpoint_keep_file: bool = False
-    checkpoint_loss_tolerance: float = Field(default=1e-5, ge=0)
     loss_curve: LossCurveConfig = Field(default_factory=LossCurveConfig)
     accuracy: AccuracyConfig = Field(default_factory=AccuracyConfig)
     scaling_baseline: ScalingBaselineConfig = Field(default_factory=ScalingBaselineConfig)

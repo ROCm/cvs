@@ -425,14 +425,7 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
             if training.codecarbon.country_iso_code:
                 args.extend(["--codecarbon-country-iso-code", training.codecarbon.country_iso_code])
         if training.checkpoint_enabled:
-            args.extend(
-                [
-                    "--checkpoint-path",
-                    self.checkpoint_path,
-                    "--checkpoint-loss-tolerance",
-                    str(training.checkpoint_loss_tolerance),
-                ]
-            )
+            args.extend(["--checkpoint-path", self.checkpoint_path])
             if training.checkpoint_keep_file:
                 args.append("--keep-checkpoint")
         if training.channels_last:
