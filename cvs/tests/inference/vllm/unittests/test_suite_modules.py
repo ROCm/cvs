@@ -19,6 +19,12 @@ EXPECTED_TESTS = [
     "test_teardown",
 ]
 DISTRIBUTED_ONLY_TESTS = ["test_wide_ep_mori"]
+DISAGG_ONLY_TESTS = [
+    "test_launch_prefill_servers",
+    "test_launch_decode_servers",
+    "test_poll_for_server_ready",
+    "test_launch_proxy_router",
+]
 
 
 def _test_functions(module):
@@ -34,7 +40,7 @@ class TestVllmSuiteModules(unittest.TestCase):
         for module, expected in (
             (vllm_single, EXPECTED_TESTS),
             (vllm_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS),
-            (vllm_disagg_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS),
+            (vllm_disagg_distributed, EXPECTED_TESTS + DISTRIBUTED_ONLY_TESTS + DISAGG_ONLY_TESTS),
         ):
             with self.subTest(module=module.__name__):
                 self.assertEqual(sorted(_test_functions(module)), sorted(expected))
