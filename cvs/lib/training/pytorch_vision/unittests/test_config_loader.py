@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 import warnings
@@ -295,6 +296,39 @@ class TestVisionConfigLoader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing gated-metric"):
             self._load(thresholds=thresholds)
 
+    def test_rejects_unknown_metric_name(self):
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.top1_acuracy_pct"] = {"kind": "min", "value": 99}
+        with self.assertRaisesRegex(ValueError, r"cell-w1: unknown metric 'training.top1_acuracy_pct'"):
+            self._load(thresholds=thresholds)
+
+    def test_rejects_unknown_metric_name_even_when_record_only(self):
+        config = _config()
+        config["enforce_thresholds"] = False
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["images_per_sec"] = {"kind": "min", "value": 1}
+        with self.assertRaisesRegex(ValueError, "unknown metric 'images_per_sec'"):
+            self._load(config=config, thresholds=thresholds)
+
+    def test_rejects_malformed_specs_naming_cell_and_metric(self):
+        metric = "training.images_per_sec"
+        cases = {
+            "misspelled value": ({"kind": "min", "vaule": 5}, "unknown field"),
+            "missing value": ({"kind": "min"}, "needs"),
+            "string value": ({"kind": "max", "value": "5"}, "must be a number"),
+            "bool value": ({"kind": "max", "value": True}, "must be a number"),
+            "unknown kind": ({"kind": "minimum", "value": 5}, "unknown kind"),
+            "no kind": ({"value": 5}, "no kind"),
+            "within without tolerance": ({"kind": "within", "value": 5}, "tolerance_pct"),
+            "not an object": (5, "must be an object"),
+        }
+        for name, (spec, pattern) in cases.items():
+            with self.subTest(case=name):
+                thresholds = _thresholds()
+                thresholds["cell-w1"][metric] = spec
+                with self.assertRaisesRegex(ValueError, rf"cell-w1 {metric}: .*{pattern}"):
+                    self._load(thresholds=thresholds)
+
     def test_warns_for_missing_threshold_when_record_only(self):
         config = _config()
         config["enforce_thresholds"] = False
@@ -308,6 +342,26 @@ class TestVisionConfigLoader(unittest.TestCase):
         config["container"]["image"] = "<changeme>"
         with self.assertRaisesRegex(ValueError, "container.image"):
             self._load(config=config)
+
+    def test_shipped_samples_load_once_placeholders_are_filled(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for path in samples.glob("*_threshold.json"):
+            (root / path.name).write_text(path.read_text())
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        for path in configs:
+            raw = path.read_text()
+            filled = root / path.name
+            filled.write_text(re.sub(r"<changeme[^\"]*>", "/filled", raw))
+            nodes = 2 if '"distributed": true' in raw else 1
+            cluster = {"username": "tester", "node_dict": {f"10.0.0.{i}": {} for i in range(nodes)}}
+            with self.subTest(config=path.name):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    load_vision_variant(filled, cluster)
 
     def test_rejects_the_removed_checkpoint_loss_tolerance_setting(self):
         config = _config()
@@ -482,6 +536,32 @@ class TestNodeThresholds(unittest.TestCase):
             self._resolve({"kind": "min", "by_nodes": {"two": {"value": 1}}}, 2)
         with self.assertRaisesRegex(ValueError, "by_nodes"):
             self._resolve({"kind": "min", "by_nodes": {"2": 4000}}, 2)
+
+    def test_listed_topology_with_a_typo_is_an_error_not_record_only(self):
+        spec = {"kind": "min", "by_nodes": {"2": {"vaule": 4000}}}
+        with self.assertRaisesRegex(ValueError, r"by_nodes\[2\].*unknown field"):
+            self._resolve(spec, 2)
+
+    def test_listed_topology_without_a_value_fails_validation(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.images_per_sec"] = {"kind": "min", "by_nodes": {"2": {}}}
+        (root / "w1_config.json").write_text(json.dumps(_config()))
+        (root / "w1_threshold.json").write_text(json.dumps(thresholds))
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        with self.assertRaisesRegex(ValueError, "cell-w1 training.images_per_sec: .*needs"):
+            load_vision_variant(root / "w1_config.json", cluster)
+        # The same file on an uncalibrated topology is the documented record-only fallback.
+        cluster["node_dict"]["10.0.0.3"] = {}
+        variant = load_vision_variant(root / "w1_config.json", cluster)
+        self.assertEqual(variant.thresholds["cell-w1"]["training.images_per_sec"], {"kind": "info"})
+
+    def test_typo_in_an_unselected_topology_is_still_rejected(self):
+        spec = {"kind": "min", "by_nodes": {"2": {"value": 1}, "4": {"vaule": 1}}}
+        with self.assertRaisesRegex(ValueError, r"by_nodes\[4\]"):
+            self._resolve(spec, 2)
 
     def test_loader_resolves_for_the_cluster_size(self):
         tmp = tempfile.TemporaryDirectory()

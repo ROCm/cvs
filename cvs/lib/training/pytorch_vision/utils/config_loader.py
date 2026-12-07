@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import field_validator, Field, model_validator
 from typing_extensions import Literal
 
-from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS, QUALITY_METRICS
+from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS, METRIC_PREFIX, METRIC_UNITS, QUALITY_METRICS
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Forbid, substitute_config
 
 
@@ -505,6 +505,22 @@ class VisionVariantConfig(BaseVariantConfig):
 
     @model_validator(mode="after")
     def _validate_threshold_coverage(self):
+        spec_problems = []
+        for cell, specs in sorted(self.thresholds.items()):
+            if not isinstance(specs, dict):
+                spec_problems.append(f"{cell}: must map metric names to threshold specs")
+                continue
+            for metric, spec in sorted(specs.items()):
+                if not metric.startswith(METRIC_PREFIX) or metric[len(METRIC_PREFIX) :] not in METRIC_UNITS:
+                    spec_problems.append(f"{cell}: unknown metric {metric!r}")
+                    continue
+                problem = _spec_problem(spec)
+                if problem:
+                    spec_problems.append(f"{cell} {metric}: {problem}")
+        # Always an error: these are typos, and a gate that silently vanishes defeats the suite.
+        if spec_problems:
+            raise ValueError("invalid threshold specs: " + "; ".join(spec_problems))
+
         expected = set(self.expected_cells())
         present = set(self.thresholds)
         problems = []
@@ -601,12 +617,66 @@ def resolve_node_thresholds(thresholds, num_nodes):
                 str(key).isdigit() and int(key) > 0 and isinstance(entry, dict) for key, entry in by_nodes.items()
             ):
                 raise ValueError(f"{cell} {metric}: by_nodes must map node counts to threshold specs")
+            for key, entry in by_nodes.items():
+                problem = _spec_field_problem(entry)
+                if problem:
+                    raise ValueError(f"{cell} {metric}: by_nodes[{key}] {problem}")
             merged = {key: value for key, value in spec.items() if key != "by_nodes"}
-            merged.update(by_nodes.get(str(num_nodes), {}))
-            if "value" not in merged and merged.get("kind") != "info":
+            if str(num_nodes) in by_nodes:
+                # A listed topology must be complete: a typo in its bound has to fail
+                # validation, not quietly turn the gate off.
+                merged.update(by_nodes[str(num_nodes)])
+            elif "value" not in merged and merged.get("kind") != "info":
                 merged = {"kind": "info"}
             resolved[cell][metric] = merged
     return resolved
+
+
+_SPEC_KINDS = ("info", "min", "max", "max_ms", "min_tok_s", "within", "min_ratio")
+_SPEC_FIELDS = ("kind", "value", "tolerance_pct", "reference")
+_SPEC_REQUIRES = {
+    "min": ("value",),
+    "max": ("value",),
+    "max_ms": ("value",),
+    "min_tok_s": ("value",),
+    "within": ("value", "tolerance_pct"),
+    "min_ratio": ("value", "reference"),
+}
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+
+
+def _spec_field_problem(spec):
+    """Problem with the fields a spec (or a by_nodes entry) sets, or None."""
+    if not isinstance(spec, dict):
+        return "must be an object"
+    unknown = sorted(set(spec) - set(_SPEC_FIELDS))
+    if unknown:
+        return f"has unknown field(s) {unknown}; expected some of {list(_SPEC_FIELDS)}"
+    for field in ("value", "tolerance_pct"):
+        if field in spec and not _is_number(spec[field]):
+            return f"{field} must be a number, got {spec[field]!r}"
+    if "kind" in spec and spec["kind"] not in _SPEC_KINDS:
+        return f"has unknown kind {spec['kind']!r}; expected one of {list(_SPEC_KINDS)}"
+    if "reference" in spec and not (isinstance(spec["reference"], str) and spec["reference"]):
+        return "reference must be a metric name"
+    return None
+
+
+def _spec_problem(spec):
+    """Problem with a fully resolved spec, or None."""
+    problem = _spec_field_problem(spec)
+    if problem:
+        return problem
+    kind = spec.get("kind")
+    if kind is None:
+        return "has no kind"
+    absent = [field for field in _SPEC_REQUIRES.get(kind, ()) if field not in spec]
+    if absent:
+        return f"kind {kind!r} needs {absent}"
+    return None
 
 
 def load_vision_variant(config_path, cluster_dict) -> VisionVariantConfig:
