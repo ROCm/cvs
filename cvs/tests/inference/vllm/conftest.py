@@ -26,6 +26,7 @@ from cvs.lib.report.render.perf_metric_table import (
     is_benchmark_metrics_extra,
     render_benchmark_metrics_html,
 )
+from cvs.lib.report.registry import bind_runtime_provenance
 from cvs.lib.report.subtest_reports import called_from_subtest_context, is_subtest_report
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 from cvs.tests.inference.vllm._shared import validate_vllm_execution_mode
@@ -162,6 +163,7 @@ def vllm_targets(orch, variant_config, vllm_mode):
         pytest.fail(str(exc))
 
     variant_config.bind_effective_topology(topology, suite=vllm_mode)
+    bind_runtime_provenance(run_nodes=",".join(topology.hosts))
     return topology.target_groups
 
 
