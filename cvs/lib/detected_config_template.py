@@ -6,9 +6,9 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 Build the detection template for ``cvs generate detected_config_json`` from the configs.
 
-The template lists every placeholder field the configs carry (a value holding a
-``<changeme>`` variant, ``<auto-detect>`` or ``<detect>``) and says what detection
-does with it. The fields come from scanning the configs, so the template never falls
+The template lists every placeholder field the configs carry (a value holding one of
+the markers defined in cvs/lib/utils/placeholders.py) and says what detection does with
+it. The fields come from scanning the configs, so the template never falls
 behind them. Whether a field is a node fact is decided by whether CVS can read it: a
 placeholder is detected when the caller has a reader for its key (a probe in
 cvs/lib/host_facts.py or a cluster-file fact), and no config has to mark it. The
@@ -19,7 +19,8 @@ can answer. A placeholder covered by none of these is reported as unclassified.
 
 import json
 import os
-import re
+
+from cvs.lib.utils.placeholders import is_placeholder
 
 DETECT = '<detect>'
 DETECT_AMBIGUOUS = '<detect-ambiguous>'
@@ -27,9 +28,6 @@ MEASURED_ONLY = '_measured_only'
 NOT_DETECTED = '_not_detected'
 UNCLASSIFIED = '_unclassified'
 FIRMWARE_BLOCK = 'fw_dict'
-
-# <changeme>, <changeme-models-mount>, <your-changeme>, <auto-detect> and <detect>.
-PLACEHOLDER_RE = re.compile(r'<[^<>]*changeme[^<>]*>|<auto-detect>|<detect>', re.I)
 
 # A healthy node can answer these more than one way (two NIC models of equal count,
 # several usable GID indices, several front-end netdevs), so a human picks.
@@ -142,10 +140,6 @@ class TemplateError(Exception):
     """A config that cannot be scanned."""
 
 
-def _is_placeholder(value):
-    return isinstance(value, str) and bool(PLACEHOLDER_RE.search(value))
-
-
 def _walk_fields(node, path=''):
     """Yield ``(dotted path, is_placeholder)`` for every value; ``_`` keys are comments and skipped.
 
@@ -159,17 +153,20 @@ def _walk_fields(node, path=''):
     elif isinstance(node, list):
         values = [value for value in node if not isinstance(value, (dict, list))]
         if values or not node:
-            yield path, any(_is_placeholder(value) for value in values)
+            yield path, any(is_placeholder(value) for value in values)
         for value in node:
             if isinstance(value, (dict, list)):
                 yield from _walk_fields(value, path)
     elif path:
-        yield path, _is_placeholder(node)
+        yield path, is_placeholder(node)
 
 
 def config_files(config_roots):
-    """Every ``.json`` file under the roots, in a stable order."""
+    """Every ``.json`` file under the roots, in a stable order; a root that is a file is taken as is."""
     for root in config_roots:
+        if os.path.isfile(root):
+            yield root
+            continue
         for dirpath, dirnames, files in os.walk(root):
             dirnames.sort()
             for name in sorted(files):

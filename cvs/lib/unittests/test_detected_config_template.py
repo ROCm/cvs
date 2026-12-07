@@ -44,7 +44,11 @@ class TestBuildTemplate(unittest.TestCase):
         return path
 
     def _keys(self):
-        return {k: v for k, v in self.template.items() if not k.startswith('_')}
+        return self._only_keys(self.template)
+
+    @staticmethod
+    def _only_keys(template):
+        return {k: v for k, v in template.items() if not k.startswith('_')}
 
     def test_placeholders_with_a_reader_are_detected(self):
         self.assertEqual(
@@ -80,6 +84,23 @@ class TestBuildTemplate(unittest.TestCase):
         self.assertIn('_comment_values', self.template)
         self.assertIn(tpl.DETECT_AMBIGUOUS, self.template['_comment_values'])
 
+    def test_a_single_config_file_is_scanned_alone(self):
+        template, unclassified = tpl.build_template([self.training], FACT_KEYS)
+        self.assertEqual(
+            self._only_keys(template),
+            {
+                'rvs.path': tpl.DETECT,
+                'fw_dict': {'VCN': tpl.DETECT, 'SDMA0': tpl.DETECT},
+                'NCCL_IB_HCA': tpl.DETECT_AMBIGUOUS,
+            },
+        )
+        self.assertNotIn('os_version', template)
+        self.assertEqual(sorted(unclassified), ['agfhc.path', 'new_knob'])
+
+    def test_config_files_takes_files_and_directories(self):
+        self.assertEqual(list(tpl.config_files([self.training])), [self.training])
+        self.assertEqual(list(tpl.config_files([self.tmp.name])), [self.platform, self.training])
+
     def test_a_config_that_is_not_json_names_the_file(self):
         bad = self._write('c/broken.json', '{"os_version": ')
         with self.assertRaisesRegex(tpl.TemplateError, bad):
@@ -102,19 +123,12 @@ class TestFactKey(unittest.TestCase):
         self.assertIsNone(tpl.fact_key('host.image', keys))
 
 
-class TestPlaceholder(unittest.TestCase):
-    def test_placeholder_forms(self):
-        for value in ('<changeme>', '<CHANGEME>', '<changeme-models-mount>', '<your-changeme>', '<changeme>/bin'):
-            with self.subTest(value=value):
-                self.assertTrue(tpl._is_placeholder(value))
-        for value in ('<auto-detect>', '<detect>', '<Auto-Detect>'):
-            with self.subTest(value=value):
-                self.assertTrue(tpl._is_placeholder(value))
+class TestSharedMarkers(unittest.TestCase):
+    """The scanner uses the markers of cvs.lib.utils.placeholders, so every form a run rejects is scanned."""
 
-    def test_other_values_are_not_placeholders(self):
-        for value in ('changeme', '{user-id}', '<ambiguous a|b>', '<detect-ambiguous>', '<autodetect>', 3, None):
-            with self.subTest(value=value):
-                self.assertFalse(tpl._is_placeholder(value))
+    def test_every_marker_form_is_a_placeholder_field(self):
+        config = {'a': '<auto-detect>', 'b': '<changeme-x>', 'c': '<ambiguous rdma0|rdma1>', 'd': 'cat < changeme.txt'}
+        self.assertEqual(list(tpl._walk_fields(config)), [('a', True), ('b', True), ('c', True), ('d', False)])
 
 
 class TestWalkFields(unittest.TestCase):
