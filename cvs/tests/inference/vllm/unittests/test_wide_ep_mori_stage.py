@@ -6,7 +6,7 @@ import pytest
 from cvs.lib.inference import vllm_wide_ep
 from cvs.tests.inference.vllm import _common
 
-_OK = {"output": "", "exit_code": 0}
+_OK = {"output": "MORI_INSTALL=attempted\nMORI_VERSION=0.1\n", "exit_code": 0}
 _BAD = {"output": "ModuleNotFoundError: No module named 'mori'", "exit_code": 1}
 
 
@@ -18,6 +18,11 @@ class _Orch:
     def exec(self, cmd, **kwargs):
         self.calls.append((cmd, kwargs))
         return self.result
+
+
+class _RaisingOrch:
+    def exec(self, cmd, **kwargs):
+        raise RuntimeError("ssh timeout")
 
 
 class _Lifecycle:
@@ -62,10 +67,10 @@ class TestWideEpMoriStage(unittest.TestCase):
         lifecycle = _Lifecycle()
         _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
         cmd, kwargs = orch.calls[0]
-        self.assertEqual(cmd, vllm_wide_ep.MORI_CHECK_CMD)
+        self.assertEqual(cmd, vllm_wide_ep.MORI_ENSURE_CMD)
         self.assertNotIn("hosts", kwargs)
         self.assertTrue(kwargs["detailed"])
-        self.assertEqual(kwargs["timeout"], vllm_wide_ep.MORI_CHECK_TIMEOUT_SEC)
+        self.assertEqual(kwargs["timeout"], vllm_wide_ep.MORI_INSTALL_TIMEOUT_SEC)
         self.assertFalse(lifecycle.failed)
         self.assertEqual([label for _, label, _ in lifecycle.recorded], ["wide_ep_mori"])
 
@@ -76,6 +81,13 @@ class TestWideEpMoriStage(unittest.TestCase):
             _common.wide_ep_mori(orch, _variant(), lifecycle, _REQUEST)
         self.assertIn("node-b", str(ctx.exception))
         self.assertTrue(lifecycle.failed)
+
+    def test_exec_error_marks_lifecycle_and_propagates(self):
+        lifecycle = _Lifecycle()
+        with self.assertRaises(RuntimeError):
+            _common.wide_ep_mori(_RaisingOrch(), _variant(), lifecycle, _REQUEST)
+        self.assertTrue(lifecycle.failed)
+        self.assertEqual(lifecycle.recorded, [])
 
 
 def _gpu_variant(tp=16, dp=16, ep=True):
