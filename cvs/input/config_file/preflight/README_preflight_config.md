@@ -32,7 +32,7 @@ The preflight configuration file follows this structure:
     "connectivity_check": {
       "rdma": {
         "connectivity_mode": "skip",
-        "gid_index": "3",
+        "gid_index": "<changeme>",
         "interfaces": ["enp4s0np0"],
         "nodes_per_full_mesh_group": 128,
         "ibv_test_timeout": 90,
@@ -208,9 +208,10 @@ All parameters below are optional and have sensible defaults. The sample configu
   - **"full_mesh"**: Test all possible node pairs (comprehensive, 100% coverage)
   - **"skip"**: Skip RDMA interface presence, GID and MTU validation, and pairwise connectivity
 
-- **`gid_index`** (default: "3")
-  - GID index to check on all configured RDMA interfaces; on RoCE, choose a RoCE v2 GID, preferably IPv4-mapped
-  - Must be an explicit non-negative integer; `"auto"` is supported by ibperf only, and any other value fails the GID check on every node
+- **`gid_index`** (sample ships `"<changeme>"`; CVS checks index `3` if the key is omitted)
+  - GID index to check on all configured RDMA interfaces
+  - Must be an explicit non-negative integer string such as `"1"`. `"auto"` is supported by ibperf only; preflight fails the GID check on every node for any non-integer value
+  - On RoCE, pick the RoCE v2 entry whose GID is the NIC's IPv4-mapped address (`::ffff:a.b.c.d`), shown by `show_gids` or `ibv_devinfo -v -d <device>`. The index differs by NIC: index `3` is common on ConnectX but empty on AINIC (ionic). On InfiniBand, `0` is usually correct
 
 - **`gid_type`** (default: "RoCE v2")
   - Expected sysfs type at `gid_attrs/types/<gid_index>` on each interface; use `"any"` to disable type validation
@@ -432,8 +433,8 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
 - **`require_tools`** (default: `""`) — empty = warn only
 - **`nccl_socket_ifname`** / **`gloo_socket_ifname`** (default: `""`)
   - Required on nodes with more than one IP interface: set it to the interface that carries the node's cluster-file address. When it is empty and `tier2_perf` is true, CVS warns before launch unless the cluster file `env_vars` sets `NCCL_SOCKET_IFNAME`. Without either setting, RCCL chooses the interface itself and the local all-reduce can time out. An empty `gloo_socket_ifname` follows `nccl_socket_ifname`.
-- **`nccl_ib_hca`** (default: `""`) — defaults to comma-joined `node_check.rdma_interfaces`
-- **`nccl_ib_gid_index`** (default: `null`) — defaults to `node_check.gid_index`
+- **`nccl_ib_hca`** (default: `""`) — defaults to comma-joined `connectivity_check.rdma.interfaces`
+- **`nccl_ib_gid_index`** (default: `null`) — defaults to `connectivity_check.rdma.gid_index`
 - **`ssh_timeout`** (default: `300`)
 - **`extra_args`** (default: `[]`) — additional flags forwarded to primus-cli
 
@@ -492,6 +493,8 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
 
 ## Usage Examples
 
+Replace every `<changeme>` before running; see `gid_index` above for choosing the index.
+
 ### Basic 8-Node Cluster Check
 
 ```json
@@ -505,7 +508,7 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
     "connectivity_check": {
       "rdma": {
         "connectivity_mode": "basic",
-        "gid_index": "3",
+        "gid_index": "<changeme>",
         "interfaces": ["rocep28s0", "rocep62s0", "rocep79s0", "rocep96s0"],
         "ibv_test_timeout": 90,
         "ibv_test_port_range": "10000-50000"
@@ -528,7 +531,7 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
     "connectivity_check": {
       "rdma": {
         "connectivity_mode": "full_mesh",
-        "gid_index": "3",
+        "gid_index": "<changeme>",
         "interfaces": ["rocep28s0", "rocep62s0", "rocep79s0", "rocep96s0"],
         "ibv_test_timeout": 120,
         "ibv_test_port_range": "10000-50000"
@@ -563,9 +566,13 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
 {
   "preflight": {
     "node_check": {
-      "gid_index": "3",
-      "expected_rocm_version": "6.4.2",
-      "rdma_interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      "expected_rocm_version": "6.4.2"
+    },
+    "connectivity_check": {
+      "rdma": {
+        "gid_index": "<changeme>",
+        "interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      }
     },
     "node_smoke_tier1": {
       "connectivity_mode": "run",
@@ -579,7 +586,6 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
       "hbm_gbs_min": 4500,
       "rccl_gbs_min": 180,
       "nccl_ib_hca": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
-      "nccl_ib_gid_index": 3,
       "ssh_timeout": 600
     }
   }
@@ -592,9 +598,13 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
 {
   "preflight": {
     "node_check": {
-      "gid_index": "3",
-      "expected_rocm_version": "6.4.2",
-      "rdma_interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      "expected_rocm_version": "6.4.2"
+    },
+    "connectivity_check": {
+      "rdma": {
+        "gid_index": "<changeme>",
+        "interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      }
     },
     "node_smoke_tier1": {
       "connectivity_mode": "run",
@@ -618,9 +628,13 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
 {
   "preflight": {
     "node_check": {
-      "gid_index": "3",
-      "expected_rocm_version": "6.4.2",
-      "rdma_interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      "expected_rocm_version": "6.4.2"
+    },
+    "connectivity_check": {
+      "rdma": {
+        "gid_index": "<changeme>",
+        "interfaces": ["rdma0", "rdma1", "rdma2", "rdma3", "rdma4", "rdma5", "rdma6", "rdma7"]
+      }
     },
     "node_smoke_tier1": {
       "connectivity_mode": "run",
@@ -650,7 +664,7 @@ Legacy config key `tier3_info` is accepted as an alias for `node_smoke_tier3`.
     "connectivity_check": {
       "rdma": {
         "connectivity_mode": "full_mesh",
-        "gid_index": "3",
+        "gid_index": "<changeme>",
         "interfaces": ["rocep28s0", "rocep62s0", "rocep79s0", "rocep96s0", "rocep158s0", "rocep190s0", "rocep206s0", "rocep222s0"],
         "nodes_per_full_mesh_group": 32,
         "ibv_test_timeout": 180,
@@ -701,8 +715,9 @@ cvs run preflight_checks \
 1. **GID Check Failures**
    - Ensure RDMA drivers are loaded: `lsmod | grep rdma`
    - Check interface status: `rdma link show`
-   - Verify GID entries: `cat /sys/class/infiniband/*/ports/1/gids/3`
-   - Verify GID types: `cat /sys/class/infiniband/*/ports/1/gid_attrs/types/3`
+   - List GIDs with their types and addresses: `show_gids` (or `ibv_devinfo -v -d <device>`)
+   - Verify GID entries: `cat /sys/class/infiniband/*/ports/1/gids/<gid_index>`
+   - Verify GID types: `cat /sys/class/infiniband/*/ports/1/gid_attrs/types/<gid_index>`
 
 2. **RDMA Connectivity Failures**
    - Check firewall settings: `sudo ufw status`

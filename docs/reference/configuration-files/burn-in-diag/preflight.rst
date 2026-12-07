@@ -150,7 +150,7 @@ RDMA connectivity (``connectivity_check.rdma``)
 - ``connectivity_mode`` — ``"basic"``, ``"full_mesh"``, or ``"skip"``
 - ``interfaces`` — Expected RDMA device names on all nodes
 - ``expected_nic_count`` — Backend RDMA NICs required present and active on every node; must match the ``interfaces`` count
-- ``gid_index`` — GID index validated on those interfaces
+- ``gid_index`` — GID index validated on those interfaces; set an explicit integer (``"auto"`` is supported by ibperf only)
 - ``gid_type`` — Expected sysfs GID type (default ``"RoCE v2"``); ``"any"`` disables type checking, and InfiniBand link layers are exempt
 - ``mtu_check`` — Enable RDMA active MTU validation, plus jumbo-frame netdev MTU validation on RoCE ports (default ``true``)
 - ``min_netdev_mtu`` / ``min_active_mtu`` — Minimum netdev MTU on RoCE ports (default ``4200``; InfiniBand ports are exempt) and active MTU on all ports (default ``4096``); ``0`` disables either threshold
