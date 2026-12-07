@@ -201,12 +201,13 @@ def _gate_path_bars(orch, bw_test, path_type, config_dict, setup, results, cvs_r
     if not path_bars.get(path_type):
         log.info('No path bar configured for %s; not gated', path_type)
         return
-    speeds = ibperf_lib.get_instance_link_speeds(
-        orch, setup.gpu_nic_dict, setup.rdma_nic_dict, ibperf_lib.configured_nic_link_speed(config_dict)
-    )
+    speeds = ibperf_lib.get_instance_link_speeds(orch, setup.gpu_nic_dict, setup.rdma_nic_dict)
+    expected_speed = ibperf_lib.configured_nic_link_speed(config_dict)
     for qp_count in config_dict['qp_count_list']:
         by_size = {size: per_qp[qp_count] for size, per_qp in results.items() if qp_count in per_qp}
-        verdicts = ibperf_lib.verify_path_peak_bw(bw_test, path_type, qp_count, by_size, speeds, path_bars)
+        verdicts = ibperf_lib.verify_path_peak_bw(
+            bw_test, path_type, qp_count, by_size, speeds, path_bars, expected_speed
+        )
         ibperf_reporting.record_path_gate(cvs_results_dict, bw_test, path_type, qp_count, verdicts, variant)
 
 

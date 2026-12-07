@@ -455,6 +455,23 @@ class TestPathAwareBwTest(unittest.TestCase):
         self.assertEqual(globals.error_list, [])
         self.assertEqual([v['ok'] for gate in results['_ibperf']['gates'].values() for v in gate], [True, True])
 
+    def test_nic_link_speed_mismatch_fails_the_instance(self, linux_utils, *_):
+        self._linux(linux_utils)
+        self.lib.get_instance_link_speeds.return_value = {'n1': {0: 200000}}
+        self.lib.run_ib_perf_bw_test.return_value = {'n1': {0: {'bw': '999', 'pps': '1'}}}
+        results = {}
+        self._call(
+            {
+                'verify_bw': 'True',
+                'nic_link_speed': '400000',
+                'path_bars': {'loopback': {'400000': '390', '200000': '190'}},
+            },
+            'loopback',
+            results,
+        )
+        self.assertTrue(any('does not match nic_link_speed 400000 Mb/s' in err for err in globals.error_list))
+        self.assertEqual(results['_meta']['path_gates']['rows'][0][-1], 'fail')
+
     def test_path_bar_failure_is_reported(self, linux_utils, *_):
         self._linux(linux_utils)
         self.lib.get_instance_link_speeds.return_value = {'n1': {0: 400000}}

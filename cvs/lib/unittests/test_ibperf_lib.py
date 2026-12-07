@@ -2657,10 +2657,10 @@ class TestGetInstanceLinkSpeeds(unittest.TestCase):
         }
         self.rdma = {'n1': {'r0': {'eth_device': 'e0'}, 'r2': {'eth_device': 'e2'}, 'r10': {'eth_device': 'e10'}}}
 
-    def _speeds(self, output, fallback=None):
+    def _speeds(self, output):
         phdl = MagicMock()
         phdl.exec.return_value = {'n1': output}
-        return ibperf_lib.get_instance_link_speeds(phdl, self.gpu_nic, self.rdma, fallback), phdl
+        return ibperf_lib.get_instance_link_speeds(phdl, self.gpu_nic, self.rdma), phdl
 
     def test_speed_follows_card_order_not_name_order(self):
         output = 'e0 speed=400000 operstate=up flags=0x1003\ne2 speed=200000 operstate=up flags=0x1003\ne10 speed=100000 operstate=up flags=0x1003\n'
@@ -2668,25 +2668,30 @@ class TestGetInstanceLinkSpeeds(unittest.TestCase):
         self.assertEqual(speeds, {'n1': {0: 400000, 1: 200000, 2: 100000}})
         self.assertIn('/sys/class/net/$i', phdl.exec.call_args.args[0])
 
-    def test_unreadable_or_unknown_speed_uses_the_fallback(self):
+    def test_unreadable_or_unknown_speed_is_none(self):
         output = 'e0 speed=400000 operstate=up flags=0x1003\ne2 speed= operstate=down flags=0x1002\ne10 speed=-1 operstate=down flags=0x1002\n'
-        self.assertEqual(self._speeds(output, 400000)[0], {'n1': {0: 400000, 1: 400000, 2: 400000}})
         self.assertEqual(self._speeds(output)[0], {'n1': {0: 400000, 1: None, 2: None}})
 
-    def test_native_infiniband_without_a_netdev_uses_the_fallback(self):
+    def test_native_infiniband_without_a_netdev_is_none(self):
         self.rdma['n1']['r2']['eth_device'] = None
         output = 'e0 speed=400000 operstate=up flags=0x1003\ne10 speed=400000 operstate=up flags=0x1003\n'
-        self.assertEqual(self._speeds(output, 200000)[0], {'n1': {0: 400000, 1: 200000, 2: 400000}})
+        self.assertEqual(self._speeds(output)[0], {'n1': {0: 400000, 1: None, 2: 400000}})
 
 
 class TestVerifyPathPeakBw(unittest.TestCase):
     BARS = {'loopback': {400000: 390.0}, 'gpu_switch_gpu': {400000: 770.0}}
     SPEEDS = {'n1': {0: 400000, 1: 400000}}
 
-    def _verify(self, results, path='loopback', speeds=None, bars=None):
+    def _verify(self, results, path='loopback', speeds=None, bars=None, expected_speed=None):
         with patch.object(ibperf_lib, 'fail_test') as mock_fail:
             verdicts = ibperf_lib.verify_path_peak_bw(
-                'ib_write_bw', path, 8, results, speeds or self.SPEEDS, self.BARS if bars is None else bars
+                'ib_write_bw',
+                path,
+                8,
+                results,
+                speeds or self.SPEEDS,
+                self.BARS if bars is None else bars,
+                expected_speed,
             )
         return verdicts, mock_fail
 
@@ -2734,11 +2739,42 @@ class TestVerifyPathPeakBw(unittest.TestCase):
         messages = [c.args[0] for c in mock_fail.call_args_list]
         self.assertIn('node n1 GPU 0: no loopback bar for a 200000 Mb/s NIC (path_bars has [400000])', messages[0])
 
-    def test_unreadable_speed_without_a_fallback_fails(self):
+    def test_unreadable_speed_without_nic_link_speed_fails(self):
         results = {2: {'n1': {0: {'bw': '999'}}}}
         verdicts, mock_fail = self._verify(results, speeds={'n1': {0: None}})
         self.assertEqual([(v['speed'], v['bar'], v['ok']) for v in verdicts], [(None, None, False)])
         self.assertIn('link speed could not be read and nic_link_speed is not set', mock_fail.call_args.args[0])
+
+    def test_speed_other_than_nic_link_speed_fails_even_when_a_bar_exists_for_it(self):
+        bars = {'loopback': {400000: 390.0, 200000: 190.0}}
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(
+            results, speeds={'n1': {0: 200000, 1: 400000}}, bars=bars, expected_speed=400000
+        )
+        self.assertEqual(
+            [(v['instance'], v['speed'], v['bar'], v['ok']) for v in verdicts],
+            [(0, 200000, None, False), (1, 400000, 390.0, True)],
+        )
+        mock_fail.assert_called_once()
+        self.assertIn(
+            'node n1 GPU 0: link speed 200000 Mb/s does not match nic_link_speed 400000 Mb/s',
+            mock_fail.call_args.args[0],
+        )
+
+    def test_unreadable_speed_is_taken_as_nic_link_speed_and_gated(self):
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '100'}}}}
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: None, 1: None}}, expected_speed=400000)
+        self.assertEqual(
+            [(v['speed'], v['bar'], v['ok']) for v in verdicts], [(400000, 390.0, True), (400000, 390.0, False)]
+        )
+        mock_fail.assert_called_once()
+        self.assertIn('is below the 390 Gbps bar', mock_fail.call_args.args[0])
+
+    def test_matching_nic_link_speed_changes_nothing(self):
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(results, expected_speed=400000)
+        self.assertTrue(all(v['ok'] for v in verdicts))
+        mock_fail.assert_not_called()
 
     def test_no_results_fails(self):
         verdicts, mock_fail = self._verify({})

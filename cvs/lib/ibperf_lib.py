@@ -1168,11 +1168,11 @@ def _usable_speed(value):
     return value if isinstance(value, int) and value > 0 else None
 
 
-def get_instance_link_speeds(phdl, gpu_nic_dict, rdma_nic_dict, fallback=None):
+def get_instance_link_speeds(phdl, gpu_nic_dict, rdma_nic_dict):
     """Return ``{node: {instance: link speed in Mb/s}}`` for the NIC each GPU instance runs on.
 
     Instances follow the sorted GPU card order, as in the perftest runners. The speed is read from
-    ``/sys/class/net/<netdev>/speed``; an unreadable or unknown speed becomes ``fallback`` (None when unset).
+    ``/sys/class/net/<netdev>/speed``; an unreadable or unknown speed is None.
     """
     netdevs = {}
     for node, cards in gpu_nic_dict.items():
@@ -1190,12 +1190,12 @@ def get_instance_link_speeds(phdl, gpu_nic_dict, rdma_nic_dict, fallback=None):
             netdev = netdevs.get((node, card))
             speed = _usable_speed((links.get(node, {}).get(netdev) or {}).get('speed'))
             if speed is None:
-                log.info('Link speed of %s on node %s unreadable; using fallback %s', netdev, node, fallback)
-            speeds[node][instance] = speed if speed is not None else fallback
+                log.info('Link speed of %s on node %s is unreadable', netdev, node)
+            speeds[node][instance] = speed
     return speeds
 
 
-def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_speeds, path_bars):
+def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_speeds, path_bars, expected_speed=None):
     """Fail every GPU instance whose peak bandwidth over the sweep is below the bar for its path and NIC speed.
 
     The guide passes a path when the average reaches the bar "at some point during the test", so each
@@ -1205,9 +1205,12 @@ def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_
         results_by_size (dict): ``{msg_size: {node: {instance: {'bw': ...}}}}``.
         instance_speeds (dict): ``{node: {instance: link speed in Mb/s or None}}``.
         path_bars (dict): ``{path_type: {link speed in Mb/s: min Gbps}}`` from ``resolve_path_bars``.
+        expected_speed (int): ``nic_link_speed`` in Mb/s, or None. When set, an instance whose NIC reports a
+            different speed fails, as in the platform suite, so a link that trained down cannot be gated
+            against a lower bar; an unreadable speed is taken to be this value.
 
     A path with bars fails an instance whose NIC speed has no bar, or whose speed cannot be read with no
-    ``nic_link_speed`` fallback, instead of skipping it.
+    ``expected_speed``, instead of skipping it.
 
     Returns:
         list of dict: One verdict per instance, or None when the path has no bars. Each verdict has
@@ -1240,6 +1243,26 @@ def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_
     verdicts = []
     for (node, instance), (peak, size) in sorted(peaks.items()):
         speed = (instance_speeds.get(node) or {}).get(instance)
+        if expected_speed is not None:
+            if speed is None:
+                speed = expected_speed
+            elif speed != expected_speed:
+                fail_test(
+                    f'{bw_test} {path_type} qp={qp_count} on node {node} GPU {instance}: link speed {speed} Mb/s '
+                    f'does not match nic_link_speed {expected_speed} Mb/s'
+                )
+                verdicts.append(
+                    {
+                        'node': node,
+                        'instance': instance,
+                        'speed': speed,
+                        'bar': None,
+                        'peak': peak,
+                        'size': size,
+                        'ok': False,
+                    }
+                )
+                continue
         bar = bars.get(speed)
         if bar is None:
             # A link that trained down, or whose speed cannot be read, must not slip past the gate.

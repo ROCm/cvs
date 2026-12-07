@@ -38,7 +38,7 @@
        "sweep_mode": "list",
        "_comment_sweep_mode": "list (default): one perftest -s run per msg_size_list entry, each bandwidth run lasting duration seconds. all: one perftest -a run per test and path that walks every size from 2 B to 8 MiB (duration, msg_size_list are not used for it).",
        "nic_link_speed": "400000",
-       "_comment_nic_link_speed": "Fallback NIC link speed in Mb/s, used to pick the path_bars entry when the speed cannot be read from /sys/class/net/<iface>/speed. 400000 is 400 Gb/s.",
+       "_comment_nic_link_speed": "Expected NIC link speed in Mb/s, same unit as nic_link_speed in the platform host config. 400000 is 400 Gb/s. When set, a GPU instance whose NIC reports a different speed in /sys/class/net/<iface>/speed fails the path bar check, so a link that trained down cannot be gated against a lower bar. A speed that cannot be read is taken to be this value. Remove the key to pick the bar from the speed each NIC reports.",
        "path_bars": {
            "loopback": { "400000": "390" },
            "nic_switch_nic": { "400000": "770" },
