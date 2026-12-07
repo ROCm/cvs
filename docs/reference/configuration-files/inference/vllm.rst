@@ -668,8 +668,8 @@ SGLang uses for its disaggregated keys.
        for each role. Other suites reject it.
    * - ``server_params.kv_connector``
      - ``MoRIIOConnector``
-     - KV-cache transfer connector for both roles: ``MoRIIOConnector`` or
-       ``MooncakeConnector``. ``NixlConnector`` is not supported. CVS writes each role's
+     - KV-cache transfer connector for both roles: ``MoRIIOConnector``,
+       ``MooncakeConnector`` or ``NixlConnector``. CVS writes each role's
        ``kv_transfer_config`` from this key, so ``kv_transfer_config`` in any
        ``engine_args`` field is rejected.
    * - ``server_params.kv_connector_extra_config``
@@ -697,9 +697,15 @@ SGLang uses for its disaggregated keys.
      - ``6301``, ``61005``
      - MoRIIOConnector only: first handshake and notify ports of each instance. Each
        node uses these base ports for its connector handshake.
+   * - ``server_params.side_channel_port``
+     - ``5600``
+     - NixlConnector only: handshake port of each instance's NIXL side channel, on
+       that instance's host. Data-parallel rank N listens on this port plus N. It
+       must differ from ``server_params.port`` and the role ports.
 
 The suite checks the connector settings before it starts a container: MoRIIOConnector
-requires each role to run on one host, while MooncakeConnector allows several. A role with
+requires each role to run on one host, while MooncakeConnector and NixlConnector allow
+several. A role with
 more than one host follows the multi-host rules in :ref:`vllm-backends`, and
 ``test_discover_topology`` checks the GPU count of every host. Cells run through the proxy,
 so the cell key describes one instance and throughput per GPU divides by the GPUs of both.
