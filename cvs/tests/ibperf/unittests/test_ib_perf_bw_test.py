@@ -573,5 +573,66 @@ class TestPathAwareLatTest(unittest.TestCase):
         self.assertEqual(set(ib_perf_bw_test.ib_lat_dict['ib_write_lat']['nic_switch_nic']), {2, 4})
 
 
+class TestRunPerfSweep(unittest.TestCase):
+    def _sweep(self, config, qp_counts, scan_dmesg=True, run_result=None):
+        orch = MagicMock()
+        calls = []
+        run = MagicMock(return_value=run_result if run_result is not None else {'n1': {0: {}}})
+        full = {'msg_size_list': [2, 4], 'verify_bw': 'False', **config}
+        setup = SimpleNamespace(scan_dmesg=scan_dmesg)
+        with patch.object(ib_perf_bw_test, 'verify_dmesg_for_errors') as dmesg:
+            ib_perf_bw_test._run_perf_sweep(
+                orch,
+                'ib_write_bw',
+                'loopback',
+                full,
+                setup,
+                qp_counts,
+                run,
+                lambda *a: calls.append(('store', *a[:2])),
+                lambda *a: calls.append(('record', *a[:2])),
+                lambda *a: calls.append(('verify', *a[:2])),
+            )
+        return orch, run, calls, dmesg
+
+    def test_list_mode_runs_every_size_for_every_qp_count_in_order(self):
+        _orch, run, calls, _dmesg = self._sweep({}, [8, 16])
+        self.assertEqual(
+            [c.args for c in run.call_args_list], [(2, 8, 'list'), (2, 16, 'list'), (4, 8, 'list'), (4, 16, 'list')]
+        )
+        self.assertEqual([c[0] for c in calls], ['store', 'record'] * 4)
+
+    def test_all_mode_runs_once_per_qp_count_and_stores_each_returned_size(self):
+        _orch, run, calls, _dmesg = self._sweep({'sweep_mode': 'all'}, [1], run_result={2: 'a', 8388608: 'b'})
+        self.assertEqual([c.args for c in run.call_args_list], [(None, 1, 'all')])
+        self.assertEqual(calls, [('store', 2, 1), ('record', 2, 1), ('store', 8388608, 1), ('record', 8388608, 1)])
+
+    def test_verify_runs_only_when_verify_bw_is_on(self):
+        self.assertNotIn('verify', [c[0] for c in self._sweep({}, [8])[2]])
+        calls = self._sweep({'verify_bw': 'True'}, [8])[2]
+        self.assertEqual([c for c in calls if c[0] == 'verify'], [('verify', 2, 8), ('verify', 4, 8)])
+
+    def test_dmesg_marker_names_the_path_size_and_qp_count(self):
+        orch, _run, _calls, dmesg = self._sweep({}, [8])
+        markers = [c.args[0] for c in orch.all.exec.call_args_list if 'kmsg' in c.args[0]]
+        self.assertEqual(
+            markers[0], 'echo "Starting Test ib_write_bw loopback for 2 and QP count 8" | sudo -n tee /dev/kmsg'
+        )
+        self.assertEqual(dmesg.call_count, 2)
+
+    def test_latency_without_qp_counts_has_no_qp_label_and_all_sizes_label(self):
+        orch, run, _calls, _dmesg = self._sweep({'sweep_mode': 'all'}, [None], run_result={2: 'a'})
+        markers = [c.args[0] for c in orch.all.exec.call_args_list if 'kmsg' in c.args[0]]
+        self.assertEqual(
+            markers, ['echo "Starting Test ib_write_bw loopback for all message sizes" | sudo -n tee /dev/kmsg']
+        )
+        self.assertEqual(run.call_args.args, (None, None, 'all'))
+
+    def test_no_dmesg_work_without_dmesg_access(self):
+        orch, _run, _calls, dmesg = self._sweep({}, [8], scan_dmesg=False)
+        self.assertFalse(any('kmsg' in c.args[0] for c in orch.all.exec.call_args_list))
+        dmesg.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
