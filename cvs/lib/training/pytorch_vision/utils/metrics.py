@@ -1,12 +1,9 @@
 """Metric contract for PyTorch Vision training artifacts."""
 
-from __future__ import annotations
-
 import math
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 
-ARTIFACT_METRICS: Tuple[Tuple[str, str], ...] = (
+ARTIFACT_METRICS = (
     ("images_per_sec", "images/s"),
     ("images_per_sec_per_gpu", "images/s/GPU"),
     ("tflops_per_sec_per_gpu", "TFLOPS/s/GPU"),
@@ -25,7 +22,7 @@ ARTIFACT_METRICS: Tuple[Tuple[str, str], ...] = (
     ("loss_initial", "-"),
     ("loss_final", "-"),
 )
-OPTIONAL_ARTIFACT_METRICS: Tuple[Tuple[str, str], ...] = (
+OPTIONAL_ARTIFACT_METRICS = (
     ("data_loader_images_per_sec", "images/s"),
     ("scaling_efficiency_pct", "%"),
     ("peak_memory_used_mb", "MB"),
@@ -58,7 +55,7 @@ OPTIONAL_ARTIFACT_METRICS: Tuple[Tuple[str, str], ...] = (
     ("multimodal_samples_per_sec", "samples/s"),
     ("tokens_per_sec", "tokens/s"),
 )
-DERIVED_METRICS: Tuple[Tuple[str, str], ...] = (
+DERIVED_METRICS = (
     ("gradient_accumulation_overhead_pct", "%"),
     ("augmentation_overhead_pct", "%"),
     ("rocal_cpu_overhead_pct", "%"),
@@ -213,7 +210,7 @@ RESULTS_COLUMNS = (
 )
 
 
-def gradient_accumulation_overhead_pct(baseline_step_ms: float, accumulated_step_ms: float) -> float:
+def gradient_accumulation_overhead_pct(baseline_step_ms, accumulated_step_ms):
     """Return GA optimizer-step overhead while effective global batch is fixed."""
     baseline = float(baseline_step_ms)
     accumulated = float(accumulated_step_ms)
@@ -276,7 +273,7 @@ def compute_scaling_efficiency(
     return images_per_sec_total / ideal * 100.0
 
 
-def throughput_overhead_pct(baseline_images_per_sec: float, candidate_images_per_sec: float) -> float:
+def throughput_overhead_pct(baseline_images_per_sec, candidate_images_per_sec):
     """Return candidate time-per-image overhead from two throughput measurements."""
     baseline = float(baseline_images_per_sec)
     candidate = float(candidate_images_per_sec)
@@ -287,7 +284,7 @@ def throughput_overhead_pct(baseline_images_per_sec: float, candidate_images_per
     return (baseline / candidate - 1.0) * 100.0
 
 
-def accuracy_from_counts(top1_correct: int, top5_correct: int, sample_count: int) -> Tuple[float, float]:
+def accuracy_from_counts(top1_correct, top5_correct, sample_count):
     """Convert globally summed correct/sample counts into percentages."""
     if sample_count <= 0:
         raise ValueError("distributed accuracy requires a positive sample count")
@@ -296,7 +293,7 @@ def accuracy_from_counts(top1_correct: int, top5_correct: int, sample_count: int
     return 100.0 * top1_correct / sample_count, 100.0 * top5_correct / sample_count
 
 
-def loss_curve_decreased(losses: Sequence[float], minimum_points: int = 2) -> bool:
+def loss_curve_decreased(losses, minimum_points=2):
     """Return whether the least-squares loss slope is finite and negative."""
     if len(losses) < minimum_points:
         return False
@@ -311,12 +308,12 @@ def loss_curve_decreased(losses: Sequence[float], minimum_points: int = 2) -> bo
 
 
 def convergence_point(
-    evaluations: Iterable[Dict[str, float]],
-    target_top1_pct: Optional[float] = None,
-    target_eval_loss: Optional[float] = None,
-    loss_series: Optional[Iterable[Dict[str, float]]] = None,
-    target_train_loss: Optional[float] = None,
-) -> Optional[Tuple[int, float]]:
+    evaluations,
+    target_top1_pct=None,
+    target_eval_loss=None,
+    loss_series=None,
+    target_train_loss=None,
+):
     """First (step, elapsed seconds) at which every configured target holds.
 
     Follows the same definition as
@@ -361,7 +358,7 @@ def convergence_point(
     return max(candidates, key=lambda p: p[0])
 
 
-def codecarbon_tracking_active(payload: Dict[str, Any], expected_gpus: int) -> bool:
+def codecarbon_tracking_active(payload, expected_gpus):
     """Validate explicit CodeCarbon/AMDSMI activation evidence."""
     return (
         payload.get("version") == "3.2.4"
@@ -371,7 +368,7 @@ def codecarbon_tracking_active(payload: Dict[str, Any], expected_gpus: int) -> b
     )
 
 
-def parse_codecarbon_metrics(payload: Dict[str, Any], expected_gpus: int) -> Dict[str, float]:
+def parse_codecarbon_metrics(payload, expected_gpus):
     """Parse CodeCarbon output without treating unavailable tracking as zero usage."""
     if not codecarbon_tracking_active(payload, expected_gpus):
         reason = payload.get("reason") or "AMDSMI tracking is not active"
@@ -403,9 +400,7 @@ _TASK_QUALITY = {
 }
 
 
-def required_metrics_for_run(
-    run_mode: str, data_mode: str, codecarbon_enabled: bool = False, task: str = "classification"
-) -> set[str]:
+def required_metrics_for_run(run_mode, data_mode, codecarbon_enabled=False, task="classification"):
     """Return metrics whose absence is a structural failure for this run."""
     required = set(GATED_METRICS)
     if data_mode == "rocal" or (data_mode == "dataset" and task != "vlm_sft"):
@@ -450,7 +445,7 @@ def required_metrics_for_run(
     return required
 
 
-def to_training_metrics(raw: Dict[str, Any]) -> Dict[str, float]:
+def to_training_metrics(raw):
     """Validate a rank-zero artifact and return namespaced numeric metrics."""
     metrics = raw.get("metrics")
     if not isinstance(metrics, dict):

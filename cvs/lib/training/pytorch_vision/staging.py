@@ -115,7 +115,9 @@ def effective_destination(staging, run_id=RUN_ID):
 
 def remove_command(staging, run_id=RUN_ID):
     """Shell command that deletes a staged copy, and only a staged copy."""
-    return "bash -c " + shlex.quote(_REMOVE_SCRIPT) + " cvs-unstage " + shlex.quote(effective_destination(staging, run_id))
+    return (
+        "bash -c " + shlex.quote(_REMOVE_SCRIPT) + " cvs-unstage " + shlex.quote(effective_destination(staging, run_id))
+    )
 
 
 def stage_command(staging, run_id=RUN_ID):

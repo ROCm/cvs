@@ -369,6 +369,12 @@ class TestVisionConfigLoader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checkpoint_loss_tolerance"):
             self._load(config=config)
 
+    def test_rejects_unknown_enum_value(self):
+        config = _config()
+        config["training"]["harness"] = "magic"
+        with self.assertRaisesRegex(ValueError, "harness"):
+            self._load(config=config)
+
     def test_rejects_named_changeme_placeholder(self):
         config = _config()
         config["paths"]["models_dir"] = "<changeme-imagenet-host-path>"

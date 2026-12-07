@@ -169,7 +169,8 @@ class TestStagedContainer(unittest.TestCase):
         container = {"runtime": {"args": {"volumes": ["/weka/imagenet:/datasets/imagenet-1k:ro"]}}}
         staging = _staging("/weka/imagenet", "/dev/shm/cvs-imagenet", remove_after_run=True)  # nosec B108 # path on the target host or a fixture string, not a local temp file
         staged = staged_container(container, staging, "abc123")
-        self.assertEqual(staged["runtime"]["args"]["volumes"], ["/dev/shm/cvs-imagenet-abc123:/datasets/imagenet-1k:ro"])  # nosec B108 # path on the target host or a fixture string, not a local temp file
+        expected = "/dev/shm/cvs-imagenet-abc123:/datasets/imagenet-1k:ro"  # nosec B108 # path on the target host or a fixture string, not a local temp file
+        self.assertEqual(staged["runtime"]["args"]["volumes"], [expected])
 
     def test_disabled_staging_keeps_the_container_spec(self):
         container = {"runtime": {"args": {"volumes": ["/weka/imagenet:/datasets/imagenet-1k:ro"]}}}

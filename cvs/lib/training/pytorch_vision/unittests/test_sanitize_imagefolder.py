@@ -42,7 +42,12 @@ def _png_named_jpeg(path, color):
 def _run(root, backup_dir):
     out, err = io.StringIO(), io.StringIO()
     argv = ["sanitize_imagefolder.py", str(root), "--fix", "--backup-dir", str(backup_dir), "--workers", "1"]
-    with mock.patch("sys.argv", argv), mock.patch.object(sanitize, "Pool", _SerialPool), redirect_stdout(out), redirect_stderr(err):
+    with (
+        mock.patch("sys.argv", argv),
+        mock.patch.object(sanitize, "Pool", _SerialPool),
+        redirect_stdout(out),
+        redirect_stderr(err),
+    ):
         try:
             sanitize.main()
             code = 0
