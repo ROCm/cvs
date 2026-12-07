@@ -42,7 +42,7 @@ VLLM_JUNIT_PROPERTY = "cvs_vllm_metrics_v1"
 
 def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
-    if not config_file:
+    if not config_file or not pathlib.Path(config_file).is_file():
         return
     variant = load_variant(config_file, {}, warn=False)
     runs = variant.resolved_runs()

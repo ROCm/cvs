@@ -89,7 +89,7 @@ def _aggregate_rank_rows(rank_rows):
 def _titles(meta):
     names = node_names(meta.get("hosts"))
     initiator = names.get(str(meta.get("initiator")))
-    target = next((name for name in names.values() if name != initiator), None)
+    target = names.get(str(meta.get("target")))
     titles = {"io_read": "MORI-IO READ", "io_write": "MORI-IO WRITE", "ibgda_write": "IBGDA WRITE inside each node"}
     if initiator and target:
         titles["io_write"] = f"MORI-IO WRITE · {initiator} → {target}"
@@ -103,7 +103,7 @@ def _titles(meta):
 def _remember_variant(store, variant):
     meta = store.setdefault("_meta", {"suite": "mori_benchmark_test"})
     if isinstance(variant, dict):
-        for key in ("hosts", "initiator", "mori_device_list"):
+        for key in ("hosts", "initiator", "target", "mori_device_list"):
             if variant.get(key) is not None:
                 meta[key] = variant[key]
 

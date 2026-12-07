@@ -47,6 +47,7 @@
     "master_addr": "<changeme>",
     "master_port": "1234",
     "log_dir": "/home/{user-id}/LOGS/mori",
+    "_comment_expected_results": "The io_read and io_write QP_COUNT:1 bars are set for MI355X with AINIC, where one queue pair carries about half of what eight do. On Broadcom Thor2 one queue pair reaches the QP_COUNT:8 bars; use those for QP_COUNT:1 there.",
     "expected_results":
     {
         "ibgda_write":
@@ -72,13 +73,13 @@
 	   {
                "524288":
 	       {
-		   "max_bw": "45.0",
-	           "avg_lat": "1500"
+		   "max_bw": "22.5",
+	           "avg_lat": "2990"
 	       },
                "1048576":
 	       {
-	           "max_bw": "46.0",
-	           "avg_lat": "2920"
+	           "max_bw": "22.5",
+	           "avg_lat": "5970"
 	       }
 
            },
@@ -103,13 +104,13 @@
            {
                "524288":
 	       {
-		   "max_bw": "45.0",
-	           "avg_lat": "1500"
+		   "max_bw": "23.5",
+	           "avg_lat": "2860"
 	       },
                "1048576":
 	       {
-	           "max_bw": "46.0",
-	           "avg_lat": "2920"
+	           "max_bw": "24.0",
+	           "avg_lat": "5600"
 	       }
 
            },
