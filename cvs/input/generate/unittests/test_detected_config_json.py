@@ -307,9 +307,10 @@ class TestGeneratorCli(unittest.TestCase):
         path = os.path.join(self.tmp.name, 'template.json')
         out = os.path.join(self.tmp.name, 'out.json')
         detect, stdout = self._run(['--cluster_file', cluster, '--template', path, '-o', out])
+        written = {'_built_from': 'the installed configs', **self.BUILT[0]}
         with open(path) as f:
-            self.assertEqual(json.load(f), self.BUILT[0])
-        self.assertEqual(detect.call_args.args[2], self.BUILT[0])
+            self.assertEqual(json.load(f), written)
+        self.assertEqual(detect.call_args.args[2], written)
         self.assertTrue(os.path.exists(out))
         self.assertIn('detect: 1  detect-ambiguous: 1  measured only: 1  not detected: 1', stdout)
         self.assertLess(stdout.index(f'Wrote a new template {path}'), stdout.index(f'Wrote {out}'))
@@ -339,7 +340,7 @@ class TestGeneratorCli(unittest.TestCase):
         detect, stdout = self._run(['--template', path, '-o', out])
         detect.assert_not_called()
         with open(path) as f:
-            self.assertEqual(json.load(f), self.BUILT[0])
+            self.assertEqual(json.load(f), {'_built_from': 'the installed configs', **self.BUILT[0]})
         self.assertFalse(os.path.exists(out))
         self.assertIn(f'Wrote a new template {path}', stdout)
 
@@ -354,6 +355,99 @@ class TestGeneratorCli(unittest.TestCase):
         message = self._exit_message(['--template', path, '--golden_node', '10.0.0.11'])
         self.assertIn('--golden_node needs --cluster_file', message)
         self.assertFalse(os.path.exists(path))
+
+    def _suite_config(self):
+        return self._write(
+            'rccl_config.json', json.dumps({'_comment': 'x', 'env': {'NCCL_IB_HCA': '<changeme>'}, 'image': 'rocm/x'})
+        )
+
+    def test_config_file_builds_the_template_from_that_config_only(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        config = self._suite_config()
+        path = os.path.join(self.tmp.name, 'template.json')
+        out = os.path.join(self.tmp.name, 'out.json')
+        args = self.generator.get_parser().parse_args(
+            ['--cluster_file', cluster, '--template', path, '--config_file', config, '-o', out]
+        )
+        detected = ({'_provenance': {'source_node': '10.0.0.11', 'verified': True}}, dcj.Report())
+        stdout = io.StringIO()
+        with (
+            patch.object(dcj, 'find_config_roots') as roots,
+            patch.object(dcj, 'detect_from_cluster', return_value=detected) as detect,
+            redirect_stdout(stdout),
+        ):
+            self.generator.generate(args)
+        roots.assert_not_called()
+        with open(path) as f:
+            written = json.load(f)
+        self.assertEqual(written['_built_from'], config)
+        self.assertEqual(
+            {k: v for k, v in written.items() if not k.startswith('_')}, {'NCCL_IB_HCA': dcj.DETECT_AMBIGUOUS}
+        )
+        self.assertEqual(detect.call_args.args[2], written)
+        self.assertIn(f'Wrote a new template {path}, built from {config}', stdout.getvalue())
+
+    def test_config_file_without_a_cluster_file_only_writes_its_template(self):
+        config = self._suite_config()
+        path = os.path.join(self.tmp.name, 'template.json')
+        with redirect_stdout(io.StringIO()), patch.object(dcj, 'detect_from_cluster') as detect:
+            self.generator.generate(
+                self.generator.get_parser().parse_args(['--template', path, '--config_file', config])
+            )
+        detect.assert_not_called()
+        with open(path) as f:
+            self.assertEqual(json.load(f)['NCCL_IB_HCA'], dcj.DETECT_AMBIGUOUS)
+
+    def test_a_config_with_no_placeholder_says_there_is_nothing_to_detect(self):
+        config = self._write('filled.json', json.dumps({'env': {'NCCL_IB_HCA': 'rdma0'}}))
+        path = os.path.join(self.tmp.name, 'template.json')
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.generator.generate(
+                self.generator.get_parser().parse_args(['--template', path, '--config_file', config])
+            )
+        self.assertIn('there is nothing to detect', stdout.getvalue())
+        with open(path) as f:
+            self.assertEqual([k for k in json.load(f) if not k.startswith('_')], [])
+
+    def test_an_existing_template_is_followed_and_config_file_is_not_scanned(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        template = self._write('template.json', '{"os_version": "<detect>"}')
+        config = self._suite_config()
+        out = os.path.join(self.tmp.name, 'out.json')
+        with patch.object(dcj.detected_config_template, 'build_template') as build:
+            detect, stdout = self._run(
+                ['--cluster_file', cluster, '--template', template, '--config_file', config, '-o', out]
+            )
+        build.assert_not_called()
+        self.assertEqual(detect.call_args.args[2], {'os_version': '<detect>'})
+        self.assertIn(f'--config_file {config} is not scanned', stdout)
+
+    def test_an_unusable_config_file_stops_before_anything_is_written(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        path = os.path.join(self.tmp.name, 'template.json')
+        cases = (
+            (os.path.join(self.tmp.name, 'none.json'), 'Config file not found'),
+            (self._write('bad.json', '{"a": '), 'Config file is not valid JSON'),
+            (self._write('list.json', '[1]'), 'Config file must hold a JSON object'),
+        )
+        for config, expected in cases:
+            for argv in (
+                ['--template', path, '--config_file', config],
+                ['--cluster_file', cluster, '--template', path, '--config_file', config],
+            ):
+                with self.subTest(config=config, argv=len(argv)):
+                    self.assertIn(expected, self._exit_message(argv))
+                    self.assertFalse(os.path.exists(path))
+
+    def test_output_may_not_overwrite_the_config_file(self):
+        cluster = self._write('cluster.json', json.dumps(CLUSTER))
+        config = self._suite_config()
+        path = os.path.join(self.tmp.name, 'template.json')
+        self.assertIn(
+            'would overwrite',
+            self._exit_message(['--cluster_file', cluster, '--template', path, '--config_file', config, '-o', config]),
+        )
 
     def test_a_config_that_cannot_be_scanned_stops_before_any_node(self):
         cluster = self._write('cluster.json', json.dumps(CLUSTER))

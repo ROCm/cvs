@@ -9,8 +9,9 @@ cvs generate detected_config_json: read host and hardware facts from a reference
 
 The template names every fact and its directive. --template names an existing one (CVS
 ships ``detected_config_template.json``), or a path with no file, where a new template
-built from the placeholders in the installed configs (cvs/lib/detected_config_template.py)
-is written. Without --cluster_file the run stops there. The output,
+is written: built from the placeholders in every installed config, or with --config_file
+from that one config only (cvs/lib/detected_config_template.py). Without --cluster_file
+the run stops there. The output,
 ``detected_config_inputs.json``, is keyed by fact name and is the input that fills the
 placeholders of the shipped suite configs.
 '''
@@ -120,32 +121,37 @@ def fact_keys():
     return list(host_facts.PROBES) + list(CLUSTER_FACTS)
 
 
-def built_template():
-    """Return ``(template, unclassified)`` built from the installed configs (CVS and extensions)."""
-    roots = filter_roots(find_config_roots(), 'config_file')
+def built_template(config_file=None):
+    """Return ``(template, unclassified)`` built from ``config_file``, or from every installed config (CVS and extensions)."""
+    roots = [config_file] if config_file else filter_roots(find_config_roots(), 'config_file')
     try:
         return detected_config_template.build_template(roots, fact_keys())
     except detected_config_template.TemplateError as exc:
         raise DetectionError(str(exc)) from exc
 
 
-def write_new_template(path):
-    """Build a template from the installed configs, write it to ``path``, say what it holds, and return it.
+def write_new_template(path, config_file=None):
+    """Build a template, write it to ``path``, say what it holds, and return it.
 
-    Unclassified placeholders do not stop detection: they are listed, and their config
-    fields stay for a human.
+    With ``config_file`` only that config is scanned, so the template holds just the
+    facts it needs; otherwise every installed config is. Unclassified placeholders do
+    not stop detection: they are listed, and their config fields stay for a human.
     """
-    template, unclassified = built_template()
+    source = config_file or 'the installed configs'
+    template, unclassified = built_template(config_file)
+    template = {'_built_from': source, **template}
     write_output(path, template, new_file=True)
     entries = list(_walk_template(template))
     ambiguous = sum(1 for *_, value in entries if value == DETECT_AMBIGUOUS)
     measured = sum(1 for p, *_ in entries if p[:1] == [MEASURED_ONLY])
     not_detected = sum(len(keys) for keys in template.get(detected_config_template.NOT_DETECTED, {}).values())
-    print(f'Wrote a new template {path}, built from the installed configs')
+    print(f'Wrote a new template {path}, built from {source}')
     print(
         f'  detect: {len(entries) - ambiguous - measured}  detect-ambiguous: {ambiguous}  '
         f'measured only: {measured}  not detected: {not_detected}'
     )
+    if not entries and not unclassified:
+        print(f'  {source} holds no placeholder that CVS reads from a node; there is nothing to detect')
     if unclassified:
         print(f'  Unclassified placeholders, listed under {detected_config_template.UNCLASSIFIED} and not detected:')
         for field, configs in unclassified.items():
@@ -153,15 +159,18 @@ def write_new_template(path):
     return template
 
 
-def load_or_create_template(path):
+def load_or_create_template(path, config_file=None):
     """The template at ``path``; when there is no file there, a new one is built and written there.
 
-    An existing file is never replaced, because it may hold pinned values.
+    An existing file is never replaced, because it may hold pinned values, so it is
+    followed as is even when ``config_file`` names a config to build from.
     """
     if os.path.lexists(path):
         template, _ = read_json_object(path, 'Template')
+        if config_file:
+            print(f'Note: {path} exists and is followed as is; --config_file {config_file} is not scanned')
         return template
-    return write_new_template(path)
+    return write_new_template(path, config_file)
 
 
 def ambiguous_marker(candidates):
@@ -394,6 +403,12 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
             f'{default_template_path()}); at a path with no file, a new template built from the placeholders '
             f'in the installed configs is written and followed. PATH defaults to ./{DEFAULT_TEMPLATE}',
         )
+        parser.add_argument(
+            '--config_file',
+            metavar='PATH',
+            help='Build a new template from this one config file instead of every installed config, '
+            'so it holds only the facts that config needs. Used only when --template names a path with no file',
+        )
         parser.add_argument('-o', '--output', default=DEFAULT_OUTPUT, help=f'Output file (default: ./{DEFAULT_OUTPUT})')
         parser.add_argument('--verbose', '-v', action='store_true', help='Show SSH and command logging')
         return parser
@@ -401,14 +416,16 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
     def generate(self, args):
         configure_logging(args.verbose)
         try:
+            if args.config_file:
+                read_json_object(args.config_file, 'Config file')
             if not args.cluster_file:
                 self.write_template_only(args)
                 return
-            check_output_path(args.output, args.cluster_file, args.template)
+            check_output_path(args.output, args.cluster_file, args.template, args.config_file)
             cluster, cluster_bytes = read_json_object(args.cluster_file, 'Cluster file')
             node, _, _ = reference_node(cluster, args.golden_node)
             orchestrator_config(cluster, node)
-            template = load_or_create_template(args.template)
+            template = load_or_create_template(args.template, args.config_file)
             output, report = detect_from_cluster(cluster, cluster_bytes, template, args.golden_node)
             write_output(args.output, output)
         except DetectionError as exc:
@@ -425,7 +442,7 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
                 f'{args.template} already exists; pass --cluster_file to detect with it, '
                 'or give --template a new path to write a new template'
             )
-        write_new_template(args.template)
+        write_new_template(args.template, args.config_file)
 
 
 def main():
