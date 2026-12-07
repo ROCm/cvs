@@ -1996,6 +1996,12 @@ _NOT_IMPLEMENTED_FIELDS = {
     "benchmark_params.scaling_baseline_output_throughput": lambda config: (
         config.benchmark_params.scaling_baseline_output_throughput is not None
     ),
+    "benchmark_params.seed": lambda config: config.benchmark_params.seed != 0,
+    "benchmark_params.request_rate": lambda config: str(config.benchmark_params.request_rate).lower() != "inf",
+    "benchmark_params.burstiness": lambda config: config.benchmark_params.burstiness != 1.0,
+    "benchmark_params.random_prefix_len": lambda config: config.benchmark_params.random_prefix_len != 0,
+    "benchmark_params.tokenizer_mode": lambda config: config.benchmark_params.tokenizer_mode != "auto",
+    "benchmark_params.client_args": lambda config: bool(config.benchmark_params.client_args),
     "accuracy.custom_eval": lambda config: bool(config.accuracy.custom_eval),
     "accuracy.quant_parity": lambda config: config.accuracy.quant_parity != QuantParityConfig(),
     "accuracy.mtp_quality": lambda config: config.accuracy.mtp_quality != MtpQualityConfig(),
