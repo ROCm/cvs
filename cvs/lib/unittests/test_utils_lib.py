@@ -457,6 +457,58 @@ class TestLoadConfigSection(unittest.TestCase):
             utils_lib.load_config_section(path, 'transferbench')
         self.assertIn('not valid JSON', str(ctx.exception))
 
+    def test_directory_is_reported_unreadable(self):
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(self.tmpdir.name, 'transferbench')
+        self.assertIn('cannot be read', str(ctx.exception))
+
+    def test_permission_denied_is_reported_unreadable(self):
+        path = self.write('{}')
+        with patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
+            with self.assertRaises(pytest.exit.Exception) as ctx:
+                utils_lib.load_config_section(path, 'transferbench')
+        self.assertIn('cannot be read', str(ctx.exception))
+        self.assertIn('Permission denied', str(ctx.exception))
+
+    def test_non_utf8_file_is_reported(self):
+        path = os.path.join(self.tmpdir.name, 'binary.json')
+        with open(path, 'wb') as f:
+            f.write(b'\xff\xfe\x00{')
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(path, 'transferbench')
+        self.assertIn('not UTF-8 text', str(ctx.exception))
+
+    def test_non_object_section_is_rejected(self):
+        for value in (None, [], 'x', 5):
+            with self.subTest(value=value):
+                path = self.write(json.dumps({'transferbench': value}))
+                with self.assertRaises(pytest.exit.Exception) as ctx:
+                    utils_lib.load_config_section(path, 'transferbench')
+                self.assertIn("'transferbench' section that is not a JSON object", str(ctx.exception))
+                self.assertIn(type(value).__name__, str(ctx.exception))
+
+    def test_empty_section_is_returned(self):
+        path = self.write(json.dumps({'transferbench': {}}))
+        self.assertEqual(utils_lib.load_config_section(path, 'transferbench'), {})
+
+    def test_only_underscore_keys_reports_none_found(self):
+        path = self.write(json.dumps({'_a': 1, '_b': 2}))
+        with self.assertRaises(pytest.exit.Exception) as ctx:
+            utils_lib.load_config_section(path, 'transferbench')
+        self.assertIn('found: none', str(ctx.exception))
+
+    def test_underscore_section_name_is_returned(self):
+        path = self.write(json.dumps({'_internal': {'x': 1}}))
+        self.assertEqual(utils_lib.load_config_section(path, '_internal'), {'x': 1})
+
+    def test_non_object_top_level_reports_none_found(self):
+        for data in ([1, 2, 3], 'transferbench', 42):
+            with self.subTest(data=data):
+                path = self.write(json.dumps(data))
+                with self.assertRaises(pytest.exit.Exception) as ctx:
+                    utils_lib.load_config_section(path, 'transferbench')
+                self.assertIn('found: none', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
