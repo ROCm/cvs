@@ -21,6 +21,8 @@ Rail validation has no configuration fields; CVS infers rails from LLDP neighbou
      - A NIC pair, NIC or node pair measuring below this percentage of the cluster median is flagged and fails the run.
    * - ``traffic_class``
      - ``auto`` or an integer from 0 to 255, passed to TransferBench as ``NIC_TRAFFIC_CLASS``. ``auto`` follows the cluster file's ``NCCL_IB_TC`` when set, so the measurement runs on the class the workload uses.
+   * - ``traceroute``
+     - ``true`` runs ``traceroute`` between NIC addresses alongside the latency measurement and records the hops in ``topology.json``. Off by default. These switches often do not answer traceroute, so it is recorded as supporting evidence and never decides a result.
    * - ``advanced.message_size``
      - Transfer size for the NIC bandwidth measurement. An integer byte count or a number with a ``K``, ``M`` or ``G`` suffix (powers of 1024), as TransferBench reads it. It must be greater than 0 and a multiple of 4 bytes.
    * - ``advanced.queue_pairs``

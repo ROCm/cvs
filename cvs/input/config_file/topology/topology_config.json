@@ -3,6 +3,7 @@
     "coverage": "auto",
     "flag_below_pct_of_median": 90,
     "traffic_class": "auto",
+    "traceroute": false,
     "advanced": {
       "message_size": "64M",
       "queue_pairs": 4,
