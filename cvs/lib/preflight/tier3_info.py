@@ -37,8 +37,19 @@ LEGACY_TIER3_INFO_SECTION = "tier3_info"
 
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
+_TIMEOUT_MARKER = "ABORT: Timeout Error in Host"
+_CLEANUP_PATTERN = r"[t]orchrun .*preflight|[t]orch\.distributed\.run .*preflight|[p]rimus.*preflight"
+_CLEANUP_GRACE_SEC = 3
+_CLEANUP_TIMEOUT_SEC = 60
+
+# torchrun workers can outlive a dropped SSH channel (timeout), so the remote shell
+# signals its process group on exit. TERM gets a no-op handler rather than being
+# ignored: a handler is reset to default across exec, so the workers still die on
+# TERM, while the shell survives its own kill and keeps the preflight exit status.
+_REMOTE_EXIT_TRAP = "trap ':' TERM; trap 'trap : TERM; kill 0' EXIT"
+
 _STATUS_RE = re.compile(
-    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>PASS|FAIL|WARN)",
+    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>OK|PASS|FAIL|WARN)",
     re.IGNORECASE,
 )
 _FINDINGS_RE = re.compile(
@@ -152,9 +163,24 @@ def build_remote_preflight_info_command(
     report_cat = f"echo '{_REPORT_BEGIN}'; if [ -f {report_md_q} ]; then cat {report_md_q}; fi; echo '{_REPORT_END}'"
 
     if node_rank == 0:
-        return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {report_cat}; exit $rc"
+        body = f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {report_cat}; exit $rc"
+    else:
+        body = f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}"
 
-    return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}"
+    return f"{_REMOTE_EXIT_TRAP}; {body}"
+
+
+def build_tier3_cleanup_command():
+    """Build the shell command that kills Tier 3 torchrun/Primus processes left on a node.
+
+    Patterns require ``preflight`` on the command line so unrelated torchrun jobs of the
+    same user survive, and start with a bracketed character so pkill never matches the
+    shell running this command.
+    """
+    pattern = shlex.quote(_CLEANUP_PATTERN)
+    term = f'pkill -TERM -u "$(id -u)" -f {pattern}'
+    kill = f'pkill -KILL -u "$(id -u)" -f {pattern}'
+    return f"{term}; sleep {_CLEANUP_GRACE_SEC}; {kill}; true"
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -193,6 +219,8 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     for match in _STATUS_RE.finditer(text):
         host = match.group("host")
         status = match.group("status").upper()
+        if status == "OK":
+            status = "PASS"
         checks = match.group("checks")
         if checks and checks not in checks_seen:
             checks_seen.append(checks)
@@ -207,6 +235,14 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     if "ABORT: Host Unreachable Error" in text:
         result["status"] = "FAIL"
         result["fail_reasons"].append("SSH unreachable")
+        return result
+
+    if _TIMEOUT_MARKER in text:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(
+            f"timed out before Tier 3 preflight exited; raise {NODE_SMOKE_TIER3_SECTION}.ssh_timeout "
+            "if the run was still progressing"
+        )
         return result
 
     if "[Primus:Preflight] ERROR: distributed init failed" in text:
@@ -304,6 +340,18 @@ class Tier3InfoCheck(PreflightCheck):
             extra_args=self.extra_args,
         )
 
+    def _cleanup_processes(self, hosts):
+        """Kill torchrun/Primus processes that survived the Tier 3 launch on ``hosts``."""
+        try:
+            self.orch.exec(
+                f"bash -c {shlex.quote(build_tier3_cleanup_command())}",
+                hosts=hosts,
+                timeout=_CLEANUP_TIMEOUT_SEC,
+                print_console=False,
+            )
+        except Exception as exc:
+            self.log_warning(f"{NODE_SMOKE_TIER3_LABEL} process cleanup failed: {exc!r}")
+
     def run(self) -> Dict[str, Any]:
         if self.mode in ("skip", "off", "disabled", "false", "0"):
             return {
@@ -393,7 +441,10 @@ class Tier3InfoCheck(PreflightCheck):
                     )
                 )
 
-        out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        try:
+            out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        finally:
+            self._cleanup_processes(hosts)
 
         node_results: Dict[str, Any] = {}
         cluster_report = None
