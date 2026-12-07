@@ -39,6 +39,7 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
                 "row_label": "Src", "col_label": "Dst",
                 "rows": ["GPU0", "GPU1"], "cols": ["GPU0", "GPU1"],
                 "values": [[None, 48.2], [47.1, None]],
+                "hover": [["", "48.2 GB/s"], ["47.1 GB/s", ""]],
                 "threshold": 40.0, "direction": "higher"
               }]
             }, ...
@@ -60,7 +61,10 @@ are ``unit``, ``threshold``, ``direction`` (``higher`` or ``lower``), ``status``
 ``{"x": ..., "y": number}`` or ``[x, y]``. Optional keys are ``unit``, ``group``,
 ``x_label``, and ``y_label``. ``heatmaps`` objects: ``name``, ``rows``, ``cols``,
 and ``values`` are required and row/column lengths must match. Optional keys are
-``unit``, ``group``, ``threshold``, ``direction``, ``row_label``, and ``col_label``.
+``unit``, ``group``, ``threshold``, ``direction``, ``row_label``, ``col_label``,
+and ``hover``. ``hover`` carries a second value per cell, as strings shaped like
+``values``, shown when the reader hovers the cell; the colour still comes from
+``values``. A hover of the wrong shape is dropped and its heatmap still renders.
 
 The builder also emits ``overview`` and ``metric_charts``:
 
@@ -253,6 +257,23 @@ def _normalize_series(raw, parent_group):
     }
 
 
+def _normalize_hover(raw, row_count, col_count):
+    """Per-cell hover text, or None when absent or the wrong shape.
+
+    A ragged hover costs its own annotation and nothing else: the measurement
+    it decorates is still good data, and dropping the whole heatmap over a
+    malformed optional key would lose the numbers the suite ran to get.
+    """
+    if not isinstance(raw, list) or len(raw) != row_count:
+        return None
+    normalized = []
+    for row in raw:
+        if not isinstance(row, list) or len(row) != col_count:
+            return None
+        normalized.append(["" if item is None else str(item) for item in row])
+    return normalized
+
+
 def _normalize_heatmap(raw, parent_group):
     if not isinstance(raw, dict):
         return None
@@ -269,7 +290,7 @@ def _normalize_heatmap(raw, parent_group):
         if not isinstance(row, list) or len(row) != len(cols):
             return None
         normalized.append([_as_float(item) for item in row])
-    return {
+    heatmap = {
         "name": name,
         "unit": _text(raw.get("unit")),
         "group": _group_name(raw, parent_group),
@@ -282,6 +303,12 @@ def _normalize_heatmap(raw, parent_group):
         "row_label": _text(raw.get("row_label")),
         "col_label": _text(raw.get("col_label")),
     }
+    # Added only when supplied, so a heatmap without one is byte-identical to
+    # what every suite already publishes.
+    hover = _normalize_hover(raw.get("hover"), len(rows), len(cols))
+    if hover is not None:
+        heatmap["hover"] = hover
+    return heatmap
 
 
 def _coerce_list(entry, key, normalize, parent_group):

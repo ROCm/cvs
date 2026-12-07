@@ -4,6 +4,7 @@ import unittest
 
 from cvs.lib.report.rundeck.dataset_builders.registry import build_datasets
 from cvs.lib.report.rundeck.dataset_builders.status_matrix import build_status_matrix_datasets
+from cvs.lib.report.rundeck.unittests.test_status_matrix_card import RAGGED_HOVERS
 
 
 def _sources(results):
@@ -231,6 +232,34 @@ class TestStatusMatrixBuilder(unittest.TestCase):
         self.assertEqual(cell["series"], [])
         self.assertEqual(cell["heatmaps"], [])
         self.assertEqual(out["overall_status"], "pass")
+
+
+class TestHeatmapHover(unittest.TestCase):
+    """The builder's gate on hover, driven by the renderer's own reject list."""
+
+    def _heatmap(self, hover):
+        heat = {'name': 'h', 'rows': ['r1'], 'cols': ['c1', 'c2'], 'values': [[1, 2]]}
+        if hover is not None:
+            heat['hover'] = hover
+        results = {'groups': {'g': {'nodes': {'n1': {'status': 'pass', 'heatmaps': [heat]}}}}}
+        return build_status_matrix_datasets(_sources(results), {})['grid']['n1']['g']['heatmaps']
+
+    def test_hover_matching_the_grid_survives_and_is_stringified(self):
+        kept = self._heatmap([['a', None]])
+        self.assertEqual(kept[0]['hover'], [['a', '']])
+
+    def test_absent_hover_leaves_the_key_out_entirely(self):
+        # Every suite that does not publish hover must serialize exactly as
+        # before, so the key is absent rather than present and empty.
+        self.assertNotIn('hover', self._heatmap(None)[0])
+
+    def test_ragged_hover_is_dropped_but_the_heatmap_survives(self):
+        # The same cases the renderer's own gate rejects, so the two cannot
+        # drift into disagreeing about what a valid hover is.
+        for ragged in RAGGED_HOVERS:
+            kept = self._heatmap(ragged)
+            self.assertEqual(kept[0]['values'], [[1.0, 2.0]], f'{ragged!r} should keep the values')
+            self.assertNotIn('hover', kept[0], f'{ragged!r} should drop the hover')
 
 
 class TestResultsTable(unittest.TestCase):
