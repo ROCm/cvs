@@ -9,13 +9,14 @@ decode instance over the `server_params.kv_connector` connector.
 Run:
   cvs run vllm_disagg_distributed \\
     --cluster_file cvs/input/cluster_file/cluster_container.json \\
-    --config_file cvs/input/config_file/inference/vllm/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
+    --config_file cvs/input/config_file/inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
 
 Tests performed (in order):
 1. test_launch_container          - Launch the vLLM container on every node
 2. test_setup_sshd                - Always skipped; vLLM needs no in-container sshd
 3. test_support_matrix_gate       - Stop on a framework/model the GPU arch or ROCm does not support
-4. test_wide_ep_mori              - Wide-EP only: check every node's container can import mori
+4. test_wide_ep_mori              - MoRI all2all backend or MoRIIOConnector only: check every node's container can
+                                    import mori, and stop the run if one cannot
 5. test_discover_topology         - Check each role's GPUs per node and resolve the IB HCAs across nodes
 6. test_model_fetch               - Verify every node's model cache has weights
 7. test_launch_prefill_servers    - Launch the prefill instance on the prefill hosts
@@ -55,7 +56,7 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def test_wide_ep_mori(orch, variant_config, lifecycle, request):
-    """With wide-EP enabled, check every node's container can import mori."""
+    """With a MoRI all2all backend or the MoRIIOConnector KV connector, check every node's container can import mori."""
     return _common.wide_ep_mori(orch, variant_config, lifecycle, request)
 
 
