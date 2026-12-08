@@ -959,7 +959,7 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertTrue(any("found 0" in error for error in result["errors"]))
 
     def test_unpublished_mask_admits_a_healthy_sideband_tray_on_afm_port_state(self):
-        # The AIMVT-579 scenario end to end: ports are UP at the AFM, the host
+        # The sideband tray end to end: ports are UP at the AFM, the host
         # agent is absent by design, and the driver publishes no bitmap.  The
         # tray is healthy and must be admitted.
         phdl = FakePssh(hosts=("nodeA",), station_mask=None, agent_running=False)
@@ -1026,8 +1026,7 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
     def test_no_port_bdfs_does_not_invent_an_empty_afmctl_output_error(self):
         # Observed on a node with no afmctl: with neither a mask nor an AFM
         # device list there is nothing to ask afmctl for, and CVS used to
-        # report "Empty afmctl show port output" for a command it never ran --
-        # the last of the seven lines in the AIMVT-579 log.
+        # report "Empty afmctl show port output" for a command it never ran.
         check = self._check(FakePssh(hosts=("nodeA",)))
         check.results = {
             "nodeA": {"status": "PASS", "errors": [], "warnings": [], "station_masks": {}, "afm_devices": []}
@@ -1042,9 +1041,9 @@ class TestMi4xxNodeHealthCheck(unittest.TestCase):
         self.assertEqual(check.results["nodeA"]["afm_port_inventory"], {})
 
     def test_unpublished_mask_still_fails_when_the_afm_fabric_is_not_active(self):
-        # The guarantee PR #629 added must survive: a fabric that is not
-        # provisioned is rejected.  With no mask to judge, the AFM device phase
-        # is what carries it.
+        # Relaxing the empty-mask check must not relax fabric admission: a
+        # fabric that is not provisioned is still rejected.  With no mask to
+        # judge, the AFM device phase is what carries that guarantee.
         check = self._check(
             FakePssh(hosts=("nodeA",), station_mask=None, phase_by_host={"nodeA": "PROVIDER"}),
             aifm_mode="sideband",
