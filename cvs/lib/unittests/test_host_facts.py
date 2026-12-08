@@ -403,6 +403,33 @@ class TestNetworkProbes(unittest.TestCase):
         reader, _ = reader_for(replaced('GIDENT', table))
         self.assertEqual(host_facts.detect(reader, 'gid_index'), [])
 
+    def test_gid_index_with_a_device_the_read_dropped_is_an_error(self):
+        reader, _ = reader_for(replaced('GIDENT', f'GIDENT|rdma0|3|{IPV4_GID}|RoCE v2|Ethernet\n'))
+        with self.assertRaisesRegex(ValueError, 'GID table read returned no entries for rdma1'):
+            host_facts.detect(reader, 'gid_index')
+
+    def test_gid_index_with_a_device_without_a_usable_gid_is_an_error(self):
+        table = (
+            f'GIDENT|rdma0|3|{IPV4_GID}|RoCE v2|Ethernet\n'
+            'GIDENT|rdma1|1|fe80:0000:0000:0000:0000:0000:0000:0001|RoCE v2|Ethernet\n'
+        )
+        reader, _ = reader_for(replaced('GIDENT', table))
+        with self.assertRaisesRegex(
+            ValueError, r'NIC rdma1: no RoCE v2 GID with an IPv4-mapped address \(found: idx=1'
+        ):
+            host_facts.detect(reader, 'gid_index')
+
+    def test_a_dropped_device_never_leaves_another_list_looking_certain(self):
+        tied_lshw = (
+            'pci@0000:21:00.0  tw-eth0    network    BCM57608 400G RDMA Ethernet Controller\n'
+            'pci@0000:31:00.0  tw-eth1    network    CX7 400G RDMA Ethernet Controller\n'
+        )
+        table = f'GIDENT|rdma0|3|{IPV4_GID}|RoCE v2|Ethernet\n'
+        outputs = [(n, tied_lshw if n == 'lshw' else table if n == 'GIDENT' else o) for n, o in HEALTHY_NODE]
+        reader, _ = reader_for(outputs)
+        with self.assertRaisesRegex(ValueError, 'rdma1'):
+            host_facts.detect(reader, 'NCCL_IB_GID_INDEX')
+
     def test_socket_interface_owns_the_node_address(self):
         reader, _ = reader_for()
         self.assertEqual(host_facts.detect(reader, 'NCCL_SOCKET_IFNAME'), ['eno0'])

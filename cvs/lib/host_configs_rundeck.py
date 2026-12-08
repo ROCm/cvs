@@ -220,21 +220,30 @@ def config_error_records(nodes, item_name, message):
     return {str(node): _fail_record(item_name, message, 'config error') for node in nodes}
 
 
-def _version_mismatch(out_dict, expected, actual_re, item_name, message_for):
-    '''Fail a node when ``expected`` is absent. A regex miss is a read failure, not an exception.'''
+def _first_group(regex):
+    '''A reader for _version_mismatch: the regex's first group in the output, or None.'''
+
+    def read(text):
+        match = regex.search(text or '')
+        return match.group(1) if match else None
+
+    return read
+
+
+def _version_mismatch(out_dict, expected, read_actual, item_name, message_for):
+    '''Fail a node when ``expected`` is absent. ``read_actual(output)`` giving None is a read failure, not an exception.'''
     records = {}
     messages = []
     for node, output in out_dict.items():
         if re.search(f'{expected}', output, re.I):
             records[str(node)] = _pass_record(str(expected))
             continue
-        match = actual_re.search(output or '')
-        if match is None:
+        actual = read_actual(output)
+        if actual is None:
             message = f'{item_name} could not be read on node {node}'
             messages.append(message)
             records[str(node)] = _fail_record(item_name, message, 'unavailable')
             continue
-        actual = match.group(1)
         message = message_for(node, actual)
         messages.append(message)
         records[str(node)] = _fail_record(item_name, message, actual.strip())
@@ -303,7 +312,7 @@ def eval_os_release(out_dict, expected):
     def _message(node, actual):
         return f'Installed OS Version {actual} not matching expected version {expected} on node {node}'
 
-    return _version_mismatch(out_dict, expected, _OS_ACTUAL_RE, 'os_version', _message)
+    return _version_mismatch(out_dict, expected, _first_group(_OS_ACTUAL_RE), 'os_version', _message)
 
 
 def eval_kernel_version(out_dict, expected):
@@ -312,7 +321,7 @@ def eval_kernel_version(out_dict, expected):
     def _message(node, actual):
         return f'Installed Kernel Version {actual} not matching expected version {expected} on node {node}'
 
-    return _version_mismatch(out_dict, expected, _KERNEL_ACTUAL_RE, 'kernel_version', _message)
+    return _version_mismatch(out_dict, expected, _first_group(_KERNEL_ACTUAL_RE), 'kernel_version', _message)
 
 
 def eval_bios_version(out_dict, expected):
@@ -327,7 +336,7 @@ def eval_bios_version(out_dict, expected):
         'bios_version',
         lambda node: f'BIOS version could not be read on node {node}',
     )
-    records, messages = _version_mismatch(rest, expected, _BIOS_ACTUAL_RE, 'bios_version', _message)
+    records, messages = _version_mismatch(rest, expected, _first_group(_BIOS_ACTUAL_RE), 'bios_version', _message)
     records.update(denied_records)
     messages.extend(denied_messages)
     return records, messages
@@ -343,18 +352,13 @@ def eval_rocm_version(out_dict, expected):
     records, messages = _version_mismatch(
         out_dict,
         expected,
-        _ROCM_ACTUAL_RE,
+        parse_rocm_version,
         'rocm_version',
         lambda node, actual: (
             f'Installed rocm version {actual} not matching expected version {expected} on node {node}'
         ),
     )
-    detected = ''
-    for output in out_dict.values():
-        match = _ROCM_ACTUAL_RE.search(output)
-        if match:
-            detected = match.group(1)
-            break
+    detected = next(filter(None, map(parse_rocm_version, out_dict.values())), '')
     if not detected and not messages:
         detected = str(expected)
     return records, messages, detected
@@ -540,7 +544,12 @@ def eval_online_memory(out_dict, expected):
         if re.search(f'Total online memory:\\s+{expected}', output, re.I):
             records[str(node)] = _pass_record(str(expected))
             continue
-        actual = _MEMORY_ACTUAL_RE.search(output).group(1)
+        actual = parse_online_memory(output)
+        if actual is None:
+            message = f'online_memory could not be read on node {node}'
+            messages.append(message)
+            records[str(node)] = _fail_record('online_memory', message, 'unavailable')
+            continue
         message = f'Total online memory {actual} not matching expected online mem {expected} on node {node}'
         messages.append(message)
         records[str(node)] = _fail_record('online_memory', message, actual)
@@ -553,7 +562,7 @@ def eval_pci_accelerators(out_dict, gpu_count):
     records = {}
     messages = []
     for node, output in out_dict.items():
-        actual = len(_ACCEL_RE.findall(output))
+        actual = count_accelerators(output)
         if expected == actual:
             records[str(node)] = _pass_record(str(actual))
             continue
