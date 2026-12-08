@@ -81,6 +81,19 @@ class TestBoundedRun(unittest.TestCase):
         self.assertNotIn(EXIT_MARKER, proc.stdout)
         self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
 
+    def test_exit_marker_survives_output_without_a_trailing_newline(self):
+        proc = _run_bounded("bash -c 'printf status=OK; exit 5'", 600)
+        self.assertEqual(proc.returncode, 5)
+        self.assertEqual(launcher_exit_code(proc.stdout), 5)
+        self.assertIn("status=OK", proc.stdout)
+
+    def test_exit_marker_stands_on_its_own_line(self):
+        for output in ("printf status=OK", 'printf "status=OK\\n"', "true"):
+            with self.subTest(output=output):
+                proc = _run_bounded("bash -c '%s; exit 5'" % output, 600)
+                lines = proc.stdout.splitlines()
+                self.assertIn("%s=5" % EXIT_MARKER, lines)
+
     def test_output_then_nonzero_exit_reports_both(self):
         proc = _run_bounded("bash -c 'echo status=OK; exit 5'", 600)
         self.assertEqual(proc.returncode, 5)
@@ -273,23 +286,37 @@ class TestSurvivors(unittest.TestCase):
         self.assertEqual(survivors("echo %s=12\n" % SURVIVORS_MARKER), [])
 
 
+def _cleanup_result(output="", exit_code=0):
+    return {"output": output, "exit_code": exit_code}
+
+
 class TestCleanupRun(unittest.TestCase):
-    def test_runs_on_the_host_for_the_given_hosts(self):
+    def _orch(self, result):
         orch = MagicMock()
-        cleanup_run(orch, ["node0", "node1"], "run123", MagicMock())
+        orch.exec_on_host_isolated.return_value = result
+        return orch
+
+    def test_runs_on_the_host_through_a_handle_of_its_own_for_the_given_hosts(self):
+        hosts = ["node0", "node1"]
+        orch = self._orch({host: _cleanup_result() for host in hosts})
+        cleanup_run(orch, hosts, "run123", MagicMock())
 
         orch.exec.assert_not_called()
-        orch.exec_on_host.assert_called_once()
-        self.assertEqual(orch.exec_on_host.call_args.kwargs["hosts"], ["node0", "node1"])
-        self.assertEqual(orch.exec_on_host.call_args.kwargs["timeout"], CLEANUP_TIMEOUT_SEC)
-        self.assertIn(f"{RUN_TAG_ENV}=run123", orch.exec_on_host.call_args.args[0])
+        orch.exec_on_host.assert_not_called()
+        orch.exec_on_host_isolated.assert_called_once()
+        kwargs = orch.exec_on_host_isolated.call_args.kwargs
+        self.assertEqual(kwargs["hosts"], hosts)
+        self.assertEqual(kwargs["timeout"], CLEANUP_TIMEOUT_SEC)
+        self.assertIs(kwargs["detailed"], True)
+        self.assertIn(f"{RUN_TAG_ENV}=run123", orch.exec_on_host_isolated.call_args.args[0])
 
     def test_survivors_are_logged_per_node(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {
-            "node0": "%s=123 456\n" % SURVIVORS_MARKER,
-            "node1": "",
-        }
+        orch = self._orch(
+            {
+                "node0": _cleanup_result("%s=123 456\n" % SURVIVORS_MARKER),
+                "node1": _cleanup_result(),
+            }
+        )
         log_warning = MagicMock()
 
         cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
@@ -301,17 +328,74 @@ class TestCleanupRun(unittest.TestCase):
         self.assertNotIn("node1", message)
 
     def test_clean_nodes_log_nothing(self):
-        orch = MagicMock()
-        orch.exec_on_host.return_value = {"node0": "", "node1": "\n"}
+        orch = self._orch({"node0": _cleanup_result(), "node1": _cleanup_result("\n")})
         log_warning = MagicMock()
 
         cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
 
         log_warning.assert_not_called()
 
+    def test_node_with_no_result_is_warned_about(self):
+        orch = self._orch({"node0": _cleanup_result()})
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
+
+        log_warning.assert_called_once()
+        self.assertIn("node1", log_warning.call_args.args[0])
+        self.assertIn("no result", log_warning.call_args.args[0])
+
+    def test_unreachable_node_is_warned_about_with_its_output(self):
+        orch = self._orch(
+            {
+                "node0": _cleanup_result(),
+                "node1": _cleanup_result("ABORT: Host Unreachable Error", exit_code=-1),
+            }
+        )
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
+
+        log_warning.assert_called_once()
+        message = log_warning.call_args.args[0]
+        self.assertIn("node1", message)
+        self.assertIn("exit -1", message)
+        self.assertIn("Host Unreachable", message)
+        self.assertNotIn("node0", message)
+
+    def test_nonzero_exit_without_output_is_warned_about(self):
+        orch = self._orch({"node0": _cleanup_result("", exit_code=2)})
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0"], "run123", log_warning)
+
+        self.assertIn("exit 2", log_warning.call_args.args[0])
+        self.assertIn("no output", log_warning.call_args.args[0])
+
+    def test_failed_node_and_survivors_are_both_reported(self):
+        orch = self._orch({"node0": _cleanup_result("%s=9\n" % SURVIVORS_MARKER, exit_code=1)})
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0"], "run123", log_warning)
+
+        messages = [call.args[0] for call in log_warning.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("exit 1" in message for message in messages))
+        self.assertTrue(any("pids 9" in message for message in messages))
+
+    def test_results_that_are_not_per_node_dicts_are_warned_about(self):
+        for result in (None, {}, "oops"):
+            with self.subTest(result=result):
+                log_warning = MagicMock()
+
+                cleanup_run(self._orch(result), ["node0"], "run123", log_warning)
+
+                log_warning.assert_called_once()
+                self.assertIn("node0", log_warning.call_args.args[0])
+
     def test_failure_is_logged_not_raised(self):
         orch = MagicMock()
-        orch.exec_on_host.side_effect = RuntimeError("unreachable")
+        orch.exec_on_host_isolated.side_effect = RuntimeError("unreachable")
         log_warning = MagicMock()
 
         cleanup_run(orch, ["node0"], "run123", log_warning)

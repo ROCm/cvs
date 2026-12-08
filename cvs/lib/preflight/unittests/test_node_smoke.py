@@ -29,10 +29,15 @@ from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN
 from cvs.unittests.support import TMP, skip_unless_shell_tools
 
 
+def _clean_cleanup(cmd, hosts=None, **kwargs):
+    return {host: {"output": "", "exit_code": 0} for host in hosts}
+
+
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
     orch.config = {"env_vars": {}}
+    orch.exec_on_host_isolated.side_effect = _clean_cleanup
     return orch
 
 
@@ -415,17 +420,61 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         orch = _make_orch(phdl)
         order = []
         phdl.exec_cmd_list.side_effect = lambda *a, **k: order.append("launch") or phdl.exec_cmd_list.return_value
-        orch.exec_on_host.side_effect = lambda *a, **k: order.append("cleanup")
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: order.append("cleanup") or _clean_cleanup(
+            cmd, hosts
+        )
 
         NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
 
         self.assertEqual(order, ["launch", "cleanup"])
         orch.exec.assert_not_called()
-        self.assertEqual(orch.exec_on_host.call_args.kwargs["hosts"], ["node0", "node1"])
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
         launched = phdl.exec_cmd_list.call_args.args[0]
         run_ids = {re.search(rf"export {RUN_TAG_ENV}=(\w+)", c).group(1) for c in launched}
         self.assertEqual(len(run_ids), 1)
-        self.assertIn(f"{RUN_TAG_ENV}={run_ids.pop()}", orch.exec_on_host.call_args.args[0])
+        self.assertIn(f"{RUN_TAG_ENV}={run_ids.pop()}", orch.exec_on_host_isolated.call_args.args[0])
+
+    def test_cleanup_still_targets_a_node_pruned_during_the_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+
+        def launch(*args, **kwargs):
+            phdl.reachable_hosts = ["node0"]
+            return {
+                "node0": "wrote /tmp/smoke/a.json status=PASS\n",
+                "node1": "ABORT: Host Unreachable Error",
+            }
+
+        phdl.exec_cmd_list.side_effect = launch
+        orch = _make_orch(phdl)
+
+        NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
+        orch.exec_on_host.assert_not_called()
+        self.assertEqual(phdl.reachable_hosts, ["node0"])
+
+    def test_cleanup_that_could_not_reach_a_node_is_warned_about(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "wrote /tmp/smoke/a.json status=PASS\n",
+            "node1": "wrote /tmp/smoke/b.json status=PASS\n",
+        }
+        orch = _make_orch(phdl)
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: {
+            "node0": {"output": "", "exit_code": 0},
+            "node1": {"output": "ABORT: Host Unreachable Error", "exit_code": -1},
+        }
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        messages = [c.args[0] for c in log_warning.call_args_list if "process cleanup" in c.args[0]]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("node1", messages[0])
+        self.assertIn("Tier 1", messages[0])
 
     def test_cleanup_runs_when_launch_raises(self):
         phdl = MagicMock()
@@ -436,14 +485,14 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             NodeSmokeCheck(orch, ["node0"], self._config()).run()
 
-        orch.exec_on_host.assert_called_once()
+        orch.exec_on_host_isolated.assert_called_once()
 
     def test_cleanup_failure_is_logged_not_raised(self):
         phdl = MagicMock()
         phdl.reachable_hosts = ["node0"]
         phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
         orch = _make_orch(phdl)
-        orch.exec_on_host.side_effect = RuntimeError("unreachable")
+        orch.exec_on_host_isolated.side_effect = RuntimeError("unreachable")
 
         with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
             results = NodeSmokeCheck(orch, ["node0"], self._config()).run()
@@ -460,7 +509,7 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
 
         NodeSmokeCheck(orch, ["node0"], cfg).run()
 
-        orch.exec_on_host.assert_not_called()
+        orch.exec_on_host_isolated.assert_not_called()
 
     def test_auto_setup_passes_orchestrator_not_handle(self):
         phdl = MagicMock()
@@ -699,6 +748,20 @@ class TestComposedNodeSmokeCommand(unittest.TestCase):
         parsed = parse_node_smoke_output(proc.stdout)
         self.assertEqual(parsed["status"], "FAIL")
         self.assertIn("Primus launcher exited with status 4", parsed["fail_reasons"])
+
+    def test_nonzero_exit_is_reported_when_the_last_output_line_has_no_trailing_newline(self):
+        proc, _ = self._launch("printf 'status=PASS'\nexit 4\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 4)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 4", parsed["fail_reasons"])
+
+    def test_passing_launcher_without_a_trailing_newline_still_passes(self):
+        proc, me = self._launch("printf 'status=PASS'\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 0)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["node_payload"]["host"], me)
 
     def test_failing_payload_keeps_its_reasons_next_to_the_exit_status(self):
         proc, _ = self._launch("exit 1\n", payload={"status": "FAIL", "fail_reasons": ["gpu_processes: pid=99"]})

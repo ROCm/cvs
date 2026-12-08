@@ -26,10 +26,15 @@ from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN
 from cvs.unittests.support import TMP, skip_unless_shell_tools
 
 
+def _clean_cleanup(cmd, hosts=None, **kwargs):
+    return {host: {"output": "", "exit_code": 0} for host in hosts}
+
+
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
     orch.config = {"env_vars": {}}
+    orch.exec_on_host_isolated.side_effect = _clean_cleanup
     return orch
 
 
@@ -352,12 +357,14 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n",
             "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=PASS\n",
         }
-        orch.exec_on_host.side_effect = lambda *a, **k: order.append("cleanup")
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: order.append("cleanup") or _clean_cleanup(
+            cmd, hosts
+        )
 
         Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
 
         self.assertEqual(order, ["launch", "cleanup"])
-        self.assertEqual(orch.exec_on_host.call_args.kwargs["hosts"], ["node0", "node1"])
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
 
     def _launched_run_id(self, phdl):
         commands = phdl.exec_cmd_list.call_args.args[0]
@@ -377,7 +384,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
 
         run_id = self._launched_run_id(phdl)
-        self.assertIn(f"{RUN_TAG_ENV}={run_id}", orch.exec_on_host.call_args.args[0])
+        self.assertIn(f"{RUN_TAG_ENV}={run_id}", orch.exec_on_host_isolated.call_args.args[0])
 
     def test_each_run_gets_its_own_tag(self):
         run_ids = []
@@ -402,7 +409,49 @@ class TestTier3InfoCheckRun(unittest.TestCase):
 
         self.assertEqual(results["status"], "PASS")
         orch.exec.assert_not_called()
-        orch.exec_on_host.assert_called_once()
+        orch.exec_on_host_isolated.assert_called_once()
+
+    def test_cleanup_still_targets_a_node_pruned_during_the_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+
+        def launch(*args, **kwargs):
+            phdl.reachable_hosts = ["node0"]
+            return {
+                "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+                "node1": "ABORT: Host Unreachable Error",
+            }
+
+        phdl.exec_cmd_list.side_effect = launch
+        orch = _make_orch(phdl)
+
+        Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
+        orch.exec_on_host.assert_not_called()
+        self.assertEqual(phdl.reachable_hosts, ["node0"])
+
+    def test_cleanup_that_could_not_reach_a_node_is_warned_about(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
+        }
+        orch = _make_orch(phdl)
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: {
+            "node0": {"output": "", "exit_code": 0},
+            "node1": {"output": "ABORT: Host Unreachable Error", "exit_code": -1},
+        }
+
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            results = Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        messages = [c.args[0] for c in log_warning.call_args_list if "process cleanup" in c.args[0]]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("node1", messages[0])
+        self.assertIn("Tier 3", messages[0])
 
     def test_cleanup_runs_when_launch_raises(self):
         phdl = MagicMock()
@@ -413,7 +462,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Tier3InfoCheck(orch, ["node0"], self._config()).run()
 
-        orch.exec_on_host.assert_called_once()
+        orch.exec_on_host_isolated.assert_called_once()
 
     def test_cleanup_failure_does_not_fail_results(self):
         phdl = MagicMock()
@@ -422,7 +471,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
         }
         orch = _make_orch(phdl)
-        orch.exec_on_host.side_effect = RuntimeError("unreachable")
+        orch.exec_on_host_isolated.side_effect = RuntimeError("unreachable")
 
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
             results = Tier3InfoCheck(orch, ["node0"], self._config()).run()
@@ -439,7 +488,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
 
         Tier3InfoCheck(orch, ["node0"], cfg).run()
 
-        orch.exec_on_host.assert_not_called()
+        orch.exec_on_host_isolated.assert_not_called()
 
     def test_auto_setup_passes_orchestrator_not_handle(self):
         phdl = MagicMock()
@@ -561,6 +610,23 @@ class TestComposedTier3Command(unittest.TestCase):
             self.assertIn("Primus launcher exited with status 3", parsed["fail_reasons"])
             if rank == 0:
                 self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
+
+    def test_nonzero_exit_is_reported_when_the_last_output_line_has_no_trailing_newline(self):
+        body = "printf '[Primus:Preflight] checks=host,gpu,network host=node0 status=OK'\nexit 3\n"
+        for rank in (0, 1):
+            proc = self._launch(body, rank)
+            self.assertEqual(proc.returncode, 3)
+            parsed = parse_preflight_info_output(proc.stdout)
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertIn("Primus launcher exited with status 3", parsed["fail_reasons"])
+
+    def test_passing_launcher_without_a_trailing_newline_still_passes_and_keeps_the_report(self):
+        body = "printf '[Primus:Preflight] checks=host,gpu,network host=node0 status=OK'\n" + _WRITE_REPORT
+        proc = self._launch(body, 0)
+        self.assertEqual(proc.returncode, 0)
+        parsed = parse_preflight_info_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
 
     def test_launcher_that_prints_ok_then_fails_writing_the_report_is_a_fail(self):
         # @REPORT@ is a file path that does not exist yet, so writing beneath it fails.
