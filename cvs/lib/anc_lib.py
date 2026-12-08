@@ -406,9 +406,10 @@ _SUDO_ARG_PREFIX = "__cvs_arg_"
 
 # Emitted on the node when a root-side capture came back empty. Root's PATH is
 # never legitimately empty, so this means sudo refused ``printenv`` (a sudoers
-# policy that permits anc.py but not env/printenv) and the merge has silently
-# degraded to the replace it exists to prevent. Surfaced as a warning by
-# _warn_on_sudo_capture_failure rather than left to be inferred from behaviour.
+# policy that permits anc.py but not env/printenv). The name is then not
+# forwarded at all -- root keeps its own value and only the configured entries
+# are dropped -- which is invisible from the outside, so it is surfaced as a
+# warning by _warn_on_sudo_capture_failure rather than left to be inferred.
 SUDO_ENV_CAPTURE_FAILED = "CVS_SUDO_ENV_CAPTURE_FAILED"
 
 
@@ -640,9 +641,15 @@ def _warn_on_sudo_capture_failure(out_dict):
     Only names in _SUDO_CAPTURE_CHECKED_VARS emit the marker, and that is just
     PATH: sudoers ``secure_path`` guarantees root has one, so an empty capture
     there means sudo refused ``printenv`` (typically a policy permitting anc.py
-    but not env/printenv) and the merge has lost root's secure_path. Root
-    legitimately has no LD_LIBRARY_PATH (sudo strips LD_* unconditionally) or
-    PYTHONPATH, so checking those would warn on every run of a healthy cluster.
+    but not env/printenv). Root legitimately has no LD_LIBRARY_PATH (sudo strips
+    LD_* unconditionally) or PYTHONPATH, so checking those would warn on every
+    run of a healthy cluster.
+
+    What the warning must say is what _sudo_env_forward then DOES: with nothing
+    to merge into, it forwards no assignment for that name, so root keeps the
+    value it already had and only the cluster file's own entries are dropped.
+    Reporting a lost secure_path instead would send the user to debug a missing
+    system path that is still there.
     '''
     for host, output in (out_dict or {}).items():
         for line in (output or "").splitlines():
@@ -650,9 +657,10 @@ def _warn_on_sudo_capture_failure(out_dict):
             if marker == SUDO_ENV_CAPTURE_FAILED and name:
                 log.warning(
                     "Node %s: could not read root's %s (sudo refused printenv?); "
-                    "the cluster env_vars value REPLACES it instead of being appended to it, "
-                    "so paths root relies on may be missing",
+                    "the entries cluster env_vars adds to it are NOT forwarded to ANC, "
+                    "which runs with root's own %s. Permit printenv in sudoers to use them.",
                     host,
+                    name,
                     name,
                 )
 
