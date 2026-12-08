@@ -11,6 +11,7 @@ GPUS_PER_NODE = "gpus_per_node"
 LIMIT_RANGE = "limit_range"
 QUOTA_REMAINING = "quota_remaining"
 NODE_LABELS = "node_labels"
+PRIVILEGED = "privileged"
 
 DEFAULT_SOURCE = "default"
 
@@ -21,6 +22,7 @@ _DEFAULTS = {
     LIMIT_RANGE: None,
     QUOTA_REMAINING: None,
     NODE_LABELS: None,
+    PRIVILEGED: True,
 }
 
 

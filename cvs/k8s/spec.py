@@ -29,6 +29,7 @@ _WORKSPACE_KINDS = ("pvc", "nfs", "hostpath")
 _VOLUME_OPTIONS = ("export", "subpath", "target")
 _RESERVED_TARGETS = (CONFIG_DIR, SCRATCH_DIR)
 _TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
+HOST_PATHS = ("/sys", "/dev/kfd", "/dev/dri", "/etc/os-release", "/opt/rocm")
 _ENV_SCRIPT_KEY = "env_source_script"
 _FILE_NAME_RE = re.compile(r"^[-._a-zA-Z0-9]+$")
 
@@ -226,6 +227,17 @@ def parse_port(value, flag):
     return port
 
 
+def parse_host_paths(text):
+    """Parse --host-paths: a comma-separated subset of HOST_PATHS, or 'none'."""
+    if str(text).strip() == "none":
+        return ()
+    paths = tuple(posixpath.normpath(p.strip()) for p in str(text).split(",") if p.strip())
+    unknown = [p for p in paths if p not in HOST_PATHS]
+    if unknown or not paths:
+        raise SpecError(f"--host-paths {text!r}: expected 'none' or some of {','.join(HOST_PATHS)}")
+    return tuple(p for p in HOST_PATHS if p in paths)
+
+
 def _parse_count(nodes):
     try:
         count = int(nodes)
@@ -292,6 +304,7 @@ class RunSpec:
         workspace,
         nodelist=None,
         data=None,
+        host_paths=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -309,7 +322,11 @@ class RunSpec:
             raise SpecError("give exactly one of --nodes and --nodelist")
         self.nodelist = parse_nodelist(nodelist) if nodelist is not None else None
         count = len(self.nodelist) if self.nodelist else _parse_count(nodes)
-        config = with_node_count(suites.lookup(suite), config, count)
+        suite_info = suites.lookup(suite)
+        config = with_node_count(suite_info, config, count)
+        if host_paths is not None and suite_info.profile != suites.HOST:
+            raise SpecError(f"--host-paths applies only to host-check suites, not {suite!r}")
+        self.host_paths = HOST_PATHS if host_paths is None else parse_host_paths(host_paths)
         self.workspace = parse_workspace(workspace)
         self.data = parse_data(data) if data else None
         if self.data and (
