@@ -165,7 +165,7 @@ class TestRejections(ManifestCase):
             'names no tests': {'tests': []},
             'names no test_suite_name': {'test_suite_name': None},
             'test_suites': {'test_suites': [{'test_suite_name': 'suite_a', 'tests': ['test_a']}]},
-            'is not supported yet': {'config_file': 'other.json'},
+            'config_file must be a path': {'config_file': 5},
             'has no suite_inputs entry': {'test_suite_name': 'suite_b'},
         }
         for expected, change in cases.items():

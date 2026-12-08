@@ -171,10 +171,10 @@ def judge(plan, execution):
     records = {record.run.name: record for record in execution.records}
     cases = {name: read_junit(record.junit) for name, record in records.items() if record.started}
     outcomes = {name: suite_outcome(record, cases.get(name)) for name, record in records.items()}
-    by_suite = {run.suite: run.name for run in plan.suites}
     results = {}
     for req in plan.manifest.requirements:
-        name = by_suite.get(req.suite) if req.enabled else None
+        run = plan.run_of(req)
+        name = run.name if run else None
         results[req.req_id] = judge_requirement(req, records.get(name), cases.get(name))
     return Judgement(results, cases, outcomes)
 

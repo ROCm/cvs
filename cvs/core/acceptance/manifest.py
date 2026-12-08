@@ -160,10 +160,18 @@ class SuiteInput:
 
     def __init__(self, name, block, manifest_dir):
         self.name = name
+        self.manifest_dir = manifest_dir
         self.config_file = block.get('config_file')
         self.config_path = resolve_config_file(self.config_file, manifest_dir) if self.config_file else None
         self.config_overrides = block.get('config_overrides') or {}
         self.threshold_overrides = block.get('threshold_overrides') or {}
+
+    def with_config(self, config_file):
+        """The same suite inputs on another config: a requirement that needs its own config keeps the suite's overrides."""
+        variant = copy.copy(self)
+        variant.config_file = config_file
+        variant.config_path = resolve_config_file(config_file, self.manifest_dir)
+        return variant
 
 
 class CanonicalManifest:
@@ -210,15 +218,18 @@ class Manifest:
         return [req for req in self.requirements if req.enabled]
 
     def check_suite_inputs(self, names):
-        """Check the config and overrides of every suite in ``names``; raise ManifestError listing each problem.
+        """Check the config and overrides of every suite in ``names``; raise ManifestError listing each problem."""
+        self.check_inputs([(name, self.suite_inputs.get(name)) for name in names])
 
-        Override keys are matched against the shipped config now, so a mistyped key stops the
-        run before fact detection, not after it. Suites sharing a config get one generated
-        file, so two of them setting the same field to different values is an error.
+    def check_inputs(self, entries):
+        """Check ``[(suite name, SuiteInput or None)]``; raise ManifestError listing each problem.
+
+        Override keys are matched against the config now, so a mistyped key stops the run
+        before fact detection, not after it. Suites sharing a config get one generated file,
+        so two of them setting the same field to different values is an error.
         """
         problems, owners = [], {}
-        for name in names:
-            inputs = self.suite_inputs.get(name)
+        for name, inputs in entries:
             if inputs is None or not inputs.config_file:
                 problems.append(f'suite_inputs.{name}: needs a config_file')
                 continue
@@ -373,10 +384,8 @@ def _check_requirement(req_id, block, enabled, suite_inputs, suites):
     inputs = suite_inputs.get(suite)
     if not isinstance(inputs, dict):
         problems.append(f'{where}: suite {suite} has no suite_inputs entry')
-    elif 'config_file' in block and block['config_file'] != inputs.get('config_file'):
-        problems.append(
-            f'{where}: a config_file other than the suite\'s own ({inputs.get("config_file")}) is not supported yet'
-        )
+    if 'config_file' in block and not (isinstance(block['config_file'], str) and block['config_file']):
+        problems.append(f'{where}: config_file must be a path')
     return problems
 
 

@@ -171,8 +171,16 @@ class TestBuildSummary(SummaryCase):
         self.assertEqual(coverage['suite_a']['requirements'], {'R-1': 'passed', 'R-2': 'failed'})
         self.assertEqual(
             coverage['suite_not_written_yet'],
-            {'suite_status': 'disabled', 'tests': None, 'bundle': None, 'requirements': {'R-4': 'disabled'}},
+            {
+                'suite': 'suite_not_written_yet',
+                'config': None,
+                'suite_status': 'disabled',
+                'tests': None,
+                'bundle': None,
+                'requirements': {'R-4': 'disabled'},
+            },
         )
+        self.assertEqual((coverage['suite_a']['suite'], coverage['suite_a']['config']), ('suite_a', 'a_config.json'))
 
     def test_deviations(self):
         cases = {'suite_a': [('test_a', 'passed', None), ('test_b', 'skipped', 'needs level 0')]}
@@ -201,6 +209,8 @@ class TestBuildSummary(SummaryCase):
         self.assertEqual(runs[1]['config'], os.path.join('gen', 'site', 'a_config.json'))
         self.assertEqual(runs[1]['junit'], os.path.join('junit', 'suite_a.xml'))
         self.assertEqual(runs[1]['requirements'], ['R-1', 'R-2'])
+        self.assertEqual((runs[1]['name'], runs[1]['tests']), ('suite_a', ['test_a', 'test_b']))
+        self.assertIsNone(runs[0]['tests'])
         self.assertEqual(
             summary['generated_configs'][0]['globals_skipped'], [{'key': 'rocm_dir', 'field': 'x.rocm_dir'}]
         )

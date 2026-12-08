@@ -69,22 +69,39 @@ def _result(req, result, record, attempt):
 
 
 def _suite_coverage(plan, judgement, records, attempt):
-    coverage = {}
-    for req in plan.manifest.requirements:
-        if not req.suite:
-            continue
-        entry = coverage.setdefault(req.suite, {'suite_status': REQ_DISABLED, 'tests': None, 'bundle': None})
-        entry.setdefault('requirements', {})[req.req_id] = judgement.results[req.req_id].status
+    """One entry per suite run, keyed by run name, and one per suite that only disabled requirements name."""
+    coverage, first_run = {}, {}
     for run in plan.suites:
+        first_run.setdefault(run.suite, run.name)
         record, cases = records.get(run.name), judgement.cases.get(run.name)
-        entry = coverage[run.suite]
-        entry['suite_status'] = judgement.outcomes.get(run.name, REQ_NOT_RUN)
-        entry['bundle'] = _relative(attempt, record.bundle) if record else None
+        counts = None
         if cases is not None:
             counts = {'passed': 0, 'failed': 0, 'error': 0, 'skipped': 0}
             for case in cases.values():
                 counts[case.outcome] += 1
-            entry['tests'] = counts
+        coverage[run.name] = {
+            'suite': run.suite,
+            'config': run.inputs.config_file,
+            'suite_status': judgement.outcomes.get(run.name, REQ_NOT_RUN),
+            'tests': counts,
+            'bundle': _relative(attempt, record.bundle) if record else None,
+            'requirements': {req.req_id: judgement.results[req.req_id].status for req in run.requirements},
+        }
+    for req in plan.manifest.requirements:
+        if req.enabled or not req.suite:
+            continue
+        entry = coverage.setdefault(
+            first_run.get(req.suite, req.suite),
+            {
+                'suite': req.suite,
+                'config': None,
+                'suite_status': REQ_DISABLED,
+                'tests': None,
+                'bundle': None,
+                'requirements': {},
+            },
+        )
+        entry['requirements'][req.req_id] = REQ_DISABLED
     return coverage
 
 
@@ -116,7 +133,9 @@ def _suite_runs(execution, attempt):
             {
                 'order': order,
                 'suite': run.suite,
+                'name': run.name,
                 'installer': run.installer,
+                'tests': None if run.installer else run.tests,
                 'status': record.status,
                 'reason': record.reason,
                 'exit_code': record.exit_code,
@@ -136,13 +155,13 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, evidenc
     """The summary document of one attempt."""
     manifest = plan.manifest
     records = {record.run.name: record for record in execution.records}
-    suite_run = {run.suite: run.name for run in plan.suites}
     passed_gate = gate(manifest, judgement.results)
     counts = readiness(manifest, judgement.results)
     canonical = manifest.canonical
     results = {}
     for req in manifest.requirements:
-        record = records.get(suite_run.get(req.suite)) if req.enabled else None
+        run = plan.run_of(req)
+        record = records.get(run.name) if run else None
         results[req.req_id] = _result(req, judgement.results[req.req_id], record, attempt)
     return {
         'schema_version': SCHEMA_VERSION,
