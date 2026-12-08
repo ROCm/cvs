@@ -25,6 +25,11 @@ from cvs.lib.preflight.tier3_info import (
 from cvs.unittests.support import TMP
 
 
+def _node_warn_messages(log_warning):
+    """Per-node WARN findings only; the check also logs unrelated configuration warnings."""
+    return [call.args[0] for call in log_warning.call_args_list if "Node Smoke Tier 3 WARN:" in call.args[0]]
+
+
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
@@ -346,8 +351,9 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         self.assertEqual(results["warn_nodes"], ["node0"])
         self.assertEqual(results["failed_nodes"], [])
         self.assertEqual(results["unknown_nodes"], [])
-        log_warning.assert_called_once()
-        self.assertIn("node0", log_warning.call_args[0][0])
+        messages = _node_warn_messages(log_warning)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("node0", messages[0])
 
     def test_warn_node_logs_each_finding_and_clean_node_does_not(self):
         phdl = MagicMock()
@@ -365,7 +371,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
             results = check.run()
 
-        messages = [call.args[0] for call in log_warning.call_args_list]
+        messages = _node_warn_messages(log_warning)
         self.assertEqual(len(messages), 2)
         self.assertTrue(all("node0" in message for message in messages))
         self.assertIn("first finding", messages[0])
