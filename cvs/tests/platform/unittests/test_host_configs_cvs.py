@@ -26,24 +26,72 @@ def _orch(outputs):
     return orch
 
 
+SESSION_START_EPOCHS = {'n1': '1790000000\n', 'n2': '1790000000\n'}
+
+
+def _journal_entry(message, priority='3', facility='0'):
+    return json.dumps(
+        {
+            'MESSAGE': message,
+            'PRIORITY': priority,
+            'SYSLOG_FACILITY': facility,
+            '__REALTIME_TIMESTAMP': '1790000001000000',
+        }
+    )
+
+
+RING_GFX_TIMEOUT = _journal_entry('amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout')
+FATAL_GPU_INIT = _journal_entry('amdgpu: Fatal error during GPU init', priority='4', facility='1')
+JOURNAL_DENIED = 'CVS_CMD_DENIED sudo: a password is required'
+JOURNAL_NOTICE = 'No journal files were opened due to insufficient permissions.'
+
+
 class TestCheckDmesgDriverErrors(unittest.TestCase):
     def setUp(self):
         globals.error_list = []
 
-    def test_dmesg_reads_disable_console_echo(self):
-        orch = _orch({'n1': '\n', 'n2': '\n'})
-        suite.test_check_dmesg_driver_errors(orch, {}, None, {}, None)
+    def _run(self, outputs, start_epochs=SESSION_START_EPOCHS):
+        orch = _orch(outputs)
+        host_res_dict = {}
+        suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None, start_epochs)
+        return orch
+
+    def test_journal_read_is_bounded_by_session_start_and_tries_without_sudo_first(self):
+        orch = self._run({'n1': '\n', 'n2': '\n'})
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
-        self.assertIn('--time-format iso -x', orch.all.exec.call_args.args[0])
+        command = orch.all.exec.call_args.args[0]
+        self.assertIn('journalctl -k -o json --no-pager --all --since @1790000000', command)
+        self.assertIn('journalctl -k -o json --no-pager -n 1 | grep -q .', command)
+        self.assertLess(command.index('journalctl -k'), command.index('sudo -n journalctl -k'))
+        self.assertNotIn('dmesg', command)
 
-    def test_dmesg_driver_error_fails(self):
-        line = 'kern  :err   : 2026-09-30T16:38:51,000000+00:00 amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout'
-        orch = _orch({'n1': line + '\n', 'n2': '\n'})
-        host_res_dict = {}
+    def test_kernel_ring_timeout_in_journal_fails(self):
         with self.assertRaises(Failed):
-            suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None)
+            self._run({'n1': RING_GFX_TIMEOUT + '\n', 'n2': '\n'})
         self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_journal_fatal_error_after_session_start_fails(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': FATAL_GPU_INIT + '\n', 'n2': '\n'})
+        self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_node_without_journal_access_is_reported_as_denied(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': JOURNAL_DENIED + '\n', 'n2': '\n'})
+        self.assertTrue(any('could not run on node n1' in message for message in globals.error_list))
+        self.assertFalse(any('n2' in message for message in globals.error_list))
+
+    def test_journalctl_notice_before_a_successful_read_is_not_a_denial(self):
+        self._run({'n1': JOURNAL_NOTICE + '\n', 'n2': '\n'})
+        self.assertEqual(globals.error_list, [])
+
+    def test_missing_start_time_fails_without_reading_the_log(self):
+        orch = _orch({'n1': '\n', 'n2': '\n'})
+        with self.assertRaises(Failed):
+            suite.test_check_dmesg_driver_errors(orch, {}, {}, {}, None, {'n1': 'garbage\n'})
+        orch.all.exec.assert_not_called()
+        self.assertTrue(any('start time' in message for message in globals.error_list))
 
 
 class TestCheckBeNicLinkSpeed(unittest.TestCase):
