@@ -298,6 +298,30 @@ class TestOldKeys(_Case):
         del config["sweep"]
         self.assertEqual(self.load(config).runs, [CELL, CELL_8K])
 
+    def test_old_mode_and_schema_keys_drop(self):
+        for top in ({"topology": "distributed"}, {"framework": "sglang_single"}, {"schema_version": 1}):
+            with self.subTest(top=top):
+                loaded = self.load(self.old(**top), mode="single")
+                self.assertEqual(loaded.inference["_execution_hosts"], ["n0"])
+        for top, name in (({"framework": "vllm"}, "framework"), ({"schema_version": 2}, "schema_version")):
+            with self.subTest(top=top):
+                with self.assertRaisesRegex(ValueError, rf"Unsupported SGLang config options: {name}\b"):
+                    self.load(self.old(**top))
+
+    def test_every_hf_token_name_drops(self):
+        config = self.old()
+        config["container"]["runtime"]["args"]["env"].update(
+            {"HUGGING_FACE_HUB_TOKEN": "fake-cred", "hf_token": "fake-cred"}
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(config, warn=True)
+        self.assertFalse({"HUGGING_FACE_HUB_TOKEN", "hf_token"} & set(loaded.container.env))
+        self.assertNotIn("fake-cred", json.dumps(loaded.server_env) + json.dumps(loaded.bp_dict))
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertIn("container.runtime.args.env.HUGGING_FACE_HUB_TOKEN (dropped)", future[0])
+        self.assertIn("container.runtime.args.env.hf_token (dropped)", future[0])
+
     def test_dead_keys_drop_at_any_value(self):
         config = self.old(
             server={
@@ -512,6 +536,10 @@ class TestNiah(_Case):
 
     def test_niah_settings_drop_at_default_else_fail(self):
         self.load(self.disagg(), mode="disaggregated")
+        for value in (False, "false"):
+            with self.subTest(local_files_only=value):
+                loaded = self.load(self.disagg({**self.NIAH, "local_files_only": value}), mode="disaggregated")
+                self.assertNotIn("local_files_only", loaded.bp_dict["inference_tests"]["long_ctx_niah"])
         for key, value in (("request_timeout_sec", "60"), ("exec_timeout_sec", "60"), ("local_files_only", True)):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(ValueError, rf"long_ctx_niah\.{key}"):
@@ -583,6 +611,17 @@ class TestCellsAndTiming(_Case):
         self.assertEqual(loaded.runs, [CELL_PP2, CELL_8K.replace("PP=1", "PP=2")])
         self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
         self.assertEqual(loaded.sweeps[CELL_8K.replace("PP=1", "PP=2")], {})
+
+    def test_named_runs_take_the_server_parallelism(self):
+        config = self.old(
+            server={"pipeline_parallelism": "2"},
+            sweeps={CELL_PP2: {"num_prompts": 50}},
+            sweep={"runs": [{"combo": CELL}, {"combo": CELL_PP2}]},
+        )
+        loaded = self.load(config)
+        self.assertEqual(loaded.runs, [CELL_PP2])
+        self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
+        self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["benchmark_params"]["num_prompts"], 50)
 
     def test_two_shape_matches_fail(self):
         thresholds = {**OLD_THRESHOLDS, CELL.replace("TP=8", "TP=4"): {}}

@@ -227,11 +227,15 @@ _OLD_KEYS = {
     "benchmark_params.peak_gpu_tflops": "sglang.peak_gpu_tflops",
     "gpu_name": OLD_KEY_DROPPED,
     "sglang_cli": OLD_KEY_DROPPED,
+    # The test module picks the mode.
+    "topology": OLD_KEY_DROPPED,
     "server_params.prefill_policy": OLD_KEY_DROPPED,
     "server_params.decode_policy": OLD_KEY_DROPPED,
     "server_params.max_concurrency": OLD_KEY_DROPPED,
     "server_params.tokenizer_mode": OLD_KEY_DROPPED,
 }
+# Old top-level keys that drop at the values SGLang 0.3.x accepted and fail at any other.
+_OLD_TOP_LEVEL_VALUES = {"framework": ("sglang", "sglang_single"), "schema_version": ("1",)}
 # Old keys that drop at the one value SGLang runs and fail at any other.
 _OLD_FIXED_VALUES = (
     ("server_params", "backend", "sglang"),
@@ -248,6 +252,7 @@ _OLD_CLIENT_WAITS = (
     ("server_params", "inference_poll_iterations", 16),
     ("server_params", "inference_poll_total_timeout_sec", 3600),
 )
+_HF_TOKEN_NAMES = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
 _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
 _OLD_NIAH_DEFAULTS = {"request_timeout_sec": 7200, "exec_timeout_sec": 21600}
 _OLD_TOLERANCE = 0.05
@@ -309,6 +314,10 @@ def _same_value(value, expected):
 
 def _fixed_value_rule(config):
     rows = {}
+    for key, accepted in _OLD_TOP_LEVEL_VALUES.items():
+        if isinstance(config, dict) and key in config:
+            same = any(_same_value(config[key], value) for value in accepted)
+            rows[key] = OLD_KEY_DROPPED if same else OLD_KEY_UNMAPPED
     for section, key, expected in _OLD_FIXED_VALUES:
         values = _section(config, section)
         if key in values:
@@ -468,10 +477,14 @@ def _container_env_rule(config):
                     env[name.strip()] = setting.strip()
         elif value is not None and not isinstance(value, (list, dict)):
             env[key] = str(value)
-    env.pop("HF_TOKEN", None)
+    # The token is read from paths.hf_token_file inside the container.
+    tokens = [name for name in env if name.upper() in _HF_TOKEN_NAMES]
+    for name in tokens:
+        env.pop(name)
     rows = {("container", "runtime", "args", "env"): OldKey("container.env", value=env)}
-    if "HF_TOKEN" in _section(args, "env"):
-        rows[("container", "runtime", "args", "env", "HF_TOKEN")] = OLD_KEY_DROPPED
+    for name in tokens:
+        if name in _section(args, "env"):
+            rows[("container", "runtime", "args", "env", name)] = OLD_KEY_DROPPED
     return rows
 
 
@@ -557,21 +570,27 @@ def _shape_matches(keys, key):
 
 
 def _old_runs(config):
-    """The runs ``sweep.runs`` names, or every perf threshold cell keyed with the server's TP and PP."""
+    """The runs ``sweep.runs`` names, or every perf threshold cell, keyed with the server's TP and PP.
+
+    The server runs every cell with its own parallelism, so a run key's TP and PP
+    are only labels.
+    """
     sweep = _section(config, "sweep")
-    runs = []
+    named = []
     for run in sweep.get("runs") or []:
         combo = run.get("combo") if isinstance(run, dict) else run
-        runs.append(str(combo or "").strip())
-    if runs:
-        return runs
+        named.append(str(combo or "").strip())
     server = _server(config)
     tp = str(server.get("tensor_parallelism", server.get("tp", ""))).strip()
     pp = str(server.get("pipeline_parallelism", server.get("pp", 1))).strip()
     keys = []
-    for key in _perf_cell_keys(config):
-        axes = parse_cell_key(key)
-        run = f"ISL={axes['isl']},OSL={axes['osl']},TP={tp},PP={pp},CONC={axes['concurrency']}"
+    for key in named or _perf_cell_keys(config):
+        try:
+            axes = parse_cell_key(key)
+        except ValueError:
+            run = key
+        else:
+            run = f"ISL={axes['isl']},OSL={axes['osl']},TP={tp},PP={pp},CONC={axes['concurrency']}"
         if run not in keys:
             keys.append(run)
     return keys
@@ -649,7 +668,9 @@ def _niah_rule(mode):
                 rows["long_ctx_niah"] = OLD_KEY_DROPPED
             return rows
         niah = niah if isinstance(niah, dict) else {}
-        unknown = sorted(set(niah) - {*_NIAH_SETTINGS, *_OLD_NIAH_DEFAULTS, "tolerance_frac"})
+        unknown = sorted(set(niah) - {*_NIAH_SETTINGS, *_OLD_NIAH_DEFAULTS, "tolerance_frac", "local_files_only"})
+        if "local_files_only" in niah and _old_bool(niah["local_files_only"], "long_ctx_niah.local_files_only"):
+            unknown.append("local_files_only")
         off_default = [
             key
             for key, default in _OLD_NIAH_DEFAULTS.items()
