@@ -200,6 +200,12 @@ class TestRun(RunnerCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def summary(self, name):
+        with open(
+            os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'acceptance_compliance_summary.json'), encoding='utf-8'
+        ) as handle:
+            return json.load(handle)
+
     def test_runs_the_plan(self):
         code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_PASSED)
@@ -210,6 +216,12 @@ class TestRun(RunnerCase):
         self.assertIn('disabled  R-2', out)
         [name] = self.attempts()
         self.assertFalse(name.endswith('-dry_run'))
+        summary = self.summary(name)
+        self.assertTrue(summary['preview'])
+        self.assertTrue(summary['gate'])
+        self.assertEqual(summary['display_verdict'], 'Unlabeled — PASSED (1 of 1 requirements)')
+        self.assertIn('Unlabeled — PASSED (1 of 1 requirements)', out)
+        self.assertEqual(out.count('PREVIEW: cvs accept is a preview feature'), 2)
 
     def test_failed_suite_exits_one(self):
         self.exit_code = 1
@@ -224,11 +236,13 @@ class TestRun(RunnerCase):
         self.assertEqual(code, runner.EXIT_FAILED)
         self.assertIn('skipped   R-1  suite_a', out)
 
-    def test_interrupted_run_exits_130(self):
+    def test_interrupted_run_exits_130_with_a_summary(self):
         with mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=KeyboardInterrupt):
             code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_INTERRUPTED)
         self.assertIn('interrupted', out)
+        [name] = self.attempts()
+        self.assertTrue(self.summary(name)['interrupted'])
 
     def test_interrupt_before_any_suite(self):
         with mock.patch('cvs.core.acceptance.runner.generate_configs', side_effect=KeyboardInterrupt):
