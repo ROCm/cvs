@@ -82,6 +82,21 @@ def elapsed_text(seconds):
     return f"{secs} s"
 
 
+_ROLE_NODE_ROWS = (("prefill_nodes", "Prefill node"), ("decode_nodes", "Decode node"))
+_NODES_SHOWN = 8
+
+
+def _split_nodes(value):
+    return [node for node in str(value).split(",") if node]
+
+
+def _nodes_text(nodes):
+    shown = ", ".join(nodes[:_NODES_SHOWN])
+    if len(nodes) > _NODES_SHOWN:
+        shown += f", … +{len(nodes) - _NODES_SHOWN} more"
+    return shown
+
+
 def run_record_rows(provenance):
     """Run-card rows for the run record fields present in ``provenance``."""
     rows = []
@@ -92,11 +107,11 @@ def run_record_rows(provenance):
     if provenance.get("run_elapsed_s") not in (None, ""):
         rows.append(("Elapsed", elapsed_text(provenance["run_elapsed_s"]), False))
     if provenance.get("run_nodes"):
-        nodes = [node for node in str(provenance["run_nodes"]).split(",") if node]
-        shown = ", ".join(nodes[:8])
-        if len(nodes) > 8:
-            shown += f", … +{len(nodes) - 8} more"
-        rows.append(("Node set", f"{len(nodes)}: {shown}", False))
+        nodes = _split_nodes(provenance["run_nodes"])
+        rows.append(("Node set", f"{len(nodes)}: {_nodes_text(nodes)}", False))
+    for key, label in _ROLE_NODE_ROWS:
+        if provenance.get(key):
+            rows.append((label, _nodes_text(_split_nodes(provenance[key])), False))
     return rows
 
 

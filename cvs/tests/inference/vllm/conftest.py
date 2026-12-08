@@ -188,7 +188,11 @@ def vllm_targets(orch, variant_config, vllm_mode):
         pytest.fail(str(exc))
 
     variant_config.bind_effective_topology(topology, suite=vllm_mode)
-    bind_runtime_provenance(run_nodes=",".join(topology.hosts))
+    provenance = {"run_nodes": ",".join(topology.hosts)}
+    if vllm_mode == "disaggregated":
+        provenance["prefill_nodes"] = ",".join(topology.prefill.hosts)
+        provenance["decode_nodes"] = ",".join(topology.decode.hosts)
+    bind_runtime_provenance(**provenance)
     return topology.target_groups
 
 
