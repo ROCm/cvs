@@ -63,8 +63,8 @@ def build_framework_parity_row(
     *,
     headline_metric: str,
     ratio_metric_key: str,
-    ttft_metric_key: str = "compare.framework.mean_ttft_ms_ratio",
     ttft_metric,
+    ttft_metric_key: str = "compare.framework.mean_ttft_ms_ratio",
 ) -> dict:
     actuals = cell.get("actuals") or {}
     ref_actuals = (ref_cell or {}).get("actuals") or {}

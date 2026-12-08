@@ -735,6 +735,7 @@ def _accuracy_threshold_rule(config):
         value = _renamed_specs(thresholds["mtp_quality"], _OLD_MTP_METRIC_NAMES, "mtp_quality")
         rows["thresholds.mtp_quality"] = OldKey("thresholds.accuracy.mtp_quality", value=value)
     mtp = _section(accuracy, "mtp_quality")
+    # Called only for its both-names check; the rows below do the rename in place.
     _renamed_specs(mtp, _OLD_MTP_METRIC_NAMES, "accuracy.mtp_quality")
     for old, new in _OLD_MTP_METRIC_NAMES.items():
         if old in mtp:
@@ -750,6 +751,7 @@ def _accuracy_threshold_rule(config):
     for entry_id, specs in _section(accuracy, "custom_eval").items():
         if not isinstance(specs, dict):
             continue
+        # Called only for its both-names check; the rows below do the rename in place.
         _renamed_specs(specs, _niah_names(entry_id), f"accuracy.custom_eval.{entry_id}")
         old = f"{_OLD_NIAH_METRIC_PREFIX}{entry_id}"
         if old in specs:

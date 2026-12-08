@@ -30,9 +30,9 @@ def build_framework_parity_panel(
     cells: List[dict],
     reference_json_path: Path,
     *,
+    ttft_metric,
     driver: str = "atom",
     headline_metric: str = HEADLINE_THROUGHPUT_METRIC,
-    ttft_metric,
 ) -> Optional[dict]:
     if not reference_json_path.is_file():
         return None
