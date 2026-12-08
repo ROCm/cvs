@@ -19,6 +19,7 @@ class TestMain(unittest.TestCase):
     def setUpClass(cls):
         """Set up shared test data"""
         cls.expected_ordered_plugins = [
+            "accept",
             "config",
             "consolidate-report",
             "copy-config",

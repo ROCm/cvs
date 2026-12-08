@@ -1,0 +1,126 @@
+import argparse
+import io
+import os
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+from cvs.core.acceptance import runner
+from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY
+from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest
+
+
+class RunnerCase(AcceptanceCase):
+    def setUp(self):
+        super().setUp()
+        self.cluster = self.write_json('cluster.json', {'node_dict': {'10.0.0.1': {}}})
+        self.manifest = self.write_json('manifest.json', base_manifest())
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        self.addCleanup(os.chdir, cwd)
+        for target, value in (
+            ('cvs.core.acceptance.manifest.known_suites', SUITES),
+            ('cvs.core.acceptance.runner.is_managed_compute', False),
+        ):
+            patcher = mock.patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def args(self, **changes):
+        values = dict(
+            manifest=self.manifest,
+            cluster_file=self.cluster,
+            workspace=None,
+            config_gen_dir=None,
+            golden_node=None,
+            redetect=False,
+            skip_install=False,
+            fail_fast=False,
+            dry_run=True,
+        )
+        values.update(changes)
+        return argparse.Namespace(**values)
+
+    def run_accept(self, **changes):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = runner.run_acceptance(self.args(**changes))
+        return code, out.getvalue(), err.getvalue()
+
+    def attempts(self, workspace=None):
+        folder = os.path.join(self.dir, workspace or DEFAULT_WORKSPACE)
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+
+class TestDryRun(RunnerCase):
+    def test_prints_preview_plan_and_creates_the_attempt(self):
+        code, out, _ = self.run_accept()
+        self.assertEqual(code, runner.EXIT_PASSED)
+        self.assertTrue(out.startswith('PREVIEW: cvs accept is a preview feature'))
+        self.assertIn('Execution plan: 0 installer(s), 1 suite run(s)', out)
+        self.assertIn('Dry run: nothing has been installed or run.', out)
+        [name] = self.attempts()
+        self.assertTrue(name.endswith('-dry_run'))
+        copy = os.path.join(self.dir, DEFAULT_WORKSPACE, name, MANIFEST_COPY)
+        with open(copy, 'rb') as handle, open(self.manifest, 'rb') as original:
+            self.assertEqual(handle.read(), original.read())
+
+    def test_default_workspace_ignores_cvs_workspace(self):
+        elsewhere = os.path.join(self.dir, 'elsewhere')
+        with mock.patch.dict(os.environ, {'CVS_WORKSPACE': elsewhere}):
+            self.run_accept()
+        self.assertEqual(len(self.attempts()), 1)
+        self.assertFalse(os.path.exists(elsewhere))
+
+    def test_explicit_workspace(self):
+        self.run_accept(workspace='site')
+        self.assertEqual(len(self.attempts('site')), 1)
+        self.assertEqual(self.attempts(), [])
+
+    def test_two_attempts_get_two_folders(self):
+        self.run_accept()
+        self.run_accept()
+        self.assertEqual(len(self.attempts()), 2)
+
+
+class TestStops(RunnerCase):
+    def assert_stopped(self, expected, **changes):
+        code, _, err = self.run_accept(**changes)
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn(expected, err)
+        self.assertIn('No suite has run.', err)
+
+    def test_broken_manifest(self):
+        data = base_manifest()
+        data['schema_version'] = 1
+        self.write_json('manifest.json', data)
+        self.assert_stopped('schema_version 1 is not supported')
+        self.assertEqual(self.attempts(), [])
+
+    def test_cluster_file_problems(self):
+        self.assert_stopped('cannot read the cluster file', cluster_file=os.path.join(self.dir, 'absent.json'))
+        with open(self.cluster, 'w', encoding='utf-8') as handle:
+            handle.write('[')
+        self.assert_stopped('is not valid JSON')
+        self.write_json('cluster.json', [1])
+        self.assert_stopped('does not hold a JSON object')
+
+    def test_config_gen_dir_flag_must_stay_inside_the_attempt(self):
+        self.assert_stopped('--config_gen_dir', config_gen_dir='../out')
+        self.assertEqual(self.attempts(), [])
+
+    def test_config_gen_dir_flag_overrides_the_manifest(self):
+        with mock.patch.object(runner.Attempt, 'use_config_gen_dir', autospec=True) as use:
+            self.run_accept(config_gen_dir='mine')
+        self.assertEqual(use.call_args[0][1], 'mine')
+
+    def test_inside_a_job_step(self):
+        with mock.patch('cvs.core.acceptance.runner.is_managed_compute', return_value=True):
+            self.assert_stopped('inside a scheduler job step')
+
+    def test_run_without_dry_run_is_not_available_yet(self):
+        self.assert_stopped('pass --dry_run', dry_run=False)
+
+
+if __name__ == '__main__':
+    unittest.main()
