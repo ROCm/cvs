@@ -16,6 +16,7 @@ import sys
 
 from cvs.core.acceptance import PREVIEW_NOTICE
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, Attempt
+from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
@@ -89,8 +90,17 @@ def run_acceptance(args):
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
-        raise AcceptError('running the plan is not available yet; pass --dry_run')
     except (ManifestError, AcceptError, FactsError, GenerateError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
         print('No suite has run.', file=sys.stderr, flush=True)
         return EXIT_STOPPED
+    except KeyboardInterrupt:
+        print('Interrupted before any suite ran.', file=sys.stderr, flush=True)
+        return EXIT_INTERRUPTED
+
+    execution = execute_plan(plan, attempt, args.cluster_file, args.skip_install, args.fail_fast)
+    say()
+    say(execution.describe())
+    if execution.interrupted:
+        return EXIT_INTERRUPTED
+    return EXIT_PASSED if execution.all_passed else EXIT_FAILED

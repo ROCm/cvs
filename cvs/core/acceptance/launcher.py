@@ -12,8 +12,11 @@ one suite cannot take cvs accept down, and every step can be repeated by hand.
 
 import os
 import shutil
+import signal
 import subprocess  # nosec B404 - runs the cvs entry point with an argument list, never a shell
 import sys
+
+STOP_GRACE_SECONDS = 60
 
 
 def cvs_executable():
@@ -36,5 +39,26 @@ def cvs_command(*args):
 
 
 def run_cvs(*args):
-    """Run ``cvs <args>`` with the console passed through and return its exit code."""
-    return subprocess.run(cvs_command(*args), check=False).returncode  # nosec B603 - fixed executable, argument list
+    """Run ``cvs <args>`` with the console passed through and return its exit code.
+
+    On Ctrl-C the child is given time to stop on its own, so a suite can still write its
+    results, then KeyboardInterrupt is raised again for the caller to record.
+    """
+    process = subprocess.Popen(cvs_command(*args))  # nosec B603 - fixed executable, argument list
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        _stop(process)
+        raise
+
+
+def _stop(process):
+    # Ctrl-C at a terminal reaches the whole foreground group, so the child normally has the
+    # signal already; it only needs SIGINT from here when cvs accept alone was signalled.
+    for escalate in (lambda: None, lambda: process.send_signal(signal.SIGINT), process.kill):
+        escalate()
+        try:
+            process.wait(timeout=STOP_GRACE_SECONDS)
+            return
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass

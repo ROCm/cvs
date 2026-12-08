@@ -181,8 +181,49 @@ class TestStops(RunnerCase):
         with mock.patch('cvs.core.acceptance.facts.run_cvs', return_value=1):
             self.assert_stopped('fact detection failed (exit 1)')
 
-    def test_run_without_dry_run_is_not_available_yet(self):
-        self.assert_stopped('pass --dry_run', dry_run=False)
+
+class TestRun(RunnerCase):
+    def fake_cvs(self, *args):
+        if args[0] == 'run':
+            self.cvs_calls.append(args)
+            junit = next(a for a in args if a.startswith('--junitxml=')).split('=', 1)[1]
+            with open(junit, 'w', encoding='utf-8') as handle:
+                handle.write('<testsuites/>')
+            return self.exit_code
+        return super().fake_cvs(*args)
+
+    def setUp(self):
+        self.exit_code = 0
+        super().setUp()
+        patcher = mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=self.fake_cvs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_runs_the_plan(self):
+        code, out, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED)
+        runs = [call for call in self.cvs_calls if call[0] == 'run']
+        self.assertEqual([call[1] for call in runs], ['suite_a'])
+        self.assertIn('passed      suite_a  (exit 0)', out)
+        [name] = self.attempts()
+        self.assertFalse(name.endswith('-dry_run'))
+
+    def test_failed_suite_exits_one(self):
+        self.exit_code = 1
+        code, _, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_FAILED)
+
+    def test_interrupted_run_exits_130(self):
+        with mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=KeyboardInterrupt):
+            code, out, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_INTERRUPTED)
+        self.assertIn('interrupted', out)
+
+    def test_interrupt_before_any_suite(self):
+        with mock.patch('cvs.core.acceptance.runner.generate_configs', side_effect=KeyboardInterrupt):
+            code, _, err = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_INTERRUPTED)
+        self.assertIn('Interrupted before any suite ran.', err)
 
 
 if __name__ == '__main__':

@@ -43,14 +43,44 @@ class TestLauncher(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 launcher.cvs_executable()
 
-    def test_command_and_exit_code(self):
-        with (
+    def popen(self, waits):
+        process = mock.Mock()
+        process.wait.side_effect = waits
+        patchers = (
             mock.patch.object(launcher, 'cvs_executable', return_value='/v/bin/cvs'),
-            mock.patch.object(launcher.subprocess, 'run') as run,
-        ):
-            run.return_value.returncode = 2
-            self.assertEqual(launcher.run_cvs('generate', 'x', 3), 2)
-        run.assert_called_once_with(['/v/bin/cvs', 'generate', 'x', '3'], check=False)
+            mock.patch.object(launcher.subprocess, 'Popen', return_value=process),
+        )
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return process
+
+    def test_command_and_exit_code(self):
+        process = self.popen([2])
+        self.assertEqual(launcher.run_cvs('generate', 'x', 3), 2)
+        launcher.subprocess.Popen.assert_called_once_with(['/v/bin/cvs', 'generate', 'x', '3'])
+        process.send_signal.assert_not_called()
+
+    def test_ctrl_c_lets_the_child_stop_on_its_own(self):
+        process = self.popen([KeyboardInterrupt, 0])
+        with self.assertRaises(KeyboardInterrupt):
+            launcher.run_cvs('run', 'rvs_cvs')
+        process.wait.assert_called_with(timeout=launcher.STOP_GRACE_SECONDS)
+        process.send_signal.assert_not_called()
+        process.kill.assert_not_called()
+
+    def test_ctrl_c_escalates_to_sigint_then_kill(self):
+        expired = launcher.subprocess.TimeoutExpired('cvs', 1)
+        process = self.popen([KeyboardInterrupt, expired, 0])
+        with self.assertRaises(KeyboardInterrupt):
+            launcher.run_cvs('run', 'rvs_cvs')
+        process.send_signal.assert_called_once_with(launcher.signal.SIGINT)
+        process.kill.assert_not_called()
+
+        process = self.popen([KeyboardInterrupt, expired, KeyboardInterrupt, 0])
+        with self.assertRaises(KeyboardInterrupt):
+            launcher.run_cvs('run', 'rvs_cvs')
+        process.kill.assert_called_once_with()
 
 
 if __name__ == '__main__':
