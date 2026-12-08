@@ -1,7 +1,15 @@
 (function () {
   'use strict';
 
-  var data = JSON.parse(document.getElementById('report-data').textContent);
+  var data;
+  try {
+    data = JSON.parse(document.getElementById('report-data').textContent);
+  } catch (err) {
+    var failure = document.createElement('p');
+    failure.textContent = 'This report data could not be read. summary.json in the same folder has the same results.';
+    document.getElementById('app').appendChild(failure);
+    return;
+  }
   var summary = data.summary;
   var details = data.details;
   var suites = summary.suites;
@@ -332,7 +340,7 @@
       h('h3', null, 'Recorded rows', h('span', null, t.rows.length)),
       h('div', { class: 'table-scroll' }, h('table', null,
         h('thead', null, h('tr', null, t.headers.map(function (x) { return h('th', null, x); }))),
-        h('tbody', null, rows.map(function (r) { return h('tr', null, r.map(function (c) { return h('td', null, c); })); })))),
+        h('tbody', null, rows.map(function (r) { return h('tr', null, r.map(function (c) { return h('td', null, c == null ? '' : c); })); })))),
       t.rows.length > rows.length ? h('p', { class: 'muted' }, 'Showing ' + rows.length + ' of ' + t.rows.length + ' rows. The Run Deck has all of them.') : null);
   }
   function historySection(s) {

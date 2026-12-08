@@ -15,14 +15,15 @@ from datetime import datetime, timezone
 from cvs.lib.report.consolidate.normalize import text
 from cvs.lib.report.consolidate.warning_log import TIED_TIMESTAMP
 
-LEGACY_TIME = "%Y-%m-%d %H:%M UTC"
+UTC_SUFFIX = " UTC"
+LEGACY_TIME = "%Y-%m-%d %H:%M" + UTC_SUFFIX
 NEEDS_ATTENTION = "needs_attention"
 INCOMPLETE_DATA = "incomplete_data"
 EVALUATION_INCOMPLETE = "evaluation_incomplete"
 ALL_PASSED = "all_passed"
 DISPLAY_NAMES = {"ib_perf_bw_test": "IB perf"}
 MAX_HOSTS_IN_MESSAGE = 4
-_VPC_LABEL = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)_(?P<host>.+)$")
+_VPC_LABEL = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})_(?P<host>.+)$")
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -91,7 +92,7 @@ def generated_range(times):
     if not times:
         return "Unavailable"
     first, last = times[0].strftime(LEGACY_TIME), times[-1].strftime(LEGACY_TIME)
-    return first if first == last else "%s \u2013 %s" % (first[: -len(" UTC")], last)
+    return first if first == last else "%s \u2013 %s" % (first[: -len(UTC_SUFFIX)], last)
 
 
 def collection_verdict(suites):

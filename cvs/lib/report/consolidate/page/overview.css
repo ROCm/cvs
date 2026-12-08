@@ -200,15 +200,15 @@ td { font-family: var(--f-mono); }
   .health-outcomes { flex-basis: 520px; }
   .status-filter { padding: 10px; }
 }
-@media (max-width: 950px) {
-  .health-summary { align-items: stretch; flex-direction: column; gap: 18px; }
-  .health-outcomes { flex-basis: auto; }
-}
 @media (max-width: 1150px) {
   .health-workspace { grid-template-columns: 236px minmax(0, 1fr); }
   .comparison-controls { align-items: stretch; flex-direction: column; gap: 14px; }
   .comparison-toolbar { flex-basis: auto; }
   .header-context, .header-divider { display: none; }
+}
+@media (max-width: 950px) {
+  .health-summary { align-items: stretch; flex-direction: column; gap: 18px; }
+  .health-outcomes { flex-basis: auto; }
 }
 @media (max-width: 760px) {
   .site-header { padding: 0 16px; gap: 8px; }

@@ -121,6 +121,8 @@ class TestNames(unittest.TestCase):
     def test_host_key_matches_vpc_labels_to_plain_hosts(self):
         self.assertEqual(host_key("10.0.0.1_node-01"), "node-01")
         self.assertEqual(host_key("fe80::1_node-02"), "node-02")
+        self.assertEqual(host_key("fd00:1:2::9_node-04"), "node-04")
+        self.assertEqual(host_key("abc:def_host"), "abc:def_host")
         self.assertEqual(host_key("node_01"), "node_01")
         self.assertEqual(host_key("node-03"), "node-03")
 

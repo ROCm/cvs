@@ -102,7 +102,7 @@ class RundeckPayloadBuilder:
         return report
 
     def _identity(self):
-        """The deck's test-file stem and report area, for readers that group decks; each is left out when unknown."""
+        """The deck's test-file stem and report area, each included only when known."""
         identity = {}
         suite_stem = self.sources.get("suite_stem")
         if suite_stem:
