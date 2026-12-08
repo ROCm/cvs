@@ -17,6 +17,16 @@ from typing import Any, Dict, List, Optional
 
 from cvs.lib.preflight.base import PreflightCheck
 from cvs.lib.preflight.node_smoke_counts import aggregate_node_smoke_test_counts
+from cvs.lib.preflight.remote_run import (
+    bounded_run,
+    exit_reason,
+    cleanup_run,
+    launcher_exit_code,
+    new_run_id,
+    run_tag_export,
+    timed_out,
+    timeout_reason,
+)
 
 NODE_SMOKE_TIER1_SECTION = "node_smoke_tier1"
 LEGACY_NODE_SMOKE_SECTION = "node_smoke"
@@ -232,18 +242,25 @@ def build_remote_node_smoke_command(
     gpus_per_node: int,
     dump_path: str,
     smoke_flags: str,
+    run_id: str,
+    ssh_timeout: int,
     nccl_socket_ifname: Optional[str] = None,
     gloo_socket_ifname: Optional[str] = None,
     nccl_ib_hca: Optional[str] = None,
     nccl_ib_gid_index: Optional[int] = None,
 ) -> str:
-    """Build the remote shell command for one node's node_smoke run."""
+    """Build the remote shell command for one node's node_smoke run.
+
+    ``run_id`` tags every process the launch spawns (see ``remote_run``), and Primus is stopped on
+    the node before ``ssh_timeout`` expires so a slow run fails with its output.
+    """
     primus_q = shlex.quote(primus_dir)
     venv_q = shlex.quote(venv_activate)
     effective_dump = str(dump_path or "").strip() or "output/preflight"
     dump_q = shlex.quote(effective_dump)
 
     env_lines = [
+        run_tag_export(run_id),
         f"export VENV_ACTIVATE={venv_q}",
         f"export NNODES={nnodes}",
         f"export NODE_RANK={node_rank}",
@@ -271,12 +288,8 @@ def build_remote_node_smoke_command(
         f"echo '{_JSON_END}'"
     )
 
-    return (
-        f"cd {primus_q} && "
-        f"{' && '.join(env_lines)} && "
-        f"{primus_cli} direct --single -- node_smoke {smoke_flags}; "
-        f"rc=$?; {json_cat}; exit $rc"
-    )
+    bounded = bounded_run(f"{primus_cli} direct --single -- node_smoke {smoke_flags}", ssh_timeout)
+    return f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}; {json_cat}; exit $rc"
 
 
 def parse_node_smoke_output(output: str) -> Dict[str, Any]:
@@ -307,6 +320,17 @@ def parse_node_smoke_output(output: str) -> Dict[str, Any]:
                 result["fail_reasons"] = list(payload.get("fail_reasons") or [])
             except json.JSONDecodeError as exc:
                 result["fail_reasons"].append(f"failed to parse node_smoke JSON: {exc}")
+
+    if timed_out(text):
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(timeout_reason(NODE_SMOKE_TIER1_SECTION))
+        return result
+
+    exit_code = launcher_exit_code(text)
+    if exit_code is not None:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(exit_reason(exit_code))
+        return result
 
     if result["status"] == "UNKNOWN":
         matches = _STATUS_RE.findall(text)
@@ -435,6 +459,9 @@ class NodeSmokeCheck(PreflightCheck):
             extra_args=self.extra_args,
         )
 
+    def _log_cleanup_failure(self, detail):
+        self.log_warning(f"{NODE_SMOKE_TIER1_LABEL} {detail}")
+
     def _effective_ssh_timeout(self) -> int:
         """Tier 2 perf (GEMM + HBM + local RCCL) needs a longer per-node budget."""
         if self.tier2_perf:
@@ -511,6 +538,8 @@ class NodeSmokeCheck(PreflightCheck):
             f"(primus_dir={self.primus_dir}, dump_path={self.dump_path}{tier2_note})"
         )
 
+        ssh_timeout = self._effective_ssh_timeout()
+        run_id = new_run_id()
         commands: List[str] = []
         for h in self.orch.all.reachable_hosts:
             if h not in hosts_set:
@@ -527,6 +556,8 @@ class NodeSmokeCheck(PreflightCheck):
                         gpus_per_node=self.gpus_per_node,
                         dump_path=self.dump_path,
                         smoke_flags=smoke_flags,
+                        run_id=run_id,
+                        ssh_timeout=ssh_timeout,
                         nccl_socket_ifname=self.nccl_socket_ifname,
                         gloo_socket_ifname=self.gloo_socket_ifname,
                         nccl_ib_hca=self.nccl_ib_hca,
@@ -534,7 +565,10 @@ class NodeSmokeCheck(PreflightCheck):
                     )
                 )
 
-        out_dict = self.orch.all.exec_cmd_list(commands, timeout=self._effective_ssh_timeout())
+        try:
+            out_dict = self.orch.all.exec_cmd_list(commands, timeout=ssh_timeout)
+        finally:
+            cleanup_run(self.orch, hosts, run_id, self._log_cleanup_failure)
 
         node_results: Dict[str, Any] = {}
         for host, output in out_dict.items():

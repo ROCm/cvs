@@ -31,6 +31,16 @@ from cvs.lib.preflight.node_smoke import (
     resolve_rdma_interfaces,
 )
 from cvs.lib.preflight.node_smoke_counts import aggregate_tier3_test_counts
+from cvs.lib.preflight.remote_run import (
+    bounded_run,
+    exit_reason,
+    cleanup_run,
+    launcher_exit_code,
+    new_run_id,
+    run_tag_export,
+    timed_out,
+    timeout_reason,
+)
 
 NODE_SMOKE_TIER3_SECTION = "node_smoke_tier3"
 LEGACY_TIER3_INFO_SECTION = "tier3_info"
@@ -38,7 +48,7 @@ LEGACY_TIER3_INFO_SECTION = "tier3_info"
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
 _STATUS_RE = re.compile(
-    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>PASS|FAIL|WARN)",
+    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>OK|PASS|FAIL|WARN)",
     re.IGNORECASE,
 )
 _FINDINGS_RE = re.compile(
@@ -118,18 +128,25 @@ def build_remote_preflight_info_command(
     dump_path: str,
     preflight_flags: str,
     report_file_name: str,
+    run_id: str,
+    ssh_timeout: int,
     nccl_socket_ifname: Optional[str] = None,
     gloo_socket_ifname: Optional[str] = None,
     nccl_ib_hca: Optional[str] = None,
     nccl_ib_gid_index: Optional[int] = None,
 ) -> str:
-    """Build the remote shell command for one node's Tier 3 preflight run."""
+    """Build the remote shell command for one node's Tier 3 preflight run.
+
+    ``run_id`` tags every process the launch spawns (see ``remote_run``), and Primus is stopped on
+    the node before ``ssh_timeout`` expires so a slow run fails with its output.
+    """
     primus_q = shlex.quote(primus_dir)
     venv_q = shlex.quote(venv_activate)
     effective_dump = str(dump_path or "").strip() or "output/preflight"
     report_md_q = shlex.quote(f"{effective_dump.rstrip('/')}/{report_file_name}.md")
 
     env_lines = [
+        run_tag_export(run_id),
         f"export VENV_ACTIVATE={venv_q}",
         f"export NNODES={nnodes}",
         f"export NODE_RANK={node_rank}",
@@ -151,10 +168,14 @@ def build_remote_preflight_info_command(
 
     report_cat = f"echo '{_REPORT_BEGIN}'; if [ -f {report_md_q} ]; then cat {report_md_q}; fi; echo '{_REPORT_END}'"
 
+    bounded = bounded_run(run_cmd, ssh_timeout)
+    head = f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}"
     if node_rank == 0:
-        return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {report_cat}; exit $rc"
+        body = f"{head}; {report_cat}; exit $rc"
+    else:
+        body = f"{head}; exit $rc"
 
-    return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}"
+    return body
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -193,6 +214,8 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     for match in _STATUS_RE.finditer(text):
         host = match.group("host")
         status = match.group("status").upper()
+        if status == "OK":
+            status = "PASS"
         checks = match.group("checks")
         if checks and checks not in checks_seen:
             checks_seen.append(checks)
@@ -209,9 +232,20 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         result["fail_reasons"].append("SSH unreachable")
         return result
 
+    if timed_out(text):
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(timeout_reason(NODE_SMOKE_TIER3_SECTION))
+        return result
+
     if "[Primus:Preflight] ERROR: distributed init failed" in text:
         result["status"] = "FAIL"
         result["fail_reasons"].append("distributed init failed during Tier 3 preflight")
+        return result
+
+    exit_code = launcher_exit_code(text)
+    if exit_code is not None:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(exit_reason(exit_code))
         return result
 
     result["host_statuses"] = host_statuses
@@ -304,6 +338,9 @@ class Tier3InfoCheck(PreflightCheck):
             extra_args=self.extra_args,
         )
 
+    def _log_cleanup_failure(self, detail):
+        self.log_warning(f"{NODE_SMOKE_TIER3_LABEL} {detail}")
+
     def run(self) -> Dict[str, Any]:
         if self.mode in ("skip", "off", "disabled", "false", "0"):
             return {
@@ -369,6 +406,7 @@ class Tier3InfoCheck(PreflightCheck):
             f"dist_timeout_sec={self.dist_timeout_sec})"
         )
 
+        run_id = new_run_id()
         commands: List[str] = []
         for h in self.orch.all.reachable_hosts:
             if h not in hosts_set:
@@ -386,6 +424,8 @@ class Tier3InfoCheck(PreflightCheck):
                         dump_path=self.dump_path,
                         preflight_flags=preflight_flags,
                         report_file_name=self.report_file_name,
+                        run_id=run_id,
+                        ssh_timeout=self.ssh_timeout,
                         nccl_socket_ifname=self.nccl_socket_ifname,
                         gloo_socket_ifname=self.gloo_socket_ifname,
                         nccl_ib_hca=self.nccl_ib_hca,
@@ -393,7 +433,10 @@ class Tier3InfoCheck(PreflightCheck):
                     )
                 )
 
-        out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        try:
+            out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        finally:
+            cleanup_run(self.orch, hosts, run_id, self._log_cleanup_failure)
 
         node_results: Dict[str, Any] = {}
         cluster_report = None
