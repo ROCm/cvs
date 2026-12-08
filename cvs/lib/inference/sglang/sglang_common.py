@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 import os
 import re
 import shlex
@@ -333,18 +332,17 @@ def random_length_flags(cli):
     return "--random-input", "--random-output"
 
 
-def server_ready_schedule(inf_dict, roles=1):
+def server_ready_schedule(inf_dict):
     """The wait before the first readiness poll and the iteration count for ``poll_for_server_ready``.
 
-    ``server_ready_s`` unset keeps 120 s and 16 iterations per role. The poll loop
-    runs one fewer poll than its iteration count, every 120 s. ``roles`` server
-    groups polled one after another share the ``server_ready_s`` budget.
+    ``server_ready_s`` unset keeps 120 s and 16 iterations. The poll loop runs one
+    fewer poll than its iteration count, every 120 s.
     """
     total = inf_dict.get("server_ready_s")
     if total is None:
         return SERVER_READY_FIRST_WAIT_S, SERVER_READY_ITERATIONS
     first, polls = poll_schedule(int(total), SERVER_READY_FIRST_WAIT_S, SERVER_READY_POLL_INTERVAL_S)
-    return first, max(1, math.ceil(polls / roles)) + 1
+    return first, polls + 1
 
 
 def textwrap_for_yml(msg_string: str) -> str:

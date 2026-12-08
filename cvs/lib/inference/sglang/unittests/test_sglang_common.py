@@ -1219,34 +1219,63 @@ class TestSglangCommonHelpers(unittest.TestCase):
 class TestServerReadySchedule(unittest.TestCase):
     def test_schedule_from_server_ready_s(self):
         cases = (
-            ({}, 1, (120, 16)),
-            ({}, 2, (120, 16)),
-            ({'server_ready_s': '1920'}, 1, (120, 16)),
-            ({'server_ready_s': '300'}, 1, (120, 3)),
-            ({'server_ready_s': '60'}, 1, (60, 2)),
-            ({'server_ready_s': '1920'}, 2, (120, 9)),
+            ({}, (120, 16)),
+            ({'server_ready_s': '1920'}, (120, 16)),
+            ({'server_ready_s': '300'}, (120, 3)),
+            ({'server_ready_s': '60'}, (60, 2)),
         )
-        for inf_dict, roles, expected in cases:
-            with self.subTest(inf_dict=inf_dict, roles=roles):
-                self.assertEqual(sglang_common.server_ready_schedule(inf_dict, roles), expected)
+        for inf_dict, expected in cases:
+            with self.subTest(inf_dict=inf_dict):
+                self.assertEqual(sglang_common.server_ready_schedule(inf_dict), expected)
 
     def test_controllers_wait_and_poll_on_the_schedule(self):
-        inf_dict = {'server_ready_s': '300'}
-        for cls, expected in (
-            (SglangSingle, [mock.call(3)]),
-            (SglangDistributed, [mock.call(3)]),
-            (SglangDisaggPD, [mock.call(0, 'prefill', 2), mock.call(0, 'decode', 2)]),
-        ):
+        for cls in (SglangSingle, SglangDistributed):
             with self.subTest(controller=cls.__name__):
                 controller = cls.__new__(cls)
-                controller.inf_dict = inf_dict
+                controller.inf_dict = {'server_ready_s': '300'}
                 with (
                     mock.patch.object(cls, 'poll_for_server_ready') as poll,
                     mock.patch.object(sglang_common.time, 'sleep') as sleep,
                 ):
                     controller.poll_and_check_server_ready()
                 sleep.assert_called_once_with(120)
-                self.assertEqual(poll.call_args_list, expected)
+                self.assertEqual(poll.call_args_list, [mock.call(3)])
+
+    def test_disaggregated_decode_gets_the_polls_prefill_left(self):
+        cases = (
+            ({}, 5, 16),
+            ({'server_ready_s': '1920'}, 5, 11),
+            ({'server_ready_s': '1920'}, 15, 2),
+            ({'server_ready_s': '1920'}, None, 2),
+        )
+        for inf_dict, prefill_ready_on, decode_iterations in cases:
+            with self.subTest(inf_dict=inf_dict, prefill_ready_on=prefill_ready_on):
+                controller = SglangDisaggPD.__new__(SglangDisaggPD)
+                controller.inf_dict = inf_dict
+                with (
+                    mock.patch.object(
+                        SglangDisaggPD, 'poll_for_server_ready', side_effect=[prefill_ready_on, 1]
+                    ) as poll,
+                    mock.patch.object(sglang_common.time, 'sleep'),
+                ):
+                    controller.poll_and_check_server_ready()
+                self.assertEqual(
+                    poll.call_args_list, [mock.call(0, 'prefill', 16), mock.call(0, 'decode', decode_iterations)]
+                )
+
+    def test_role_poll_reports_the_poll_it_was_ready_on(self):
+        controller = SglangDisaggPD.__new__(SglangDisaggPD)
+        outputs = iter(['', '', 'The server is fired up and ready to roll!'])
+        controller._container_exec_text = lambda cmd, hosts: next(outputs)
+        with mock.patch.object(sglang_common.time, 'sleep'):
+            self.assertEqual(controller._poll_role_log_ready('/l/p.log', ['n0'], 'Prefill node 0', 16), 3)
+        controller._container_exec_text = lambda cmd, hosts: ''
+        with (
+            mock.patch.object(sglang_common.time, 'sleep'),
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.fail_test') as fail,
+        ):
+            self.assertIsNone(controller._poll_role_log_ready('/l/p.log', ['n0'], 'Prefill node 0', 3))
+        fail.assert_called_once()
 
 
 class TestWideEPEnabled(unittest.TestCase):
