@@ -1276,6 +1276,13 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertIn('completion_endpoint', fail.call_args.args[0])
 
 
+class TestServerReadySchedule(unittest.TestCase):
+    def test_unset_keeps_main_wait_and_iterations(self):
+        self.assertEqual(sglang_common.server_ready_schedule({}), (120, 16))
+        self.assertEqual(sglang_common.server_ready_schedule({'server_ready_s': '1920'}), (120, 16))
+        self.assertEqual(sglang_common.server_ready_schedule({'server_ready_s': '300'}), (120, 3))
+
+
 class TestWideEPEnabled(unittest.TestCase):
     def test_missing_or_empty_flag_is_false(self):
         self.assertFalse(sglang_common.wide_ep_enabled({}))

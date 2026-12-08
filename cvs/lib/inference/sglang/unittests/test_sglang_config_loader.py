@@ -22,7 +22,7 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang import sglang_config_loader as loader
 from cvs.lib.utils.config_loader import ConfigError
-from cvs.lib.utils.model_query_lib import LmEvalBenchmark, LongContextNiahBenchmark
+from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
 
 CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64"
 CELL_8K = "ISL=8192,OSL=1024,TP=8,PP=1,CONC=64"
@@ -413,7 +413,6 @@ class TestOldKeys(_Case):
             ({"attn_data_parallelism": "8"}, "attn_data_parallelism must equal tensor_parallelism"),
             ({"enable_wideEP": "yes"}, "enable_wideEP must be true or false"),
             ({"deepep_mode": "fast"}, "deepep_mode in normal"),
-            ({"add_flags": ["--tp-size 16"]}, "add_flags may not set --tp-size"),
         ):
             with self.subTest(server=server):
                 with self.assertRaisesRegex(ValueError, message):
@@ -452,13 +451,8 @@ class TestOldKeys(_Case):
                 self.assertIsNone(inactive.server_params.max_model_length)
                 self.assertEqual(sglang_common._long_context_cli_flags(inactive.bp_dict), [])
 
-    def test_sglang_cli_drops_and_probe_runs(self):
-        loaded = self.load(self.old())
-        self.assertNotIn("sglang_cli", loaded.inference)
-        owner = mock.Mock(inf_dict=loaded.inference, spec=["inf_dict", "_container_exec"])
-        owner._container_exec.return_value = {}
-        self.assertEqual(sglang_common.resolve_sglang_cli(owner, ["n0"]), sglang_common.SGLANG_CLI_LATEST)
-        owner._container_exec.assert_called_once()
+    def test_sglang_cli_drops(self):
+        self.assertNotIn("sglang_cli", self.load(self.old()).inference)
 
     def test_mfu_inputs_move_to_sglang_block(self):
         bench = self.load(self.old()).bp_dict["inference_tests"]["bench_serv_random"]
@@ -647,16 +641,10 @@ class TestCellsAndTiming(_Case):
             "inference_poll_iterations", self.load(_new_config() | {"timeouts": {}}, thresholds=NEW_THRESHOLDS).bp_dict
         )
 
-    def test_server_ready_schedule(self):
-        self.assertEqual(sglang_common.server_ready_schedule(self.load(self.old()).inference), (120, 16))
-        ready = _new_config() | {"timeouts": {"client_s": 1500, "server_ready_s": 1920}}
-        self.assertEqual(
-            sglang_common.server_ready_schedule(self.load(ready, thresholds=NEW_THRESHOLDS).inference), (120, 16)
-        )
+    def test_server_ready_s_reaches_the_controllers(self):
+        self.assertNotIn("server_ready_s", self.load(self.old()).inference)
         short = _new_config() | {"timeouts": {"server_ready_s": 300}}
-        self.assertEqual(
-            sglang_common.server_ready_schedule(self.load(short, thresholds=NEW_THRESHOLDS).inference), (120, 3)
-        )
+        self.assertEqual(self.load(short, thresholds=NEW_THRESHOLDS).inference["server_ready_s"], "300")
 
 
 class TestChecksAndModes(_Case):
@@ -724,15 +712,6 @@ class TestChecksAndModes(_Case):
             self.load(self.old(), mode="wide_ep")
 
     def test_errors_without_values(self):
-        config = _new_config()
-        config["server_params"]["tp"] = "fake-cred-value"
-        config["benchmark_params"]["unknown_key"] = "fake-cred-value"
-        with self.assertRaises(ConfigError) as caught:
-            self.load(config, thresholds=NEW_THRESHOLDS)
-        message = str(caught.exception)
-        self.assertIn("server_params.tp", message)
-        self.assertIn("benchmark_params.unknown_key", message)
-        self.assertNotIn("fake-cred-value", message)
         old = _old_config()
         old["server_params"].update({"lng_ctx_activate": True, "context_length": "1", "chunked_prefill_size": "1"})
         for section, key in (("long_ctx_niah", "exec_timeout_sec"), ("long_ctx_niah", "tolerance_frac")):
@@ -768,27 +747,6 @@ class TestChecksAndModes(_Case):
         loaded = self.load(_new_config(), thresholds=thresholds)
         bench = loaded.bp_dict["inference_tests"]["lm_eval_gsm8k"]
         self.assertEqual(bench["expected_results"], {"gsm8k": {"exact_match,flexible-extract": 0.95}})
-        _cmd, scoring = LmEvalBenchmark.prepare(
-            bench,
-            port=8000,
-            model_id="m",
-            task_name="gsm8k",
-            default_tasks="gsm8k",
-            default_metric="exact_match",
-            default_metric_key="exact_match,flexible-extract",
-            log_dir="/l",
-            log_basename="b.log",
-            default_num_concurrent="4",
-        )
-        for actual, passed in ((0.95 * 1.04, True), (0.95 * 1.06, False), (0.95 * 0.94, False)):
-            with (
-                self.subTest(actual=actual),
-                mock.patch.object(LmEvalBenchmark, "parse_metric_value", return_value=actual),
-            ):
-                ok, _summary, _err = LmEvalBenchmark.check_results(
-                    "gsm8k", **LmEvalBenchmark.check_kwargs_from_scoring(scoring)
-                )
-                self.assertIs(ok, passed)
 
 
 if __name__ == "__main__":

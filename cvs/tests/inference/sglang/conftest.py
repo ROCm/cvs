@@ -88,9 +88,18 @@ def _use_sglang_distributed(request):
     return _sglang_suite_stem(getattr(request.module, "__name__", "")) == "sglang_distributed"
 
 
+_SGLANG_MODES = {
+    "sglang_single": "single",
+    "sglang_distributed": "distributed",
+    "sglang_disagg_distributed": "disaggregated",
+}
+
+
 def _sglang_mode(module):
-    """The mode the test module runs: ``single``, ``distributed`` or ``disaggregated``."""
-    return module.SGLANG_MODE
+    stem = _sglang_suite_stem(module.__name__)
+    if stem not in _SGLANG_MODES:
+        pytest.fail(f"SGLang suite must be one of {', '.join(_SGLANG_MODES)}, got {stem!r}")
+    return _SGLANG_MODES[stem]
 
 
 def _execution_hosts_from_variant(inference, min_hosts=1):
@@ -241,11 +250,6 @@ def lifecycle():
 
 
 @pytest.fixture(scope="module")
-def inference_config_file(pytestconfig):
-    return pytestconfig.getoption("config_file")
-
-
-@pytest.fixture(scope="module")
 def cluster_file(pytestconfig):
     path = pytestconfig.getoption("cluster_file")
     if not path:
@@ -254,19 +258,8 @@ def cluster_file(pytestconfig):
 
 
 @pytest.fixture(scope="module")
-def inference_config_root(inference_config_file):
-    with open(inference_config_file, encoding="utf-8") as fp:
-        return json.load(fp)
-
-
-@pytest.fixture(scope="module")
 def inference_dict(variant_config):
     return variant_config.inference
-
-
-@pytest.fixture(scope="module")
-def benchmark_params(variant_config):
-    return variant_config.bp_dict
 
 
 @pytest.fixture(scope="module")

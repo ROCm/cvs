@@ -169,20 +169,14 @@ def _mode_check(mode):
         settings = {tuple(getattr(entry, name) for name in _NIAH_SETTINGS) for entry in self.accuracy.custom_eval}
         if len(settings) > 1:
             raise ValueError(f"SGLang runs every NIAH entry with one {', '.join(_NIAH_SETTINGS)}; set them alike")
-        self._mode = mode
         return self
 
     return check
 
 
 class _SglangVariant(InferenceVariantConfig):
-    _mode = PrivateAttr(default="")
     _views = PrivateAttr(default=None)
     _gpu_type = PrivateAttr(default=None)
-
-    @property
-    def mode(self):
-        return self._mode
 
     @property
     def inference(self):
@@ -258,7 +252,6 @@ _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
 _OLD_NIAH_DEFAULTS = {"request_timeout_sec": 7200, "exec_timeout_sec": 21600}
 _OLD_TOLERANCE = 0.05
 _OLD_NIAH_PROMPTS = 16
-_OLD_NIAH_SEED = 42
 _FLAG_RE = re.compile(r"^--[a-z][a-z0-9-]*$")
 _ACC_CELL_RE = re.compile(r"^ACC_ISL=(\d+),OSL=(\d+)$")
 _BENCH_PREFIX = "BENCH="
@@ -446,11 +439,10 @@ def _wide_ep_rule(config):
 
 
 def _long_context_rule(config):
+    """The long-context keys move only with ``lng_ctx_activate`` true; otherwise they drop."""
     server = _server(config)
-    if "lng_ctx_activate" not in server:
-        return {}
-    active = long_context_requested(server["lng_ctx_activate"])
-    rows = {"server_params.lng_ctx_activate": OLD_KEY_DROPPED}
+    active = long_context_requested(server.get("lng_ctx_activate"))
+    rows = {"server_params.lng_ctx_activate": OLD_KEY_DROPPED} if "lng_ctx_activate" in server else {}
     for key, new in (
         ("context_length", "server_params.max_model_length"),
         ("chunked_prefill_size", "server_params.long_context.chunked_prefill_size"),
@@ -459,15 +451,6 @@ def _long_context_rule(config):
         if key in server:
             rows[f"server_params.{key}"] = new if active else OLD_KEY_DROPPED
     return rows
-
-
-def _inactive_long_context_rule(config):
-    """The long-context keys apply only with ``lng_ctx_activate`` true; without the flag they drop."""
-    server = _server(config)
-    if "lng_ctx_activate" in server:
-        return {}
-    keys = ("context_length", "chunked_prefill_size", "max_prefill_tokens")
-    return {f"server_params.{key}": OLD_KEY_DROPPED for key in keys if key in server}
 
 
 def _container_env_rule(config):
@@ -677,7 +660,9 @@ def _niah_rule(mode):
             raise ValueError(f"Unsupported SGLang config options: {names}; they have no place in the new format")
         tolerance = _old_number(niah.get("tolerance_frac", _OLD_TOLERANCE), float, "long_ctx_niah.tolerance_frac")
         fold = None if tolerance == _OLD_TOLERANCE else (lambda value: value * (1 - tolerance) / (1 - _OLD_TOLERANCE))
-        settings = {"num_prompts": niah.get("num_prompts", _OLD_NIAH_PROMPTS), "seed": niah.get("seed", _OLD_NIAH_SEED)}
+        settings = {"num_prompts": niah.get("num_prompts", _OLD_NIAH_PROMPTS)}
+        if "seed" in niah:
+            settings["seed"] = niah["seed"]
         if niah.get("enable_thinking") is not None:
             settings["enable_thinking"] = _old_bool(niah["enable_thinking"], "long_ctx_niah.enable_thinking")
         entries = []
@@ -728,11 +713,8 @@ def resolve_old_sglang_keys(raw, mode):
             _wide_ep_rule,
             _engine_args_rule,
             _long_context_rule,
-            _inactive_long_context_rule,
             _container_env_rule,
-            old_timeout_rule(
-                "timeouts.client_s", _OLD_CLIENT_WAITS, _client_s, force=lambda config: _is_old_config(config)
-            ),
+            old_timeout_rule("timeouts.client_s", _OLD_CLIENT_WAITS, _client_s),
             _lm_eval_tasks_rule,
             _runs_rule,
             _threshold_rule,
@@ -893,7 +875,7 @@ def _add_export_env_from_runtime(runtime_env):
     """KEY=VALUE lines for in-container ``export`` from the env the controllers do not name."""
     entries = []
     for key, value in runtime_env.items():
-        if key in _RUNTIME_ENV_TO_INFERENCE or key == "HF_TOKEN":
+        if key in _RUNTIME_ENV_TO_INFERENCE:
             continue
         line = f"{key}={value}"
         if line not in entries:
@@ -906,9 +888,6 @@ def _server_env(runtime_env):
     env = dict(runtime_env)
     hsa = str(env.get("HSA_FORCE_FINE_GRAIN_PCIE") or "").strip()
     env["HSA_FORCE_FINE_GRAIN_PCIE"] = hsa or "1"
-    # The token is read from hf_token_file inside the container. A literal
-    # HF_TOKEN here becomes `docker run -e`, which the orchestrator logs.
-    env.pop("HF_TOKEN", None)
     return env
 
 
@@ -993,11 +972,11 @@ def _stamp_hosts(inference, mode, cluster_dict):
         stamp_disagg_roles(inference, resolve_disagg_execution_roles(cluster_dict, inference))
 
 
-def controller_views(config, cluster_dict):
+def controller_views(config, cluster_dict, mode):
     """The ``inference`` and ``bp_dict`` dicts and container env the SGLang controllers read."""
     inference, bp_dict, server_env = _unified_runtime_views(_legacy_raw(config), _legacy_threshold_cells(config))
     bp_dict["model"] = config.server_params.model
-    _stamp_hosts(inference, config.mode, cluster_dict)
+    _stamp_hosts(inference, mode, cluster_dict)
     return ControllerViews(inference, bp_dict, server_env)
 
 
@@ -1093,5 +1072,5 @@ def load_variant(config_path, cluster_dict, mode, warn=True):
         resolve_old=lambda raw: resolve_old_sglang_keys(raw, mode),
         warn=warn,
     )
-    config._views = controller_views(config, cluster_dict)
+    config._views = controller_views(config, cluster_dict, mode)
     return config

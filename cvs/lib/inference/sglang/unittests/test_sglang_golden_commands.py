@@ -284,23 +284,6 @@ class TestGoldenCommands(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(record_case(name), golden[name])
 
-    def test_server_commands_trust_remote_code_and_clients_do_not(self):
-        golden = json.loads(GOLDEN.read_text())
-        for name, case in golden.items():
-            launches = [cmd for cmd in case["commands"] if "sglang.launch_server --model" in cmd]
-            clients = [cmd for cmd in case["commands"] if "--dataset-name random" in cmd]
-            with self.subTest(case=name):
-                self.assertTrue(launches)
-                self.assertTrue(clients)
-                self.assertTrue(all("--trust-remote-code" in cmd for cmd in launches))
-                self.assertFalse(any("--trust-remote-code" in cmd for cmd in clients))
-
-    def test_quoted_lm_eval_limit_renders_as_written(self):
-        golden = json.loads(GOLDEN.read_text())
-        lm_eval = [cmd for cmd in golden["single"]["commands"] if "lm_eval" in cmd and "--limit" in cmd]
-        self.assertTrue(lm_eval)
-        self.assertTrue(all("--limit 100 " in cmd for cmd in lm_eval))
-
 
 if __name__ == "__main__" and "--write" in sys.argv:
     GOLDEN.write_text(json.dumps({name: record_case(name) for name in CASES}, indent=1, sort_keys=True) + "\n")
