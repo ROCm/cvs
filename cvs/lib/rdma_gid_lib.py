@@ -186,6 +186,23 @@ def usable_gid_indices(table, expected_gid_type=DEFAULT_GID_TYPE):
     }
 
 
+def nic_gid_candidates(table, label, expected_gid_type=DEFAULT_GID_TYPE):
+    """Return ``(candidates, error)`` for one NIC's GID table.
+
+    ``error`` is None when the NIC has a usable index. Otherwise it names the NIC
+    (``label``) and lists what its table holds, so a NIC with nothing usable is
+    reported instead of silently narrowing a common index to nothing.
+    """
+    candidates = usable_gid_indices(table, expected_gid_type)
+    if candidates:
+        return candidates, None
+    summary = (
+        ', '.join(f"idx={index} type={entry['gid_type']} gid={entry['gid']}" for index, entry in sorted(table.items()))
+        or 'none'
+    )
+    return candidates, f'{label}: no {expected_gid_type} GID with an IPv4-mapped address (found: {summary})'
+
+
 def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEFAULT_GID_TYPE):
     """Find the lowest GID index usable on every selected NIC.
 
@@ -198,19 +215,10 @@ def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEF
     for node, devices in node_dev_dict.items():
         for device in devices:
             table = tables_by_node.get(node, {}).get(device, {})
-            candidates = usable_gid_indices(table, expected_gid_type)
+            candidates, error = nic_gid_candidates(table, f'Node {node} NIC {device}', expected_gid_type)
             candidates_by_nic[f'{node}/{device}'] = candidates
-            if not candidates:
-                summary = (
-                    ', '.join(
-                        f"idx={index} type={entry['gid_type']} gid={entry['gid']}"
-                        for index, entry in sorted(table.items())
-                    )
-                    or 'none'
-                )
-                errors.append(
-                    f'Node {node} NIC {device}: no {expected_gid_type} GID with an IPv4-mapped address (found: {summary})'
-                )
+            if error:
+                errors.append(error)
             common = candidates if common is None else common & candidates
     if errors:
         return None, errors

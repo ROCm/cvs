@@ -23,7 +23,7 @@ import re
 import shlex
 
 from cvs.lib import host_configs_rundeck, linux_utils, rocm_plib
-from cvs.lib.rdma_gid_lib import build_gid_table_cmd, parse_gid_table_output, usable_gid_indices
+from cvs.lib.rdma_gid_lib import build_gid_table_cmd, nic_gid_candidates, parse_gid_table_output
 
 READ_TIMEOUT = 60
 FIRMWARE_PREFIX = 'fw_dict.'
@@ -304,15 +304,29 @@ def gid_index(reader):
 
     Each candidate backend list is a possible answer on its own, so its common indices
     are found separately and the candidates are the union over the lists.
+
+    Raises when a device's table was not read, or holds no usable index. Either would
+    empty that list's common indices without a word, so another list's indices could
+    look like the only answer on missing data.
     """
     groups = reader.shared('rdma_groups', _rdma_groups)
     devices = _unique(device for group in groups for device in group)
     if not devices:
         return []
     tables = parse_gid_table_output(reader.run(build_gid_table_cmd(devices)))
+    missing = [device for device in devices if device not in tables]
+    if missing:
+        raise ValueError(f'the GID table read returned no entries for {", ".join(missing)}')
+    candidates, errors = {}, []
+    for device in devices:
+        candidates[device], error = nic_gid_candidates(tables[device], f'NIC {device}')
+        if error:
+            errors.append(error)
+    if errors:
+        raise ValueError('; '.join(errors))
     indices = set()
     for group in groups:
-        indices |= set.intersection(*(usable_gid_indices(tables.get(device, {})) for device in group))
+        indices |= set.intersection(*(candidates[device] for device in group))
     return [str(index) for index in sorted(indices)]
 
 

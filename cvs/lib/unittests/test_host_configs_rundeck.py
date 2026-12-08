@@ -169,6 +169,17 @@ class TestHostFlags(unittest.TestCase):
         self.assertEqual(records['n1']['items_summary'], '512G')
         self.assertEqual(messages, ['Total online memory 512G not matching expected online mem 1.3T on node n1'])
 
+    def test_online_memory_that_cannot_be_read_fails_the_node(self):
+        records, messages = host_configs_rundeck.eval_online_memory({'n1': 'lsmem: command not found\n'}, '1.3T')
+        self.assertEqual(records['n1']['status'], 'fail')
+        self.assertEqual(records['n1']['items_summary'], 'unavailable')
+        self.assertEqual(messages, ['online_memory could not be read on node n1'])
+
+    def test_online_memory_passes_on_the_expected_value(self):
+        records, messages = host_configs_rundeck.eval_online_memory({'n1': 'Total online memory: 1.3T\n'}, '1.3T')
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual(messages, [])
+
     def test_pci_accelerators_counts_advanced_lines(self):
         text = '01:00.0 Processing accelerators: Advanced Micro Devices\n03:00.0 Processing accelerators: Advanced\n'
         records, messages = host_configs_rundeck.eval_pci_accelerators({'n1': text}, '8')

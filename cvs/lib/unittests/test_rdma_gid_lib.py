@@ -192,3 +192,25 @@ class TestUsableGidIndices(unittest.TestCase):
 
     def test_empty_table(self):
         self.assertEqual(gid.usable_gid_indices({}), set())
+
+
+class TestNicGidCandidates(unittest.TestCase):
+    def test_usable_index_has_no_error(self):
+        table = {3: {'gid': IPV4_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'}}
+        self.assertEqual(gid.nic_gid_candidates(table, 'NIC rdma0'), ({3}, None))
+
+    def test_nothing_usable_names_the_nic_and_what_it_holds(self):
+        table = {0: {'gid': LINK_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'}}
+        self.assertEqual(
+            gid.nic_gid_candidates(table, 'NIC rdma0'),
+            (
+                set(),
+                f'NIC rdma0: no RoCE v2 GID with an IPv4-mapped address (found: idx=0 type=RoCE v2 gid={LINK_GID})',
+            ),
+        )
+
+    def test_empty_table_says_none(self):
+        self.assertEqual(
+            gid.nic_gid_candidates({}, 'Node n1 NIC rdma0'),
+            (set(), 'Node n1 NIC rdma0: no RoCE v2 GID with an IPv4-mapped address (found: none)'),
+        )
