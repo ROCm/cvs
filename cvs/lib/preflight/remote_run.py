@@ -7,16 +7,21 @@ workers on the node and holding GPUs. This module gives each launch:
 * a per-run tag exported into the remote environment, which every descendant inherits however
   it is detached, so cleanup can find the run's processes without matching command lines and
   without touching a concurrent run by the same user;
-* a remote time bound a little under the SSH timeout, so Primus is stopped on the node and the
-  run fails cleanly with its output instead of being abandoned mid-flight;
-* a host-level cleanup that kills whatever is still tagged once the SSH call returns.
+* a remote time bound a little under the SSH timeout, so Primus and its process group are
+  stopped on the node and the run fails cleanly with its output instead of being abandoned
+  mid-flight;
+* a host-level cleanup that rescans and kills whatever is still tagged once the SSH call
+  returns, and reports any pids it could not remove.
 """
 
+import re
 import shlex
 import uuid
 
 RUN_TAG_ENV = "CVS_PREFLIGHT_RUN_ID"
 CLEANUP_GRACE_SEC = 3
+CLEANUP_MAX_ATTEMPTS = 5
+_KILL_SETTLE_SEC = 1
 CLEANUP_TIMEOUT_SEC = 60
 
 # Appended by CVS, not Primus: ParallelHandle._process_output (cvs/lib/parallel/phandle.py)
@@ -28,14 +33,17 @@ SSH_TIMEOUT_MARKER = "ABORT: Timeout Error in Host"
 # Printed by the remote command itself when ``timeout`` stopped Primus (see ``bounded_run``).
 REMOTE_TIMEOUT_MARKER = "CVS_PREFLIGHT_REMOTE_TIMEOUT"
 
+# Printed by the remote command for every nonzero exit of the Primus launcher. exec_cmd_list
+# returns only output, so this is the one way the exit status reaches the parser.
+EXIT_MARKER = "CVS_PREFLIGHT_EXIT"
+_EXIT_RE = re.compile(rf"^{EXIT_MARKER}=(\d+)\s*$", re.MULTILINE)
+
+# Printed by the cleanup command with the pids still tagged after its last attempt.
+SURVIVORS_MARKER = "CVS_PREFLIGHT_SURVIVORS"
+_SURVIVORS_RE = re.compile(rf"^{SURVIVORS_MARKER}=(.*?)\s*$", re.MULTILINE)
+
 _KILL_AFTER_SEC = 5
 _SSH_MARGIN_SEC = 10
-
-# torchrun workers can outlive a dropped SSH channel, so the remote shell signals its process
-# group on exit. TERM gets a no-op handler rather than being ignored: a handler is reset to
-# default across exec, so the workers still die on TERM, while the shell survives its own kill
-# and keeps the preflight exit status.
-REMOTE_EXIT_TRAP = "trap ':' TERM; trap 'trap : TERM; kill 0' EXIT"
 
 
 def new_run_id():
@@ -56,23 +64,42 @@ def remote_limit_sec(ssh_timeout):
 def bounded_run(command, ssh_timeout):
     """Wrap ``command`` so ``timeout`` stops it before the SSH call gives up.
 
-    Leaves the command's status in ``$rc`` and prints ``REMOTE_TIMEOUT_MARKER`` when ``timeout``
-    stopped it (124 on TERM, 137 when it needed KILL). Follow it with ``exit $rc``.
+    Leaves the command's status in ``$rc``. Prints ``EXIT_MARKER=<rc>`` for any nonzero status,
+    and also ``REMOTE_TIMEOUT_MARKER`` when ``timeout`` stopped it. Status 124 (TERM) and 137
+    (KILL) alone do not prove that: an OOM-killed Primus also exits 137, so the marker needs the
+    run to have lasted the full limit as well. Follow it with ``exit $rc``.
+
+    ``timeout`` puts the command in its own process group and signals the whole group on expiry,
+    which stops torchrun and its workers. Anything that detached itself from that group, or a run
+    whose SSH channel dropped, is left to the tag sweep in ``cleanup_run``.
     """
     limit = remote_limit_sec(ssh_timeout)
     return (
+        f"_cvs_t0=$(date +%s); "
         f"timeout -k {_KILL_AFTER_SEC} {limit} {command}; rc=$?; "
-        f"if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then echo '{REMOTE_TIMEOUT_MARKER}'; fi"
+        f"_cvs_elapsed=$(( $(date +%s) - _cvs_t0 )); "
+        f'if [ $rc -ne 0 ]; then echo "{EXIT_MARKER}=$rc"; fi; '
+        f"if {{ [ $rc -eq 124 ] || [ $rc -eq 137 ]; }} && [ $_cvs_elapsed -ge {limit} ]; "
+        f"then echo '{REMOTE_TIMEOUT_MARKER}'; fi"
     )
-
-
-def with_exit_trap(command):
-    return f"{REMOTE_EXIT_TRAP}; {command}"
 
 
 def timed_out(text):
     """True when the host's output shows the run was stopped by either timeout."""
     return REMOTE_TIMEOUT_MARKER in text or SSH_TIMEOUT_MARKER in text
+
+
+def launcher_exit_code(text):
+    """Nonzero exit status the launcher reported through ``EXIT_MARKER``, else None."""
+    codes = [int(code) for code in _EXIT_RE.findall(text) if int(code) != 0]
+    return codes[-1] if codes else None
+
+
+def exit_reason(code):
+    reason = f"Primus launcher exited with status {code}"
+    if code > 128:
+        reason += f" (killed by signal {code - 128}, for example by the OOM killer)"
+    return reason
 
 
 def timeout_reason(config_section):
@@ -81,20 +108,37 @@ def timeout_reason(config_section):
     )
 
 
-def build_cleanup_command(run_id, grace_sec=CLEANUP_GRACE_SEC):
+def build_cleanup_command(run_id, grace_sec=CLEANUP_GRACE_SEC, max_attempts=CLEANUP_MAX_ATTEMPTS):
     """Build the shell command that kills the processes of one launch on a node.
 
     Matches ``CVS_PREFLIGHT_RUN_ID=<run_id>`` as an exact entry in ``/proc/<pid>/environ``, so it
     reaches workers whatever their command line or session, and leaves other runs by the same
     user alone. The cleanup shell never carries the tag, so it cannot match itself.
+
+    Each attempt rescans, so a worker forked between a scan and its kill is caught by the next
+    one. The first attempt sends TERM and waits ``grace_sec``; later attempts send KILL. It stops
+    as soon as nothing is tagged or after ``max_attempts``, and prints ``SURVIVORS_MARKER=<pids>``
+    for anything still tagged at the end.
     """
     tag = shlex.quote(f"{RUN_TAG_ENV}={run_id}")
     scan = (
         f"scan() {{ grep -lazxF -- {tag} /proc/[0-9]*/environ 2>/dev/null | sed 's#/proc/\\([0-9]*\\)/environ#\\1#'; }}"
     )
-    term = "for p in $(scan); do kill -TERM $p 2>/dev/null; done"
-    kill = "for p in $(scan); do kill -KILL $p 2>/dev/null; done"
-    return f"{scan}; {term}; sleep {grace_sec}; {kill}; true"
+    attempt = (
+        f"n=0; while [ $n -lt {int(max_attempts)} ]; do "
+        'pids=$(scan); [ -z "$pids" ] && break; '
+        f"if [ $n -eq 0 ]; then sig=TERM; wait_sec={int(grace_sec)}; else sig=KILL; wait_sec={_KILL_SETTLE_SEC}; fi; "
+        "for p in $pids; do kill -$sig $p 2>/dev/null; done; "
+        "sleep $wait_sec; n=$((n+1)); done"
+    )
+    report = f'left=$(scan | tr "\\n" " "); if [ -n "${{left%% }}" ]; then echo "{SURVIVORS_MARKER}=$left"; fi'
+    return f"{scan}; {attempt}; {report}; true"
+
+
+def survivors(text):
+    """Pids a node's cleanup output reports as still tagged, else an empty list."""
+    found = _SURVIVORS_RE.findall(str(text))
+    return found[-1].split() if found else []
 
 
 def cleanup_run(orch, hosts, run_id, log_warning):
@@ -102,10 +146,11 @@ def cleanup_run(orch, hosts, run_id, log_warning):
 
     Runs on the host OS, like the launch through ``orch.all``: with the container backend
     ``orch.exec`` would run inside the container, where these processes do not exist, and
-    raises when no container is running. A failed cleanup is logged, not raised.
+    raises when no container is running. A failed cleanup is logged, not raised, and so is
+    every node that still has tagged processes after the last attempt.
     """
     try:
-        orch.exec_on_host(
+        out_dict = orch.exec_on_host(
             f"bash -c {shlex.quote(build_cleanup_command(run_id))}",
             hosts=hosts,
             timeout=CLEANUP_TIMEOUT_SEC,
@@ -113,3 +158,8 @@ def cleanup_run(orch, hosts, run_id, log_warning):
         )
     except Exception as exc:
         log_warning(f"process cleanup failed: {exc!r}")
+        return
+    for host, output in (out_dict or {}).items():
+        pids = survivors(output)
+        if pids:
+            log_warning(f"process cleanup left {len(pids)} process(es) running on {host}: pids {' '.join(pids)}")

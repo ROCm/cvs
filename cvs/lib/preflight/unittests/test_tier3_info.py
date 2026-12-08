@@ -2,7 +2,9 @@
 
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -20,8 +22,8 @@ from cvs.lib.preflight.tier3_info import (
     parse_preflight_info_output,
     resolve_tier3_setting,
 )
-from cvs.lib.preflight.remote_run import REMOTE_EXIT_TRAP, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
-from cvs.unittests.support import TMP
+from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
+from cvs.unittests.support import TMP, skip_unless_shell_tools
 
 
 def _make_orch(phdl):
@@ -81,11 +83,6 @@ class TestBuildPreflightInfoFlags(unittest.TestCase):
     def test_remote_command_exports_run_tag_for_every_rank(self):
         for rank in (0, 1):
             self.assertIn(f"export {RUN_TAG_ENV}=run123 &&", self._remote_cmd(rank))
-
-    def test_remote_command_installs_exit_trap_for_every_rank(self):
-        for rank in (0, 1):
-            cmd = self._remote_cmd(rank)
-            self.assertTrue(cmd.startswith(REMOTE_EXIT_TRAP + ";"))
 
     def test_remote_command_bounds_primus_below_the_ssh_timeout(self):
         for rank in (0, 1):
@@ -460,6 +457,123 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             Tier3InfoCheck(orch, ["node0"], cfg).run()
 
         self.assertIs(setup_cls.call_args.args[0], orch)
+
+
+class TestLauncherNonzeroExit(unittest.TestCase):
+    def test_ok_status_followed_by_nonzero_exit_fails(self):
+        output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n%s=1\n" % EXIT_MARKER
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+
+    def test_kill_without_timeout_marker_is_not_reported_as_a_timeout(self):
+        output = "[Primus:Preflight] host=node0 status=OK\n%s=137\n" % EXIT_MARKER
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertFalse(any("timed out" in reason for reason in parsed["fail_reasons"]))
+        self.assertTrue(any("signal 9" in reason for reason in parsed["fail_reasons"]))
+
+    def test_exit_marker_overrides_a_warn_status(self):
+        output = "[Primus:Preflight] checks=host host=node0 status=WARN\n%s=2\n" % EXIT_MARKER
+        self.assertEqual(parse_preflight_info_output(output)["status"], "FAIL")
+
+    def test_zero_exit_keeps_the_host_status(self):
+        output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"
+        self.assertEqual(parse_preflight_info_output(output)["status"], "PASS")
+
+    def test_timeout_keeps_its_own_reason(self):
+        output = "[Primus:Preflight] host=node0 status=OK\n%s=124\n%s\n" % (EXIT_MARKER, REMOTE_TIMEOUT_MARKER)
+        reasons = parse_preflight_info_output(output)["fail_reasons"]
+        self.assertTrue(any("timed out" in reason for reason in reasons))
+
+
+_SHOW_ENV = (
+    'echo "run_tag=$CVS_PREFLIGHT_RUN_ID node_rank=$NODE_RANK nnodes=$NNODES master=$MASTER_ADDR:$MASTER_PORT"\n'
+)
+_STATUS_OK = "echo '[Primus:Preflight] checks=host,gpu,network host=node0 status=OK'\n"
+_WRITE_REPORT = "printf '# Primus Preflight Report\\n' > @REPORT@\n"
+
+
+@skip_unless_shell_tools("bash", "timeout", "date", "cat")
+class TestComposedTier3Command(unittest.TestCase):
+    """Runs the command build_remote_preflight_info_command composes, against a fake primus-cli."""
+
+    def _launch(self, cli_body, node_rank, ssh_timeout=300):
+        with tempfile.TemporaryDirectory() as root:
+            primus = os.path.join(root, "Primus")
+            os.makedirs(os.path.join(primus, "runner"))
+            dump = os.path.join(root, "out")
+            os.makedirs(dump)
+            report = os.path.join(dump, "tier3_info.md")
+            cli = os.path.join(primus, "runner", "primus-cli")
+            with open(cli, "w") as f:
+                f.write("#!/bin/sh\n" + cli_body.replace("@REPORT@", report))
+            os.chmod(cli, 0o700)
+            cmd = build_remote_preflight_info_command(
+                primus_dir=primus,
+                venv_activate="/dev/null",
+                node_rank=node_rank,
+                nnodes=2,
+                master_addr="node0",
+                master_port=1234,
+                gpus_per_node=8,
+                dump_path=dump,
+                preflight_flags="--host --gpu --network",
+                report_file_name="tier3_info",
+                run_id="run123",
+                ssh_timeout=ssh_timeout,
+            )
+            return subprocess.run(
+                ["bash", "-c", cmd], capture_output=True, text=True, check=False, start_new_session=True
+            )
+
+    def test_passing_launcher_on_rank_0_prints_status_and_report_and_exits_zero(self):
+        proc = self._launch(_SHOW_ENV + _STATUS_OK + _WRITE_REPORT, 0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(EXIT_MARKER, proc.stdout)
+        self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        parsed = parse_preflight_info_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["host_statuses"], {"node0": "PASS"})
+        self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
+
+    def test_passing_launcher_on_another_rank_prints_no_report(self):
+        proc = self._launch(_SHOW_ENV + _STATUS_OK + _WRITE_REPORT, 1)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(_REPORT_BEGIN, proc.stdout)
+        self.assertIsNone(parse_preflight_info_output(proc.stdout)["report_markdown"])
+
+    def test_launcher_gets_the_run_tag_and_distributed_environment(self):
+        for rank in (0, 1):
+            proc = self._launch(_SHOW_ENV, rank)
+            self.assertIn(
+                "run_tag=run123 node_rank=%d nnodes=2 master=node0:1234" % rank,
+                proc.stdout,
+            )
+
+    def test_launcher_that_prints_ok_then_exits_nonzero_fails_and_keeps_the_report(self):
+        for rank in (0, 1):
+            proc = self._launch(_STATUS_OK + _WRITE_REPORT + "exit 3\n", rank)
+            self.assertEqual(proc.returncode, 3)
+            self.assertIn("%s=3" % EXIT_MARKER, proc.stdout)
+            parsed = parse_preflight_info_output(proc.stdout)
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertIn("Primus launcher exited with status 3", parsed["fail_reasons"])
+            if rank == 0:
+                self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
+
+    def test_hanging_launcher_is_stopped_before_the_ssh_timeout_and_fails_as_a_timeout(self):
+        for rank in (0, 1):
+            proc = self._launch("echo partial-output\n" + _WRITE_REPORT + "sleep 60\n", rank, ssh_timeout=2)
+            self.assertEqual(proc.returncode, 124)
+            self.assertIn("partial-output", proc.stdout)
+            self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+            self.assertNotIn("ABORT: Timeout Error", proc.stdout)
+            parsed = parse_preflight_info_output(proc.stdout)
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
+            if rank == 0:
+                self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
 
 
 if __name__ == "__main__":

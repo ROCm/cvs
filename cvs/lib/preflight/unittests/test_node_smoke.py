@@ -1,8 +1,12 @@
 """Unit tests for Primus node_smoke preflight integration."""
 
+import json
 import os
 import re
+import socket
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -21,8 +25,8 @@ from cvs.lib.preflight.node_smoke import (
     resolve_rdma_interfaces,
     resolve_expected_rdma_nic_count,
 )
-from cvs.lib.preflight.remote_run import REMOTE_EXIT_TRAP, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
-from cvs.unittests.support import TMP
+from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
+from cvs.unittests.support import TMP, skip_unless_shell_tools
 
 
 def _make_orch(phdl):
@@ -134,13 +138,9 @@ class TestBuildRemoteCommand(unittest.TestCase):
         self.assertIn("NCCL_IB_HCA=rdma0,rdma1", cmd)
         self.assertIn("NCCL_IB_GID_INDEX=3", cmd)
 
+    @skip_unless_shell_tools("bash", "timeout", "date", "cat", "hostname")
     def test_reads_this_nodes_json_from_a_shared_dump_path(self):
         """Every node writes smoke/<short host>.json to one shared dir; read only our own."""
-        import json
-        import socket
-        import subprocess
-        import tempfile
-
         with tempfile.TemporaryDirectory() as root:
             primus = os.path.join(root, "Primus")
             os.makedirs(os.path.join(primus, "runner"))
@@ -186,7 +186,6 @@ class TestBuildRemoteCommand(unittest.TestCase):
             run_id="run123",
             ssh_timeout=300,
         )
-        self.assertTrue(cmd.startswith(REMOTE_EXIT_TRAP + ";"))
         self.assertIn(f"export {RUN_TAG_ENV}=run123 &&", cmd)
         self.assertIn("timeout -k 5 290 /home/testuser/Primus/runner/primus-cli direct --single", cmd)
         self.assertTrue(cmd.endswith("exit $rc"))
@@ -607,6 +606,117 @@ class TestLegacyNodeSmokeConfigNormalization(unittest.TestCase):
         normalized, warning = normalize_legacy_preflight_node_smoke_sections(cfg)
         self.assertIsNone(warning)
         self.assertEqual(normalized["node_smoke_tier1"]["primus_dir"], "/tier1/Primus")
+
+
+class TestLauncherNonzeroExit(unittest.TestCase):
+    def test_pass_payload_followed_by_nonzero_exit_fails(self):
+        payload = '{"host": "node0", "status": "PASS"}'
+        output = "%s\n%s\n%s\n%s=1\n" % (_JSON_BEGIN, payload, _JSON_END, EXIT_MARKER)
+        parsed = parse_node_smoke_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+
+    def test_kill_without_timeout_marker_is_not_reported_as_a_timeout(self):
+        output = "wrote /tmp/smoke/host.json status=PASS\n%s=137\n" % EXIT_MARKER
+        parsed = parse_node_smoke_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertFalse(any("timed out" in reason for reason in parsed["fail_reasons"]))
+        self.assertTrue(any("signal 9" in reason for reason in parsed["fail_reasons"]))
+
+    def test_status_line_followed_by_nonzero_exit_fails(self):
+        output = "wrote /tmp/smoke/host.json status=PASS\n%s=1\n" % EXIT_MARKER
+        self.assertEqual(parse_node_smoke_output(output)["status"], "FAIL")
+
+    def test_zero_exit_keeps_the_payload_status(self):
+        payload = '{"host": "node0", "status": "PASS"}'
+        output = "%s\n%s\n%s\n" % (_JSON_BEGIN, payload, _JSON_END)
+        self.assertEqual(parse_node_smoke_output(output)["status"], "PASS")
+
+    def test_timeout_keeps_its_own_reason(self):
+        output = "status=PASS\n%s=124\n%s\n" % (EXIT_MARKER, REMOTE_TIMEOUT_MARKER)
+        reasons = parse_node_smoke_output(output)["fail_reasons"]
+        self.assertTrue(any("timed out" in reason for reason in reasons))
+
+
+_SHOW_ENV = (
+    'echo "run_tag=$CVS_PREFLIGHT_RUN_ID node_rank=$NODE_RANK nnodes=$NNODES master=$MASTER_ADDR:$MASTER_PORT"\n'
+)
+
+
+@skip_unless_shell_tools("bash", "timeout", "date", "cat", "hostname")
+class TestComposedNodeSmokeCommand(unittest.TestCase):
+    """Runs the command build_remote_node_smoke_command composes, against a fake primus-cli."""
+
+    def _launch(self, cli_body, payload=None, ssh_timeout=300, node_rank=1):
+        with tempfile.TemporaryDirectory() as root:
+            primus = os.path.join(root, "Primus")
+            os.makedirs(os.path.join(primus, "runner"))
+            cli = os.path.join(primus, "runner", "primus-cli")
+            with open(cli, "w") as f:
+                f.write("#!/bin/sh\n" + cli_body)
+            os.chmod(cli, 0o700)
+            dump = os.path.join(root, "node_smoke")
+            os.makedirs(os.path.join(dump, "smoke"))
+            me = socket.gethostname().split(".")[0]
+            if payload is not None:
+                with open(os.path.join(dump, "smoke", me + ".json"), "w") as f:
+                    json.dump(dict(payload, host=me), f)
+            cmd = build_remote_node_smoke_command(
+                primus_dir=primus,
+                venv_activate="/dev/null",
+                node_rank=node_rank,
+                nnodes=2,
+                master_addr="node0",
+                master_port=1234,
+                gpus_per_node=8,
+                dump_path=dump,
+                smoke_flags="",
+                run_id="run123",
+                ssh_timeout=ssh_timeout,
+            )
+            proc = subprocess.run(
+                ["bash", "-c", cmd], capture_output=True, text=True, check=False, start_new_session=True
+            )
+        return proc, me
+
+    def test_passing_launcher_exits_zero_and_prints_its_payload(self):
+        proc, me = self._launch(_SHOW_ENV, payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(EXIT_MARKER, proc.stdout)
+        self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["node_payload"]["host"], me)
+
+    def test_launcher_gets_the_run_tag_and_distributed_environment(self):
+        for rank in (0, 1):
+            proc, _ = self._launch(_SHOW_ENV, payload={"status": "PASS"}, node_rank=rank)
+            self.assertIn("run_tag=run123 node_rank=%d nnodes=2 master=node0:1234" % rank, proc.stdout)
+
+    def test_launcher_that_writes_pass_json_then_exits_nonzero_is_a_fail(self):
+        proc, _ = self._launch("exit 4\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 4)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 4", parsed["fail_reasons"])
+
+    def test_failing_payload_keeps_its_reasons_next_to_the_exit_status(self):
+        proc, _ = self._launch("exit 1\n", payload={"status": "FAIL", "fail_reasons": ["gpu_processes: pid=99"]})
+        self.assertEqual(proc.returncode, 1)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("gpu_processes: pid=99", parsed["fail_reasons"])
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+
+    def test_hanging_launcher_is_stopped_before_the_ssh_timeout_and_fails_as_a_timeout(self):
+        proc, _ = self._launch("echo partial-output\nsleep 60\n", payload={"status": "PASS"}, ssh_timeout=2)
+        self.assertEqual(proc.returncode, 124)
+        self.assertIn("partial-output", proc.stdout)
+        self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        self.assertNotIn("ABORT: Timeout Error", proc.stdout)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
 
 
 if __name__ == "__main__":

@@ -19,12 +19,13 @@ from cvs.lib.preflight.base import PreflightCheck
 from cvs.lib.preflight.node_smoke_counts import aggregate_node_smoke_test_counts
 from cvs.lib.preflight.remote_run import (
     bounded_run,
+    exit_reason,
     cleanup_run,
+    launcher_exit_code,
     new_run_id,
     run_tag_export,
     timed_out,
     timeout_reason,
-    with_exit_trap,
 )
 
 NODE_SMOKE_TIER1_SECTION = "node_smoke_tier1"
@@ -288,7 +289,7 @@ def build_remote_node_smoke_command(
     )
 
     bounded = bounded_run(f"{primus_cli} direct --single -- node_smoke {smoke_flags}", ssh_timeout)
-    return with_exit_trap(f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}; {json_cat}; exit $rc")
+    return f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}; {json_cat}; exit $rc"
 
 
 def parse_node_smoke_output(output: str) -> Dict[str, Any]:
@@ -323,6 +324,12 @@ def parse_node_smoke_output(output: str) -> Dict[str, Any]:
     if timed_out(text):
         result["status"] = "FAIL"
         result["fail_reasons"].append(timeout_reason(NODE_SMOKE_TIER1_SECTION))
+        return result
+
+    exit_code = launcher_exit_code(text)
+    if exit_code is not None:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(exit_reason(exit_code))
         return result
 
     if result["status"] == "UNKNOWN":

@@ -33,12 +33,13 @@ from cvs.lib.preflight.node_smoke import (
 from cvs.lib.preflight.node_smoke_counts import aggregate_tier3_test_counts
 from cvs.lib.preflight.remote_run import (
     bounded_run,
+    exit_reason,
     cleanup_run,
+    launcher_exit_code,
     new_run_id,
     run_tag_export,
     timed_out,
     timeout_reason,
-    with_exit_trap,
 )
 
 NODE_SMOKE_TIER3_SECTION = "node_smoke_tier3"
@@ -174,7 +175,7 @@ def build_remote_preflight_info_command(
     else:
         body = f"{head}; exit $rc"
 
-    return with_exit_trap(body)
+    return body
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -239,6 +240,12 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     if "[Primus:Preflight] ERROR: distributed init failed" in text:
         result["status"] = "FAIL"
         result["fail_reasons"].append("distributed init failed during Tier 3 preflight")
+        return result
+
+    exit_code = launcher_exit_code(text)
+    if exit_code is not None:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(exit_reason(exit_code))
         return result
 
     result["host_statuses"] = host_statuses

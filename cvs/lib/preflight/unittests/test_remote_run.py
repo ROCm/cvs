@@ -12,20 +12,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..
 
 from cvs.lib.preflight.remote_run import (
     CLEANUP_TIMEOUT_SEC,
-    REMOTE_EXIT_TRAP,
+    EXIT_MARKER,
     REMOTE_TIMEOUT_MARKER,
     RUN_TAG_ENV,
     SSH_TIMEOUT_MARKER,
+    SURVIVORS_MARKER,
     bounded_run,
     build_cleanup_command,
     cleanup_run,
+    exit_reason,
+    launcher_exit_code,
     new_run_id,
     remote_limit_sec,
     run_tag_export,
+    survivors,
     timed_out,
     timeout_reason,
-    with_exit_trap,
 )
+from cvs.unittests.support import skip_unless_shell_tools
 
 
 def _run_in_new_session(script):
@@ -49,19 +53,6 @@ class TestRunTag(unittest.TestCase):
         self.assertEqual(run_tag_export("a b"), f"export {RUN_TAG_ENV}='a b'")
 
 
-class TestExitTrap(unittest.TestCase):
-    def test_trap_prefixes_the_command(self):
-        self.assertEqual(with_exit_trap("true"), f"{REMOTE_EXIT_TRAP}; true")
-
-    def test_exit_trap_keeps_exit_status_and_kills_process_group(self):
-        proc = _run_in_new_session(f"{REMOTE_EXIT_TRAP}; sleep 30 & exit 7")
-        self.assertEqual(proc.returncode, 7)
-
-    def test_exit_trap_lets_children_die_on_term(self):
-        proc = _run_in_new_session(f"{REMOTE_EXIT_TRAP}; sleep 30 & pid=$!; kill -TERM $pid; wait $pid; echo $?")
-        self.assertEqual(proc.stdout.strip(), "143")
-
-
 class TestRemoteLimit(unittest.TestCase):
     def test_leaves_margin_under_the_ssh_timeout(self):
         self.assertEqual(remote_limit_sec(600), 590)
@@ -76,20 +67,46 @@ class TestRemoteLimit(unittest.TestCase):
         self.assertEqual(remote_limit_sec(0), 1)
 
 
+@skip_unless_shell_tools("bash", "timeout", "date", "sleep")
 class TestBoundedRun(unittest.TestCase):
-    def test_fast_command_keeps_status_and_prints_no_marker(self):
+    def test_nonzero_exit_keeps_status_and_prints_exit_marker_only(self):
         proc = _run_bounded("bash -c 'exit 3'", 600)
         self.assertEqual(proc.returncode, 3)
+        self.assertIn(EXIT_MARKER + "=3", proc.stdout)
         self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
 
-    def test_passing_command_returns_zero(self):
+    def test_passing_command_returns_zero_and_prints_no_marker(self):
         proc = _run_bounded('true', 600)
         self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(EXIT_MARKER, proc.stdout)
         self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+
+    def test_output_then_nonzero_exit_reports_both(self):
+        proc = _run_bounded("bash -c 'echo status=OK; exit 5'", 600)
+        self.assertEqual(proc.returncode, 5)
+        self.assertEqual(launcher_exit_code(proc.stdout), 5)
+        self.assertIn("status=OK", proc.stdout)
 
     def test_slow_command_is_stopped_and_marked(self):
         proc = _run_bounded('sleep 60', 2)
         self.assertEqual(proc.returncode, 124)
+        self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        self.assertEqual(launcher_exit_code(proc.stdout), 124)
+
+    def test_kill_before_the_limit_is_not_a_timeout(self):
+        proc = _run_bounded("bash -c 'kill -9 $$'", 600)
+        self.assertEqual(proc.returncode, 137)
+        self.assertEqual(launcher_exit_code(proc.stdout), 137)
+        self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+
+    def test_exit_124_before_the_limit_is_not_a_timeout(self):
+        proc = _run_bounded("bash -c 'exit 124'", 600)
+        self.assertEqual(launcher_exit_code(proc.stdout), 124)
+        self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+
+    def test_command_that_ignores_term_is_killed_and_marked(self):
+        proc = _run_bounded("bash -c 'trap \"\" TERM; sleep 60'", 2)
+        self.assertEqual(proc.returncode, 137)
         self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
 
     def test_output_before_the_limit_is_kept(self):
@@ -97,6 +114,7 @@ class TestBoundedRun(unittest.TestCase):
         self.assertIn("partial-result", proc.stdout)
         self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
 
+    @skip_unless_shell_tools("pgrep")
     def test_stops_descendants_of_the_command(self):
         duration = "71.%d" % (uuid.uuid4().int % 10**9)
         command = "bash -c 'sleep %s & wait'" % duration
@@ -118,6 +136,31 @@ class TestTimedOut(unittest.TestCase):
         self.assertIn("node_smoke_tier3.ssh_timeout", timeout_reason("node_smoke_tier3"))
 
 
+class TestLauncherExitCode(unittest.TestCase):
+    def test_reads_the_reported_status(self):
+        self.assertEqual(launcher_exit_code("out\n%s=2\nmore\n" % EXIT_MARKER), 2)
+
+    def test_no_marker_means_no_status(self):
+        self.assertIsNone(launcher_exit_code("status=OK\n"))
+
+    def test_zero_is_not_a_failure(self):
+        self.assertIsNone(launcher_exit_code("%s=0\n" % EXIT_MARKER))
+
+    def test_marker_must_stand_alone_on_its_line(self):
+        self.assertIsNone(launcher_exit_code("echo %s=2 was printed\n" % EXIT_MARKER))
+
+    def test_reason_names_the_status(self):
+        self.assertIn("status 7", exit_reason(7))
+        self.assertNotIn("signal", exit_reason(7))
+
+    def test_reason_names_the_signal_for_a_killed_launcher(self):
+        reason = exit_reason(137)
+        self.assertIn("status 137", reason)
+        self.assertIn("signal 9", reason)
+        self.assertNotIn("timed out", reason)
+
+
+@skip_unless_shell_tools("bash", "grep", "sed", "tr", "sleep", needs_proc=True)
 class TestCleanupCommand(unittest.TestCase):
     def _spawn(self, tag=None, name="sleep"):
         env = dict(os.environ)
@@ -133,8 +176,13 @@ class TestCleanupCommand(unittest.TestCase):
         self.addCleanup(proc.kill)
         return proc
 
-    def _run_cleanup(self, run_id):
-        subprocess.run(["bash", "-c", build_cleanup_command(run_id, grace_sec=0)], check=True)
+    def _run_cleanup(self, run_id, **kwargs):
+        return subprocess.run(
+            ["bash", "-c", build_cleanup_command(run_id, grace_sec=0, **kwargs)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
 
     def test_kills_tagged_process_whatever_its_command_line(self):
         run_id = uuid.uuid4().hex
@@ -158,6 +206,40 @@ class TestCleanupCommand(unittest.TestCase):
         self._run_cleanup(run_id)
         self.assertIsNone(longer.poll())
 
+    def test_rescans_and_kills_workers_forked_while_cleaning_up(self):
+        run_id = uuid.uuid4().hex
+        env = dict(os.environ)
+        env[RUN_TAG_ENV] = run_id
+        spawner = subprocess.Popen(
+            ["bash", "-c", "while true; do sleep 300 & sleep 0.05; done"],
+            env=env,
+            start_new_session=True,
+        )
+        self.addCleanup(spawner.wait)
+        self.addCleanup(spawner.kill)
+        out = self._run_cleanup(run_id).stdout
+        spawner.wait()
+        self.assertNotIn(SURVIVORS_MARKER, out)
+        remaining = subprocess.run(
+            ["bash", "-c", build_cleanup_command(run_id, grace_sec=0, max_attempts=0)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertEqual(survivors(remaining), [])
+
+    def test_reports_pids_still_tagged_when_attempts_run_out(self):
+        run_id = uuid.uuid4().hex
+        worker = self._spawn(tag=run_id)
+        out = self._run_cleanup(run_id, max_attempts=0).stdout
+        self.assertEqual(survivors(out), [str(worker.pid)])
+        self.assertIsNone(worker.poll())
+
+    def test_reports_nothing_when_everything_was_killed(self):
+        run_id = uuid.uuid4().hex
+        self._spawn(tag=run_id)
+        self.assertNotIn(SURVIVORS_MARKER, self._run_cleanup(run_id).stdout)
+
     def test_cleanup_does_not_match_its_own_shell(self):
         run_id = uuid.uuid4().hex
         worker = self._spawn(tag=run_id)
@@ -179,6 +261,18 @@ class TestCleanupCommand(unittest.TestCase):
         self._run_cleanup(uuid.uuid4().hex)
 
 
+class TestSurvivors(unittest.TestCase):
+    def test_reads_the_pid_list(self):
+        self.assertEqual(survivors("noise\n%s=12 34\n" % SURVIVORS_MARKER), ["12", "34"])
+
+    def test_no_marker_means_no_survivors(self):
+        self.assertEqual(survivors(""), [])
+        self.assertEqual(survivors("done\n"), [])
+
+    def test_marker_must_stand_alone_on_its_line(self):
+        self.assertEqual(survivors("echo %s=12\n" % SURVIVORS_MARKER), [])
+
+
 class TestCleanupRun(unittest.TestCase):
     def test_runs_on_the_host_for_the_given_hosts(self):
         orch = MagicMock()
@@ -189,6 +283,31 @@ class TestCleanupRun(unittest.TestCase):
         self.assertEqual(orch.exec_on_host.call_args.kwargs["hosts"], ["node0", "node1"])
         self.assertEqual(orch.exec_on_host.call_args.kwargs["timeout"], CLEANUP_TIMEOUT_SEC)
         self.assertIn(f"{RUN_TAG_ENV}=run123", orch.exec_on_host.call_args.args[0])
+
+    def test_survivors_are_logged_per_node(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {
+            "node0": "%s=123 456\n" % SURVIVORS_MARKER,
+            "node1": "",
+        }
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
+
+        log_warning.assert_called_once()
+        message = log_warning.call_args.args[0]
+        self.assertIn("node0", message)
+        self.assertIn("123 456", message)
+        self.assertNotIn("node1", message)
+
+    def test_clean_nodes_log_nothing(self):
+        orch = MagicMock()
+        orch.exec_on_host.return_value = {"node0": "", "node1": "\n"}
+        log_warning = MagicMock()
+
+        cleanup_run(orch, ["node0", "node1"], "run123", log_warning)
+
+        log_warning.assert_not_called()
 
     def test_failure_is_logged_not_raised(self):
         orch = MagicMock()
