@@ -8,6 +8,7 @@ from unittest import mock
 from cvs.core.acceptance import execute as ex
 from cvs.core.acceptance import summary as sm
 from cvs.core.acceptance.attempt import Attempt
+from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.outcome import judge
 from cvs.core.acceptance.plan import build_plan
 from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
@@ -39,12 +40,12 @@ class TestDisplayVerdict(unittest.TestCase):
             'Modified Acceptance — FAILED (1 failed, 1 skipped, of 25 requirements)',
         )
         self.assertEqual(
-            sm.display_verdict(None, False, counts(passed=1, not_run=2)),
-            'Unlabeled — FAILED (2 not run, of 3 requirements)',
+            sm.display_verdict('Customer Acceptance', False, counts(passed=1, not_run=2)),
+            'Customer Acceptance — FAILED (2 not run, of 3 requirements)',
         )
         self.assertEqual(
-            sm.display_verdict(None, False, counts(passed=2)),
-            'Unlabeled — FAILED (no enabled requirement counts toward the gate)',
+            sm.display_verdict('AMD Acceptance', False, counts(passed=2)),
+            'AMD Acceptance — FAILED (no enabled requirement counts toward the gate)',
         )
 
 
@@ -106,7 +107,9 @@ class SummaryCase(AcceptanceCase):
         with mock.patch.object(ex, 'run_cvs', side_effect=fake), redirect_stdout(io.StringIO()):
             execution = ex.execute_plan(self.plan, self.attempt, self.write_json('cluster.json', {}))
         judgement = judge(self.plan, execution)
-        return sm.build_summary(self.plan, self.attempt, self.facts, self.generated, execution, judgement)
+        return sm.build_summary(
+            self.plan, self.attempt, self.facts, self.generated, execution, judgement, label_plan(self.plan)
+        )
 
 
 class TestBuildSummary(SummaryCase):
@@ -118,8 +121,9 @@ class TestBuildSummary(SummaryCase):
         summary = self.summarize(FakeCvsRun(cases=cases))
         self.assertTrue(summary['preview'])
         self.assertTrue(summary['gate'])
-        self.assertIsNone(summary['label'])
-        self.assertEqual(summary['display_verdict'], 'Unlabeled — PASSED (3 of 3 requirements)')
+        self.assertEqual(summary['label'], 'Customer Acceptance')
+        self.assertEqual(summary['display_verdict'], 'Customer Acceptance — PASSED (3 of 3 requirements)')
+        self.assertTrue(summary['deviations']['no_canonical_baseline'])
         self.assertEqual(summary['manifest']['copy'], 'acceptance_manifest.json')
         self.assertEqual(summary['manifest']['sha256'], self.manifest.sha256)
         self.assertIsNone(summary['manifest']['canonical'])
@@ -149,7 +153,9 @@ class TestBuildSummary(SummaryCase):
         )
         self.assertFalse(summary['gate'])
         self.assertEqual(summary['skipped_requirements'], ['R-2'])
-        self.assertEqual(summary['display_verdict'], 'Unlabeled — FAILED (1 skipped, 1 not run, of 3 requirements)')
+        self.assertEqual(
+            summary['display_verdict'], 'Customer Acceptance — FAILED (1 skipped, 1 not run, of 3 requirements)'
+        )
 
     def test_failed_requirements_and_messages(self):
         cases = {
@@ -185,7 +191,10 @@ class TestBuildSummary(SummaryCase):
     def test_deviations(self):
         cases = {'suite_a': [('test_a', 'passed', None), ('test_b', 'skipped', 'needs level 0')]}
         deviations = self.summarize(FakeCvsRun(cases=cases))['deviations']
-        self.assertEqual(deviations['disabled_requirements'], [{'REQ_ID': 'R-4', 'reason': 'needs a new test'}])
+        self.assertEqual(
+            deviations['disabled_requirements'],
+            [{'REQ_ID': 'R-4', 'reason': 'needs a new test', 'canonical_enabled': None}],
+        )
         self.assertEqual(
             deviations['skipped_tests'],
             [{'REQ_ID': 'R-2', 'suite': 'suite_a', 'test': 'test_b', 'reason': 'needs level 0'}],

@@ -28,22 +28,20 @@ from cvs.core.acceptance.outcome import (
 )
 
 SCHEMA_VERSION = 1
-UNLABELED = 'Unlabeled'
 
 
 def display_verdict(label, passed_gate, counts):
     """The one string every rendering shows, so the label is never read without the gate."""
-    name = label or UNLABELED
     enabled = counts['requirements_enabled']
     if passed_gate:
-        return f'{name} — PASSED ({counts["requirements_passed"]} of {enabled} requirements)'
+        return f'{label} — PASSED ({counts["requirements_passed"]} of {enabled} requirements)'
     failed, skipped, not_run = (counts[f'requirements_{s}'] for s in ('failed', 'skipped', 'not_run'))
     if failed and not skipped and not not_run:
-        return f'{name} — FAILED ({failed} of {enabled} requirements failed)'
+        return f'{label} — FAILED ({failed} of {enabled} requirements failed)'
     parts = [f'{n} {word}' for n, word in ((failed, 'failed'), (skipped, 'skipped'), (not_run, 'not run')) if n]
     if not parts:
-        return f'{name} — FAILED (no enabled requirement counts toward the gate)'
-    return f'{name} — FAILED ({", ".join(parts)}, of {enabled} requirements)'
+        return f'{label} — FAILED (no enabled requirement counts toward the gate)'
+    return f'{label} — FAILED ({", ".join(parts)}, of {enabled} requirements)'
 
 
 def _relative(attempt, path):
@@ -105,10 +103,15 @@ def _suite_coverage(plan, judgement, records, attempt):
     return coverage
 
 
-def _deviations(plan, judgement, generated):
+def _deviations(plan, judgement, generated, labeling):
     manifest = plan.manifest
+    narrowing = {entry['REQ_ID'] for entry in labeling.deviations.get('disabled_requirements', [])}
     disabled = [
-        {'REQ_ID': req.req_id, 'reason': judgement.results[req.req_id].reason or 'no reason given'}
+        {
+            'REQ_ID': req.req_id,
+            'reason': judgement.results[req.req_id].reason or 'no reason given',
+            'canonical_enabled': None if manifest.canonical is None else req.req_id in narrowing,
+        }
         for req in manifest.requirements
         if not req.enabled
     ]
@@ -122,7 +125,9 @@ def _deviations(plan, judgement, generated):
             pending.append({'where': f'suite_inputs.{suite}.config_overrides.{key}', 'value': value})
         for suite, cell, metric, spec in config.pending_thresholds:
             pending.append({'where': f'suite_inputs.{suite}.threshold_overrides.{cell}.{metric}', 'value': spec})
-    return {'disabled_requirements': disabled, 'skipped_tests': skipped, 'amd_pending': pending}
+    deviations = {'disabled_requirements': disabled, 'skipped_tests': skipped, 'amd_pending': pending}
+    deviations.update({k: v for k, v in labeling.deviations.items() if k != 'disabled_requirements'})
+    return deviations
 
 
 def _suite_runs(execution, attempt, collected):
@@ -153,9 +158,10 @@ def _suite_runs(execution, attempt, collected):
     return runs
 
 
-def build_summary(plan, attempt, facts, generated, execution, judgement, evidence=None, label=None, collected=None):
+def build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence=None, collected=None):
     """The summary document of one attempt."""
     manifest = plan.manifest
+    label = labeling.label
     records = {record.run.name: record for record in execution.records}
     passed_gate = gate(manifest, judgement.results)
     counts = readiness(manifest, judgement.results)
@@ -186,7 +192,7 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, evidenc
         'failed_nodes': [],
         'results': results,
         'suite_coverage': _suite_coverage(plan, judgement, records, attempt),
-        'deviations': _deviations(plan, judgement, generated),
+        'deviations': _deviations(plan, judgement, generated, labeling),
         'detected_config_provenance': dict(facts.provenance, copy=_relative(attempt, facts.path)),
         'generated_configs': [
             {
