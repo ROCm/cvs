@@ -23,6 +23,8 @@ from pydantic import Field, PositiveFloat, PrivateAttr, create_model, model_vali
 from typing import Optional
 
 from cvs.lib.inference.sglang.sglang_common import (
+    CLIENT_FIRST_WAIT_S,
+    CLIENT_POLL_INTERVAL_S,
     _is_sglang_latency_metric,
     DEFAULT_SGLANG_DECODE_COORD_PORT,
     DEFAULT_SGLANG_DECODE_SERV_PORT,
@@ -100,8 +102,6 @@ _LM_EVAL_BENCH_IDS = ("lm_eval_hellaswag", "lm_eval_gsm8k")
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
 
 # The client starts polling 60 s after launch and polls every 90 s.
-_CLIENT_FIRST_WAIT_S = 60
-_CLIENT_POLL_INTERVAL_S = 90
 
 
 SglangBlock = create_model(
@@ -240,7 +240,7 @@ SglangConfig = create_model(
 
 _MODE_MODELS = {
     mode: create_model(
-        "SglangConfig",
+        f"SglangConfig{mode.title()}",
         __base__=SglangConfig,
         __validators__={"_check_mode": model_validator(mode="after")(_mode_check(mode))},
     )
@@ -289,7 +289,7 @@ _OLD_NIAH_DEFAULTS = {"request_timeout_sec": 7200, "exec_timeout_sec": 21600}
 _OLD_TOLERANCE = 0.05
 _OLD_NIAH_PROMPTS = 16
 _FLAG_RE = re.compile(r"^--[a-z][a-z0-9-]*$")
-_ACC_CELL_RE = re.compile(r"^ACC_ISL=(\d+),OSL=(\d+)$")
+ACC_CELL_RE = re.compile(r"^ACC_ISL=(?P<isl>\d+),OSL=(?P<osl>\d+)$")
 _BENCH_PREFIX = "BENCH="
 
 
@@ -340,7 +340,7 @@ def _same_value(value, expected):
 def _fixed_value_rule(config):
     rows = {}
     for key, accepted in _OLD_TOP_LEVEL_VALUES.items():
-        if isinstance(config, dict) and key in config:
+        if key in config:
             same = any(_same_value(config[key], value) for value in accepted)
             rows[key] = OLD_KEY_DROPPED if same else OLD_KEY_UNMAPPED
     for section, key, expected in _OLD_FIXED_VALUES:
@@ -531,8 +531,8 @@ def _container_env_rule(config):
 
 def _client_s(iterations, total):
     """Seconds the old poll keys gave the client: the first wait plus 90 s per poll they allowed."""
-    polls = min(iterations, math.ceil(max(total, 0) / _CLIENT_POLL_INTERVAL_S) + 1)
-    return _CLIENT_FIRST_WAIT_S + _CLIENT_POLL_INTERVAL_S * max(polls, 0)
+    polls = min(iterations, math.ceil(max(total, 0) / CLIENT_POLL_INTERVAL_S) + 1)
+    return CLIENT_FIRST_WAIT_S + CLIENT_POLL_INTERVAL_S * max(polls, 0)
 
 
 def _lm_eval_tasks_rule(config):
@@ -727,7 +727,7 @@ def _niah_rule(mode):
 
     def rule(config):
         niah = config.get("long_ctx_niah")
-        acc_cells = {key: cell for key, cell in _threshold_cells(config).items() if _ACC_CELL_RE.fullmatch(key)}
+        acc_cells = {key: cell for key, cell in _threshold_cells(config).items() if ACC_CELL_RE.fullmatch(key)}
         if niah is None and not acc_cells:
             return {}
         used = mode == "disaggregated" and long_context_requested(_server(config).get("lng_ctx_activate"))
@@ -760,8 +760,8 @@ def _niah_rule(mode):
             settings["enable_thinking"] = _old_bool(niah["enable_thinking"], "long_ctx_niah.enable_thinking")
         entries = []
         rows = {}
-        for key, cell in sorted(acc_cells.items(), key=lambda item: int(_ACC_CELL_RE.fullmatch(item[0]).group(1))):
-            isl, osl = _ACC_CELL_RE.fullmatch(key).groups()
+        for key, cell in sorted(acc_cells.items(), key=lambda item: int(ACC_CELL_RE.fullmatch(item[0]).group(1))):
+            isl, osl = ACC_CELL_RE.fullmatch(key).groups()
             entry_id = f"niah_isl{isl}_osl{osl}"
             entries.append({"type": "niah", "id": entry_id, "isl": int(isl), "osl": int(osl), **settings})
             rows[("thresholds", key)] = OldKey(
@@ -801,7 +801,7 @@ def resolve_old_sglang_keys(raw, mode):
         spec["kind"]: _OLD_THRESHOLD_KINDS[spec["kind"]] for spec in specs if spec.get("kind") in _OLD_THRESHOLD_KINDS
     }
     quoted = any(isinstance(spec.get("value"), str) for spec in specs)
-    enforce = raw.get("enforce_thresholds") if isinstance(raw, dict) else None
+    enforce = raw.get("enforce_thresholds")
     converted, keys = resolve_old_keys(
         raw,
         _OLD_KEYS,
@@ -887,10 +887,10 @@ def _legacy_server_params(config):
         legacy["add_flags"] = add_flags
     client_s = config.timeouts.client_s
     if client_s is not None:
-        _first, polls = poll_schedule(client_s, _CLIENT_FIRST_WAIT_S, _CLIENT_POLL_INTERVAL_S)
+        _first, polls = poll_schedule(client_s, CLIENT_FIRST_WAIT_S, CLIENT_POLL_INTERVAL_S)
         legacy["inference_poll_iterations"] = str(polls)
-        # A backstop only: the poll count bounds the wait, and a tighter total could
-        # cut the last poll when each log read takes a few seconds.
+        # A backstop only: the poll count alone spends client_s, so the total cuts in
+        # first only if the log reads add about another client_s.
         legacy["inference_poll_total_timeout_sec"] = str(2 * client_s)
     if config.timeouts.server_ready_s is not None:
         legacy["server_ready_s"] = str(config.timeouts.server_ready_s)

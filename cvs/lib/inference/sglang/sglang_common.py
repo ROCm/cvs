@@ -30,6 +30,9 @@ DEFAULT_SGLANG_DECODE_COORD_PORT = "40002"
 SERVER_READY_FIRST_WAIT_S = 120
 SERVER_READY_POLL_INTERVAL_S = 120
 SERVER_READY_ITERATIONS = 16
+# The client completion poll: a first wait, then 30 s plus the controllers' 60 s between polls.
+CLIENT_FIRST_WAIT_S = 60
+CLIENT_POLL_INTERVAL_S = 90
 # A bare `amd-smi metric` reads every section, including --xgmi-err, and on MI200
 # and older GPUs that read resets the xGMI error counters.
 AMD_SMI_METRIC_CMD = "amd-smi metric --mem-usage --json"
@@ -1180,7 +1183,7 @@ def poll_for_inference_completion(
     log_progress: bool = False,
 ) -> dict[str, Any]:
     """Poll benchmark logs until completion or timeout."""
-    time.sleep(60)
+    time.sleep(CLIENT_FIRST_WAIT_S)
     start_time = time.time()
     poll_cap = int(inference_poll_iterations if inference_poll_iterations is not None else iterations)
 
