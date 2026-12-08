@@ -8,7 +8,7 @@ from unittest import mock
 
 from cvs.core.acceptance import runner
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY
-from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest
+from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest, junit_xml
 from cvs.core.acceptance.unittests.test_generate import in_process_generator
 
 
@@ -188,12 +188,13 @@ class TestRun(RunnerCase):
             self.cvs_calls.append(args)
             junit = next(a for a in args if a.startswith('--junitxml=')).split('=', 1)[1]
             with open(junit, 'w', encoding='utf-8') as handle:
-                handle.write('<testsuites/>')
+                handle.write(junit_xml([('test_a', self.outcome, 'boom')]))
             return self.exit_code
         return super().fake_cvs(*args)
 
     def setUp(self):
         self.exit_code = 0
+        self.outcome = 'passed'
         super().setUp()
         patcher = mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=self.fake_cvs)
         patcher.start()
@@ -205,13 +206,23 @@ class TestRun(RunnerCase):
         runs = [call for call in self.cvs_calls if call[0] == 'run']
         self.assertEqual([call[1] for call in runs], ['suite_a'])
         self.assertIn('passed      suite_a  (exit 0)', out)
+        self.assertIn('passed    R-1  suite_a', out)
+        self.assertIn('disabled  R-2', out)
         [name] = self.attempts()
         self.assertFalse(name.endswith('-dry_run'))
 
     def test_failed_suite_exits_one(self):
         self.exit_code = 1
-        code, _, _ = self.run_accept(dry_run=False)
+        self.outcome = 'failed'
+        code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_FAILED)
+        self.assertIn('failed    R-1  suite_a', out)
+
+    def test_skipped_test_fails_the_gate_even_with_exit_zero(self):
+        self.outcome = 'skipped'
+        code, out, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_FAILED)
+        self.assertIn('skipped   R-1  suite_a', out)
 
     def test_interrupted_run_exits_130(self):
         with mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=KeyboardInterrupt):

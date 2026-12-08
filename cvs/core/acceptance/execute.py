@@ -48,10 +48,6 @@ class Execution:
         self.records = []
         self.interrupted = False
 
-    @property
-    def all_passed(self):
-        return all(record.status in (PASSED, SKIPPED) for record in self.records)
-
     def describe(self):
         lines = ['Runs:']
         for record in self.records:

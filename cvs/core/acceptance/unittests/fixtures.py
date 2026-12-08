@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from xml.sax.saxutils import quoteattr
 
 from cvs.core.acceptance import manifest as mf
 
@@ -17,6 +18,16 @@ def requirement(suite, tests, kind='Required'):
         'test_suite_name': suite,
         'tests': list(tests),
     }
+
+
+def junit_xml(cases):
+    """A pytest-style JUnit document for ``[(name, outcome, message)]``; outcome is passed, failed, error or skipped."""
+    tags = {'failed': 'failure', 'error': 'error', 'skipped': 'skipped'}
+    body = []
+    for name, outcome, message in cases:
+        inner = f'<{tags[outcome]} message={quoteattr(message or "")}/>' if outcome in tags else ''
+        body.append(f'<testcase classname="cvs.tests.unit" name={quoteattr(name)} time="1.5">{inner}</testcase>')
+    return f'<?xml version="1.0"?><testsuites><testsuite name="pytest">{"".join(body)}</testsuite></testsuites>'
 
 
 def base_manifest():

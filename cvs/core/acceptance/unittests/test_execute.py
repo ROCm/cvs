@@ -102,7 +102,7 @@ class TestExecutePlan(ExecuteCase):
             [call[1] for call in fake.calls],
             ['install_rvs', 'install_ompi', 'install_rccl_tests', 'rvs_cvs', 'suite_a', 'rccl_perf'],
         )
-        self.assertTrue(execution.all_passed)
+        self.assertTrue(all(r.status == ex.PASSED for r in execution.records))
         self.assertFalse(execution.interrupted)
         record = execution.records[3]
         self.assertEqual(record.exit_code, 0)
@@ -115,7 +115,6 @@ class TestExecutePlan(ExecuteCase):
     def test_failed_suite_does_not_stop_the_run(self):
         execution = self.execute(FakeCvsRun(codes={'rvs_cvs': 1}))
         self.assertEqual([r.status for r in execution.records[3:]], [ex.FAILED, ex.PASSED, ex.PASSED])
-        self.assertFalse(execution.all_passed)
 
     def test_failed_installer_blocks_only_its_suites(self):
         execution = self.execute(FakeCvsRun(codes={'install_ompi': 1}))
@@ -135,7 +134,7 @@ class TestExecutePlan(ExecuteCase):
         execution = self.execute(fake, skip_install=True)
         self.assertEqual([call[1] for call in fake.calls], ['rvs_cvs', 'suite_a', 'rccl_perf'])
         self.assertEqual([r.status for r in execution.records[:3]], [ex.SKIPPED] * 3)
-        self.assertTrue(execution.all_passed)
+        self.assertEqual([r.status for r in execution.records[3:]], [ex.PASSED] * 3)
 
     def test_fail_fast_stops_after_the_first_failed_suite(self):
         execution = self.execute(FakeCvsRun(codes={'rvs_cvs': 1}), fail_fast=True)
