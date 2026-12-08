@@ -876,13 +876,22 @@ class TestChecksAndModes(_Case):
         with self.assertRaisesRegex(ValueError, r"accuracy\.tasks\.0\.tolerance_frac must be a number$"):
             self.load(task)
 
-    def test_long_context_flags_checked_at_load(self):
-        for server in ({"max_model_length": 163840}, {"long_context": {"chunked_prefill_size": 8192}}):
-            with self.subTest(server=server):
+    def test_max_model_length_alone_is_the_context_length(self):
+        for mode, nnodes in (("single", 1), ("distributed", 2), ("disaggregated", 2)):
+            with self.subTest(mode=mode):
                 config = _new_config()
-                config["server_params"].update(server)
-                with self.assertRaisesRegex(ConfigError, "SGLang long-context runs and NIAH need server_params"):
-                    self.load(config, thresholds=NEW_THRESHOLDS)
+                config["server_params"].update({"max_model_length": 32768, "nnodes": nnodes})
+                loaded = self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
+                self.assertNotIn("lng_ctx_activate", loaded.bp_dict)
+                flags = sglang_common.add_cli_flags_block(loaded.bp_dict)
+                self.assertIn("--context-length 32768", flags)
+                self.assertNotIn("--chunked-prefill-size", flags)
+
+    def test_long_context_flags_checked_at_load(self):
+        config = _new_config()
+        config["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        with self.assertRaisesRegex(ConfigError, "SGLang long-context runs and NIAH need server_params"):
+            self.load(config, thresholds=NEW_THRESHOLDS)
         old = _old_config()
         old["server_params"].update({"lng_ctx_activate": True, "chunked_prefill_size": "8192"})
         loaded = self.load(old, mode="disaggregated")

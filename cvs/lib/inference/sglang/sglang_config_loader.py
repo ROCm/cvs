@@ -171,6 +171,12 @@ def _check_node_count(config, mode):
             raise ValueError("disaggregated SGLang requires an even server_params.nnodes so prefill and decode match")
 
 
+def _long_context_on(config):
+    """Long-context mode, which a NIAH entry or a ``long_context`` setting turns on."""
+    long_context = config.server_params.long_context.model_dump().values()
+    return bool(config.accuracy.custom_eval) or any(value is not None for value in long_context)
+
+
 def _mode_check(mode):
     def check(self):
         check_not_implemented("SGLang", _not_implemented(self, mode))
@@ -182,7 +188,7 @@ def _mode_check(mode):
             validate_wide_ep_layout(_legacy_server_params(self), nnodes=server.nnodes)
         elif server.dp != 1:
             raise ValueError("SGLang runs server_params.dp above 1 only with server_params.ep true")
-        if _legacy_server_params(self).get("lng_ctx_activate"):
+        if _long_context_on(self):
             # The disaggregated controller defaults the context length to 131072.
             needed = [("server_params.long_context.chunked_prefill_size", server.long_context.chunked_prefill_size)]
             if mode != "disaggregated":
@@ -873,15 +879,18 @@ def _legacy_server_params(config):
         if "deepep_mode" in engine_args:
             legacy["deepep_mode"] = str(engine_args.pop("deepep_mode"))
     long_context = server.long_context
-    if server.max_model_length is not None or config.accuracy.custom_eval or long_context.model_fields_set:
+    add_flags = [_flag_entry(name, value) for name, value in engine_args.items()]
+    if _long_context_on(config):
         legacy["lng_ctx_activate"] = True
         if server.max_model_length is not None:
             legacy["context_length"] = str(server.max_model_length)
         for key in ("chunked_prefill_size", "max_prefill_tokens"):
             if getattr(long_context, key) is not None:
                 legacy[key] = str(getattr(long_context, key))
-    if engine_args:
-        legacy["add_flags"] = [_flag_entry(name, value) for name, value in engine_args.items()]
+    elif server.max_model_length is not None:
+        add_flags.append(_flag_entry("context_length", server.max_model_length))
+    if add_flags:
+        legacy["add_flags"] = add_flags
     client_s = config.timeouts.client_s
     if client_s is not None:
         _first, polls = poll_schedule(client_s, _CLIENT_FIRST_WAIT_S, _CLIENT_POLL_INTERVAL_S)
