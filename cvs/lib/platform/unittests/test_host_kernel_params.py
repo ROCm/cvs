@@ -79,13 +79,47 @@ class TestParseCmdline(unittest.TestCase):
         self.assertEqual(parse_cmdline('pci')[0]['pci'], {})
         self.assertEqual(parse_cmdline('pci pci=bfsort')[0]['pci'], {'bfsort': None})
 
-    def test_quoted_values_stay_together(self):
+    def test_double_quoted_values_stay_together(self):
         params, _ = parse_cmdline('console=ttyS0 foo="a b"')
         self.assertEqual(params['foo'], 'a b')
 
-    def test_unbalanced_quote_falls_back_to_whitespace_split(self):
-        params, _ = parse_cmdline('foo="a b')
-        self.assertEqual(params, {'foo': '"a', 'b': None})
+    def test_a_whole_argument_in_double_quotes_is_one_argument(self):
+        self.assertEqual(parse_cmdline('"foo=a b" bar')[0], {'foo': 'a b', 'bar': None})
+
+    def test_unbalanced_double_quote_runs_to_the_end_of_the_line(self):
+        self.assertEqual(parse_cmdline('foo="a b')[0], {'foo': 'a b'})
+
+    def test_single_quotes_and_backslashes_are_literal(self):
+        self.assertEqual(parse_cmdline("foo='a b'")[0], {'foo': "'a", "b'": None})
+        self.assertEqual(parse_cmdline('foo=a\\ b')[0], {'foo': 'a\\', 'b': None})
+
+    def test_a_quote_inside_a_value_is_kept(self):
+        self.assertEqual(parse_cmdline('foo=a"b c"d')[0], {'foo': 'a"b c"d'})
+
+    def test_arguments_after_a_lone_double_dash_are_not_kernel_parameters(self):
+        params, _ = parse_cmdline('ro iommu=pt -- single iommu=off')
+        self.assertEqual(params, {'ro': None, 'iommu': 'pt'})
+
+    def test_double_dash_with_a_value_does_not_end_the_arguments(self):
+        self.assertIn('ro', parse_cmdline('--=1 ro')[0])
+
+    def test_dash_and_underscore_are_the_same_in_a_name(self):
+        params, _ = parse_cmdline('intel-iommu=on numa-balancing=disable')
+        self.assertEqual(params, {'intel_iommu': {'on': None}, 'numa_balancing': 'disable'})
+
+    def test_dash_and_underscore_are_not_the_same_in_a_value(self):
+        self.assertEqual(parse_cmdline('foo=a-b bar=a_b')[0], {'foo': 'a-b', 'bar': 'a_b'})
+
+    def test_both_spellings_of_a_name_are_one_parameter(self):
+        params, duplicates = parse_cmdline('intel_iommu=on intel-iommu=off')
+        self.assertEqual(params['intel_iommu'], {'off': None})
+        self.assertEqual(duplicates, [('intel_iommu option off/on', ['on', 'off'])])
+
+    def test_page_table_modes_are_exclusive(self):
+        params, duplicates = parse_cmdline('amd_iommu=pgtbl_v1,pgtbl_v2')
+        self.assertEqual(params['amd_iommu'], {'pgtbl_v2': None})
+        self.assertEqual(duplicates, [('amd_iommu option pgtbl_v1/pgtbl_v2', ['pgtbl_v1', 'pgtbl_v2'])])
+        self.assertEqual(parse_cmdline('amd_iommu=pgtbl_v2 amd_iommu=pgtbl_v1')[0]['amd_iommu'], {'pgtbl_v1': None})
 
     def test_resolve_options_orders_by_last_setting(self):
         options, conflicts = resolve_options('amd_iommu', ['fullflush,pgtbl_v2', 'fullflush'])
@@ -128,6 +162,17 @@ class TestTokenPresent(unittest.TestCase):
         params, _ = parse_cmdline('modprobe.blacklist=a,amdgpu')
         self.assertTrue(token_present(params, 'modprobe.blacklist=amdgpu'))
         self.assertFalse(token_present(params, 'modprobe.blacklist=b'))
+
+    def test_a_token_matches_whichever_way_its_name_is_spelled(self):
+        params, _ = parse_cmdline('intel-iommu=on')
+        self.assertTrue(token_present(params, 'intel_iommu=on'))
+        self.assertTrue(token_present(params, 'intel-iommu=on'))
+        params, _ = parse_cmdline('intel_iommu=on')
+        self.assertTrue(token_present(params, 'intel-iommu=on'))
+
+    def test_a_value_is_not_normalized(self):
+        params, _ = parse_cmdline('foo=a-b')
+        self.assertFalse(token_present(params, 'foo=a_b'))
 
 
 class TestEvaluate(unittest.TestCase):
@@ -194,8 +239,47 @@ class TestEvaluate(unittest.TestCase):
     def test_amd_host_uses_required_amd_and_not_required_intel(self):
         cmdline = TUNED_CMDLINE.replace(' intel_iommu=on', '')
         self.assertEqual(_evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'))['mismatches'], [])
-        found = _evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'), required_amd=['amd_iommu=on'])
-        self.assertEqual(found['mismatches'], ['Kernel parameter amd_iommu=on is not set (found: absent)'])
+        found = _evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'), required_amd=['amd_iommu=pgtbl_v2'])
+        self.assertEqual(found['mismatches'], ['Kernel parameter amd_iommu=pgtbl_v2 is not set (found: absent)'])
+
+    def test_a_requirement_after_a_lone_double_dash_is_not_met(self):
+        cmdline = TUNED_CMDLINE.replace(' iommu=pt', '') + ' -- iommu=pt'
+        found = _evaluate(_probe(cmdline=cmdline))
+        self.assertEqual(found['mismatches'], ['Kernel parameter iommu=pt is not set (found: absent)'])
+
+    def test_a_forbidden_parameter_after_a_lone_double_dash_is_not_set(self):
+        found = _evaluate(_probe(cmdline=TUNED_CMDLINE + ' -- mitigations=off'), forbidden=['mitigations=off'])
+        self.assertEqual(found['mismatches'], [])
+
+    def test_a_dashed_name_on_the_command_line_meets_the_requirement(self):
+        found = _evaluate(_probe(cmdline=TUNED_CMDLINE.replace('intel_iommu=on', 'intel-iommu=on')))
+        self.assertEqual((found['mismatches'], found['errors'], found['warnings']), ([], [], []))
+
+    def test_a_dashed_name_in_the_config_meets_the_requirement(self):
+        found = _evaluate(_probe(), required=['intel-iommu=on'], required_intel=[])
+        self.assertEqual(found['mismatches'], [])
+
+    def test_a_dashed_numa_token_is_judged_from_the_running_kernel(self):
+        found = _evaluate(_probe(numa='1'), required=['numa-balancing=disable'], required_intel=[])
+        self.assertEqual(len(found['mismatches']), 1)
+        self.assertIn('/proc/sys/kernel/numa_balancing is 1', found['mismatches'][0])
+
+    def test_amd_page_table_mode_overridden_later_is_not_met(self):
+        cmdline = TUNED_CMDLINE.replace(' intel_iommu=on', '') + ' amd_iommu=pgtbl_v1,pgtbl_v2'
+        found = _evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'), required_amd=['amd_iommu=pgtbl_v1'])
+        self.assertEqual(found['mismatches'], ['Kernel parameter amd_iommu=pgtbl_v1 is not set (found: pgtbl_v2)'])
+        self.assertEqual(
+            found['warnings'],
+            [
+                'Kernel parameter amd_iommu option pgtbl_v1/pgtbl_v2 is given more than once '
+                '(pgtbl_v1, pgtbl_v2); the last one applies'
+            ],
+        )
+
+    def test_amd_page_table_mode_set_last_is_met(self):
+        cmdline = TUNED_CMDLINE.replace(' intel_iommu=on', '') + ' amd_iommu=pgtbl_v2,pgtbl_v1'
+        found = _evaluate(_probe(cmdline=cmdline, vendor='AuthenticAMD'), required_amd=['amd_iommu=pgtbl_v1'])
+        self.assertEqual(found['mismatches'], [])
 
     def test_pci_options_on_separate_arguments_pass(self):
         cmdline = TUNED_CMDLINE.replace('pci=realloc=off,bfsort', 'pci=realloc=off pci=bfsort')
@@ -223,7 +307,7 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual((found['mismatches'], found['errors'], found['warnings']), ([], [], []))
 
     def test_unknown_vendor_is_an_error_when_only_the_other_vendor_list_is_set(self):
-        found = _evaluate(_probe(vendor=''), required_intel=[], required_amd=['amd_iommu=on'])
+        found = _evaluate(_probe(vendor=''), required_intel=[], required_amd=['amd_iommu=pgtbl_v2'])
         self.assertEqual(len(found['errors']), 1)
 
     def test_forbidden_token(self):
@@ -365,6 +449,16 @@ class TestDrift(unittest.TestCase):
         other_root = TUNED_CMDLINE.replace('nvme0n1p2', 'sda2')
         check.orch.all.exec.return_value = {'n1': _probe(), 'n2': _probe(), 'n3': _probe(cmdline=other_root)}
         self.assertIn('Kernel parameter root', check.run()['n3']['warnings'][0])
+
+    def test_ignore_list_matches_a_name_whichever_way_it_is_spelled(self):
+        cmdline = TUNED_CMDLINE + ' my_key=1'
+        signature = _evaluate(_probe(cmdline=cmdline), drift_ignore=['my-key'])['signature']
+        self.assertNotIn('Kernel parameter my_key', signature)
+
+    def test_signature_does_not_see_arguments_after_a_lone_double_dash(self):
+        self.assertEqual(
+            _evaluate(_probe(cmdline=TUNED_CMDLINE + ' -- init_only=1'))['signature'], _evaluate(_probe())['signature']
+        )
 
     def test_drift_fail_fails_the_odd_node_only(self):
         check = _check(drift='fail')

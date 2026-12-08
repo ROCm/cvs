@@ -6,13 +6,14 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 Kernel command line check (test_host_kernel_params).
 
-Match is per parameter, so ``amd_iommu=pt`` does not satisfy ``iommu=pt``. The last
-occurrence of a key wins. Option-list keys (``pci``, ``intel_iommu``, ``amd_iommu``) are
-resolved per option instead: ``pci=realloc=off pci=bfsort`` sets both options, while
+The line is read the way the kernel reads it (``next_arg`` and ``parse_args``): only
+double quotes group words, a lone ``--`` ends the kernel's arguments, and ``-`` and ``_``
+are the same in a parameter name but not in a value. Match is per parameter, so
+``amd_iommu=pt`` does not satisfy ``iommu=pt``. The last occurrence of a key wins.
+Option-list keys (``pci``, ``intel_iommu``, ``amd_iommu``) are resolved per option
+instead: ``pci=realloc=off pci=bfsort`` sets both options, while
 ``pci=realloc=off pci=realloc=on`` leaves realloc on. Module blacklists add up.
 '''
-
-import shlex
 
 from cvs.lib.platform.host_readiness_base import HostReadinessCheck, first_marker, new_found, parse_markers
 
@@ -28,11 +29,60 @@ LIST_KEYS = ('modprobe.blacklist', 'module_blacklist')
 EXCLUSIVE_OPTIONS = {
     'pci': (('bfsort', 'nobfsort'),),
     'intel_iommu': (('on', 'off'), ('sm_on', 'sm_off')),
+    'amd_iommu': (('pgtbl_v1', 'pgtbl_v2'),),
 }
 
 # The command line accepts words or digits, while /proc/sys/kernel/numa_balancing holds a digit;
 # this maps both spellings to on or off so they can be compared.
 NUMA_BALANCING_STATES = {'disable': False, '0': False, 'enable': True, '1': True}
+
+
+def normalize_key(key):
+    '''The kernel treats ``-`` and ``_`` alike in a parameter name; a value is left alone.'''
+    return key.replace('-', '_')
+
+
+def split_cmdline(text):
+    '''Split a command line into ``(key, value)`` pairs the way the kernel's ``next_arg`` does.
+
+    Words are separated by whitespace outside double quotes. A double quote is dropped from the
+    start of an argument and of a value, along with the closing one. Single quotes and
+    backslashes mean nothing. ``value`` is None when the argument has no ``=``.
+    '''
+    pairs = []
+    position = 0
+    while True:
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position == len(text):
+            return pairs
+        quoted = text[position] == '"'
+        in_quote = quoted
+        begin = position + 1 if quoted else position
+        end = begin
+        equals = 0
+        while end < len(text) and not (text[end].isspace() and not in_quote):
+            if not equals and text[end] == '=':
+                equals = end - begin
+            if text[end] == '"':
+                in_quote = not in_quote
+            end += 1
+        argument = text[begin:end]
+        position = end
+        strip_last = quoted and argument.endswith('"')
+        if equals:
+            key, value = argument[:equals], argument[equals + 1 :]
+            if value.startswith('"'):
+                value = value[1:]
+                strip_last = strip_last or argument.endswith('"')
+        else:
+            key, value = argument, None
+        if strip_last:
+            if value is None:
+                key = key[:-1]
+            else:
+                value = value[:-1]
+        pairs.append((key, value))
 
 
 def split_option(key, option):
@@ -85,14 +135,11 @@ def parse_cmdline(text):
     ``duplicates`` is a list of ``(name, values)`` for each key or option given more than
     once with different values; the last of the values applies.
     '''
-    try:
-        tokens = shlex.split(text)
-    except ValueError:
-        tokens = text.split()
     seen = {}
-    for token in tokens:
-        key, separator, value = token.partition('=')
-        seen.setdefault(key, []).append(value if separator else None)
+    for key, value in split_cmdline(text):
+        if key == '--' and value is None:
+            break
+        seen.setdefault(normalize_key(key), []).append(value)
     params = {}
     duplicates = []
     for key, values in seen.items():
@@ -119,7 +166,7 @@ def numa_states(tokens):
     states = []
     for token in tokens:
         key, _, value = token.partition('=')
-        if key == 'numa_balancing' and value in NUMA_BALANCING_STATES:
+        if normalize_key(key) == 'numa_balancing' and value in NUMA_BALANCING_STATES:
             states.append((token, NUMA_BALANCING_STATES[value]))
     return states
 
@@ -127,6 +174,7 @@ def numa_states(tokens):
 def token_present(params, token):
     '''True when ``token`` (``key``, ``key=value`` or ``key=opt1,opt2``) is on the command line.'''
     key, separator, value = token.partition('=')
+    key = normalize_key(key)
     if key not in params:
         return False
     if not separator:
@@ -150,6 +198,7 @@ def format_param(key, actual):
 
 
 def found_text(params, key):
+    key = normalize_key(key)
     if key not in params:
         return 'absent'
     return format_param(key, params[key]) or 'present without a value'
@@ -181,7 +230,7 @@ class KernelParamsCheck(HostReadinessCheck):
         self.required_intel = list(settings.required_intel)
         self.required_amd = list(settings.required_amd)
         self.forbidden = list(settings.forbidden)
-        self.drift_ignore = set(settings.drift_ignore)
+        self.drift_ignore = {normalize_key(key) for key in settings.drift_ignore}
 
     def build_command(self):
         return '; '.join(

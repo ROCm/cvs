@@ -250,7 +250,7 @@ Common fields
      - Extra required tokens, applied only on Intel CPUs. If the CPU vendor cannot be read from ``/proc/cpuinfo`` or is neither Intel nor AMD, a node fails with an error while either vendor list is not empty; set both to ``[]`` to skip them
    * - ``required_amd``
      - ``[]``
-     - Extra required tokens, applied only on AMD CPUs, for example ``["amd_iommu=on"]``
+     - Extra required tokens, applied only on AMD CPUs, for example ``["amd_iommu=pgtbl_v2"]``
    * - ``forbidden``
      - ``[]``
      - Tokens that must not be present. A ``numa_balancing=enable`` or ``numa_balancing=disable`` token is judged from ``/proc/sys/kernel/numa_balancing`` and fails a node in that state
