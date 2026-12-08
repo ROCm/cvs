@@ -188,7 +188,7 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         for argv in (prefill, decode):
             self.assertIn("--tensor-parallel-size 8", argv)
             self.assertIn("--max-model-len 2056", argv)
-            self.assertIn("--gpu-memory-utilization 0.85", argv)
+            self.assertIn("--gpu-memory-utilization 0.5", argv)
         self.assertIn("--port 8100", prefill)
         self.assertIn("--max-num-seqs 64", prefill)
         self.assertIn("--max-num-batched-tokens 8192", prefill)
