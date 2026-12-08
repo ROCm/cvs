@@ -206,6 +206,106 @@ def _read_queue(kubectl, spec, facts):
         facts.set(QUEUE, names[0], "the namespace's only LocalQueue")
 
 
+def check_run(kubectl, spec, facts, objects):
+    """Checks on the built manifest, before anything is applied. Returns warnings; raises DiscoveryError."""
+    suite = suites.lookup(spec.suite)
+    kinds = {o["kind"].lower() + "s" for o in objects if o["kind"] != "NetworkPolicy"}
+    missing = [k for k in sorted(kinds | {"pods"}) if not _can_i(kubectl, "create", k, spec.namespace)]
+    if missing:
+        raise DiscoveryError(
+            f"you may not create {', '.join(missing)} in namespace {spec.namespace}; "
+            "ask the cluster administrator for a RoleBinding that allows it"
+        )
+    for flag, volume in (("--workspace", spec.workspace), ("--data", spec.data)):
+        if volume and volume.kind == "pvc":
+            _check_claim(kubectl, spec, flag, volume.value)
+    _dry_run_pod(kubectl, objects[-1])
+    return _capacity_warnings(kubectl, spec, suite, facts)
+
+
+def _check_claim(kubectl, spec, flag, claim):
+    try:
+        pvc = kubectl.get("persistentvolumeclaim", claim, namespace=spec.namespace)
+    except KubectlError as exc:
+        if exc.not_found:
+            raise DiscoveryError(f"{flag} pvc={claim}: no such claim in namespace {spec.namespace}") from None
+        raise DiscoveryError(str(exc)) from None
+    modes = pvc.get("status", {}).get("accessModes") or pvc.get("spec", {}).get("accessModes", [])
+    if spec.nodes > 1 and "ReadWriteMany" not in modes:
+        raise DiscoveryError(
+            f"{flag} pvc={claim} is {', '.join(modes) or 'without an access mode'}; "
+            "every pod of a multinode run mounts it, so it must be ReadWriteMany"
+        )
+
+
+def _dry_run_pod(kubectl, job):
+    """A Job dry run admits pods that pod admission later refuses, so the template is tried as a Pod."""
+    template = job["spec"]["template"]
+    metadata = dict(template["metadata"], name=f"{job['metadata']['name']}-0", namespace=job["metadata"]["namespace"])
+    try:
+        kubectl.dry_run_create({"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": template["spec"]})
+    except KubectlError as exc:
+        reason = "\n".join(line for line in exc.detail.splitlines() if not line.startswith("Warning:"))
+        raise DiscoveryError(
+            f"the namespace refuses the run's pod: {reason}\n"
+            "The usual fixes are --node-selector, --host-paths, --no-privileged or another namespace."
+        ) from None
+
+
+def _tolerated(taint, tolerations):
+    for t in tolerations:
+        if t.get("key") not in (None, "", taint["key"]) or t.get("effect") not in (None, "", taint["effect"]):
+            continue
+        if t.get("operator") == "Exists" or t.get("value") == taint.get("value"):
+            return True
+    return False
+
+
+def _gpu_requests(pod):
+    total = 0
+    for container in pod.get("spec", {}).get("containers", []):
+        resources = container.get("resources", {})
+        total += int(
+            resources.get("requests", {}).get(GPU_RESOURCE) or resources.get("limits", {}).get(GPU_RESOURCE) or 0
+        )
+    return total
+
+
+def _capacity_warnings(kubectl, spec, suite, facts):
+    """Warn when fewer matching nodes are free now than the run needs. Advice only: GPUs may free up."""
+    try:
+        nodes = kubectl.get("nodes")
+        pods = kubectl.get("pods", all_namespaces=True, field_selector="status.phase!=Succeeded,status.phase!=Failed")
+    except KubectlError as exc:
+        if exc.forbidden:
+            return ["cannot list nodes and pods in all namespaces, so free capacity was not checked"]
+        raise DiscoveryError(str(exc)) from None
+    used = {}
+    for pod in pods:
+        node = pod.get("spec", {}).get("nodeName")
+        if node:
+            used[node] = used.get(node, 0) + _gpu_requests(pod)
+    need = facts.value(GPUS_PER_NODE) if suite.gpus else 0
+    free = [
+        n
+        for n in nodes
+        if _matches(n, spec)
+        and not n.get("spec", {}).get("unschedulable")
+        and all(
+            _tolerated(t, spec.tolerations)
+            for t in n.get("spec", {}).get("taints", [])
+            if t["effect"] != "PreferNoSchedule"
+        )
+        and _gpus(n) - used.get(n["metadata"]["name"], 0) >= need
+    ]
+    if len(free) >= spec.nodes:
+        return []
+    return [
+        f"only {len(free)} matching nodes can take a pod now ({need} free GPUs each); the run needs {spec.nodes}, "
+        "so some pods stay Pending until nodes free up"
+    ]
+
+
 def _can_i(kubectl, verb, resource, namespace):
     try:
         return kubectl.can_i(verb, resource, namespace)
