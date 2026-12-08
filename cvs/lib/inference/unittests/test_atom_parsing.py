@@ -33,7 +33,7 @@ class TestATOMAtomParsing(unittest.TestCase):
 
     def test_metric_units_export_for_run_deck_profile(self):
         self.assertIn("output_throughput", METRIC_UNITS)
-        self.assertEqual(METRIC_UNITS["efficiency_pct"], "%")
+        self.assertEqual(METRIC_UNITS["scaling_efficiency_pct"], "%")
 
     def test_tier_metric_specs_throughput(self):
         cell = {
@@ -65,11 +65,11 @@ class TestATOMAtomParsing(unittest.TestCase):
 
     def test_tier_metric_specs_scaling(self):
         cell = {
-            "scaling.efficiency_pct": {"kind": "min", "value": 50},
+            "scaling_efficiency_pct": {"kind": "min", "value": 50},
             "output_throughput": {"kind": "min_tok_s", "value": 1},
         }
         specs = tier_metric_specs(cell, "scaling")
-        self.assertEqual(specs, {"scaling.efficiency_pct": {"kind": "min", "value": 50}})
+        self.assertEqual(specs, {"scaling_efficiency_pct": {"kind": "min", "value": 50}})
 
     def test_evaluate_specs_for_actuals_maps_client_namespace(self):
         specs = {"output_throughput": {"kind": "min_tok_s", "value": 1}}

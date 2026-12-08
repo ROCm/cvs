@@ -800,9 +800,9 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             num_prompts=100,
         )
         metrics = job.parse_results()["head"]
-        self.assertIn("scaling.efficiency_pct", metrics)
+        self.assertIn("scaling_efficiency_pct", metrics)
         expected = (raw["output_throughput"] / (100.0 * 2)) * 100.0
-        self.assertAlmostEqual(metrics["scaling.efficiency_pct"], expected)
+        self.assertAlmostEqual(metrics["scaling_efficiency_pct"], expected)
 
 
 class TestATOMAtomBuildServerCmd(unittest.TestCase):

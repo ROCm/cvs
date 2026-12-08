@@ -371,11 +371,11 @@ def _check_atom(self):
         if missing:
             raise ValueError(f"threshold cells missing required metric specs: {missing}")
     if nnodes > 1 and self.benchmark_params.scaling_baseline_output_throughput is not None:
-        lacking = [key for key in self.runs if "scaling.efficiency_pct" not in cells.get(key, {})]
+        lacking = [key for key in self.runs if "scaling_efficiency_pct" not in cells.get(key, {})]
         if lacking:
             message = (
                 "multinode config with scaling_baseline_output_throughput requires "
-                f"scaling.efficiency_pct in every run cell; missing: {lacking}"
+                f"scaling_efficiency_pct in every run cell; missing: {lacking}"
             )
             if self.enforce_thresholds:
                 raise ValueError(message)

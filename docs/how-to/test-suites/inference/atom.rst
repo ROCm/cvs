@@ -211,7 +211,7 @@ true``:
    * - ``health``
      - ``success_rate``, ``failed``
    * - ``scaling``
-     - ``scaling.efficiency_pct`` (multinode)
+     - ``scaling_efficiency_pct`` (multinode)
    * - ``record``
      - Remaining metrics — logged, not gated
 

@@ -532,11 +532,11 @@ class TestDriverRules(unittest.TestCase):
             "sweeps": {CELL_PP2: {}},
             "runs": [CELL_PP2],
         }
-        with self.assertRaisesRegex(ConfigError, "scaling.efficiency_pct"):
+        with self.assertRaisesRegex(ConfigError, "scaling_efficiency_pct"):
             _load(_new_config(enforce_thresholds=True, **base), {CELL_PP2: _required_cell()})
         _, caught = _load(_new_config(enforce_thresholds=False, **base), category=UserWarning)
-        self.assertTrue(any("scaling.efficiency_pct" in message for message in caught))
-        scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
+        self.assertTrue(any("scaling_efficiency_pct" in message for message in caught))
+        scaled = {CELL_PP2: {**_required_cell(), "scaling_efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
 

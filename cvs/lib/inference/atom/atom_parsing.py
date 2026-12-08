@@ -59,11 +59,11 @@ METRIC_TIERS: dict[str, tuple[str, ...]] = {
         "success_rate",
         "failed",
     ),
-    "scaling": ("efficiency_pct",),
+    "scaling": ("scaling_efficiency_pct",),
 }
 
 SCALING_METRICS: tuple[str, ...] = METRIC_TIERS["scaling"]
-SCALING_METRIC_UNITS: dict[str, str] = {"efficiency_pct": "%"}
+SCALING_METRIC_UNITS: dict[str, str] = {"scaling_efficiency_pct": "%"}
 
 # Run-deck profile hook (atom.json) and report presets merge client + scaling units.
 METRIC_UNITS: dict[str, str] = {**CLIENT_METRIC_UNITS, **SCALING_METRIC_UNITS}
@@ -116,14 +116,14 @@ def to_client_metrics(raw, *, tp, isl, scaling_baseline_output_throughput=None, 
             nnodes=nnodes,
         )
         if eff is not None:
-            m["scaling.efficiency_pct"] = eff * 100.0
+            m["scaling_efficiency_pct"] = eff * 100.0
     return m
 
 
 def actual_metric_key(tier: str, short: str) -> str:
     """Map a threshold short name to the ``actuals`` dict key (still ``client.*`` for bench metrics)."""
-    if tier == "scaling" or short.startswith("scaling."):
-        return short if short.startswith("scaling.") else f"scaling.{short}"
+    if tier == "scaling":
+        return short
     return f"client.{short}"
 
 
@@ -138,7 +138,7 @@ def tier_metric_specs(thresholds_cell: dict, tier: str) -> dict[str, dict]:
     specs = {}
     for short in names:
         if tier == "scaling":
-            key = f"scaling.{short}"
+            key = short
             spec = thresholds_cell.get(key)
             if spec is not None:
                 specs[key] = spec

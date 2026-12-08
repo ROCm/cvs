@@ -330,7 +330,7 @@ The job keeps the server across cells that share model, shape, and server argume
    * - ``random_range_ratio``, ``seed``, ``request_rate``, ``burstiness``, ``random_prefix_len``, ``tokenizer_mode``
      - Client workload.
    * - ``scaling_baseline_output_throughput``
-     - Single-node output tok/s used to compute ``scaling.efficiency_pct`` on multinode runs.
+     - Single-node output tok/s used to compute ``scaling_efficiency_pct`` on multinode runs.
    * - ``client_args``
      - Every other client flag, in snake case, written like ``engine_args``. ``dataset_name`` (default ``random``) selects the dataset and is not written as a flag.
 
@@ -450,7 +450,7 @@ Gated tiers:
    * - ``health``
      - ``success_rate``, ``failed``
    * - ``scaling``
-     - ``scaling.efficiency_pct`` (multinode)
+     - ``scaling_efficiency_pct`` (multinode)
    * - ``record``
      - Remaining client metrics. Logged, and not gated.
 
@@ -494,7 +494,7 @@ Example multinode cell:
 
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
     "output_throughput": {"kind": "min_tok_s", "value": 2500},
-    "scaling.efficiency_pct": {"kind": "min", "value": 80}
+    "scaling_efficiency_pct": {"kind": "min", "value": 80}
   }
 
 The ``accuracy`` key in the same file holds ``lm_eval``, ``custom_eval``, ``quant_parity`` and ``mtp_quality`` specs. They are consulted only when ``enforce_thresholds`` is true and that stage is enabled.

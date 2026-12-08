@@ -13,7 +13,7 @@ bench artifacts share the same keys.
 | `vllm_atom` | vLLM bench `{result_stem}` (no `.json` suffix) | `to_client_metrics` |
 | `sglang` | SGLang bench log / artifact (client poll on log today) | `to_client_metrics` when JSON present |
 
-Multinode **scaling** adds `scaling.efficiency_pct` when
+Multinode **scaling** adds `scaling_efficiency_pct` when
 `benchmark_params.scaling_baseline_output_throughput` is set (multinode PP configs).
 
 ## Why not `vllm_parsing` alone?
@@ -28,7 +28,7 @@ Multinode **scaling** adds `scaling.efficiency_pct` when
 | --- | --- |
 | `client.per_gpu_throughput` | `total_token_throughput / tp` (from shared parser) |
 | `client.output_tput_per_gpu` | `output_throughput / tp` (added in this module) |
-| `scaling.efficiency_pct` | `output_throughput / (baseline × nnodes) × 100` when baseline set |
+| `scaling_efficiency_pct` | `output_throughput / (baseline × nnodes) × 100` when baseline set |
 
 ## Consumers
 
