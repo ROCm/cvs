@@ -35,7 +35,7 @@ def _build(spec=None, facts=None):
 
 
 def _pod(objects):
-    return objects[2]["spec"]["template"]["spec"]
+    return objects[-1]["spec"]["template"]["spec"]
 
 
 def _env(objects):
@@ -45,21 +45,21 @@ def _env(objects):
 class TestObjects(unittest.TestCase):
     def test_apply_order_and_shared_labels(self):
         objects = _build()
-        self.assertEqual([o["kind"] for o in objects], ["ConfigMap", "Service", "Job"])
+        self.assertEqual([o["kind"] for o in objects], ["ConfigMap", "Service", "NetworkPolicy", "Job"])
         for obj in objects:
             self.assertEqual(obj["metadata"]["labels"], {"cvs.amd.com/run": RUN_ID})
             self.assertEqual(obj["metadata"]["annotations"], {"cvs.amd.com/cli-version": "0.4.0"})
             self.assertEqual(obj["metadata"]["namespace"], "cvs")
 
     def test_one_indexed_job(self):
-        job = _build()[2]["spec"]
+        job = _build()[-1]["spec"]
         self.assertEqual(job["completionMode"], "Indexed")
         self.assertEqual((job["completions"], job["parallelism"]), (2, 2))
         self.assertEqual((job["backoffLimitPerIndex"], job["maxFailedIndexes"]), (0, 1))
         self.assertEqual(job["ttlSecondsAfterFinished"], 60)
 
     def test_ttl_infinity_writes_no_ttl(self):
-        self.assertNotIn("ttlSecondsAfterFinished", _build(_spec(ttl="infinity"))[2]["spec"])
+        self.assertNotIn("ttlSecondsAfterFinished", _build(_spec(ttl="infinity"))[-1]["spec"])
 
     def test_headless_service_selects_run(self):
         service = _build()[1]["spec"]
@@ -193,6 +193,44 @@ class TestHostProfile(unittest.TestCase):
             _build(facts=facts)
 
 
+class TestNetwork(unittest.TestCase):
+    def _facts(self, **values):
+        facts = ClusterFacts()
+        for name, value in values.items():
+            facts.set(name, value, "test")
+        return facts
+
+    def test_nic_suite_requests_the_nic_resource(self):
+        objects = _build(_spec(suite="preflight_checks", nic_count=2), self._facts(nic_resource="amd.com/nic"))
+        limits = _pod(objects)["containers"][0]["resources"]["limits"]
+        self.assertEqual(limits["amd.com/nic"], 2)
+        self.assertNotIn(
+            "amd.com/nic",
+            _pod(_build(facts=self._facts(nic_resource="amd.com/nic")))["containers"][0]["resources"]["limits"],
+        )
+
+    def test_nic_suite_without_resource_names_the_flag(self):
+        with self.assertRaisesRegex(ManifestError, "--nic-resource"):
+            _build(_spec(suite="ib_perf_bw_test"))
+
+    def test_network_policy_admits_only_the_run(self):
+        policy = _build()[2]
+        run = {"matchLabels": {"cvs.amd.com/run": RUN_ID}}
+        self.assertEqual((policy["kind"], policy["metadata"]["name"]), ("NetworkPolicy", f"cvs-rvs-cvs-{RUN_ID}"))
+        self.assertEqual(
+            policy["spec"],
+            {"podSelector": run, "policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": run}]}]},
+        )
+        kinds = [o["kind"] for o in _build(facts=self._facts(network_policy=False))]
+        self.assertEqual(kinds, ["ConfigMap", "Service", "Job"])
+
+    def test_queue_label_on_the_job_only(self):
+        objects = _build(facts=self._facts(queue="team-a"))
+        self.assertEqual(objects[-1]["metadata"]["labels"]["kueue.x-k8s.io/queue-name"], "team-a")
+        self.assertNotIn("kueue.x-k8s.io/queue-name", objects[-1]["spec"]["template"]["metadata"]["labels"])
+        self.assertNotIn("kueue.x-k8s.io/queue-name", objects[0]["metadata"]["labels"])
+
+
 class TestLayouts(unittest.TestCase):
     def test_scheduler_picks_nodes_by_default(self):
         self.assertNotIn("nodeAffinity", _pod(_build())["affinity"])
@@ -208,7 +246,7 @@ class TestLayouts(unittest.TestCase):
         self.assertIn("podAntiAffinity", pod["affinity"])
 
     def test_single_node(self):
-        job = _build(_spec(nodes=None, nodelist="gpu-a"))[2]["spec"]
+        job = _build(_spec(nodes=None, nodelist="gpu-a"))[-1]["spec"]
         self.assertEqual((job["completions"], job["maxFailedIndexes"]), (1, 0))
 
     def test_names_do_not_depend_on_layout(self):

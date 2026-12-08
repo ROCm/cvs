@@ -62,9 +62,9 @@ class TestK8sJobGenerate(unittest.TestCase):
         out, err = self._run(
             "--node-selector", "example.com/role=gpu", "--toleration", "amd.com/gpu=present:NoSchedule"
         )
-        self.assertEqual([o["kind"] for o in self._manifest()], ["ConfigMap", "Service", "Job"])
+        self.assertEqual([o["kind"] for o in self._manifest()], ["ConfigMap", "Service", "NetworkPolicy", "Job"])
         self.assertEqual(stat.S_IMODE(os.stat(self.output).st_mode), 0o600)
-        pod = self._manifest()[2]["spec"]["template"]["spec"]
+        pod = self._manifest()[-1]["spec"]["template"]["spec"]
         self.assertEqual(pod["nodeSelector"], {"example.com/role": "gpu"})
         self.assertEqual(pod["tolerations"][0]["key"], "amd.com/gpu")
         self.assertIn("Run ID: ", out)
@@ -90,6 +90,18 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertIn("(source: --no-privileged)", self.err.getvalue())
         out, _ = self._run("--privileged", "--host-paths", "/sys")
         self.assertIn("privileged: True (--privileged)", out)
+
+    def test_network_flags(self):
+        out, _ = self._run("--no-network-policy", "--queue", "team-a")
+        job = self._manifest()[-1]
+        self.assertEqual([o["kind"] for o in self._manifest()], ["ConfigMap", "Service", "Job"])
+        self.assertEqual(job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"], "team-a")
+        self.assertIn("network_policy: False (--no-network-policy)", out)
+        self._run("--nic-resource", "rdma/rdma_ionic", "--nic-count", "2", suite="preflight_checks")
+        limits = self._manifest()[-1]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
+        self.assertEqual(limits["rdma/rdma_ionic"], 2)
+        with self.assertRaises(SystemExit):
+            self._run("--nic-resource", "rdma_ionic", suite="preflight_checks")
 
     def test_data_fills_in_shared_fs(self):
         self._write_config({"paths": {"shared_fs": "<changeme>"}})
@@ -146,7 +158,7 @@ class TestK8sJobGenerate(unittest.TestCase):
         args.extra_pytest_args = []
         with contextlib.redirect_stdout(io.StringIO()):
             args._plugin.run(args)
-        self.assertEqual(self._manifest()[2]["spec"]["completions"], 2)
+        self.assertEqual(self._manifest()[-1]["spec"]["completions"], 2)
 
 
 if __name__ == "__main__":
