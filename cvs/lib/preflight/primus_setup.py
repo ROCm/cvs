@@ -3,7 +3,7 @@ Automatic Primus repository and virtualenv setup for node_smoke preflight.
 
 When ``node_smoke.auto_setup`` is enabled (default), clones or updates Primus
 on each reachable node and ensures the configured venv has the minimal deps
-for ``node_smoke`` (ROCm PyTorch).  Primus on ``dev/preflight-direct-test``
+for ``node_smoke`` (ROCm PyTorch and numpy).  Primus on ``dev/preflight-direct-test``
 is run from the git checkout via ``runner/primus-cli`` — there is no
 ``setup.py`` / ``pyproject.toml`` to ``pip install -e .``.
 """
@@ -29,9 +29,10 @@ _SHELL_ERROR_RE = re.compile(
     r"(?:^|\n)(?:bash:\s|/bin/bash:\s|syntax error:|fatal: timed out waiting)",
     re.IGNORECASE,
 )
+_NO_MATCHING_WHEEL_RE = re.compile(r"No matching distribution found for torch", re.IGNORECASE)
 _ROCM_INDEX_RE = re.compile(r"rocm(\d+)\.(\d+)", re.IGNORECASE)
 
-# Primus preflight-direct docs: node_smoke needs torch (ROCm build) only.
+# Primus preflight-direct docs: node_smoke needs torch (ROCm build); preflight also needs numpy.
 _DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/rocm7.2"
 _SETUP_OK_MARKER = "CVS_PRIMUS_SETUP_OK"
 
@@ -179,18 +180,35 @@ def _torch_reinstall_shell(python_q, index_q):
     )
 
 
-def build_primus_verify_command(*, primus_dir: str, venv_activate: str, torch_pip_index_url: str = "") -> str:
-    """Shell snippet: verify Primus checkout and a ROCm-matching torch in the venv."""
+def _numpy_import_shell(python_q):
+    return f"{python_q} -c {shlex.quote('import numpy')}"
+
+
+def _numpy_install_shell(python_q):
+    # torch wheels do not depend on numpy, but Primus preflight needs it for
+    # distributed init. It comes from the default index: the torch index is
+    # passed with --index-url, which would replace it.
+    return f"{{ {_numpy_import_shell(python_q)} 2>/dev/null || {python_q} -m pip install numpy --no-cache-dir; }}"
+
+
+def build_primus_verify_command(
+    *, primus_dir: str, venv_activate: str, torch_pip_index_url: str = "", require_numpy: bool = False
+) -> str:
+    """Shell snippet: verify Primus checkout, a ROCm-matching torch and, if required, numpy."""
     primus_q = shlex.quote(primus_dir)
     activate_q = shlex.quote(venv_activate)
+    python_q = _venv_python_quoted(venv_activate)
     prefix = f"test -f {primus_q}/runner/primus-cli && test -f {activate_q}"
+    numpy_check = ""
+    if require_numpy:
+        missing = "echo 'numpy is not importable in the venv' >&2"
+        numpy_check = f" && {{ {_numpy_import_shell(python_q)} || {{ {missing}; exit 1; }}; }}"
     expected_mm = rocm_major_minor_from_index_url(torch_pip_index_url)
     if not expected_mm:
-        return f"{prefix} && bash -c 'source {activate_q} && cd {primus_q} && python -c \"import torch\"'"
-    python_q = _venv_python_quoted(venv_activate)
+        return f"{prefix} && bash -c 'source {activate_q} && cd {primus_q} && python -c \"import torch\"'{numpy_check}"
     check = _torch_hip_match_shell(python_q, expected_mm)
     mismatch = f"echo 'torch HIP build does not match rocm{expected_mm}' >&2"
-    return f"{prefix} && {{ {check} || {{ {mismatch}; exit 1; }}; }}"
+    return f"{prefix} && {{ {check} || {{ {mismatch}; exit 1; }}; }}{numpy_check}"
 
 
 def _finish_setup_command(cmd: str) -> str:
@@ -205,19 +223,23 @@ def build_wait_for_shared_primus_command(
     poll_interval: int = 5,
     max_wait: int = 900,
     torch_pip_index_url: str = "",
+    require_numpy: bool = False,
 ) -> str:
     """Wait until another node finishes clone/venv on shared NFS home."""
     primus_q = shlex.quote(primus_dir)
     activate_q = shlex.quote(venv_activate)
+    python_q = _venv_python_quoted(venv_activate)
     attempts = max(1, max_wait // max(1, poll_interval))
     expected_mm = rocm_major_minor_from_index_url(torch_pip_index_url)
     if expected_mm:
         # Followers must not treat an older importable ROCm wheel as ready while
         # the leader is replacing it from the configured index.
-        python_q = _venv_python_quoted(venv_activate)
         torch_ready = f"{_torch_hip_match_shell(python_q, expected_mm)} 2>/dev/null"
     else:
         torch_ready = f". {activate_q} && python -c \"import torch\" 2>/dev/null"
+    if require_numpy:
+        # numpy is installed after torch, so torch alone does not mean the leader is done.
+        torch_ready = f"{torch_ready} && {_numpy_import_shell(python_q)} 2>/dev/null"
     fail_q = shlex.quote(_setup_fail_marker_path(primus_dir))
     # Flat shell (no nested bash -c) so SSH quoting stays intact across nodes.
     return (
@@ -231,6 +253,36 @@ def build_wait_for_shared_primus_command(
     )
 
 
+def _create_venv_shell(*, venv_activate, venv_python, python_interpreter="python3"):
+    """Shell snippet: create the venv, rebuilding one made by a different Python.
+
+    Without ``venv_python``, ``python_interpreter`` (default ``python3``) creates
+    a missing venv and an existing venv is always kept, because it may have been
+    built by hand with a newer interpreter. With ``venv_python`` set, it takes
+    precedence and a venv whose major.minor differs from it is removed and
+    recreated, so an old-Python venv cannot keep failing ROCm torch installs.
+    """
+    activate_q = shlex.quote(venv_activate)
+    venv_root = _venv_root_from_activate(venv_activate)
+    venv_root_q = shlex.quote(venv_root)
+    venv_parent_q = shlex.quote(os.path.dirname(venv_root) or ".")
+    base_q = shlex.quote(venv_python or python_interpreter or "python3")
+    create = f"if [ ! -f {activate_q} ]; then mkdir -p {venv_parent_q} && {base_q} -m venv {venv_root_q}; fi"
+    if not venv_python:
+        return create
+
+    version_q = shlex.quote("import sys; print('%d.%d' % sys.version_info[:2])")
+    venv_py_q = _venv_python_quoted(venv_activate)
+    # An unusable venv_python leaves the venv untouched so the create step reports it.
+    rebuild = (
+        f"base_ver=$({base_q} -c {version_q} 2>/dev/null); "
+        f"venv_ver=$({venv_py_q} -c {version_q} 2>/dev/null); "
+        f"if [ -f {activate_q} ] && [ -n \"$base_ver\" ] && [ \"$base_ver\" != \"$venv_ver\" ]; then "
+        f"rm -rf {venv_root_q}; fi"
+    )
+    return f"{{ {rebuild}; {create}; }}"
+
+
 def build_primus_venv_install_command(
     *,
     primus_dir: str,
@@ -238,20 +290,19 @@ def build_primus_venv_install_command(
     pip_install_mode: str = "minimal",
     torch_pip_index_url: str = _DEFAULT_TORCH_INDEX,
     python_interpreter: str = "python3",
+    venv_python: str = "",
 ) -> str:
     """Shell snippet: create venv and install deps for node_smoke."""
     primus_q = shlex.quote(primus_dir)
     activate_q = shlex.quote(venv_activate)
-    venv_root_q = shlex.quote(_venv_root_from_activate(venv_activate))
-    venv_parent_q = shlex.quote(os.path.dirname(_venv_root_from_activate(venv_activate)) or ".")
     index_q = shlex.quote(torch_pip_index_url)
 
-    interpreter_q = shlex.quote(python_interpreter or "python3")
-    create_venv = (
-        f"if [ ! -f {activate_q} ]; then mkdir -p {venv_parent_q} && {interpreter_q} -m venv {venv_root_q}; fi"
+    create_venv = _create_venv_shell(
+        venv_activate=venv_activate, venv_python=venv_python, python_interpreter=python_interpreter
     )
 
     mode = (pip_install_mode or "minimal").strip().lower()
+    require_numpy = False
     if mode == "skip":
         install = "true"
         verify_index = ""
@@ -259,7 +310,8 @@ def build_primus_venv_install_command(
         install = f"bash -c 'source {activate_q} && cd {primus_q} && pip install -r requirements.txt --no-cache-dir'"
         verify_index = ""
     else:
-        # minimal: ROCm torch only (Primus node_smoke). No pip install -e .
+        require_numpy = True
+        # minimal: ROCm torch and numpy (Primus node_smoke). No pip install -e .
         # Reinstall when the wheel is missing or importable but built for another
         # ROCm/HIP. An index with no rocm<major>.<minor> cannot check HIP, so leave
         # an importable torch in place. Uninstalling first would empty the shared
@@ -271,13 +323,14 @@ def build_primus_venv_install_command(
             ready = _torch_hip_match_shell(python_q, expected_mm)
         else:
             ready = f"{python_q} -c {shlex.quote('import torch')}"
-        install = f"if ! {ready} 2>/dev/null; then {reinstall}; fi"
+        install = f"if ! {ready} 2>/dev/null; then {reinstall}; fi && {_numpy_install_shell(python_q)}"
         verify_index = torch_pip_index_url
 
     verify = build_primus_verify_command(
         primus_dir=primus_dir,
         venv_activate=venv_activate,
         torch_pip_index_url=verify_index,
+        require_numpy=require_numpy,
     )
 
     return f"{create_venv} && {install} && {verify}"
@@ -309,6 +362,14 @@ def parse_setup_output(output: str) -> Dict[str, Any]:
             }
         return {"status": "FAIL", "errors": ["git error during Primus setup"]}
     if _PIP_ERROR_RE.search(text) or re.search(r"\bpip\b.*\berror\b", text, re.IGNORECASE):
+        if _NO_MATCHING_WHEEL_RE.search(text):
+            return {
+                "status": "FAIL",
+                "errors": [
+                    "pip install failed during Primus setup: no torch wheel matches this venv; "
+                    "check torch_pip_index_url, and if the venv Python is old set venv_python to a newer interpreter"
+                ],
+            }
         return {"status": "FAIL", "errors": ["pip install failed during Primus setup"]}
     if "No module named 'torch'" in text or "ModuleNotFoundError" in text:
         return {"status": "FAIL", "errors": ["torch not available in venv after setup"]}
@@ -372,6 +433,7 @@ class PrimusSetup(PreflightCheck):
     def _load_settings(self):
         self.primus_dir = self._resolve_setting("primus_dir", "")
         self.venv_activate = self._resolve_setting("venv_activate", "")
+        self.venv_python = str(self._resolve_setting("venv_python", "") or "").strip()
         self.git_url = self._resolve_setting("primus_git_url", "https://github.com/AMD-AIG-AIMA/Primus.git")
         self.git_branch = self._resolve_setting("primus_git_branch", "dev/preflight-direct-test")
         self.recurse_submodules = _config_flag_enabled(
@@ -425,16 +487,18 @@ class PrimusSetup(PreflightCheck):
             pip_install_mode=self.pip_install_mode,
             torch_pip_index_url=self.torch_pip_index_url,
             python_interpreter=self.python_interpreter,
+            venv_python=self.venv_python,
         )
         setup_body = _finish_setup_command(f"{clone_cmd} && {venv_cmd}")
         per_node_setup = _with_setup_lock(self.primus_dir, setup_body)
         pip_mode = (self.pip_install_mode or "minimal").strip().lower()
-        wait_index = self.torch_pip_index_url if pip_mode not in ("skip", "requirements") else ""
+        minimal_install = pip_mode not in ("skip", "requirements")
         follower_setup = build_wait_for_shared_primus_command(
             primus_dir=self.primus_dir,
             venv_activate=self.venv_activate,
             max_wait=self.setup_timeout,
-            torch_pip_index_url=wait_index,
+            torch_pip_index_url=self.torch_pip_index_url if minimal_install else "",
+            require_numpy=minimal_install,
         )
 
         use_shared = self.shared_install and len(hosts) > 1
@@ -456,7 +520,8 @@ class PrimusSetup(PreflightCheck):
         self.log_info(
             f"Primus auto_setup on {len(hosts)} node(s) [{setup_mode}]: "
             f"dir={self.primus_dir}, branch={self.git_branch}, "
-            f"venv={self.venv_activate}, pip_mode={self.pip_install_mode}"
+            f"venv={self.venv_activate}, venv_python={self.venv_python or 'python3'}, "
+            f"pip_mode={self.pip_install_mode}"
         )
 
         out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.setup_timeout)

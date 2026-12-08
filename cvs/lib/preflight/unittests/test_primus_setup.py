@@ -16,9 +16,12 @@ from cvs.lib.preflight.primus_setup import (
     PrimusSetup,
     build_primus_clone_or_update_command,
     build_primus_venv_install_command,
+    build_primus_verify_command,
     build_wait_for_shared_primus_command,
     parse_setup_output,
     rocm_major_minor_from_index_url,
+    _create_venv_shell,
+    _numpy_install_shell,
     _resolve_setting_from_sections,
     _setup_fail_marker_path,
     _torch_hip_check_script,
@@ -226,6 +229,66 @@ class TestPrimusSetupCommands(unittest.TestCase):
         self.assertNotIn("torch.version", cmd)
         run_trusted(["bash", "-n", "-c", cmd], check=True)
 
+    def test_minimal_install_adds_and_verifies_numpy(self):
+        cmd = build_primus_venv_install_command(
+            primus_dir="/home/user/Primus",
+            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+            pip_install_mode="minimal",
+        )
+        python_q = "/home/user/envs/preflight/.venv/bin/python"
+        self.assertIn(f"{python_q} -m pip install numpy", cmd)
+        self.assertLess(cmd.index("pip install torch"), cmd.index("pip install numpy"))
+        self.assertLess(cmd.index("pip install numpy"), cmd.index("numpy is not importable"))
+        run_trusted(["bash", "-n", "-c", cmd], check=True)
+
+    def test_skip_and_requirements_modes_do_not_install_numpy(self):
+        for mode in ("skip", "requirements"):
+            cmd = build_primus_venv_install_command(
+                primus_dir="/home/user/Primus",
+                venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+                pip_install_mode=mode,
+            )
+            self.assertNotIn("numpy", cmd)
+
+    def test_verify_requires_numpy_only_when_asked(self):
+        kwargs = {
+            "primus_dir": "/home/user/Primus",
+            "venv_activate": "/home/user/envs/preflight/.venv/bin/activate",
+        }
+        for index in ("", "https://download.pytorch.org/whl/rocm7.2"):
+            self.assertNotIn("numpy", build_primus_verify_command(torch_pip_index_url=index, **kwargs))
+            required = build_primus_verify_command(torch_pip_index_url=index, require_numpy=True, **kwargs)
+            self.assertIn("import numpy", required)
+            run_trusted(["bash", "-n", "-c", required], check=True)
+
+    def test_follower_waits_for_numpy_when_required(self):
+        kwargs = {
+            "primus_dir": "/home/user/Primus",
+            "venv_activate": "/home/user/envs/preflight/.venv/bin/activate",
+            "max_wait": 60,
+        }
+        self.assertNotIn("numpy", build_wait_for_shared_primus_command(**kwargs))
+        for index in ("", "https://download.pytorch.org/whl/rocm7.2"):
+            cmd = build_wait_for_shared_primus_command(torch_pip_index_url=index, require_numpy=True, **kwargs)
+            self.assertIn("import numpy", cmd)
+            self.assertNotIn("bash -c", cmd)
+            run_trusted(["bash", "-n", "-c", cmd], check=True)
+
+    def test_venv_python_is_used_to_create_venv(self):
+        cmd = build_primus_venv_install_command(
+            primus_dir="/home/user/Primus",
+            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+            venv_python="/opt/py 3.12/bin/python3.12",
+        )
+        self.assertIn("'/opt/py 3.12/bin/python3.12' -m venv /home/user/envs/preflight/.venv", cmd)
+        self.assertNotIn("python3 -m venv", cmd)
+        run_trusted(["bash", "-n", "-c", cmd], check=True)
+
+    def test_venv_python_setting_is_resolved(self):
+        cfg = {"node_smoke_tier1": {"venv_python": " python3.12 "}}
+        self.assertEqual(PrimusSetup(None, ["node1"], cfg).venv_python, "python3.12")
+        self.assertEqual(PrimusSetup(None, ["node1"], {}).venv_python, "")
+
     def test_skip_mode_does_not_reinstall_torch(self):
         cmd = build_primus_venv_install_command(
             primus_dir="/home/user/Primus",
@@ -299,6 +362,129 @@ class TestLeaderFailureMarker(unittest.TestCase):
             cmd = _with_setup_lock(primus_dir, f"mkdir -p {shlex.quote(primus_dir)}")
             run_trusted(["bash", "-c", cmd], check=True)
             self.assertFalse(os.path.exists(fail_marker))
+
+
+def _write_fake_python(path, version):
+    """Bash stand-in for an interpreter: prints ``version`` for ``-c`` and builds a venv for ``-m venv``."""
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(
+            textwrap.dedent(
+                f"""\
+                #!/bin/bash
+                if [ "$1" = "-c" ]; then echo {version}; exit 0; fi
+                if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+                    mkdir -p "$3/bin" && touch "$3/bin/activate" && cp "$0" "$3/bin/python"
+                    exit 0
+                fi
+                exit 1
+                """
+            )
+        )
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+class TestCreateVenvShell(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = self._tmp.name
+        self.venv_root = os.path.join(self.tmp, "envs", ".venv")
+        self.activate = os.path.join(self.venv_root, "bin", "activate")
+
+    def _make_existing_venv(self, version):
+        os.makedirs(os.path.join(self.venv_root, "bin"))
+        open(self.activate, "w", encoding="utf-8").close()
+        _write_fake_python(os.path.join(self.venv_root, "bin", "python"), version)
+
+    def _venv_version(self):
+        proc = run_trusted(
+            [os.path.join(self.venv_root, "bin", "python"), "-c", "x"], capture_output=True, text=True, check=True
+        )
+        return proc.stdout.strip()
+
+    def _run(self, venv_python):
+        cmd = _create_venv_shell(venv_activate=self.activate, venv_python=venv_python)
+        return run_trusted(["bash", "-c", f"{cmd} && echo DONE"], capture_output=True, text=True, check=False)
+
+    def test_missing_venv_is_created_by_venv_python(self):
+        newer = os.path.join(self.tmp, "python3.12")
+        _write_fake_python(newer, "3.12")
+        proc = self._run(newer)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._venv_version(), "3.12")
+
+    def test_venv_from_older_python_is_recreated(self):
+        self._make_existing_venv("3.9")
+        newer = os.path.join(self.tmp, "python3.12")
+        _write_fake_python(newer, "3.12")
+        proc = self._run(newer)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._venv_version(), "3.12")
+
+    def test_matching_venv_is_kept(self):
+        self._make_existing_venv("3.12")
+        marker = os.path.join(self.venv_root, "keep")
+        open(marker, "w", encoding="utf-8").close()
+        newer = os.path.join(self.tmp, "python3.12")
+        _write_fake_python(newer, "3.12")
+        proc = self._run(newer)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.exists(marker))
+
+    def test_unusable_venv_python_does_not_delete_venv(self):
+        self._make_existing_venv("3.9")
+        proc = self._run(os.path.join(self.tmp, "missing-python"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self._venv_version(), "3.9")
+
+    def test_without_venv_python_existing_venv_is_kept(self):
+        self._make_existing_venv("3.12")
+        marker = os.path.join(self.venv_root, "keep")
+        open(marker, "w", encoding="utf-8").close()
+        proc = self._run("")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.exists(marker))
+
+    def test_without_venv_python_uses_python3(self):
+        cmd = _create_venv_shell(venv_activate=self.activate, venv_python="")
+        self.assertIn("python3 -m venv", cmd)
+        self.assertNotIn("rm -rf", cmd)
+
+
+class TestNumpyInstallShell(unittest.TestCase):
+    def _run(self, numpy_importable):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "calls.log")
+            python_path = os.path.join(tmp, "python")
+            with open(python_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    textwrap.dedent(
+                        f"""\
+                        #!/bin/bash
+                        if [ "$1" = "-c" ]; then {"exit 0" if numpy_importable else "exit 1"}; fi
+                        echo "$@" >> {shlex.quote(log)}
+                        """
+                    )
+                )
+            os.chmod(python_path, os.stat(python_path).st_mode | stat.S_IEXEC)
+            proc = run_trusted(
+                ["bash", "-c", _numpy_install_shell(shlex.quote(python_path))], capture_output=True, text=True
+            )
+            calls = ""
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as handle:
+                    calls = handle.read()
+        return proc.returncode, calls
+
+    def test_installs_numpy_when_import_fails(self):
+        returncode, calls = self._run(numpy_importable=False)
+        self.assertEqual(returncode, 0)
+        self.assertIn("-m pip install numpy", calls)
+
+    def test_skips_install_when_numpy_imports(self):
+        returncode, calls = self._run(numpy_importable=True)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(calls, "")
 
 
 class TestTorchHipCheckScript(unittest.TestCase):
@@ -392,6 +578,15 @@ class TestParseSetupOutput(unittest.TestCase):
         )
         self.assertEqual(parsed["status"], "FAIL")
         self.assertIn("shell error", parsed["errors"][0])
+
+    def test_no_matching_torch_wheel_points_at_venv_python(self):
+        parsed = parse_setup_output(
+            "ERROR: Could not find a version that satisfies the requirement torch (from versions: none)\n"
+            "ERROR: No matching distribution found for torch\n"
+        )
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("pip install failed", parsed["errors"][0])
+        self.assertIn("venv_python", parsed["errors"][0])
 
     def test_clean_output_passes_with_marker(self):
         parsed = parse_setup_output("Successfully installed torch\nCVS_PRIMUS_SETUP_OK\n")
