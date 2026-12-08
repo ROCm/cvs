@@ -55,14 +55,14 @@ class TestCheckDmesgDriverErrors(unittest.TestCase):
         suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None, start_epochs)
         return orch
 
-    def test_journal_read_is_bounded_by_session_start_without_sudo(self):
+    def test_journal_read_is_bounded_by_session_start_and_tries_without_sudo_first(self):
         orch = self._run({'n1': '\n', 'n2': '\n'})
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
         command = orch.all.exec.call_args.args[0]
         self.assertIn('journalctl -k -o json --no-pager --all --since @1790000000', command)
         self.assertIn('journalctl -k -o json --no-pager -n 1 | grep -q .', command)
-        self.assertNotIn('sudo', command)
+        self.assertLess(command.index('journalctl -k'), command.index('sudo -n journalctl -k'))
         self.assertNotIn('dmesg', command)
 
     def test_kernel_ring_timeout_in_journal_fails(self):

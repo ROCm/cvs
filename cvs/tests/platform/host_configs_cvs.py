@@ -754,8 +754,8 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
       - Reads the kernel journal from the first node's start time, so stale boot-time
         events in the kernel ring buffer do not fail a healthy node. Each node's
         clock is assumed NTP-synced, as in verify_dmesg_for_errors.
-      - The user must be able to read the system journal (member of the
-        systemd-journal or adm group); a node that refuses the read is reported as denied.
+      - The user must be in the systemd-journal or adm group, or have passwordless sudo
+        for journalctl; a node where neither works is reported as denied.
     """
 
     globals.error_list = []

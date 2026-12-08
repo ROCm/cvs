@@ -625,20 +625,26 @@ class TestDmesgMigrations(unittest.TestCase):
         self.assertIsNone(verify_lib.node_start_epoch({"node1": "garbage\n"}))
         self.assertIsNone(verify_lib.node_start_epoch({}))
 
-    def test_kernel_journal_since_cmd_bounds_by_epoch_without_sudo(self):
-        self.assertEqual(
-            verify_lib.kernel_journal_since_cmd(1790000000),
-            "{ journalctl -k -o json --no-pager -n 1 | grep -q . "
-            "&& journalctl -k -o json --no-pager --all --since @1790000000; }",
+    def test_kernel_journal_since_cmd_reads_directly_then_retries_with_sudo(self):
+        own = (
+            "journalctl -k -o json --no-pager -n 1 | grep -q . "
+            "&& journalctl -k -o json --no-pager --all --since @1790000000"
+        )
+        elevated = (
+            "sudo -n journalctl -k -o json --no-pager -n 1 | grep -q . "
+            "&& sudo -n journalctl -k -o json --no-pager --all --since @1790000000"
         )
 
-    def test_kernel_journal_since_cmd_fails_when_no_kernel_entry_is_readable(self):
+        self.assertEqual(verify_lib.kernel_journal_since_cmd(1790000000), f"{{ {own} || {{ {elevated}; }}; }}")
+
+    def test_kernel_journal_since_cmd_checks_readability_before_each_read(self):
         cmd = verify_lib.kernel_journal_since_cmd(1790000000)
 
-        probe, _, read = cmd.partition("&&")
-        self.assertIn("-n 1", probe)
-        self.assertNotIn("--since", probe)
-        self.assertIn("--since @1790000000", read)
+        for attempt in cmd.split("||"):
+            probe, _, read = attempt.partition("&&")
+            self.assertIn("-n 1", probe)
+            self.assertNotIn("--since", probe)
+            self.assertIn("--since @1790000000", read)
 
     def test_journal_read_denied(self):
         self.assertTrue(verify_lib.journal_read_denied("CVS_CMD_DENIED boom"))

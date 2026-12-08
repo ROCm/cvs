@@ -494,15 +494,18 @@ def node_start_epoch(start_epoch_dict):
 def kernel_journal_since_cmd(start_epoch):
     """Kernel journal entries logged at or after start_epoch (Unix seconds), as JSON.
 
-    Runs without sudo: the user reads the system journal through the
-    systemd-journal or adm group. Without that access journalctl exits 0 with no
-    output, which looks like a clean window, so the command first checks that any
-    kernel entry is readable (a booted system always has some) and fails otherwise.
-    Meant to run through linux_utils._sudo_n_or_denied, which reports the failure
-    as CVS_CMD_DENIED.
+    The user reads the system journal directly when it is in the systemd-journal
+    or adm group, and the command retries with sudo -n otherwise. Without access
+    journalctl exits 0 with no output, which looks like a clean window, so each
+    attempt first checks that any kernel entry is readable (a booted system always
+    has some) and fails otherwise. Meant to run through
+    linux_utils._sudo_n_or_denied, which reports the failure as CVS_CMD_DENIED.
     """
     journal = 'journalctl -k -o json --no-pager'
-    return f'{{ {journal} -n 1 | grep -q . && {journal} --all --since @{int(start_epoch)}; }}'
+    since = f'--all --since @{int(start_epoch)}'
+    own = f'{journal} -n 1 | grep -q . && {journal} {since}'
+    elevated = f'sudo -n {journal} -n 1 | grep -q . && sudo -n {journal} {since}'
+    return f'{{ {own} || {{ {elevated}; }}; }}'
 
 
 def journal_read_denied(output):
