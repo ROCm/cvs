@@ -17,6 +17,7 @@ import re
 from datetime import datetime
 
 from cvs.core.acceptance.launcher import run_cvs
+from cvs.core.acceptance.plan import selection_argument
 
 BUNDLE_RE = re.compile(r'_\d{4}-\d{2}-\d{2}T\d{6}\.zip$')
 PASSED, FAILED, NOT_RUN, SKIPPED, INTERRUPTED = 'passed', 'failed', 'not_run', 'skipped', 'interrupted'
@@ -77,6 +78,8 @@ def suite_command(run, attempt, cluster_file):
         attempt.suite_workspace(run.name),
         f'--junitxml={attempt.junit_path(run.name)}',
     ]
+    if run.selection is not None:
+        args.append(selection_argument(run.selection))
     if run.installer:
         args.append('--no-html')
     return args

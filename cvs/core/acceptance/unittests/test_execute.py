@@ -94,6 +94,7 @@ class TestSuiteCommand(ExecuteCase):
                 '--workspace',
                 os.path.join(self.attempt.path, 'suites', 'rvs_cvs'),
                 f'--junitxml={os.path.join(self.attempt.path, "junit", "rvs_cvs.xml")}',
+                '-ktest_rvs_level_config',
             ],
         )
         self.assertEqual(ex.suite_command(self.plan.installers[0], self.attempt, 'c.json')[-1], '--no-html')

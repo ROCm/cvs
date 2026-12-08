@@ -37,10 +37,18 @@ class RunnerCase(AcceptanceCase):
             self.addCleanup(patcher.stop)
         self.cvs_calls = []
         self.generator = in_process_generator(self.cvs_calls)
+        self.collected_output = 'cvs/tests/unit/suite_a.py::test_a\n\n1 test collected in 0.01s\n'
+        patcher = mock.patch('cvs.core.acceptance.collect.capture_cvs', side_effect=self.fake_collect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for target in ('cvs.core.acceptance.facts.run_cvs', 'cvs.core.acceptance.generate.run_cvs'):
             patcher = mock.patch(target, side_effect=self.fake_cvs)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def fake_collect(self, *args):
+        self.cvs_calls.append(args)
+        return 0, self.collected_output
 
     def fake_cvs(self, *args, env=None):
         if args[:2] == ('generate', 'suite_config_json'):
@@ -189,6 +197,18 @@ class TestStops(RunnerCase):
         self.write_json('manifest.json', data)
         self.assert_stopped('both set a.path')
 
+    def test_a_planned_test_that_is_not_collected_stops_the_run(self):
+        self.collected_output = 'no tests collected (3 deselected)\n'
+        self.assert_stopped('suite_a: test_a not collected', dry_run=False)
+
+    def test_dry_run_collects_the_selection(self):
+        code, out, _ = self.run_accept()
+        self.assertEqual(code, runner.EXIT_PASSED)
+        self.assertIn('Collected suite_a: 1 test(s)', out)
+        collect = [call for call in self.cvs_calls if '--collect-only' in call]
+        self.assertEqual(len(collect), 1)
+        self.assertIn('-ktest_a', collect[0])
+
     def test_fact_detection_failure(self):
         with mock.patch('cvs.core.acceptance.facts.run_cvs', return_value=1):
             self.assert_stopped('fact detection failed (exit 1)')
@@ -221,7 +241,7 @@ class TestRun(RunnerCase):
     def test_runs_the_plan(self):
         code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_PASSED)
-        runs = [call for call in self.cvs_calls if call[0] == 'run']
+        runs = [call for call in self.cvs_calls if call[0] == 'run' and '--collect-only' not in call]
         self.assertEqual([call[1] for call in runs], ['suite_a'])
         self.assertIn('passed      suite_a  (exit 0)', out)
         self.assertIn('passed    R-1  suite_a', out)

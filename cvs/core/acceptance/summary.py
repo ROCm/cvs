@@ -125,7 +125,7 @@ def _deviations(plan, judgement, generated):
     return {'disabled_requirements': disabled, 'skipped_tests': skipped, 'amd_pending': pending}
 
 
-def _suite_runs(execution, attempt):
+def _suite_runs(execution, attempt, collected):
     runs = []
     for order, record in enumerate(execution.records, 1):
         run = record.run
@@ -137,6 +137,7 @@ def _suite_runs(execution, attempt):
                 'installer': run.installer,
                 'tests': None if run.installer else run.tests,
                 'setup_tests': [] if run.installer else run.setup_tests,
+                'unplanned_tests': collected[run.name].unplanned if run.name in collected else [],
                 'status': record.status,
                 'reason': record.reason,
                 'exit_code': record.exit_code,
@@ -152,7 +153,7 @@ def _suite_runs(execution, attempt):
     return runs
 
 
-def build_summary(plan, attempt, facts, generated, execution, judgement, evidence=None, label=None):
+def build_summary(plan, attempt, facts, generated, execution, judgement, evidence=None, label=None, collected=None):
     """The summary document of one attempt."""
     manifest = plan.manifest
     records = {record.run.name: record for record in execution.records}
@@ -197,7 +198,7 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, evidenc
             }
             for config in generated
         ],
-        'suite_runs': _suite_runs(execution, attempt),
+        'suite_runs': _suite_runs(execution, attempt, collected or {}),
         'evidence': evidence or {},
     }
 

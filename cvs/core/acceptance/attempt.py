@@ -68,6 +68,9 @@ class Attempt:
     def suite_workspace(self, name):
         return os.path.join(self.path, 'suites', name)
 
+    def collect_workspace(self, name):
+        return os.path.join(self.path, 'collect', name)
+
     @property
     def summary_path(self):
         return os.path.join(self.path, SUMMARY_NAME)

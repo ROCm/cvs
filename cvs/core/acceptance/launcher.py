@@ -60,6 +60,14 @@ def run_cvs(*args, env=None):
         raise
 
 
+def capture_cvs(*args):
+    """Run ``cvs <args>`` and return ``(exit code, combined output)``, for short steps whose output is parsed."""
+    done = subprocess.run(  # nosec B603 - fixed executable, argument list
+        cvs_command(*args), capture_output=True, text=True, check=False
+    )
+    return done.returncode, (done.stdout or '') + (done.stderr or '')
+
+
 def _stop(process):
     # Ctrl-C at a terminal reaches the whole foreground group, so the child normally has the
     # signal already; it only needs SIGINT from here when cvs accept alone was signalled.

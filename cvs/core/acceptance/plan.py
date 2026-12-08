@@ -46,6 +46,11 @@ SETUP_TESTS = {
 }
 
 
+def selection_argument(tests):
+    """The pytest ``-k`` argument for ``tests``, as one word so cvs run passes it on unchanged."""
+    return '-k' + ' or '.join(tests)
+
+
 class SuiteRun:
     """One ``cvs run`` of the plan.
 
