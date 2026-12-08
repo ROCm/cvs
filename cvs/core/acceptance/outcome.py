@@ -25,6 +25,9 @@ _SEVERITY = {CASE_PASSED: 0, CASE_SKIPPED: 1, CASE_FAILED: 2, CASE_ERROR: 3}
 MESSAGE_LIMIT = 500
 
 REQ_PASSED, REQ_FAILED, REQ_SKIPPED, REQ_NOT_RUN, REQ_DISABLED = 'passed', 'failed', 'skipped', 'not_run', 'disabled'
+# pytest exits 0 when every test passed and 1 when some failed; any other code (interrupted,
+# internal error, usage error, nothing collected, killed) means the results may be incomplete.
+NORMAL_EXITS = (0, 1)
 
 
 class CaseResult:
@@ -130,7 +133,10 @@ def judge_requirement(req, record, cases):
         result.test_results[test] = 'not collected'
         result.failure_messages[test] = f'{test} was not collected in {req.suite}'
 
-    if missing or result.verdict[CASE_FAILED] or result.verdict[CASE_ERROR]:
+    if record.exit_code not in NORMAL_EXITS:
+        result.status = REQ_FAILED
+        result.reason = f'{req.suite} ended abnormally (exit {record.exit_code}); its results may be incomplete'
+    elif missing or result.verdict[CASE_FAILED] or result.verdict[CASE_ERROR]:
         result.status = REQ_FAILED
     elif result.verdict[CASE_SKIPPED]:
         result.status = REQ_SKIPPED
@@ -141,7 +147,7 @@ def suite_outcome(record, cases):
     """A suite's outcome for coverage: passed when one test passed and none failed."""
     if record is None or not record.started or record.status == INTERRUPTED:
         return REQ_NOT_RUN
-    if cases is None:
+    if cases is None or record.exit_code not in NORMAL_EXITS:
         return REQ_FAILED
     outcomes = [case.outcome for case in cases.values()]
     if any(o in (CASE_FAILED, CASE_ERROR) for o in outcomes):

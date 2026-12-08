@@ -87,7 +87,10 @@ class TestConfigLocation(unittest.TestCase):
     def test_shipped_and_site_configs(self):
         shipped = mf.resolve_config_file('cvs/input/config_file/health/health_config.json', '.')
         self.assertEqual(gen.config_location(shipped), os.path.join('health', 'health_config.json'))
-        self.assertEqual(gen.config_location('/site/configs/mine.json'), os.path.join('site', 'mine.json'))
+        site = gen.config_location('/site/configs/mine.json')
+        self.assertEqual((site.split(os.sep)[0], os.path.basename(site)), ('site', 'mine.json'))
+        self.assertNotEqual(site, gen.config_location('/other/configs/mine.json'))
+        self.assertEqual(site, gen.config_location('/site/configs/mine.json'))
 
 
 class GenerateCase(AcceptanceCase):
@@ -136,7 +139,8 @@ class TestGenerateConfigs(GenerateCase):
         rvs, first = generated
         self.assertEqual(rvs.suites, ['install_rvs', 'rvs_cvs'])
         self.assertEqual(first.suites, ['suite_a', 'suite_b'])
-        self.assertEqual(first.output, os.path.join(self.attempt.config_gen_dir, 'site', 'a_config.json'))
+        location = gen.config_location(os.path.join(self.dir, 'a_config.json'))
+        self.assertEqual(first.output, os.path.join(self.attempt.config_gen_dir, location))
         with open(first.override_file, encoding='utf-8') as handle:
             self.assertEqual(json.load(handle), {'a.path': '/shared/global', 'a.level': 3, 'b.level': 4})
         for run in plan.runs:
@@ -173,7 +177,8 @@ class TestGenerateConfigs(GenerateCase):
         self.assertEqual([(os.path.basename(p), k) for p, k, _ in fields], [('b_config.json', 'b.image')])
         text = gen.format_unresolved(fields, generated, self.attempt)
         self.assertIn('1 unresolved field(s) across 1 generated file(s). No suite has run.', text)
-        self.assertIn(os.path.join('gen', 'site', 'b_config.json') + '  (suite_inputs: install_rvs, rvs_cvs)', text)
+        location = gen.config_location(os.path.join(self.dir, 'b_config.json'))
+        self.assertIn(os.path.join('gen', location) + '  (config_overrides of install_rvs, rvs_cvs)', text)
         self.assertIn('b.image  <changeme>', text)
 
     def test_generator_failure_stops(self):
@@ -192,6 +197,29 @@ class TestGenerateConfigs(GenerateCase):
             self.generate(data)
         self.assertIn('both set a.level', str(ctx.exception))
 
+    def test_site_configs_with_one_name_stay_apart(self):
+        os.makedirs(os.path.join(self.dir, 'one'))
+        os.makedirs(os.path.join(self.dir, 'two'))
+        self.write_json(os.path.join('one', 'cfg.json'), {'x': '<changeme>'})
+        self.write_json(os.path.join('two', 'cfg.json'), {'x': 'set'})
+        data = self.manifest()
+        data['suite_inputs']['suite_a'] = {'config_file': 'one/cfg.json'}
+        data['suite_inputs']['suite_b'] = {'config_file': 'two/cfg.json'}
+        _, generated, _ = self.generate(data)
+        outputs = [g.output for g in generated if g.suites in (['suite_a'], ['suite_b'])]
+        self.assertEqual(len(set(outputs)), 2)
+        self.assertEqual([k for p, k, _ in gen.unresolved_fields(generated) if p in outputs], ['x'])
+
+    def test_a_token_that_expands_to_a_pending_value_is_not_written(self):
+        data = self.manifest()
+        data['global_config_overrides'] = {'image': '<amd-pending: an image>', 'path': '<amd-pending: a path>'}
+        data['suite_inputs']['rvs_cvs']['config_overrides'] = {'b.image': '{image}'}
+        _, generated, _ = self.generate(data)
+        rvs = generated[0]
+        with open(rvs.override_file, encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle), {})
+        self.assertEqual(rvs.pending, [('rvs_cvs', 'b.image', '<amd-pending: an image>')])
+
     def test_threshold_copy_is_scanned(self):
         self.write_json('t_config.json', {'threshold_json': 't_threshold.json', 'x': 1})
         self.write_json('t_threshold.json', {'cell': {'metric': {'value': '<changeme>'}}})
@@ -200,6 +228,8 @@ class TestGenerateConfigs(GenerateCase):
         _, generated, _ = self.generate(data)
         self.assertTrue(generated[0].threshold.endswith('t_config_threshold.json'))
         self.assertEqual([k for _, k, _ in gen.unresolved_fields(generated)], ['cell.metric.value'])
+        text = gen.format_unresolved(gen.unresolved_fields(generated), generated, self.attempt)
+        self.assertIn('t_config_threshold.json  (threshold_overrides of suite_a)', text)
 
 
 class TestShippedManifest(AcceptanceCase):
@@ -225,15 +255,15 @@ class TestShippedManifest(AcceptanceCase):
             with redirect_stdout(io.StringIO()):
                 generated = gen.generate_configs(plan, attempt, facts)
         keys = {key for _, key, _ in gen.unresolved_fields(generated)}
-        self.assertEqual(len(generated), 8)
+        self.assertEqual(len(generated), 5)
         for answered_by_facts in ('host.rocm_version', 'host.fw_dict.CP_MEC1', 'rvs.path', 'transferbench.rocm_path'):
             self.assertNotIn(answered_by_facts, keys)
-        for site_answer in (
-            'container.image',
-            'rccl_install.rccl_git_tag',
-            'preflight.node_check.expected_rocm_version',
-        ):
+        for site_answer in ('container.image', 'preflight.node_check.expected_rocm_version'):
             self.assertIn(site_answer, keys)
+        preflight = next(g for g in generated if g.suites == ['preflight_checks'])
+        with open(preflight.output, encoding='utf-8') as handle:
+            rdma = json.load(handle)['preflight']['connectivity_check']['rdma']
+        self.assertEqual(rdma['connectivity_mode'], 'full_mesh')
 
 
 class FakeInputs:
@@ -325,6 +355,17 @@ class TestThresholdOverrides(AcceptanceCase):
     def test_metrics_must_be_a_mapping(self):
         with self.assertRaises(gen.GenerateError):
             gen.apply_threshold_overrides(self.result(), [FakeRun('suite_a', threshold_overrides={'CELL=1': 5})])
+
+    def test_cell_and_file_must_be_objects(self):
+        result = self.result()
+        self.write_json('mine_threshold.json', {'CELL=1': None})
+        runs = [FakeRun('suite_a', threshold_overrides={'CELL=1': {'m': {'value': 5}}})]
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.apply_threshold_overrides(result, runs)
+        self.assertIn('cell CELL=1 is not an object of metrics', str(ctx.exception))
+        self.write_json('mine_threshold.json', [1])
+        with self.assertRaises(gen.GenerateError):
+            gen.apply_threshold_overrides(result, runs)
 
     def test_two_suites_disagree(self):
         runs = [

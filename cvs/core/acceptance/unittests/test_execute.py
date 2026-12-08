@@ -63,8 +63,11 @@ class ExecuteCase(AcceptanceCase):
         super().setUp()
         self.attempt = Attempt.create(os.path.join(self.dir, 'ws'))
         self.cluster = self.write_json('cluster.json', {})
-        self.plan = build_plan(self.load(plan_manifest()))
-        for run in self.plan.runs:
+        self.use_plan()
+
+    def use_plan(self, skip_install=False):
+        self.plan = build_plan(self.load(plan_manifest()), skip_install)
+        for run in self.plan.active_runs:
             run.config = FakeConfig(os.path.join(self.dir, f'{run.suite}.json'))
 
     def execute(self, fake, **kwargs):
@@ -131,8 +134,9 @@ class TestExecutePlan(ExecuteCase):
         )
 
     def test_skip_install(self):
+        self.use_plan(skip_install=True)
         fake = FakeCvsRun()
-        execution = self.execute(fake, skip_install=True)
+        execution = self.execute(fake)
         self.assertEqual([call[1] for call in fake.calls], ['rvs_cvs', 'suite_a', 'rccl_perf'])
         self.assertEqual([r.status for r in execution.records[:3]], [ex.SKIPPED] * 3)
         self.assertEqual([r.status for r in execution.records[3:]], [ex.PASSED] * 3)
@@ -164,6 +168,21 @@ class TestExecutePlan(ExecuteCase):
         )
         self.assertIsNotNone(execution.records[4].finished_at)
         self.assertIsNotNone(execution.records[4].junit)
+
+    def test_a_suite_that_cannot_start_is_failed_and_the_run_goes_on(self):
+        fake = FakeCvsRun()
+
+        def run(*args):
+            if args[1] == 'suite_a':
+                raise FileNotFoundError('cannot find the cvs command')
+            return fake(*args)
+
+        execution = self.execute(run)
+        record = execution.records[4]
+        self.assertEqual(
+            (record.status, record.reason), (ex.FAILED, 'could not start cvs run: cannot find the cvs command')
+        )
+        self.assertEqual(execution.records[5].status, ex.PASSED)
 
     def test_missing_results_are_none(self):
         execution = self.execute(FakeCvsRun(junit=False))

@@ -63,6 +63,22 @@ class TestBuildPlan(AcceptanceCase):
             build_plan(self.load(data))
         self.assertIn('suite_inputs.install_rvs.config_overrides', str(ctx.exception))
 
+    def test_skip_install_needs_no_installer_inputs(self):
+        data = multi_suite_manifest()
+        del data['suite_inputs']['install_ompi']
+        data['suite_inputs']['install_rvs']['config_overrides'] = {'nope.key': 1}
+        plan = build_plan(self.load(data), skip_install=True)
+        self.assertEqual([run.suite for run in plan.installers], ['install_rvs', 'install_ompi', 'install_rccl_tests'])
+        self.assertTrue(all(run.skipped for run in plan.installers))
+        self.assertEqual(plan.active_runs, plan.suites)
+        self.assertIn('install_ompi  (for rccl_perf, skipped: --skip_install)', plan.describe())
+
+    def test_skip_install_still_checks_the_suites(self):
+        data = multi_suite_manifest()
+        data['suite_inputs']['rvs_cvs']['config_overrides'] = {'nope.key': 1}
+        with self.assertRaises(mf.ManifestError):
+            build_plan(self.load(data), skip_install=True)
+
     def test_nothing_enabled_gives_an_empty_plan(self):
         data = base_manifest()
         data['acceptance_check_list'][0]['enabled'] = False
@@ -91,7 +107,6 @@ class TestShippedPlan(unittest.TestCase):
                 'preflight_checks',
                 'rvs_cvs',
                 'csp_qual_agfhc',
-                'rccl_perf',
                 'jaxmaxtext_single',
                 'jaxmaxtext_distributed',
                 'transferbench_cvs',
@@ -99,9 +114,9 @@ class TestShippedPlan(unittest.TestCase):
         )
         self.assertEqual(
             [run.suite for run in plan.installers],
-            ['install_rvs', 'install_agfhc', 'install_ompi', 'install_rccl_tests', 'install_transferbench'],
+            ['install_rvs', 'install_agfhc', 'install_transferbench'],
         )
-        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 26)
+        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 23)
 
 
 if __name__ == '__main__':

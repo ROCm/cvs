@@ -107,6 +107,9 @@ def _run(record, attempt, cluster_file, position, total):
     try:
         record.exit_code = run_cvs(*suite_command(run, attempt, cluster_file))
         record.status = PASSED if record.exit_code == 0 else FAILED
+    except OSError as exc:
+        record.status = FAILED
+        record.reason = f'could not start cvs run: {exc}'
     except KeyboardInterrupt:
         record.status = INTERRUPTED
         record.reason = 'interrupted (Ctrl-C)'
@@ -119,14 +122,14 @@ def _run(record, attempt, cluster_file, position, total):
     print(f'=== {run.suite}: {record.status} (exit {record.exit_code}) ===', flush=True)
 
 
-def execute_plan(plan, attempt, cluster_file, skip_install=False, fail_fast=False):
+def execute_plan(plan, attempt, cluster_file, fail_fast=False):
     """Run every installer and suite of ``plan`` and return the Execution."""
     execution = Execution()
     total = len(plan.runs)
     failed_installers = []
     stop_reason = None
     for position, run in enumerate(plan.runs, 1):
-        if run.installer and skip_install:
+        if run.skipped:
             execution.records.append(RunRecord(run, SKIPPED, '--skip_install'))
             continue
         blocked = [name for name in run.installers if name in failed_installers]

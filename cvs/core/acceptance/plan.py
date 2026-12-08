@@ -23,12 +23,13 @@ class SuiteRun:
     are judged afterwards from their own tests in the results.
     """
 
-    def __init__(self, suite, inputs, requirements=(), installer=False):
+    def __init__(self, suite, inputs, requirements=(), installer=False, skipped=False):
         self.name = suite
         self.suite = suite
         self.inputs = inputs
         self.requirements = list(requirements)
         self.installer = installer
+        self.skipped = skipped
         self.config = None
 
     @property
@@ -49,6 +50,11 @@ class Plan:
         return self.installers + self.suites
 
     @property
+    def active_runs(self):
+        """The runs that start, so need a config: every run but the installers --skip_install leaves out."""
+        return [run for run in self.runs if not run.skipped]
+
+    @property
     def disabled(self):
         return [req for req in self.manifest.requirements if not req.enabled]
 
@@ -63,7 +69,8 @@ class Plan:
             lines.append('  Installers, run first, once each:')
             for index, run in enumerate(self.installers, 1):
                 needed_by = ', '.join(s.suite for s in self.suites if run.suite in s.installers)
-                lines.append(f'    {index}. {run.suite}  (for {needed_by})')
+                skipped = ', skipped: --skip_install' if run.skipped else ''
+                lines.append(f'    {index}. {run.suite}  (for {needed_by}{skipped})')
         lines.append('  Suites, each run whole and judged per requirement:')
         for index, run in enumerate(self.suites, 1):
             lines.append(f'    {index}. {run.suite}  config {run.inputs.config_file}')
@@ -74,8 +81,12 @@ class Plan:
         return '\n'.join(lines)
 
 
-def build_plan(manifest):
-    """The plan for ``manifest``; raise ManifestError when a planned suite or installer cannot be configured."""
+def build_plan(manifest, skip_install=False):
+    """The plan for ``manifest``; raise ManifestError when a planned suite or installer cannot be configured.
+
+    With ``skip_install`` the installers stay in the plan, to be reported as skipped, but need no
+    inputs, because a cluster with the tools in place should not have to answer their fields.
+    """
     order, served = [], {}
     for req in manifest.enabled_requirements:
         if req.suite not in served:
@@ -84,16 +95,22 @@ def build_plan(manifest):
         served[req.suite].append(req)
 
     installer_names = installers_for_plan(order)
-    missing = [
-        f'installer {name} (needed by {", ".join(s for s in order if name in installers_for(s))}) '
-        'has no suite_inputs entry'
-        for name in installer_names
-        if name not in manifest.suite_inputs
-    ]
-    if missing:
-        raise ManifestError(manifest.path, missing)
-    manifest.check_suite_inputs(installer_names + order)
+    if skip_install:
+        manifest.check_suite_inputs(order)
+    else:
+        missing = [
+            f'installer {name} (needed by {", ".join(s for s in order if name in installers_for(s))}) '
+            'has no suite_inputs entry'
+            for name in installer_names
+            if name not in manifest.suite_inputs
+        ]
+        if missing:
+            raise ManifestError(manifest.path, missing)
+        manifest.check_suite_inputs(installer_names + order)
 
-    installers = [SuiteRun(name, manifest.suite_inputs[name], installer=True) for name in installer_names]
+    installers = [
+        SuiteRun(name, manifest.suite_inputs.get(name), installer=True, skipped=skip_install)
+        for name in installer_names
+    ]
     suites = [SuiteRun(suite, manifest.suite_inputs[suite], served[suite]) for suite in order]
     return Plan(manifest, installers, suites)

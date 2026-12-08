@@ -159,6 +159,15 @@ class TestJudgeRequirement(unittest.TestCase):
         self.assertEqual(result.test_results['gone'], 'not collected')
         self.assertIn('gone was not collected in suite_a', result.failure_messages['gone'])
 
+    def test_an_abnormal_exit_fails_even_when_the_cases_passed(self):
+        cases = cases_of(('t', 'passed', None))
+        for code in (2, 3, 4, 5, -9):
+            result = oc.judge_requirement(FakeReq(['t']), FakeRecord(FAILED, code), cases)
+            self.assertEqual(result.status, oc.REQ_FAILED, code)
+            self.assertEqual(result.reason, f'suite_a ended abnormally (exit {code}); its results may be incomplete')
+            self.assertEqual(result.test_results, {'t': 'passed'})
+            self.assertEqual(oc.suite_outcome(FakeRecord(FAILED, code), cases), oc.REQ_FAILED)
+
     def test_whole_suite(self):
         result = oc.judge_requirement(
             FakeReq(['*']), FakeRecord(), cases_of(('a', 'passed', None), ('b', 'passed', None))

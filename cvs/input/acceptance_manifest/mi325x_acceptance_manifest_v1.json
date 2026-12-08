@@ -120,7 +120,8 @@
     },
     {
       "REQ_ID": "MI325X-SN-08",
-      "enabled": true
+      "enabled": false,
+      "_reason": "Needs a single-node RCCL run (one node, eight ranks) with its own config"
     },
     {
       "REQ_ID": "MI325X-SN-09",
@@ -156,7 +157,8 @@
     },
     {
       "REQ_ID": "MI325X-MN-05",
-      "enabled": true
+      "enabled": false,
+      "_reason": "Needs an RCCL run sized to every node in the cluster file"
     },
     {
       "REQ_ID": "MI325X-PERF-01",
@@ -173,7 +175,8 @@
     },
     {
       "REQ_ID": "MI325X-PERF-04",
-      "enabled": true
+      "enabled": false,
+      "_reason": "Needs the guide's MI325X all-reduce bus-bandwidth bar in the RCCL config"
     },
     {
       "REQ_ID": "MI325X-PERF-05",
@@ -486,7 +489,7 @@
       "tests": [
         "test_rccl_perf[all_reduce_perf]"
       ],
-      "_notes": "Judged from the same RCCL run as MI325X-MN-05 and MI325X-PERF-04"
+      "_notes": "The shipped RCCL config runs on two nodes, so it is not single-node evidence"
     },
     "MI325X-SN-09": {
       "category": "Single-Node Tests",
@@ -614,7 +617,7 @@
       "tests": [
         "test_rccl_perf[all_reduce_perf]"
       ],
-      "_notes": "Needs rccl.cvs_params.verify_bus_bw on, which this manifest pins"
+      "_notes": "Needs rccl.cvs_params.verify_bus_bw on, which this manifest pins, and the guide bar in rccl.results"
     },
     "MI325X-PERF-05": {
       "category": "Performance Benchmarks",
@@ -665,16 +668,17 @@
   },
   "suite_inputs": {
     "host_configs_cvs": {
-      "_comment": "Every <changeme> here is filled from the detected facts. host.pci_realloc and host.nic_link_interfaces are read as <ambiguous ...> and must be answered in config_overrides.",
+      "_comment": "Every <changeme> here is filled from the detected facts. host.nic_link_interfaces is read as <ambiguous ...> and must be answered in config_overrides.",
       "config_file": "cvs/input/config_file/platform/host_config.json",
       "config_overrides": {},
       "threshold_overrides": {}
     },
     "preflight_checks": {
-      "_comment": "The node check is turned on because MI325X-PRE-04 depends on it. preflight.node_check.expected_rocm_version takes the BKC ROCm version once AMD supplies it; until then the site answers it.",
+      "_comment": "The node check is turned on because MI325X-PRE-04 depends on it, and RDMA connectivity runs full mesh because MI325X-MN-01 asks for every node and link. preflight.node_check.expected_rocm_version takes the BKC ROCm version once AMD supplies it; until then the site answers it.",
       "config_file": "cvs/input/config_file/preflight/preflight_config.json",
       "config_overrides": {
-        "preflight.node_check.enabled": true
+        "preflight.node_check.enabled": true,
+        "preflight.connectivity_check.rdma.connectivity_mode": "full_mesh"
       },
       "threshold_overrides": {}
     },

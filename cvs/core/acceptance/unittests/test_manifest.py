@@ -173,6 +173,21 @@ class TestRejections(ManifestCase):
             data['guide_requirements']['R-1'].update(change)
             self.assertIn(expected, self.problems(data), expected)
 
+    def test_suite_name_must_be_a_name_or_null(self):
+        for enabled in (True, False):
+            data = base_manifest()
+            data['acceptance_check_list'][0]['enabled'] = enabled
+            data['guide_requirements']['R-1']['test_suite_name'] = []
+            self.assertIn('R-1: test_suite_name must be a suite name or null', self.problems(data))
+
+    def test_requirement_missing_from_check_list_is_still_validated(self):
+        data = base_manifest()
+        data['acceptance_check_list'].pop()
+        data['guide_requirements']['R-2']['test_suite_name'] = ['x']
+        self.assertIn('R-2: test_suite_name must be a suite name or null', self.problems(data))
+        data['guide_requirements']['R-2'] = 'not an object'
+        self.assertIn('guide_requirements.R-2: must be an object', self.problems(data))
+
     def test_requirement_config_file_equal_to_the_suites_is_fine(self):
         data = base_manifest()
         data['guide_requirements']['R-1']['config_file'] = 'a_config.json'
@@ -300,7 +315,7 @@ class TestShippedManifests(unittest.TestCase):
     def test_mi325x_counts(self):
         manifest = mf.load_manifest(os.path.join(mf.shipped_manifest_dir(), 'mi325x_acceptance_manifest_v1.json'))
         self.assertEqual(len(manifest.requirements), 41)
-        self.assertEqual(len(manifest.enabled_requirements), 26)
+        self.assertEqual(len(manifest.enabled_requirements), 23)
         self.assertTrue(all(req.reason for req in manifest.requirements if not req.enabled))
 
     def test_copy_keeps_its_canonical(self):
@@ -315,7 +330,7 @@ class TestShippedManifests(unittest.TestCase):
                 json.dump(copied, handle)
             manifest = mf.load_manifest(path)
         self.assertEqual(os.path.realpath(manifest.canonical.path), os.path.realpath(shipped))
-        self.assertEqual(len(manifest.enabled_requirements), 25)
+        self.assertEqual(len(manifest.enabled_requirements), 22)
 
 
 if __name__ == '__main__':
