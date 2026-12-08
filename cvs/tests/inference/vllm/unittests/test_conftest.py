@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
 from cvs.lib.report import benchmark_metric_registry as registry
 from cvs.lib.report.render.perf_metric_table import is_benchmark_metrics_extra
 from cvs.tests.inference.vllm import conftest as vllm_conftest
@@ -45,6 +46,22 @@ class TestVllmMetricReportHook(unittest.TestCase):
             targets = vllm_conftest.vllm_targets.__wrapped__(orch, variant, "single")
         self.assertEqual(targets, (("node-a",),))
         bind.assert_called_once_with(run_nodes="node-a")
+
+    def test_disaggregated_targets_record_the_prefill_and_decode_nodes(self):
+        topology = EffectiveDisaggTopology(
+            prefill=EffectiveVllmTopology("distributed", ("node-a",), 1),
+            decode=EffectiveVllmTopology("distributed", ("node-b", "node-c"), 1),
+        )
+        variant = SimpleNamespace(bind_effective_topology=mock.Mock(), check_disaggregation_connector=mock.Mock())
+        with (
+            mock.patch.object(vllm_conftest, "resolve_vllm_topology", return_value=topology),
+            mock.patch.object(vllm_conftest, "bind_runtime_provenance") as bind,
+        ):
+            targets = vllm_conftest.vllm_targets.__wrapped__(SimpleNamespace(hosts=[]), variant, "disaggregated")
+        self.assertEqual(targets, (("node-a",), ("node-b", "node-c")))
+        bind.assert_called_once_with(
+            run_nodes="node-a,node-b,node-c", prefill_nodes="node-a", decode_nodes="node-b,node-c"
+        )
 
     def test_collection_order_keeps_teardown_last(self):
         names = [

@@ -91,6 +91,7 @@ class TestVllmTopology(unittest.TestCase):
         tests = ListPlugin.discover_tests()["cvs"]
         self.assertIn("vllm_single", tests)
         self.assertIn("vllm_distributed", tests)
+        self.assertIn("vllm_disagg_distributed", tests)
         self.assertNotIn("vllm", tests)
 
 
