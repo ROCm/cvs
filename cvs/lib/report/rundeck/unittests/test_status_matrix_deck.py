@@ -46,6 +46,24 @@ class TestStatusMatrixDeck(unittest.TestCase):
             ["Node", "Check", "Result", "Passed", "Failed", "Status", "Message", "Logs"],
         )
 
+    def test_run_card_has_no_platform_rows_when_none_was_read(self):
+        labels = [row[0] for row in self.payload["run_card_display"]]
+        self.assertNotIn("GPU model", labels)
+        self.assertNotIn("ROCm version", labels)
+
+    def test_run_card_shows_the_platform_read_in_the_session(self):
+        profile = load_json_profile("anc_test_gpu")
+        store = {"cvs_results_dict": _ANC_RESULTS, "inf_res_dict": _ANC_RESULTS}
+        provenance = {"gpu_model": "MI355X", "rocm_version": "7.0.0 (2 nodes), 6.4.1 (1 node)"}
+        payload = build_rundeck_payload(profile=profile, store=store, provenance=provenance, cvs_version="dev")
+        rows = {row[0]: row[1] for row in payload["run_card_display"]}
+        self.assertEqual(rows["GPU model"], "MI355X")
+        self.assertEqual(rows["ROCm version"], "7.0.0 (2 nodes), 6.4.1 (1 node)")
+        self.assertEqual(rows["Cluster"], "helios")
+        html = render_rundeck_html(payload)
+        self.assertIn("GPU model", html)
+        self.assertIn("6.4.1 (1 node)", html)
+
     def test_overall_status_is_fail(self):
         self.assertEqual(self.payload["overall_status"], "fail")
 

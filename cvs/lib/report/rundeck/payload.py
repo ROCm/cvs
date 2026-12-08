@@ -17,6 +17,7 @@ from cvs.lib.report.inference_payload import (
     build_run_card_display,
 )
 from cvs.lib.report.panels.panel_builder import ComparisonPanelBuilder
+from cvs.lib.report.platform_info import add_platform_rows
 from cvs.lib.report.profile import DeckProfile
 from cvs.lib.report.rundeck.config_adapter import resolve_report_config
 from cvs.lib.report.rundeck.dataset_builders.registry import build_datasets
@@ -153,7 +154,8 @@ class RundeckPayloadBuilder:
         # ANC have none, so they use the node-check summary.
         if self.builder_id == "status_matrix":
             if not (self.profile_dict.get("hooks") or {}).get("run_card_display"):
-                run_card_display = active_data.get("run_card_display") or run_card_display
+                run_card_display = add_platform_rows(active_data.get("run_card_display") or run_card_display, prov)
+                active_data["run_card_display"] = run_card_display
             results_table = active_data.get("results_table") or {}
             sweep_fields = {}
         else:
