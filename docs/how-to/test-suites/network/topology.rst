@@ -86,7 +86,9 @@ CVS reports what it cannot answer instead of guessing. With no same-switch pair 
 
 Pairs follow the same ``coverage`` setting as the bandwidth matrix, cross-node only, and each pair is measured once because latency is symmetric. Under ``quick`` the two reference nodes would otherwise serialize the whole run, so CVS keeps every same-switch pair and samples the rest. Measurements run in rounds in which no NIC appears twice, so each is taken on an otherwise idle NIC. Every process carries its own timeout, so none outlives the run even if the connection to the node drops; the stage fails if one is still running afterwards.
 
-``ib_write_lat`` comes from perftest. CVS looks in ``PATH``, ``/usr/bin``, ``/usr/local/bin``, ``/opt/perftest/bin`` and the ibperf suite's own install location (``/home/<user>/INSTALL/perftest``), and skips with that list when it is on fewer than two nodes. Set ``traceroute`` to ``true`` to also record ``traceroute`` output between NIC addresses; these switches often do not answer it, so it is supporting evidence in ``topology.json`` and never decides a result.
+``ib_write_lat`` comes from perftest. CVS looks in ``PATH``, ``/usr/bin``, ``/usr/local/bin``, ``/opt/perftest/bin`` and the ibperf suite's own install location (``/home/<user>/INSTALL/perftest``), and skips with that list when it is on fewer than two nodes.
+
+Before any RDMA happens, ``ib_write_lat`` exchanges queue-pair details over an ordinary TCP connection. CVS points that at the node address from the cluster file, not at the backend NIC's own address: on a routed fabric the backend NICs are point-to-point ``/31`` links towards the switch and carry no host-to-host IP traffic, so dialling them never connects. Which link is measured is fixed by the RDMA device and GID index, so this changes only the rendezvous. The nodes therefore need to reach each other on their cluster-file addresses, and the latency port (18515 by default, ``CVS_TOPO_LAT_PORT``) must not be blocked between them. Set ``traceroute`` to ``true`` to also record ``traceroute`` output between NIC addresses; these switches often do not answer it, so it is supporting evidence in ``topology.json`` and never decides a result.
 
 The Run Deck adds a node-by-node grid coloured by estimated switch count, with the latency and its distance from the baseline on each cell's hover, plus the proximity groups and a hostfile ordering hint. ``topology.json`` carries the tiers, the per-switch estimate, every measured pair and the nodes that went unmeasured, under ``proximity``.
 
@@ -126,6 +128,10 @@ Troubleshooting
      - The node dropped out after discovery. Check its connectivity and the reduced-coverage warnings in the run log.
    * - ``CVS_TOPO_NICS matched no usable NIC``
      - The override names no NIC that exists and is up on any node. Correct it or unset it.
+   * - ``no LLDP neighbour could be read``
+     - ``test_proximity`` has no switch map, because rail validation could not read LLDP on any node. Fix ``test_rail_validation`` first; this is not the same as a single-switch fabric, and no hop count is claimed.
+   * - ``Couldn't connect to`` in the run log
+     - The nodes cannot reach each other on their cluster-file addresses, or the latency port is blocked. Check both, and ``CVS_TOPO_LAT_PORT`` if the port is in use.
    * - ``ib_write_lat was not found``
      - Install perftest, or put ``ib_write_lat`` on ``PATH`` on every node. ``test_proximity`` skips when it is on fewer than two.
    * - ``one-switch baseline could not be established``

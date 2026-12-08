@@ -83,6 +83,9 @@ class TestDocumentedMessages(unittest.TestCase):
         # two moving parts instead of by running pytest here.
         self.assertIn('outlived the run', page)
         self.assertIn(runner.BINARY, page)
+        # Raised by the stage's LLDP gate. Documented because a reader who
+        # sees it must not read it as "the fabric has one switch".
+        self.assertIn('no LLDP neighbour could be read', page)
 
     def test_the_search_path_the_docs_list_is_the_one_discovery_uses(self):
         page = HOW_TO.read_text(encoding='utf-8')

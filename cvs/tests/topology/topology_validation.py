@@ -417,13 +417,36 @@ def _rail_by_endpoint(rails):
 
 
 def _ipv4_by_endpoint(nic_ipv4):
-    """Map each (node, NIC) to its IPv4 address, skipping NICs without one."""
+    """Map each (node, NIC) to its IPv4 address, skipping NICs without one.
+
+    Used for traceroute, which has to leave by the NIC being measured. It is
+    deliberately not used as perftest's rendezvous address -- see
+    :func:`_rendezvous_by_node`.
+    """
     return {
         (node, nic): entry['ipv4']
         for node, by_nic in (nic_ipv4 or {}).items()
         for nic, entry in by_nic.items()
         if entry.get('ipv4')
     }
+
+
+def _rendezvous_by_node(orch):
+    """An address of each node that its peers can open a TCP socket to.
+
+    ``ib_write_lat`` swaps queue-pair details over an ordinary TCP connection
+    before any RDMA starts, so the client needs an address of the server that
+    actually routes. The backend NIC's own address is the wrong choice: on a
+    routed fabric those are point-to-point /31 links towards the switch and
+    carry no host-to-host IP traffic, so the handshake never completes and
+    every pair times out. Measured on 10E, where the NIC addresses are
+    10.2.2.0/31 and 10.4.1.0/31 and do not reach each other.
+
+    The address CVS already uses to reach the node does route, by definition
+    -- it is how the orchestrator got there. Which link is measured is fixed
+    by ``-d`` and ``-x``, so this changes the rendezvous and not the result.
+    """
+    return {node: node for node in orch.all.reachable_hosts}
 
 
 def _proximity_pairs(by_node, rail_by_endpoint, coverage, switch_by_node):
@@ -489,17 +512,26 @@ def test_proximity(orch, topology_state, config_dict, cluster_dict, env_override
                 result = topo_proximity.infer({}, {}, nodes=nodes)
                 pytest.skip('test_rail_validation did not run, so no LLDP switch map is available')
             if rails['mode'] != 'multi_switch':
-                # One switch means every pair is 1 hop by construction, so a
-                # latency run would spend the time to confirm the wiring.
                 # Scoped to the nodes LLDP actually wired: claiming 1 hop for
                 # a node whose neighbours were never read would state a fact
                 # nothing established.
                 wired = sorted(node for node, record in rails['nodes'].items() if record.get('wiring'))
-                reason = (
-                    f'LLDP found {"no switch" if rails["mode"] == "none" else "one switch"}, '
-                    'so every node pair is 1 hop and no latency was measured'
-                )
-                result = topo_proximity.single_switch_result(wired)
+                if wired:
+                    # One switch means every pair is 1 hop by construction, so
+                    # a latency run would spend the time to confirm the wiring.
+                    result = topo_proximity.single_switch_result(wired)
+                    reason = 'LLDP found one switch, so every node pair is 1 hop and no latency was measured'
+                else:
+                    # Nothing was read, which is not the same as reading it and
+                    # finding one switch. Saying "LLDP found no switch, so every
+                    # node pair is 1 hop" would state a hop count nothing
+                    # established -- seen on 10E, where lldpd is running but its
+                    # socket is not readable, so rail validation failed outright.
+                    result = topo_proximity.infer({}, {}, nodes=nodes)
+                    reason = (
+                        'no LLDP neighbour could be read on any node, so there is no switch map to '
+                        'infer hop counts from; see test_rail_validation'
+                    )
                 for node in sorted(set(nodes) - set(wired)):
                     skipped_by_node[node] = 'no LLDP neighbour was read for this node'
                 pytest.skip(reason)
@@ -566,7 +598,7 @@ def test_proximity(orch, topology_state, config_dict, cluster_dict, env_override
                 pairs,
                 binary_by_node,
                 gid_by_node,
-                ipv4_by_endpoint,
+                _rendezvous_by_node(orch),
                 traffic_class=tclass,
                 tclass_supported=proximity_runner.probe_tclass_support(orch, binary_by_node),
                 base_port=env_overrides.get('LAT_PORT'),

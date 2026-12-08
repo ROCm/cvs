@@ -102,11 +102,13 @@ def _orch(latency_for=None, hosts=NODES, binary=True, nics=('nic0', 'nic1')):
         return {node: '' for node in targets}
 
     def exec_cmd_list(cmd_list, timeout=None, print_console=True):
-        # Reply as each node's own round command asked it to: one tagged log
-        # per client slot, carrying the latency that pair should report.
+        # Reply as the round really would: pair each client slot with the
+        # server slot of the same index to learn which two NICs it measures,
+        # then emit one tagged log per client.
+        slots = _slots(cmd_list)
         out = {}
         for node, command in zip(orch.all.reachable_hosts, cmd_list):
-            out[node] = _reply(command, latency_for)
+            out[node] = _reply(command, slots, latency_for)
         return out
 
     orch.exec.side_effect = exec_
@@ -114,25 +116,30 @@ def _orch(latency_for=None, hosts=NODES, binary=True, nics=('nic0', 'nic1')):
     return orch
 
 
-# Anchored on the redirect rather than on whatever flag precedes the address,
-# so an option added between them (--tclass is already there) cannot silently
-# stop this fixture matching and turn every pair into "no result".
-_CLIENT_RE = re.compile(r'-d (?P<nic>\S+)[^;]*? (?P<peer>\d+(?:\.\d+){3}) > "\$LATDIR"/(?P<tag>c[A-Za-z0-9_]+)')
+# Every invocation names its device and writes to a tag that encodes its role
+# (s = server, c = client) and its slot number within the round.
+_INVOCATION_RE = re.compile(r'-d (?P<nic>\S+)[^\n]*?"\$LATDIR"/(?P<role>[sc])(?P<slot>p\d+)')
 
 
-def _reply(command, latency_for):
-    """Build the output the given round command would have produced.
+def _slots(cmd_list):
+    """Map each round slot to the server NIC and client NIC it measures."""
+    found = {}
+    for command in cmd_list:
+        for match in _INVOCATION_RE.finditer(command):
+            found.setdefault(match.group('slot'), {})[match.group('role')] = match.group('nic')
+    return found
 
-    Each client invocation names its own NIC and the peer address it dials,
-    and _nic_ipv4 puts the peer's NIC index in the third octet, so the pair
-    being measured is recoverable from the command the stage really built.
-    """
+
+def _reply(command, slots, latency_for):
+    """Build the output the given round command would have produced."""
     text = ''
-    for match in _CLIENT_RE.finditer(command):
-        tag = match.group('tag')
-        own_nic = match.group('nic')
-        peer_nic = f'nic{match.group("peer").split(".")[2]}'
-        value = latency_for(own_nic, peer_nic)
+    for match in _INVOCATION_RE.finditer(command):
+        if match.group('role') != 'c':
+            continue
+        slot = match.group('slot')
+        pair = slots.get(slot, {})
+        value = latency_for(pair.get('s', ''), pair.get('c', ''))
+        tag = f'c{slot}'
         text += f'{runner.LOG_BEGIN}|{tag}\n{_lat_row(value)}\n{runner.RC_MARKER}|{tag}|0\n{runner.LOG_END}|{tag}\n'
     return text
 
@@ -253,6 +260,21 @@ class TestProximityStage(unittest.TestCase):
         with self.assertRaises(pytest.skip.Exception) as raised:
             _run(_orch(), state)
         self.assertIn('test_rail_validation did not run', str(raised.exception))
+
+    def test_no_lldp_anywhere_does_not_claim_one_hop(self):
+        # Found on 10E: lldpd was running but its socket was unreadable, so
+        # rail validation failed and every node had empty wiring. Saying
+        # "LLDP found no switch, so every node pair is 1 hop" stated a hop
+        # count nothing had established.
+        rails = _rails(mode='none')
+        for record in rails['nodes'].values():
+            record['wiring'] = {}
+        state = _state(rails=rails)
+        with self.assertRaises(pytest.skip.Exception) as raised:
+            _run(_orch(), state)
+        self.assertIn('no LLDP neighbour could be read', str(raised.exception))
+        self.assertNotIn('1 hop', str(raised.exception))
+        self.assertEqual(state['proximity']['result']['node_hops'], {})
 
     def test_a_node_without_an_lldp_neighbour_is_not_claimed_as_one_hop(self):
         rails = _rails(mode='single_switch')
