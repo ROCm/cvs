@@ -610,27 +610,25 @@ class TestDmesgMigrations(unittest.TestCase):
         self.assertIn("analysis_range_start", passed_args)
         self.assertNotIn("analysis_range_end", passed_args)
 
-    def test_node_clock_now_runs_date_on_every_node(self):
+    def test_node_epoch_now_runs_date_on_every_node(self):
         phdl = MagicMock()
-        phdl.exec.return_value = {"node1": "Mon Jun  5 08:00:00"}
+        phdl.exec.return_value = {"node1": "1790000000\n"}
 
-        self.assertEqual(verify_lib.node_clock_now(phdl), {"node1": "Mon Jun  5 08:00:00"})
-        phdl.exec.assert_called_once_with('date +"%a %b %e %H:%M:%S"')
+        self.assertEqual(verify_lib.node_epoch_now(phdl), {"node1": "1790000000\n"})
+        phdl.exec.assert_called_once_with("date +%s")
 
-    def test_dmesg_analysis_args_since_bounds_start_only(self):
-        args = verify_lib.dmesg_analysis_args_since({"node1": "Mon Jun  5 08:00:27"})
+    def test_node_start_epoch_reads_first_node(self):
+        self.assertEqual(verify_lib.node_start_epoch({"node1": "1790000000\n", "node2": "1790000005\n"}), 1790000000)
 
-        start = args["analysis_range_start"]
-        self.assertEqual((start.month, start.day, start.hour, start.minute, start.second), (6, 5, 8, 0, 27))
-        self.assertNotIn("analysis_range_end", args)
-        self.assertEqual(args["error_regex"], verify_lib.cvs_dmesg_error_regex())
+    def test_node_start_epoch_is_none_for_bad_output(self):
+        self.assertIsNone(verify_lib.node_start_epoch({"node1": "garbage\n"}))
+        self.assertIsNone(verify_lib.node_start_epoch({}))
 
-    def test_dmesg_analysis_args_since_warns_when_time_is_unparseable(self):
-        with self.assertLogs(verify_lib.log, level="WARNING") as logs:
-            args = verify_lib.dmesg_analysis_args_since({"node1": "garbage"})
-
-        self.assertNotIn("analysis_range_start", args)
-        self.assertIn("whole kernel ring buffer", logs.output[0])
+    def test_kernel_journal_since_cmd_bounds_by_epoch(self):
+        self.assertEqual(
+            verify_lib.kernel_journal_since_cmd(1790000000),
+            "sudo -n /usr/bin/journalctl -k -o short-iso --since @1790000000",
+        )
 
     @patch("cvs.lib.verify_lib.fail_test")
     @patch.object(verify_lib.node_scraper_adapter, "parse_dmesg")

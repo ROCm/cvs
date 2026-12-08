@@ -477,22 +477,22 @@ _CVS_DATE_CMD = 'date +"%a %b %e %H:%M:%S"'
 _DMESG_DURING_TEST_LOG_LINE_CAP = 500
 
 
-def node_clock_now(phdl):
-    """Return each node's current time as {node: str}, in the format the dmesg window helpers parse."""
-    return phdl.exec(_CVS_DATE_CMD)
+def node_epoch_now(phdl):
+    """Return each node's current Unix time in whole seconds as {node: str}, from the node's own clock."""
+    return phdl.exec('date +%s')
 
 
-def dmesg_analysis_args_since(start_time_dict):
-    """Analysis args that keep only dmesg events at or after the first node's start time.
+def node_start_epoch(start_epoch_dict):
+    """Return the first node's start time as Unix seconds, or None when its output is not a number."""
+    if not start_epoch_dict:
+        return None
+    text = str(next(iter(start_epoch_dict.values())) or '').strip()
+    return int(text) if text.isdigit() else None
 
-    Meant for callers that parse a dmesg they fetched themselves. When the start
-    time cannot be parsed the args carry no bound, so the whole buffer is scanned;
-    that is logged because it brings back events from before the run.
-    """
-    analysis_args = _clock_window_analysis_args(start_time_dict, None, till_end_flag=True)
-    if 'analysis_range_start' not in analysis_args:
-        log.warning('dmesg start time %r could not be parsed; scanning the whole kernel ring buffer', start_time_dict)
-    return analysis_args
+
+def kernel_journal_since_cmd(start_epoch):
+    """Kernel journal entries logged at or after start_epoch (Unix seconds)."""
+    return f'sudo -n /usr/bin/journalctl -k -o short-iso --since @{int(start_epoch)}'
 
 
 def dmesg_during_test_enabled(config_dict):

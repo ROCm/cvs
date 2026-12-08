@@ -97,8 +97,8 @@ def lifecycle():
 
 @pytest.fixture(scope="module", autouse=True)
 def session_start_time(orch):
-    """Each node's clock when this module starts, so the dmesg check ignores earlier boot-time events."""
-    return node_clock_now(orch.all)
+    """Each node's Unix time when this module starts; the kernel journal check reads entries from then on."""
+    return node_epoch_now(orch.all)
 
 
 @pytest.fixture(scope="module")
@@ -746,28 +746,35 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     Args:
       phdl: Remote execution handle with exec(cmd: str) -> dict[node, str].
       config_dict: Unused; kept for consistent test signature.
-      session_start_time: Per-node clock captured when the module started.
+      session_start_time: Per-node Unix time captured when the module started.
 
     Notes:
       - globals.error_list is reset at test start; fail_test() accumulates failures.
-      - Only events logged at or after session_start_time are checked, so stale
-        boot-time events in the kernel ring buffer do not fail a healthy node.
+      - Reads the kernel journal from the first node's start time, so stale boot-time
+        events in the kernel ring buffer do not fail a healthy node. Each node's
+        clock is assumed NTP-synced, as in verify_dmesg_for_errors.
+      - Needs passwordless sudo for journalctl -k.
     """
 
     globals.error_list = []
-    # One dmesg read feeds both checks. Split that shared time evenly so
+    start_epoch = node_start_epoch(session_start_time)
+    if start_epoch is None:
+        fail_test(f'could not read the start time from the nodes ({session_start_time}); not scanning the kernel log')
+        update_test_result()
+        return
+    # One journal read feeds both checks. Split that shared time evenly so
     # neither stage clock owns the whole command.
     started = time.perf_counter()
     out_dict = orch.all.exec(
         linux_utils._sudo_n_or_denied(
-            'sudo -n /usr/bin/dmesg --time-format iso -x',
+            kernel_journal_since_cmd(start_epoch),
             "egrep -v 'ALLOWED|DENIED' --color=never",
         ),
         print_console=False,
     )
     denied_nodes = [node for node, output in out_dict.items() if 'CVS_CMD_DENIED' in str(output)]
     readable = {node: output for node, output in out_dict.items() if node not in denied_nodes}
-    events_by_node = parse_dmesg_nodes(readable, dmesg_analysis_args_since(session_start_time))
+    events_by_node = parse_dmesg_nodes(readable, cvs_dmesg_analysis_args())
     driver_records, driver_messages, reset_records, reset_messages = host_configs_rundeck.eval_dmesg_node_events(
         events_by_node, denied_nodes=denied_nodes
     )
