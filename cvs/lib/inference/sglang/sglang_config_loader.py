@@ -651,26 +651,6 @@ def _runs_rule(config):
     return rows
 
 
-def _acc_cells_to_niah_entries(config, acc_cells):
-    """Map old ``ACC_`` cells onto the config's own NIAH entries by ISL and OSL; a cell with no entry drops."""
-    custom_eval = (config.get("accuracy") or {}).get("custom_eval") or []
-    entry_ids = {
-        (str(entry.get("isl")), str(entry.get("osl"))): entry.get("id")
-        for entry in custom_eval
-        if isinstance(entry, dict) and entry.get("type") == "niah"
-    }
-    rows = {}
-    for key, cell in acc_cells.items():
-        entry_id = entry_ids.get(_ACC_CELL_RE.fullmatch(key).groups())
-        if entry_id is None:
-            rows[("thresholds", key)] = OLD_KEY_DROPPED
-        else:
-            rows[("thresholds", key)] = OldKey(
-                ("thresholds", "accuracy", "custom_eval", entry_id), value=_converted_specs(cell)
-            )
-    return rows
-
-
 def _niah_rule(mode):
     """NIAH runs only in disaggregated mode with ``lng_ctx_activate`` true; otherwise its keys drop."""
 
@@ -679,8 +659,6 @@ def _niah_rule(mode):
         acc_cells = {key: cell for key, cell in _threshold_cells(config).items() if _ACC_CELL_RE.fullmatch(key)}
         if niah is None and not acc_cells:
             return {}
-        if niah is None and mode == "disaggregated":
-            return _acc_cells_to_niah_entries(config, acc_cells)
         used = mode == "disaggregated" and long_context_requested(_server(config).get("lng_ctx_activate"))
         if not used:
             rows = {("thresholds", key): OLD_KEY_DROPPED for key in acc_cells}
