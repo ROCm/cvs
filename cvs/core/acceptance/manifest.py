@@ -87,6 +87,13 @@ def is_pending(value):
     return isinstance(value, str) and bool(_PENDING_RE.fullmatch(value))
 
 
+def is_inside_attempt(path):
+    """True for a non-empty relative path that cannot climb out of the attempt folder."""
+    if not isinstance(path, str) or not path.strip() or os.path.isabs(path):
+        return False
+    return '..' not in path.replace('\\', '/').split('/')
+
+
 def strip_comments(node):
     """A copy of ``node`` without ``_`` keys at any level; they are comments."""
     if isinstance(node, dict):
@@ -288,8 +295,7 @@ def _check_top(data):
     version = guide.get('guide_version')
     if not isinstance(version, str) or not version.strip():
         problems.append('guide.guide_version: must be a non-empty string')
-    gen_dir = data.get('config_gen_dir', DEFAULT_CONFIG_GEN_DIR)
-    if not isinstance(gen_dir, str) or os.path.isabs(gen_dir) or '..' in gen_dir.replace('\\', '/').split('/'):
+    if not is_inside_attempt(data.get('config_gen_dir', DEFAULT_CONFIG_GEN_DIR)):
         problems.append('config_gen_dir: must be a relative path inside the attempt folder')
     if not isinstance(data['acceptance_check_list'], list):
         problems.append('acceptance_check_list: must be a list')

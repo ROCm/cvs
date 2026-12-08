@@ -6,3 +6,9 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 cvs accept: run an acceptance guide requirement by requirement from an acceptance manifest.
 '''
+
+PREVIEW = True
+PREVIEW_NOTICE = (
+    'PREVIEW: cvs accept is a preview feature. The acceptance manifests, the results and the '
+    'summary format may change in a later CVS release.'
+)
