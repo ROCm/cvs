@@ -1573,6 +1573,7 @@ def _prepare_loopback_nodes(nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, te
     """Keep the nodes whose GPU cards are fully mapped and match the most common card list.
 
     Returns the same ``(roles, cards, excluded)`` as ``_prepare_pair_roles``; every kept node runs on its own.
+    When no node is usable it returns ``({}, [], nodes)``, so ``cards`` is only meaningful with non-empty roles.
     """
     node_cards = {}
     for node in nodes:
@@ -1591,7 +1592,9 @@ def _prepare_loopback_nodes(nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, te
             )
             continue
         node_cards[node] = tuple(cards)
-    common = Counter(node_cards.values()).most_common(1)[0][0] if node_cards else ()
+    if not node_cards:
+        return {}, [], list(nodes)
+    common = Counter(node_cards.values()).most_common(1)[0][0]
     for node, cards in list(node_cards.items()):
         if cards != common:
             fail_test(

@@ -2497,6 +2497,22 @@ class TestPathAwareRunners(IbPerfCommandFixtures, unittest.TestCase):
         self.assertIn('node2', globals.error_list[0])
         self.assertNotIn('node2', self.bck_nic_dict)
 
+    def test_loopback_with_every_node_unmapped_runs_nothing(self):
+        for node in ('node1', 'node2'):
+            del self.hip_dev_dict[node]['card0']
+        result = self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        self.assertEqual(result, {})
+        self.phdl.exec_cmd_list.assert_not_called()
+        self.assertEqual(self.bck_nic_dict, {})
+        self.assertEqual(len(globals.error_list), 2)
+
+    def test_prepare_loopback_nodes_returns_no_roles_and_no_cards_when_none_is_usable(self):
+        with patch.object(ibperf_lib, 'fail_test'):
+            roles, cards, excluded = ibperf_lib._prepare_loopback_nodes(
+                ['node1', 'node2'], self.gpu_nic_dict, {}, self.hip_dev_dict, 'ib_write_bw'
+            )
+        self.assertEqual((roles, cards, excluded), ({}, [], ['node1', 'node2']))
+
     def test_loopback_server_log_errors_and_exit_code_fail(self):
         phdl = MagicMock()
         phdl.exec.return_value = {'node1': 'Failed to init\nperftest_rc=2\n'}
