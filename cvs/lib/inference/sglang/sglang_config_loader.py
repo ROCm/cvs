@@ -101,9 +101,6 @@ _LM_EVAL_FIELDS = frozenset(
 _LM_EVAL_BENCH_IDS = ("lm_eval_hellaswag", "lm_eval_gsm8k")
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
 
-# The client starts polling 60 s after launch and polls every 90 s.
-
-
 SglangBlock = create_model(
     "SglangBlock",
     __base__=_Forbid,
@@ -132,6 +129,8 @@ def _gated_kinds(config):
 
 def _check_sglang(self):
     refuse_false(self.server_params.engine_args, "server_params.engine_args")
+    if self.server_params.max_model_length is not None and "context_length" in self.server_params.engine_args:
+        raise ValueError("set the context length once: server_params.max_model_length or engine_args.context_length")
     wrong = _gated_kinds(self)
     if wrong:
         raise ValueError(

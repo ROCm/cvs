@@ -1256,9 +1256,10 @@ class TestServerReadySchedule(unittest.TestCase):
                     mock.patch.object(
                         SglangDisaggPD, 'poll_for_server_ready', side_effect=[prefill_ready_on, 1]
                     ) as poll,
-                    mock.patch.object(sglang_common.time, 'sleep'),
+                    mock.patch.object(sglang_common.time, 'sleep') as sleep,
                 ):
                     controller.poll_and_check_server_ready()
+                sleep.assert_called_once_with(120)
                 self.assertEqual(
                     poll.call_args_list, [mock.call(0, 'prefill', 16), mock.call(0, 'decode', decode_iterations)]
                 )

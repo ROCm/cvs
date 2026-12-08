@@ -891,11 +891,22 @@ class TestChecksAndModes(_Case):
                 self.assertIn("--context-length 32768", flags)
                 self.assertNotIn("--chunked-prefill-size", flags)
 
+    def test_context_length_set_twice_fails(self):
+        config = _new_config()
+        config["server_params"]["max_model_length"] = 32768
+        config["server_params"]["engine_args"]["context_length"] = 65536
+        with self.assertRaisesRegex(ConfigError, "set the context length once"):
+            self.load(config, thresholds=NEW_THRESHOLDS)
+
     def test_long_context_flags_checked_at_load(self):
         config = _new_config()
         config["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
-        with self.assertRaisesRegex(ConfigError, "SGLang long-context runs and NIAH need server_params"):
+        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.max_model_length\s*$"):
             self.load(config, thresholds=NEW_THRESHOLDS)
+        niah = _new_config()
+        niah["accuracy"]["custom_eval"] = [{"type": "niah", "id": "a", "isl": 1000}]
+        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.long_context\.chunked_prefill_size\s*$"):
+            self.load(niah, mode="disaggregated", thresholds=NEW_THRESHOLDS)
         old = _old_config()
         old["server_params"].update({"lng_ctx_activate": True, "chunked_prefill_size": "8192"})
         loaded = self.load(old, mode="disaggregated")
