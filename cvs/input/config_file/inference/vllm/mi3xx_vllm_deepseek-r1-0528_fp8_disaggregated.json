@@ -1,0 +1,145 @@
+{
+  "_comment": "MI3xx disaggregated prefill/decode serving workload for DeepSeek-R1-0528 FP8: one prefill instance and one decode instance, each TP8 on its own eight-GPU node, with the KV cache moved between them by the connector that server_params.kv_connector names. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+  "hf_id": "deepseek-ai/DeepSeek-R1-0528",
+  "enforce_thresholds": false,
+  "threshold_json": "mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json",
+  "paths": {
+    "_comment": "Host and container paths for model access, artifacts, and Hugging Face authentication.",
+    "shared_fs": "/home/{user-id}",
+    "models_dir": "/models",
+    "log_dir": "{shared_fs}/LOGS",
+    "hf_token_file": "{shared_fs}/.hf_token"
+  },
+  "container": {
+    "_comment": "Container definition and static environment inherited by the prefill and decode servers, the proxy, and the benchmark and accuracy commands.",
+    "lifetime": "per_run",
+    "name": "vllm_deepseek-r1-0528_fp8_disaggregated_mi3xx",
+    "image": "rocm/vllm:rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0",
+    "_comment_socket_interfaces": "A role that spans more than one host also needs NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME set together: NCCL_SOCKET_IFNAME is the Linux netdev of the selected RNICs, and the other two generally use the frontend or control-plane NIC. With NCCL_IB_HCA set here, CVS does not discover the HCAs.",
+    "env": {
+      "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
+      "NCCL_SOCKET_IFNAME": "eno0",
+      "GLOO_SOCKET_IFNAME": "eno0",
+      "TP_SOCKET_IFNAME": "eno0",
+      "NCCL_IB_GID_INDEX": "3",
+      "NCCL_DEBUG": "ERROR",
+      "GPU_ARCHS": "gfx942",
+      "VLLM_ROCM_USE_AITER": "1",
+      "VLLM_ROCM_USE_AITER_MHA": "0",
+      "VLLM_ROCM_USE_AITER_MLA": "0",
+      "VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS": "0",
+      "VLLM_ENGINE_READY_TIMEOUT_S": "1800"
+    },
+    "runtime": {
+      "name": "docker",
+      "args": {
+        "network": "host",
+        "ipc": "host",
+        "privileged": true,
+        "_comment_bnxt_mount": "Broadcom Thor2 (bnxt_re). Bind-mounts host /usr/local/lib/libbnxt_re-rdmav34.so read-only onto the container libibverbs provider path. Delete this entry when the nodes have no Thor2 library; docker run fails if the host path is missing.",
+        "_comment_ionic_mounts": "AMD Pensando Ionic / AINIC. Bind-mounts libionic.so, libionic.so.1, the versioned libionic.so.1.* soname, libibverbs/libionic-rdmav34.so, and /etc/libibverbs.d/ionic.driver. Replace its <changeme> entry with the versioned soname from readlink -f /usr/lib/x86_64-linux-gnu/libionic.so.1, as _volumes_example shows. Delete these entries when the nodes have no Ionic stack; docker run fails if a host path is missing.",
+        "_comment_models_mount": "Replace the models-mount <changeme> entry with the host directory that holds the weights, mounted read-only at /models/DeepSeek-R1-0528, as _volumes_example shows.",
+        "volumes": [
+          "/home/{user-id}:/home/{user-id}",
+          "<changeme>",
+          "/dev/infiniband:/dev/infiniband",
+          "/usr/local/lib/libbnxt_re-rdmav34.so:/usr/lib/x86_64-linux-gnu/libibverbs/libbnxt_re-rdmav34.so:ro",
+          "/usr/lib/x86_64-linux-gnu/libibverbs.so.1:/usr/lib/x86_64-linux-gnu/libibverbs.so.1:ro",
+          "/lib/libibverbs.d:/lib/libibverbs.d"
+        ],
+        "_volumes_example": [
+          "/data/models/DeepSeek-R1-0528:/models/DeepSeek-R1-0528:ro",
+          "/usr/lib/x86_64-linux-gnu/libionic.so.1.<version>:/usr/lib/x86_64-linux-gnu/libionic.so.1.<version>:ro"
+        ],
+        "devices": [
+          "/dev/dri",
+          "/dev/kfd"
+        ]
+      },
+      "_comment": "Docker runtime and launch arguments applied on every participating node."
+    },
+    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (NixlConnector needs the ROCm NIXL package with UCX; MoRIIOConnector needs amd_mori; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
+    "_comment_gpu_arch": "These backend settings follow the MI325X (gfx942) distributed config; revalidate them before using another GPU architecture."
+  },
+  "server_params": {
+    "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in prefill_engine_args or decode_engine_args. CVS writes each role's kv_transfer_config from kv_connector, so do not set kv_transfer_config in engine_args.",
+    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_connector is NixlConnector, MoRIIOConnector or MooncakeConnector. NixlConnector serves each instance's side channel from side_channel_port. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
+    "_comment_roles": "The first half of the cluster hosts serves prefill and the second half serves decode; set prefill_nnodes for an uneven split. tp, pp, dp and ep apply to each instance, so tp is the GPU count of one role and the cell keys carry it.",
+    "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
+    "model": "/models/DeepSeek-R1-0528",
+    "tp": 8,
+    "pp": 1,
+    "port": 8888,
+    "master_port": 29501,
+    "max_model_length": 2056,
+    "engine_args": {
+      "trust_remote_code": true,
+      "gpu_memory_utilization": 0.85
+    },
+    "kv_connector": "NixlConnector",
+    "kv_connector_extra_config": {},
+    "prefill_port": 8100,
+    "decode_port": 8200,
+    "prefill_engine_args": {
+      "max_num_seqs": 64,
+      "max_num_batched_tokens": 8192
+    },
+    "decode_engine_args": {
+      "max_num_seqs": 256,
+      "max_num_batched_tokens": 512
+    },
+    "bootstrap_port": 8998,
+    "proxy_ping_port": 36367,
+    "handshake_port": 6301,
+    "notify_port": 61005,
+    "side_channel_port": 5600
+  },
+  "benchmark_params": {
+    "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "num_prompts": 256,
+    "random_range_ratio": 0.0,
+    "seed": 0,
+    "request_rate": "inf",
+    "burstiness": 1.0,
+    "random_prefix_len": 0,
+    "tokenizer_mode": "auto",
+    "client_args": {
+      "trust_remote_code": true
+    }
+  },
+  "timeouts": {
+    "_comment": "Seconds from launch to ready prefill and decode servers, and for one cell's client run. The server_ready_s budget allows slow checkpoint loading; it does not resolve tokenizer, backend or runtime compatibility failures.",
+    "server_ready_s": 5430,
+    "client_s": 5410
+  },
+  "_comment_sweeps": "Canonical run cells; entries override benchmark_params for that cell.",
+  "sweeps": {
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16": {},
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=32": {},
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {},
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128": {}
+  },
+  "_comment_runs": "Explicit ordered run cells to execute.",
+  "runs": [
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16",
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=32",
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64",
+    "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128"
+  ],
+  "_comment_validation": "The prefill/decode handoff and these settings have not been validated on hardware, and do not establish model accuracy or calibrated performance thresholds.",
+  "accuracy": {
+    "lm_eval": {
+      "tasks": [
+        {
+          "id": "gsm8k_flex",
+          "task": "gsm8k",
+          "num_fewshot": 5,
+          "num_concurrent": 4
+        }
+      ]
+    }
+  },
+  "vllm": {
+    "distributed_executor_backend": "mp"
+  }
+}

@@ -14,7 +14,7 @@
     "_comment": "Container definition and static environment inherited by the prefill and decode servers, the proxy, and the benchmark and accuracy commands.",
     "lifetime": "per_run",
     "name": "vllm_deepseek-v4-flash_base_disaggregated_mi3xx",
-    "image": "rocm/vllm:rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0",
+    "image": "vllm/vllm-openai-rocm:v0.34.0",
     "_comment_socket_interfaces": "A role that spans more than one host also needs NCCL_SOCKET_IFNAME, GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME set together: NCCL_SOCKET_IFNAME is the Linux netdev of the selected RNICs, and the other two generally use the frontend or control-plane NIC. With NCCL_IB_HCA set here, CVS does not discover the HCAs.",
     "env": {
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
@@ -27,8 +27,7 @@
       "VLLM_ROCM_USE_AITER_MHA": "0",
       "GPU_ARCHS": "gfx942",
       "VLLM_ROCM_USE_AITER_FP4BMM": "0",
-      "VLLM_ENGINE_READY_TIMEOUT_S": "1800",
-      "VLLM_USE_V2_MODEL_RUNNER": "0"
+      "VLLM_ENGINE_READY_TIMEOUT_S": "1800"
     },
     "runtime": {
       "name": "docker",
@@ -78,8 +77,7 @@
       "gpu_memory_utilization": 0.85,
       "tokenizer_mode": "deepseek_v4",
       "moe_backend": "triton",
-      "enable_chunked_prefill": true,
-      "enforce_eager": true
+      "enable_chunked_prefill": true
     },
     "kv_connector": "NixlConnector",
     "kv_connector_extra_config": {},
