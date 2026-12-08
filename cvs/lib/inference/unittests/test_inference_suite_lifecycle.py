@@ -59,6 +59,33 @@ class TestSetupSshd(unittest.TestCase):
         self.assertTrue(orch.commands)
 
 
+class TestAccuracyEvalModelNames(unittest.TestCase):
+    """The served alias is what the server answers to; the tokenizer still loads from the model path."""
+
+    def _variant(self, served_model_name=None):
+        options = {"served_model_name": served_model_name} if served_model_name else {}
+        return SimpleNamespace(
+            lm_eval_tasks=lambda: [SimpleNamespace(id="gsm8k")],
+            server_params=SimpleNamespace(port=8000, model="/models/m", engine_args=options),
+            paths=SimpleNamespace(log_dir="/logs"),
+            enforce_thresholds=False,
+        )
+
+    def _accuracy_kwargs(self, variant):
+        request = SimpleNamespace(node=SimpleNamespace(nodeid="test_accuracy_eval"))
+        with patch.object(lifecycle_mod, "run_accuracy_tasks", return_value={}) as run:
+            lifecycle_mod.test_accuracy_eval(FakeOrch(), variant, "gsm8k", InferenceLifecycle(), request)
+        return run.call_args.kwargs
+
+    def test_served_name_is_the_model_id_and_the_path_stays_the_tokenizer(self):
+        kwargs = self._accuracy_kwargs(self._variant("llama70b"))
+        self.assertEqual((kwargs["model_id"], kwargs["model_path"]), ("llama70b", "/models/m"))
+
+    def test_without_a_served_name_both_are_the_model_path(self):
+        kwargs = self._accuracy_kwargs(self._variant())
+        self.assertEqual((kwargs["model_id"], kwargs["model_path"]), ("/models/m", "/models/m"))
+
+
 class TestDuBytes(unittest.TestCase):
     def test_sums_bytes_across_hosts(self):
         orch = FakeOrch(exec_return={"node0": "1000", "node1": "2000"})

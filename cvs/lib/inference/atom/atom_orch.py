@@ -580,12 +580,14 @@ class AtomJob:
             if rank > 0 and self.nnodes > 1:
                 continue
             rank_log = self._rank_server_log(rank) if self.distributed else self.server_log
+            # The SSH layer can report exit 0 before grep has finished, so only a
+            # matching line in the output counts, as in VllmJob.is_ready.
             out = self._exec_all(
-                f"grep -qiE {shlex.quote(pattern)} {shlex.quote(rank_log)}",
+                f"grep -m1 -iE {shlex.quote(pattern)} {shlex.quote(rank_log)}",
                 detailed=True,
                 hosts=[host],
             )
-            if not out or not all(r["exit_code"] == 0 for r in out.values()):
+            if not out or not all(self.READINESS_RE.search(r.get("output") or "") for r in out.values()):
                 return False
         return True
 
