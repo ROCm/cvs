@@ -303,9 +303,9 @@ def test_atom_inference(
     if poll_readings:
         gpu_results = gpu_results_from_poll(poll_readings, load_s=load_s, load_mb=load_mb)
         merge_gpu_into_results(results, gpu_results)
-        peak = gpu_results.get("gpu.peak_gpu_memory_mb")
+        peak = gpu_results.get("peak_gpu_memory_mb")
         if peak is not None:
-            lifecycle.record(request.node.nodeid, "gpu.peak_gpu_memory_mb", peak, "MB")
+            lifecycle.record(request.node.nodeid, "peak_gpu_memory_mb", peak, "MB")
 
     inf_res_dict[sweep_cell_result_key(variant_config, seq_combo, isl, osl, concurrency)] = results
     client_s = time.monotonic() - t_client
@@ -344,12 +344,10 @@ def test_cell_metrics(
 
     display = _tier_display_metric(metric_tier)
     if metric_tier == "scaling":
-        full = f"scaling.{display}"
         unit = SCALING_METRIC_UNITS.get(display, "%")
     else:
-        full = f"client.{display}"
         unit = _METRIC_UNITS.get(display, metric_tier)
-    value = actuals.get(full)
+    value = actuals.get(display)
     request.node.user_properties.append(("metric_value", value))
     request.node.user_properties.append(("metric_unit", unit))
 
@@ -361,7 +359,7 @@ def test_cell_metrics(
         pytest.fail(f"no threshold specs for tier {metric_tier!r} in cell {cell!r}")
     # ATOM benchmark_serving may omit some tail percentiles even when
     # metric_percentiles requests them; only gate metrics present in actuals.
-    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals, metric_tier=metric_tier)
+    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals)
     if not eval_specs:
         pytest.fail(
             f"no assertable threshold specs for tier {metric_tier!r} in cell {cell!r} "
@@ -381,7 +379,7 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
         pytest.skip(f"accuracy.custom_eval entry {long_context_acc_cell!r} not configured")
 
     cell_specs = _spec_dicts(variant_config.thresholds.accuracy.custom_eval.get(long_context_acc_cell))
-    metric_key = f"accuracy.niah_pass_rate__{cell.id}"
+    metric_key = "pass_rate"
     min_spec = cell_specs.get(metric_key)
     gate = variant_config.enforce_thresholds and isinstance(min_spec, dict) and min_spec.get("kind") == "min"
     expected = float(min_spec["value"]) if gate else 0.0
@@ -407,7 +405,7 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
         pytest.fail(str(e))
     lifecycle.record(request.node.nodeid, "long_context_accuracy", time.monotonic() - t)
     for key, value in actuals.items():
-        lifecycle.record(request.node.nodeid, key, value, "")
+        lifecycle.record(request.node.nodeid, f"{cell.id}.{key}", value, "")
 
     if not variant_config.enforce_thresholds or not cell_specs:
         return
@@ -447,7 +445,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     client_text = next(iter(client_out.values()), "") or ""
 
     actuals = parse_mtp_log_metrics(log_text + "\n" + client_text)
-    actuals["mtp.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
+    actuals["mtp_quality.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
 
     probe_body = json.dumps(
         {
@@ -466,7 +464,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     actuals["accuracy.chat_template_sha256"] = chat_template_sha256(completion)
     ok = chat_template_ok(completion, mq.chat_template_expected_sha256)
     if ok is not None:
-        actuals["accuracy.chat_template_ok"] = ok
+        actuals["mtp_quality.chat_template_match"] = ok
 
     lifecycle.record(request.node.nodeid, "mtp_quality", time.monotonic() - t)
     for metric_key, value in actuals.items():

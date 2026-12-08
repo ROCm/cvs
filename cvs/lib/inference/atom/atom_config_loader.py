@@ -414,6 +414,17 @@ AtomConfig = create_model(
 
 _OLD_BACKEND_DRIVERS = {"atom": "atom", "vllm": "vllm_atom", "vllm_atom": "vllm_atom", "sglang": "sglang"}
 _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
+# ATOM metrics renamed to the shared inference names.
+_OLD_METRIC_NAMES = {
+    "output_tput_per_gpu": "output_throughput_per_gpu",
+    "scaling.efficiency_pct": "scaling_efficiency_pct",
+}
+_OLD_MTP_METRIC_NAMES = {
+    "mtp.acceptance_rate": "spec_acceptance_rate",
+    "mtp.empty_or_repeat_ratio": "mtp_quality.empty_or_repeat_ratio",
+    "accuracy.chat_template_ok": "mtp_quality.chat_template_match",
+}
+_OLD_NIAH_METRIC_PREFIX = "accuracy.niah_pass_rate__"
 _OLD_KEYS = {
     "server_params.tensor_parallelism": "server_params.tp",
     "server_params.pipeline_parallelism": "server_params.pp",
@@ -426,8 +437,6 @@ _OLD_KEYS = {
     "accuracy.tasks": "accuracy.lm_eval.tasks",
     "mtp_quality": "accuracy.mtp_quality",
     "thresholds.quant_parity": "thresholds.accuracy.quant_parity",
-    "thresholds.mtp_quality": "thresholds.accuracy.mtp_quality",
-    "thresholds.long_context_accuracy": "thresholds.accuracy.custom_eval",
     # The architecture comes from the file name, so no field holds it.
     "gpu_arch": OLD_KEY_DROPPED,
     # Main never read these, so every value ran the same and each drops at any value.
@@ -700,6 +709,58 @@ def _accuracy_rule(config):
 
 def _fixed_value_row(value, expected):
     return OLD_KEY_DROPPED if value == expected else OLD_KEY_UNMAPPED
+
+
+def _renamed_specs(specs, names, where):
+    """``specs`` with each old metric name in ``names`` renamed; a section that sets both names fails."""
+    renamed = {}
+    for metric, spec in specs.items():
+        new = names.get(metric, metric)
+        if new != metric and new in specs:
+            raise ValueError(f"thresholds {where} sets both {metric} and {new}; keep {new}")
+        renamed[new] = spec
+    return renamed
+
+
+def _niah_names(entry_id):
+    return {f"{_OLD_NIAH_METRIC_PREFIX}{entry_id}": "pass_rate"}
+
+
+def _accuracy_threshold_rule(config):
+    """The MTP and long-context threshold sections move under accuracy, with the shared metric names."""
+    thresholds = _section(config, "thresholds")
+    accuracy = _section(thresholds, "accuracy")
+    rows = {}
+    if isinstance(thresholds.get("mtp_quality"), dict):
+        value = _renamed_specs(thresholds["mtp_quality"], _OLD_MTP_METRIC_NAMES, "mtp_quality")
+        rows["thresholds.mtp_quality"] = OldKey("thresholds.accuracy.mtp_quality", value=value)
+    mtp = _section(accuracy, "mtp_quality")
+    _renamed_specs(mtp, _OLD_MTP_METRIC_NAMES, "accuracy.mtp_quality")
+    for old, new in _OLD_MTP_METRIC_NAMES.items():
+        if old in mtp:
+            rows[("thresholds", "accuracy", "mtp_quality", old)] = ("thresholds", "accuracy", "mtp_quality", new)
+    if isinstance(thresholds.get("long_context_accuracy"), dict):
+        value = {
+            entry_id: _renamed_specs(specs, _niah_names(entry_id), f"long_context_accuracy.{entry_id}")
+            if isinstance(specs, dict)
+            else specs
+            for entry_id, specs in thresholds["long_context_accuracy"].items()
+        }
+        rows["thresholds.long_context_accuracy"] = OldKey("thresholds.accuracy.custom_eval", value=value)
+    for entry_id, specs in _section(accuracy, "custom_eval").items():
+        if not isinstance(specs, dict):
+            continue
+        _renamed_specs(specs, _niah_names(entry_id), f"accuracy.custom_eval.{entry_id}")
+        old = f"{_OLD_NIAH_METRIC_PREFIX}{entry_id}"
+        if old in specs:
+            rows[("thresholds", "accuracy", "custom_eval", entry_id, old)] = (
+                "thresholds",
+                "accuracy",
+                "custom_eval",
+                entry_id,
+                "pass_rate",
+            )
+    return rows
 
 
 def _dead_default_rule(config):
@@ -988,8 +1049,9 @@ def resolve_old_atom_keys(raw, file_gpu_arch=None):
             _server_timeout_rule,
             _client_timeout_rule,
             _accuracy_rule,
+            _accuracy_threshold_rule,
             _dead_default_rule,
-            old_cell_kind_rule(_OLD_THRESHOLD_KINDS),
+            old_cell_kind_rule(_OLD_THRESHOLD_KINDS, names=_OLD_METRIC_NAMES),
             old_accuracy_rule(_OLD_THRESHOLD_KINDS),
         ),
         message="Deprecated ATOM config keys: {keys}. Use the new names; old keys will be removed in a future release.",

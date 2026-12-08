@@ -203,9 +203,9 @@ true``:
    :header-rows: 1
 
    * - Tier
-     - Example metrics (bare names in thresholds)
+     - Example metrics
    * - ``throughput``
-     - ``output_throughput``, ``per_gpu_throughput``, …
+     - ``output_throughput``, ``per_gpu_throughput``, ``output_throughput_per_gpu``, …
    * - ``ttft`` or ``tpot``
      - ``mean_ttft_ms``, ``p99_ttft_ms``, …
    * - ``health``
@@ -215,9 +215,9 @@ true``:
    * - ``record``
      - Remaining metrics — logged, not gated
 
-Benchmark artifacts still expose ``client.*`` keys internally; threshold JSON
-uses bare metric names. ATOM might omit tail percentiles even when
-``metric_percentiles`` requests them — only present metrics are gated.
+Results and threshold files use the same metric names. ATOM might omit tail
+percentiles even when ``metric_percentiles`` requests them — only present
+metrics are gated.
 
 Reports and logs
 ================

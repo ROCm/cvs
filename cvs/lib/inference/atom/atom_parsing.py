@@ -5,9 +5,10 @@ All rights reserved.
 ATOM metric vocabulary and parsers.
 
 ATOM ``benchmark_serving`` emits the same JSON scalar keys as stock vLLM bench,
-so base parsing reuses :func:`vllm_parsing.to_client_metrics`. W1 gates
-(``per_gpu_throughput``, ``output_tput_per_gpu``, tail percentiles) live here —
-not in the vLLM single-node ``GATED_METRICS`` set (vLLM parity is a separate track).
+so base parsing reuses :func:`vllm_parsing.to_client_metrics` and records each
+metric under its shared inference name, with no ``client.`` prefix. W1 gates
+(``per_gpu_throughput``, ``output_throughput_per_gpu``, tail percentiles) live
+here, not in the vLLM single-node ``GATED_METRICS`` set.
 '''
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from cvs.lib.inference.utils.vllm_parsing import (
     to_client_metrics as _vllm_to_client_metrics,
 )
 
-_METRIC_INSERT = ("output_tput_per_gpu", "tok/s")
+_METRIC_INSERT = ("output_throughput_per_gpu", "tok/s")
 _idx = next(
     (i for i, (n, _) in enumerate(_VLLM_CLIENT_METRICS) if n == "per_gpu_throughput"),
     None,
@@ -36,7 +37,7 @@ CLIENT_METRIC_UNITS = dict(CLIENT_METRICS)
 # W1 perf gates: vLLM baseline set plus per-GPU throughput derivations.
 GATED_METRICS = frozenset(_VLLM_GATED_METRICS) | {
     "per_gpu_throughput",
-    "output_tput_per_gpu",
+    "output_throughput_per_gpu",
 }
 
 # W1 metric tiers for ``test_cell_metrics`` (one parent row per cell × tier).
@@ -45,7 +46,7 @@ METRIC_TIERS: dict[str, tuple[str, ...]] = {
         "total_token_throughput",
         "output_throughput",
         "per_gpu_throughput",
-        "output_tput_per_gpu",
+        "output_throughput_per_gpu",
     ),
     "ttft": (
         "mean_ttft_ms",
@@ -62,7 +63,6 @@ METRIC_TIERS: dict[str, tuple[str, ...]] = {
     "scaling": ("scaling_efficiency_pct",),
 }
 
-SCALING_METRICS: tuple[str, ...] = METRIC_TIERS["scaling"]
 SCALING_METRIC_UNITS: dict[str, str] = {"scaling_efficiency_pct": "%"}
 
 # Run-deck profile hook (atom.json) and report presets merge client + scaling units.
@@ -106,9 +106,9 @@ def sglang_bench_jsonl_to_raw(text):
 
 
 def to_client_metrics(raw, *, tp, isl, scaling_baseline_output_throughput=None, nnodes=1):
-    """Map an ATOM ``results.json`` dict to the ``client.*`` namespace."""
-    m = _vllm_to_client_metrics(raw, tp=tp, isl=isl)
-    m["client.output_tput_per_gpu"] = _safe_div(raw.get("output_throughput"), tp)
+    """Map an ATOM ``results.json`` dict to the shared metric names."""
+    m = {name.removeprefix("client."): value for name, value in _vllm_to_client_metrics(raw, tp=tp, isl=isl).items()}
+    m["output_throughput_per_gpu"] = _safe_div(raw.get("output_throughput"), tp)
     if scaling_baseline_output_throughput is not None:
         eff = scaling_efficiency_pct(
             raw.get("output_throughput"),
@@ -120,48 +120,13 @@ def to_client_metrics(raw, *, tp, isl, scaling_baseline_output_throughput=None, 
     return m
 
 
-def actual_metric_key(tier: str, short: str) -> str:
-    """Map a threshold short name to the ``actuals`` dict key (still ``client.*`` for bench metrics)."""
-    if tier == "scaling":
-        return short
-    return f"client.{short}"
-
-
 def tier_metric_specs(thresholds_cell: dict, tier: str) -> dict[str, dict]:
-    """Return threshold specs for one tier in a sweep cell (bare metric names)."""
-    if tier == "record":
-        names = RECORD_METRICS
-    elif tier == "scaling":
-        names = SCALING_METRICS
-    else:
-        names = METRIC_TIERS.get(tier, ())
-    specs = {}
-    for short in names:
-        if tier == "scaling":
-            key = short
-            spec = thresholds_cell.get(key)
-            if spec is not None:
-                specs[key] = spec
-        else:
-            spec = thresholds_cell.get(short)
-            if spec is not None:
-                specs[short] = spec
-    return specs
+    """Return threshold specs for one tier in a sweep cell."""
+    names = RECORD_METRICS if tier == "record" else METRIC_TIERS.get(tier, ())
+    return {name: thresholds_cell[name] for name in names if thresholds_cell.get(name) is not None}
 
 
-def evaluate_specs_for_actuals(
-    specs: dict[str, dict],
-    actuals: dict,
-    *,
-    metric_tier: str,
-) -> tuple[dict[str, object], dict[str, dict]]:
-    """Align bare threshold spec keys with ``client.*`` / ``scaling.*`` actuals for ``evaluate_all``."""
-    eval_actuals: dict[str, object] = {}
-    eval_specs: dict[str, dict] = {}
-    for key, spec in specs.items():
-        actual_key = actual_metric_key(metric_tier, key)
-        val = actuals.get(actual_key)
-        if val is not None:
-            eval_actuals[key] = val
-            eval_specs[key] = spec
-    return eval_actuals, eval_specs
+def evaluate_specs_for_actuals(specs, actuals):
+    """The specs whose metric the run recorded, with those values, for ``evaluate_all``."""
+    eval_actuals = {key: actuals[key] for key in specs if actuals.get(key) is not None}
+    return eval_actuals, {key: specs[key] for key in eval_actuals}

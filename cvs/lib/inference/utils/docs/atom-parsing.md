@@ -3,7 +3,8 @@
 `atom_parsing.py` owns the **W1 SLO contract** (`GATED_METRICS`) and
 ATOM-specific derived metrics. It reuses `vllm_parsing.to_client_metrics` for the
 stock `benchmark_serving` / `vllm bench serve` JSON scalars because ATOM and vLLM
-bench artifacts share the same keys.
+bench artifacts share the same keys, then records every metric under its shared
+inference name, with no `client.` prefix.
 
 ## Drivers and artifacts
 
@@ -19,19 +20,19 @@ Multinode **scaling** adds `scaling_efficiency_pct` when
 ## Why not `vllm_parsing` alone?
 
 - `vllm_single` keeps its own `GATED_METRICS` (legacy suite).
-- W1 gates (`per_gpu_throughput`, `output_tput_per_gpu`, tail percentiles) live here.
-- Driver choice affects orchestration, not the `client.*` namespace once metrics are parsed.
+- W1 gates (`per_gpu_throughput`, `output_throughput_per_gpu`, tail percentiles) live here.
+- Driver choice affects orchestration, not the metric names once metrics are parsed.
 
 ## Derived metrics (display + gates)
 
 | Metric | Formula |
 | --- | --- |
-| `client.per_gpu_throughput` | `total_token_throughput / tp` (from shared parser) |
-| `client.output_tput_per_gpu` | `output_throughput / tp` (added in this module) |
+| `per_gpu_throughput` | `total_token_throughput / tp` (from shared parser) |
+| `output_throughput_per_gpu` | `output_throughput / tp` (added in this module) |
 | `scaling_efficiency_pct` | `output_throughput / (baseline × nnodes) × 100` when baseline set |
 
 ## Consumers
 
 - `atom_orch.AtomJob.parse_results`
-- `atom_inference_config` threshold coverage (`gated_metrics=GATED_METRICS`)
+- `atom_inference_config` threshold coverage (`REQUIRED_METRICS`, from `GATED_METRICS`)
 - `cvs.tests.inference.atom.atom` — `test_cell_metrics` tiers (throughput, ttft, tpot, health, record)

@@ -30,7 +30,7 @@ def parse_mtp_log_metrics(log_text: str) -> Dict[str, float]:
         return out
     m = _ACCEPTANCE_RATE_RE.search(log_text)
     if m:
-        out["mtp.acceptance_rate"] = float(m.group(1))
+        out["spec_acceptance_rate"] = float(m.group(1))
     m = _SPEC_TOKENS_RE.search(log_text)
     if m:
         out["mtp.speculative_tokens_avg"] = float(m.group(1))

@@ -24,7 +24,7 @@ class TestATOMAtomParsing(unittest.TestCase):
         self.assertEqual(raw["total_token_throughput"], 99.5)
 
     def test_gated_metrics_include_w1_extras(self):
-        for name in ("per_gpu_throughput", "output_tput_per_gpu", "p99_tpot_ms", "p99_ttft_ms"):
+        for name in ("per_gpu_throughput", "output_throughput_per_gpu", "p99_tpot_ms", "p99_ttft_ms"):
             self.assertIn(name, GATED_METRICS)
 
     def test_enforced_metrics_cover_all_tiers(self):
@@ -71,12 +71,12 @@ class TestATOMAtomParsing(unittest.TestCase):
         specs = tier_metric_specs(cell, "scaling")
         self.assertEqual(specs, {"scaling_efficiency_pct": {"kind": "min", "value": 50}})
 
-    def test_evaluate_specs_for_actuals_maps_client_namespace(self):
-        specs = {"output_throughput": {"kind": "min_tok_s", "value": 1}}
-        actuals = {"client.output_throughput": 100.0, "client.mean_ttft_ms": 5.0}
-        eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals, metric_tier="throughput")
+    def test_evaluate_specs_for_actuals_keeps_only_the_recorded_metrics(self):
+        specs = {"output_throughput": {"kind": "min", "value": 1}, "p99_ttft_ms": {"kind": "max", "value": 9}}
+        actuals = {"output_throughput": 100.0, "mean_ttft_ms": 5.0, "p99_ttft_ms": None}
+        eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals)
         self.assertEqual(eval_actuals, {"output_throughput": 100.0})
-        self.assertEqual(eval_specs, specs)
+        self.assertEqual(eval_specs, {"output_throughput": {"kind": "min", "value": 1}})
 
     def test_gated_metrics_subset_of_client_metrics(self):
         client_short = {short for short, _unit in CLIENT_METRICS}
