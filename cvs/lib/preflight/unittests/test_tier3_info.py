@@ -127,6 +127,33 @@ class TestParsePreflightInfoOutput(unittest.TestCase):
         self.assertEqual(parsed["status"], "FAIL")
         self.assertEqual(parsed["fail_reasons"], ["Primus preflight exited with code 2"])
 
+    def test_every_finding_line_is_captured(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=FAIL\n"
+            "[Primus:Preflight] FAIL: first failure\n"
+            "[Primus:Preflight] WARN: a warning\n"
+            "[Primus:Preflight] FAIL: second failure\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["fail_reasons"], ["first failure", "second failure"])
+        self.assertEqual(parsed["warn_reasons"], ["a warning"])
+
+    def test_warn_status_with_zero_exit_code_stays_warn(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+            "---CVS_TIER3_EXIT_CODE=0---\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "WARN")
+        self.assertEqual(parsed["fail_reasons"], [])
+
+    def test_warn_status_with_nonzero_exit_code_fails(self):
+        output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n---CVS_TIER3_EXIT_CODE=2---\n"
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertEqual(parsed["fail_reasons"], ["Primus preflight exited with code 2"])
+
     def test_zero_exit_code_keeps_the_status_line_verdict(self):
         output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n---CVS_TIER3_EXIT_CODE=0---\n"
         self.assertEqual(parse_preflight_info_output(output)["status"], "PASS")
@@ -296,13 +323,54 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
         }
 
-        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+        check = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config())
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            results = check.run()
 
         self.assertEqual(results["status"], "PASS")
         self.assertEqual(results["total_nodes"], 2)
         self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+        self.assertEqual(results["warn_nodes"], ["node0"])
         self.assertEqual(results["failed_nodes"], [])
         self.assertEqual(results["unknown_nodes"], [])
+        log_warning.assert_called_once()
+        self.assertIn("node0", log_warning.call_args[0][0])
+
+    def test_warn_node_logs_each_finding_and_clean_node_does_not(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": (
+                "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+                "[Primus:Preflight] WARN: first finding\n"
+                "[Primus:Preflight] WARN: second finding\n"
+            ),
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
+        }
+
+        check = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config())
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            results = check.run()
+
+        messages = [call.args[0] for call in log_warning.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("node0" in message for message in messages))
+        self.assertIn("first finding", messages[0])
+        self.assertIn("second finding", messages[1])
+        self.assertEqual(results["node_results"]["node0"]["warn_reasons"], ["first finding", "second finding"])
+        self.assertEqual(results["warn_nodes"], ["node0"])
+        self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+
+    def test_clean_nodes_have_no_warn_nodes(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+        }
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        self.assertEqual(results["warn_nodes"], [])
 
     def test_node_with_nonzero_exit_fails_while_clean_node_passes(self):
         phdl = MagicMock()
@@ -329,6 +397,18 @@ class TestTier3InfoCheckRun(unittest.TestCase):
 
         self.assertEqual(results["status"], "FAIL")
         self.assertEqual(results["passing_nodes"], [])
+
+    def test_warn_nodes_with_zero_exit_code_pass_the_cluster(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        warn = "[Primus:Preflight] checks=host,gpu,network host={h} status=WARN\n---CVS_TIER3_EXIT_CODE=0---\n"
+        phdl.exec_cmd_list.return_value = {"node0": warn.format(h="node0"), "node1": warn.format(h="node1")}
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+        self.assertEqual(results["failed_nodes"], [])
 
     def test_timeout_after_warn_status_fails_every_node(self):
         phdl = MagicMock()

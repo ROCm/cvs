@@ -386,6 +386,59 @@ class TestPreflightNodeSmokeReporting(unittest.TestCase):
         self.assertTrue("cluster: Host" in html_out or ">Host</td>" in html_out)
 
 
+class TestTier3WarnSummary(unittest.TestCase):
+    def _summary(self, tier3_results):
+        from cvs.lib.preflight.report import PreflightReportGenerator
+
+        generator = PreflightReportGenerator(None, {}, config_dict={})
+        return generator._summarize_node_smoke_tier3_results(tier3_results)
+
+    def test_warn_node_counts_as_passing_and_is_listed(self):
+        summary = self._summary(
+            {
+                "skipped": False,
+                "node_results": {
+                    "node0": {"status": "WARN", "checks": ["host,gpu,network"]},
+                    "node1": {"status": "PASS", "checks": ["host,gpu,network"]},
+                },
+                "failed_nodes": [],
+                "unknown_nodes": [],
+                "warn_nodes": ["node0"],
+                "passing_nodes": ["node0", "node1"],
+                "total_nodes": 2,
+            }
+        )
+        self.assertEqual(summary["status"], "PASS")
+        self.assertEqual(summary["passing_nodes"], 2)
+        self.assertEqual(summary["warn_nodes"], ["node0"])
+        self.assertIn("2/2 nodes passed Node Smoke Tier 3", summary["summary"])
+        self.assertIn("1 with warnings", summary["summary"])
+
+    def test_warn_nodes_derived_from_node_results_when_not_provided(self):
+        summary = self._summary(
+            {
+                "skipped": False,
+                "node_results": {"node0": {"status": "WARN"}, "node1": {"status": "PASS"}},
+                "failed_nodes": [],
+                "unknown_nodes": [],
+            }
+        )
+        self.assertEqual(summary["warn_nodes"], ["node0"])
+
+    def test_clean_run_has_no_warning_suffix(self):
+        summary = self._summary(
+            {
+                "skipped": False,
+                "node_results": {"node0": {"status": "PASS"}},
+                "failed_nodes": [],
+                "unknown_nodes": [],
+                "warn_nodes": [],
+            }
+        )
+        self.assertEqual(summary["warn_nodes"], [])
+        self.assertNotIn("with warnings", summary["summary"])
+
+
 class TestLegacyNodeSmokeConfigNormalization(unittest.TestCase):
     def test_legacy_node_smoke_copied_to_tier1(self):
         from cvs.parsers.schemas import normalize_legacy_preflight_node_smoke_sections

@@ -44,7 +44,7 @@ _STATUS_RE = re.compile(
 )
 _FINDINGS_RE = re.compile(
     r"\[Primus:Preflight\]\s+(?P<level>FAIL|WARN):\s+(?P<message>.+)$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # Shared Primus checkout and venv install settings inherit from Node Smoke Tier 1.
@@ -175,6 +175,7 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         "status": "UNKNOWN",
         "checks": [],
         "fail_reasons": [],
+        "warn_reasons": [],
         "host_statuses": {},
         "report_markdown": None,
     }
@@ -210,6 +211,8 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         message = match.group("message").strip()
         if level == "FAIL":
             result["fail_reasons"].append(message)
+        else:
+            result["warn_reasons"].append(message)
 
     if "ABORT: Host Unreachable Error" in text:
         result["status"] = "FAIL"
@@ -229,6 +232,8 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     result["host_statuses"] = host_statuses
     result["checks"] = checks_seen
 
+    # Primus exits 0 for OK and WARN and 2 only when a check failed, so a non-zero code
+    # is a failed run even when it printed a status line first.
     exit_match = _EXIT_RE.search(text)
     if exit_match and int(exit_match.group("code")) != 0:
         result["status"] = "FAIL"
@@ -422,6 +427,7 @@ class Tier3InfoCheck(PreflightCheck):
             node_results[host] = {
                 "status": parsed["status"],
                 "fail_reasons": parsed["fail_reasons"],
+                "warn_reasons": parsed["warn_reasons"],
                 "node_rank": host_ranks[host],
                 "host_statuses": parsed.get("host_statuses") or {},
                 "checks": parsed.get("checks") or [],
@@ -431,9 +437,13 @@ class Tier3InfoCheck(PreflightCheck):
             if parsed["status"] == "FAIL":
                 for reason in parsed["fail_reasons"]:
                     self.log_error(f"Node {host} {NODE_SMOKE_TIER3_LABEL}: {reason}")
+            elif parsed["status"] == "WARN":
+                for reason in parsed["warn_reasons"] or ["status=WARN"]:
+                    self.log_warning(f"Node {host} {NODE_SMOKE_TIER3_LABEL} WARN: {reason}")
 
         failed_nodes = [n for n, r in node_results.items() if r.get("status") == "FAIL"]
         passing_nodes = [n for n, r in node_results.items() if r.get("status") in ("PASS", "WARN")]
+        warn_nodes = [n for n, r in node_results.items() if r.get("status") == "WARN"]
         unknown_nodes = [n for n, r in node_results.items() if r.get("status") not in ("PASS", "FAIL", "WARN")]
 
         summary_status = "FAIL" if failed_nodes or unknown_nodes else "PASS"
@@ -443,6 +453,7 @@ class Tier3InfoCheck(PreflightCheck):
             "status": summary_status,
             "total_nodes": len(node_results),
             "passing_nodes": passing_nodes,
+            "warn_nodes": warn_nodes,
             "failed_nodes": failed_nodes,
             "unknown_nodes": unknown_nodes,
             "node_results": node_results,
