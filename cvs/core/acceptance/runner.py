@@ -20,6 +20,7 @@ from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
+from cvs.core.acceptance.outcome import REQ_DISABLED, gate, judge
 from cvs.core.acceptance.plan import build_plan
 from cvs.core.scheduler import is_managed_compute
 
@@ -99,8 +100,14 @@ def run_acceptance(args):
         return EXIT_INTERRUPTED
 
     execution = execute_plan(plan, attempt, args.cluster_file, args.skip_install, args.fail_fast)
+    judgement = judge(plan, execution)
     say()
     say(execution.describe())
+    say('Requirements:')
+    for req in manifest.requirements:
+        result = judgement.results[req.req_id]
+        detail = f'  ({result.reason})' if result.reason and result.status != REQ_DISABLED else ''
+        say(f'  {result.status:<9} {req.req_id}  {req.suite or ""}{detail}')
     if execution.interrupted:
         return EXIT_INTERRUPTED
-    return EXIT_PASSED if execution.all_passed else EXIT_FAILED
+    return EXIT_PASSED if gate(manifest, judgement.results) else EXIT_FAILED
