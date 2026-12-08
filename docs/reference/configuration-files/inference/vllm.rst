@@ -6,7 +6,7 @@
 vLLM inference benchmark configuration file for Cluster Validation Suite (CVS)
 ******************************************************************************
 
-The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass/fail limits.
+The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disagg-reference`). Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass/fail limits.
 
 For a mapping-style ``node_dict``, "first cluster host" means the first JSON key
 in insertion order. ``vllm_single`` scopes execution to that host and rewrites
@@ -44,7 +44,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - Always skipped for vLLM (see note below).
    * - 3
      - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
+     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` uses ``kv_connector`` ``MoRIIOConnector``. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
@@ -52,18 +52,30 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - ``test_model_fetch``
      - Stage model weights.
    * - 6
-     - ``test_openai_compatible_smoke``
-     - Short-lived server; verifies the OpenAI-compatible API answers.
+     - ``test_launch_prefill_servers``
+     - ``vllm_disagg_distributed`` only. Launch the prefill instance for the first benchmark cell.
    * - 7
+     - ``test_launch_decode_servers``
+     - ``vllm_disagg_distributed`` only. Launch the decode instance.
+   * - 8
+     - ``test_poll_for_server_ready``
+     - ``vllm_disagg_distributed`` only. Wait until both instances answer.
+   * - 9
+     - ``test_launch_proxy_router``
+     - ``vllm_disagg_distributed`` only. Start the proxy on the first prefill host.
+   * - 10
+     - ``test_openai_compatible_smoke``
+     - Short-lived server; verifies the OpenAI-compatible API answers. ``vllm_disagg_distributed`` checks the live proxy instead.
+   * - 11
      - ``test_vllm_inference``
      - Run one benchmark cell (parametrized per sweep run) and verify its metrics; configured threshold gates are listed as subtests.
-   * - 8
+   * - 12
      - ``test_accuracy_eval``
      - lm-eval accuracy tasks, if any are configured.
-   * - 9
+   * - 13
      - ``test_print_results_table``
      - Console + report summary table.
-   * - 10
+   * - 14
      - ``test_teardown``
      - Stop the server and tear down the container.
 
@@ -297,9 +309,14 @@ With wide-EP on, ``tp`` is the total GPU count of the group across all hosts, an
 MoRI check
 ~~~~~~~~~~
 
-With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the container starts and before topology discovery. Inside the container on every node, it runs ``import mori`` from ``/``. It installs nothing.
+``test_wide_ep_mori`` runs after the container starts and before topology discovery. Inside the container on every node, it runs ``import mori`` from ``/``. It installs nothing.
 
-The stage fails when a node cannot import ``mori``, and the later stages are skipped. The failure names the node and says the image must ship the ``amd_mori`` package. The check runs only when ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``; other backends skip it. Use an image that ships ``amd_mori``.
+The stage fails when a node cannot import ``mori``, and the later stages are skipped, so the servers are never launched. The failure names the node and what needs ``mori``, and says the image must ship the ``amd_mori`` package. The check runs when either of these applies; otherwise the stage skips:
+
+- wide-EP is on in ``vllm_distributed`` or ``vllm_disagg_distributed`` and ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``;
+- ``vllm_disagg_distributed`` has ``server_params.kv_connector`` set to ``MoRIIOConnector``, with or without wide-EP.
+
+Use an image that ships ``amd_mori``.
 
 ``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
 
@@ -585,9 +602,13 @@ option goes in ``engine_args``, in snake case.
        ``pipeline_parallel_size``, ``data_parallel_size``,
        ``enable_expert_parallel``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``prefill_nnodes``, ``long_context``
-     - null, empty
-     - Shared keys vLLM does not run yet. Any value other than the default
+   * - ``prefill_nnodes``
+     - null
+     - Prefill host count for ``vllm_disagg_distributed``. See
+       :ref:`vllm-disagg-reference`.
+   * - ``long_context``
+     - empty
+     - A shared key vLLM does not run yet. Any value other than the default
        fails at load with a not-implemented error naming vLLM and the field.
 
 ``server_params.nnodes`` is refused, as CVS derives the node count from the
@@ -626,6 +647,73 @@ benchmark cell from its effective parameters after sweep overrides:
 An explicit non-null ``server_params.max_model_length`` takes precedence and
 emits exactly one ``--max-model-len`` flag. An explicit null value is an
 intentional opt-out: CVS emits no flag, so vLLM uses the model or image default.
+
+.. _vllm-disagg-reference:
+
+Disaggregated prefill and decode
+--------------------------------
+
+``vllm_disagg_distributed`` runs one prefill instance and one decode instance on
+separate host groups, behind a proxy on ``server_params.port``. Each instance takes
+the shared ``server_params`` (``tp``, ``pp``, ``dp``, ``ep`` and ``engine_args``).
+The disaggregated keys below sit beside them in ``server_params``, the same flat layout
+SGLang uses for its disaggregated keys.
+
+.. list-table::
+   :widths: 3 2 5
+   :header-rows: 1
+
+   * - Key
+     - Default
+     - Description
+   * - ``server_params.prefill_nnodes``
+     - null
+     - Hosts in the prefill group, taken from the front of the host list. Null splits
+       the hosts in half and needs an even host count. It must leave at least one host
+       for each role. Other suites reject it.
+   * - ``server_params.kv_connector``
+     - ``MoRIIOConnector``
+     - KV-cache transfer connector for both roles: ``MoRIIOConnector``,
+       ``MooncakeConnector`` or ``NixlConnector``. CVS writes each role's
+       ``kv_transfer_config`` from this key, so ``kv_transfer_config`` in any
+       ``engine_args`` field is rejected.
+   * - ``server_params.kv_connector_extra_config``
+     - ``{}``
+     - Connector options, written under ``kv_connector_extra_config``. MoRIIOConnector
+       manages ``proxy_ip``, ``proxy_ping_port``, ``http_port``, ``handshake_port`` and
+       ``notify_port`` itself, so set those with the flat keys instead.
+   * - ``server_params.prefill_port``, ``server_params.decode_port``
+     - ``8100``, ``8200``
+     - ``vllm serve`` port of each instance. The two ports and ``server_params.port``
+       must differ.
+   * - ``server_params.prefill_engine_args``, ``server_params.decode_engine_args``
+     - ``{}``
+     - Role-specific ``vllm serve`` options, merged over ``server_params.engine_args``
+       and flattened the same way. They cannot name a shared field or a flag CVS sets
+       itself.
+   * - ``server_params.bootstrap_port``
+     - ``8998``
+     - MooncakeConnector only: bootstrap server port of the prefill instance.
+   * - ``server_params.proxy_ping_port``
+     - ``36367``
+     - MoRIIOConnector only: port on the proxy where each instance registers its
+       address.
+   * - ``server_params.handshake_port``, ``server_params.notify_port``
+     - ``6301``, ``61005``
+     - MoRIIOConnector only: first handshake and notify ports of each instance. Each
+       node uses these base ports for its connector handshake.
+   * - ``server_params.side_channel_port``
+     - ``5600``
+     - NixlConnector only: handshake port of each instance's NIXL side channel, on
+       that instance's host. Data-parallel rank N listens on this port plus N. It
+       must differ from ``server_params.port`` and the role ports.
+
+The suite checks the connector settings before it starts a container: MoRIIOConnector
+requires each role to run on one host, while MooncakeConnector and NixlConnector allow
+several. A role with
+more than one host follows the multi-host rules in :ref:`vllm-backends`, and
+``test_discover_topology`` checks the GPU count of every host. Cells run through the proxy,
+so the cell key describes one instance and throughput per GPU divides by the GPUs of both.
 
 Environment variables: two mechanisms
 -------------------------------------

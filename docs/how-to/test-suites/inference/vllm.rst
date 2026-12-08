@@ -6,7 +6,7 @@
 Run vLLM LLM inference tests with Cluster Validation Suite (CVS)
 ****************************************************************
 
-The vLLM suites measure LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise an error: the run becomes a single-node serve, and the multi-host flags are left off. Packaged distributed recipes are laid out for two hosts (tensor parallel 8, pipeline parallel 2). Their threshold numbers are zeros, not measured pass/fail limits.
+The vLLM suites measure LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise an error: the run becomes a single-node serve, and the multi-host flags are left off. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disaggregated`). Packaged distributed recipes are laid out for two hosts (tensor parallel 8, pipeline parallel 2). Their threshold numbers are zeros, not measured pass/fail limits.
 
 For a mapping-style ``node_dict``, "first cluster host" is the first JSON key
 in insertion order. ``vllm_single`` rewrites ``head_node_dict.mgmt_ip`` to that
@@ -222,17 +222,26 @@ row. The row names correspond to the test functions:
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
    * - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check that every node's container can
-       import ``mori``.
-       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
+     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that
+       every node's container can import ``mori``. Skipped unless wide-EP uses a
+       MoRI all-to-all backend or ``vllm_disagg_distributed`` uses the
+       ``MoRIIOConnector`` KV connector. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
        count on every node, on one host too.
    * - ``test_model_fetch``
      - Verify that ``paths.models_dir`` (``/models`` in the packaged file)
        contains bytes inside the container.
+   * - ``test_launch_prefill_servers``, ``test_launch_decode_servers``
+     - ``vllm_disagg_distributed`` only. Launch the prefill and decode instances
+       for the first benchmark cell.
+   * - ``test_poll_for_server_ready``
+     - ``vllm_disagg_distributed`` only. Wait until both instances answer.
+   * - ``test_launch_proxy_router``
+     - ``vllm_disagg_distributed`` only. Start the proxy on the first prefill host.
    * - ``test_openai_compatible_smoke``
-     - Short-lived server; the OpenAI-compatible API must respond.
+     - Short-lived server; the OpenAI-compatible API must respond. In
+       ``vllm_disagg_distributed``, the API must respond through the live proxy.
    * - ``test_vllm_inference[<cell>]``
      - One benchmark cell. ``<cell>`` is the canonical key, for example
        ``ISL=1024,OSL=1024,TP=8,PP=1,CONC=16``.
@@ -312,6 +321,58 @@ A cell also stops when failed requests exceed 1% of completed plus failed
 requests. The error starts with ``client failed:`` and includes
 ``Failed requests: <n>/<total> (<percent>)``. At or below 1%, the cell
 continues and logs a warning.
+
+.. _vllm-disaggregated:
+
+Disaggregated prefill and decode
+================================
+
+``vllm_disagg_distributed`` serves prefill and decode on separate hosts. The first
+``server_params.prefill_nnodes`` cluster hosts run one prefill instance and the rest run
+one decode instance. When ``prefill_nnodes`` is ``null``, the hosts split in half,
+which needs an even host count. Each instance is configured like a ``vllm_distributed``
+service, so a role with more than one host needs ``server_params.pp`` greater than 1
+(or data parallelism) and ``container.env.NCCL_SOCKET_IFNAME``, as in
+:ref:`vllm-multinode-requirements`.
+
+A proxy on the first prefill host listens on ``server_params.port``. It runs each
+request on the prefill instance and sends it on to the decode instance together with
+the KV-cache transfer parameters the prefill instance returned. The benchmark client and
+the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
+named by ``server_params.kv_connector``: ``NixlConnector`` (the shipped default, which
+needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`` (which
+needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4) or ``MooncakeConnector``
+(which needs ``mooncake-transfer-engine``).
+
+Copy the DeepSeek-R1-0528 pair and replace the placeholders as for the distributed
+file:
+
+.. code:: bash
+
+  cvs config copy inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json \
+    --output /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+  cvs config copy inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json \
+    --output /tmp/cvs/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json
+
+  cvs run vllm_disagg_distributed \
+    --cluster_file /tmp/cvs/cluster.json \
+    --config_file /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+
+``server_params.engine_args`` applies to both instances and must not set
+``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_connector``.
+The disaggregated keys sit in ``server_params`` beside the shared fields.
+``server_params.prefill_port`` and ``decode_port`` give each role its own port,
+``prefill_engine_args`` and ``decode_engine_args`` add role-specific options, for example
+a larger ``max_num_seqs`` on decode. Field meanings are in
+:doc:`/reference/configuration-files/inference/vllm`. The shipped file is
+a starting point whose engine arguments were not validated on hardware; tune them for your
+image and fabric. The threshold file holds zeros, like the other shipped vLLM files.
+
+The report has the same rows as ``vllm_distributed``. Server logs are under
+``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``, and the proxy log is under
+``<log_dir>/vllm/proxy``. Throughput per GPU divides by the GPUs of both instances.
+
+.. _vllm-multinode-requirements:
 
 Going multinode
 ===============
