@@ -244,6 +244,26 @@ class TestJudgePlan(AcceptanceCase):
         judgement = oc.judge(plan, self.execution(plan, [('test_a', 'passed', None), ('test_b', 'passed', None)]))
         self.assertFalse(oc.gate(manifest, judgement.results))
 
+    def test_each_requirement_is_judged_from_its_own_run(self):
+        self.write_json('single.json', {'a': {'level': 1}})
+        data = base_manifest()
+        data['acceptance_check_list'] = [{'REQ_ID': 'R-1', 'enabled': True}, {'REQ_ID': 'R-2', 'enabled': True}]
+        data['guide_requirements'] = {
+            'R-1': requirement('suite_a', ['test_a']),
+            'R-2': dict(requirement('suite_a', ['test_a']), config_file='single.json'),
+        }
+        plan = build_plan(self.load(data))
+        execution = Execution()
+        for run, outcome in zip(plan.suites, ('passed', 'failed')):
+            junit = self.write_json(f'{run.name}.xml', {})
+            with open(junit, 'w', encoding='utf-8') as handle:
+                handle.write(junit_xml([('test_a', outcome, 'x')]))
+            record = RunRecord(run, PASSED)
+            record.started_at, record.exit_code, record.junit = 't', 0, junit
+            execution.records.append(record)
+        results = oc.judge(plan, execution).results
+        self.assertEqual((results['R-1'].status, results['R-2'].status), ('passed', 'failed'))
+
     def test_readiness(self):
         plan = build_plan(self.manifest())
         judgement = oc.judge(plan, self.execution(plan, [('test_a', 'passed', None), ('test_b', 'skipped', 's')]))

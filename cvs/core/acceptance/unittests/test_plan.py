@@ -63,6 +63,59 @@ class TestBuildPlan(AcceptanceCase):
             build_plan(self.load(data))
         self.assertIn('suite_inputs.install_rvs.config_overrides', str(ctx.exception))
 
+    def test_tests_are_the_union_in_first_named_order(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-3']['tests'] = ['test_b', 'test_a', 'test_c']
+        plan = build_plan(self.load(data))
+        self.assertEqual(plan.suites[0].tests, ['test_a', 'test_b', 'test_c'])
+        self.assertIsNone(plan.installers[0].tests)
+
+    def test_whole_suite_from_any_requirement(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-3']['tests'] = ['*']
+        plan = build_plan(self.load(data))
+        self.assertIsNone(plan.suites[0].tests)
+        self.assertIn('tests: whole suite', plan.describe())
+
+    def test_requirement_with_its_own_config_adds_a_run(self):
+        self.write_json('single.json', {'a': {'level': 1}})
+        data = multi_suite_manifest()
+        data['suite_inputs']['suite_a']['config_overrides'] = {'level': 3}
+        data['guide_requirements']['R-3']['config_file'] = 'single.json'
+        plan = build_plan(self.load(data))
+        self.assertEqual([run.name for run in plan.suites], ['suite_a', 'rvs_cvs', 'suite_a__single', 'rccl_perf'])
+        variant = plan.suites[2]
+        self.assertEqual((variant.suite, variant.inputs.config_file), ('suite_a', 'single.json'))
+        self.assertEqual(variant.inputs.config_overrides, {'level': 3})
+        self.assertEqual([req.req_id for req in variant.requirements], ['R-3'])
+        self.assertIs(plan.run_of(plan.manifest.requirements[2]), variant)
+        self.assertIsNone(plan.run_of(plan.manifest.requirements[3]))
+
+    def test_requirement_naming_the_suites_own_config_shares_its_run(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-3']['config_file'] = 'a_config.json'
+        self.assertEqual(len(build_plan(self.load(data)).suites), 3)
+
+    def test_own_config_is_checked(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-3']['config_file'] = 'absent.json'
+        with self.assertRaises(mf.ManifestError) as ctx:
+            build_plan(self.load(data))
+        self.assertIn('cannot read', str(ctx.exception))
+
+    def test_second_run_names_stay_unique(self):
+        for name in ('x.json', 'sub/x.json'):
+            if '/' in name:
+                os.makedirs(os.path.join(self.dir, 'sub'), exist_ok=True)
+            self.write_json(name, {'a': {'level': 1}})
+        data = multi_suite_manifest()
+        data['acceptance_check_list'].append({'REQ_ID': 'R-6', 'enabled': True})
+        data['guide_requirements']['R-6'] = requirement('suite_a', ['test_z'])
+        data['guide_requirements']['R-3']['config_file'] = 'x.json'
+        data['guide_requirements']['R-6']['config_file'] = 'sub/x.json'
+        names = [run.name for run in build_plan(self.load(data)).suites]
+        self.assertEqual(names, ['suite_a', 'rvs_cvs', 'suite_a__x', 'rccl_perf', 'suite_a__x-2'])
+
     def test_skip_install_needs_no_installer_inputs(self):
         data = multi_suite_manifest()
         del data['suite_inputs']['install_ompi']
@@ -92,6 +145,7 @@ class TestBuildPlan(AcceptanceCase):
         self.assertIn('1. install_rvs  (for rvs_cvs)', text)
         self.assertIn('2. install_ompi  (for rccl_perf)', text)
         self.assertIn('1. suite_a  config a_config.json', text)
+        self.assertIn('tests: test_a, test_b', text)
         self.assertIn('R-3: test_b', text)
         self.assertIn('Disabled: R-4', text)
 

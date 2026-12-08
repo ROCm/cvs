@@ -52,7 +52,7 @@ class Execution:
         lines = ['Runs:']
         for record in self.records:
             detail = f'exit {record.exit_code}' if record.started else record.reason
-            lines.append(f'  {record.status:<11} {record.run.suite}  ({detail})')
+            lines.append(f'  {record.status:<11} {record.run.name}  ({detail})')
         return '\n'.join(lines)
 
 
@@ -100,7 +100,7 @@ def _run(record, attempt, cluster_file, position, total):
     """Run one installer or suite and fill in ``record``; KeyboardInterrupt is passed on."""
     run = record.run
     kind = 'installer' if run.installer else 'suite'
-    print(f'\n=== [{position}/{total}] {run.suite} ({kind}) ===', flush=True)
+    print(f'\n=== [{position}/{total}] {run.name} ({kind}) ===', flush=True)
     junit = attempt.junit_path(run.name)
     os.makedirs(os.path.dirname(junit), exist_ok=True)
     record.started_at = _now()
@@ -119,7 +119,7 @@ def _run(record, attempt, cluster_file, position, total):
         record.run_dir = find_run_dir(attempt, run)
         record.bundle = find_bundle(record.run_dir)
         record.junit = junit if os.path.isfile(junit) else None
-    print(f'=== {run.suite}: {record.status} (exit {record.exit_code}) ===', flush=True)
+    print(f'=== {run.name}: {record.status} (exit {record.exit_code}) ===', flush=True)
 
 
 def execute_plan(plan, attempt, cluster_file, fail_fast=False):
@@ -149,5 +149,5 @@ def execute_plan(plan, attempt, cluster_file, fail_fast=False):
             if run.installer:
                 failed_installers.append(run.suite)
             elif fail_fast:
-                stop_reason = f'--fail_fast: stopped after {run.suite} failed'
+                stop_reason = f'--fail_fast: stopped after {run.name} failed'
     return execution
