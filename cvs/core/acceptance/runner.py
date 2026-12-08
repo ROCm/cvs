@@ -18,6 +18,7 @@ from datetime import datetime
 from cvs.core.acceptance import PREVIEW_NOTICE
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY, SUMMARY_NAME, Attempt
 from cvs.core.acceptance.evidence import collect_evidence
+from cvs.core.acceptance.collect import CollectError, check_selections
 from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
@@ -32,7 +33,7 @@ EXIT_FAILED = 1
 EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
 # Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
-RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites')
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect')
 
 
 class AcceptError(Exception):
@@ -97,10 +98,11 @@ def run_acceptance(args):
             print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
             return EXIT_STOPPED
         say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
+        collected = check_selections(plan, attempt, args.cluster_file)
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
-    except (ManifestError, AcceptError, FactsError, GenerateError, OSError) as exc:
+    except (ManifestError, AcceptError, FactsError, GenerateError, CollectError, OSError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
         print('No suite has run.', file=sys.stderr, flush=True)
         return EXIT_STOPPED
@@ -134,7 +136,7 @@ def run_acceptance(args):
         finished.isoformat(timespec='seconds'),
         round((finished - started).total_seconds()),
     )
-    summary = build_summary(plan, attempt, facts, generated, execution, judgement, evidence)
+    summary = build_summary(plan, attempt, facts, generated, execution, judgement, evidence, collected=collected)
     try:
         write_summary(attempt.summary_path, summary)
     except OSError as exc:
