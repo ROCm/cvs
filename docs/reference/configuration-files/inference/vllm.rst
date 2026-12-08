@@ -44,7 +44,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - Always skipped for vLLM (see note below).
    * - 3
      - ``test_wide_ep_mori``
-     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP is on. See :ref:`vllm-wide-ep`.
+     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` uses ``kv_connector`` ``MoRIIOConnector``. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
@@ -309,9 +309,14 @@ With wide-EP on, ``tp`` is the total GPU count of the group across all hosts, an
 MoRI check
 ~~~~~~~~~~
 
-With wide-EP on, ``test_wide_ep_mori`` runs in ``vllm_distributed`` after the container starts and before topology discovery. Inside the container on every node, it runs ``import mori`` from ``/``. It installs nothing.
+``test_wide_ep_mori`` runs after the container starts and before topology discovery. Inside the container on every node, it runs ``import mori`` from ``/``. It installs nothing.
 
-The stage fails when a node cannot import ``mori``, and the later stages are skipped. The failure names the node and says the image must ship the ``amd_mori`` package. The check runs only when ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``; other backends skip it. Use an image that ships ``amd_mori``.
+The stage fails when a node cannot import ``mori``, and the later stages are skipped, so the servers are never launched. The failure names the node and what needs ``mori``, and says the image must ship the ``amd_mori`` package. The check runs when either of these applies; otherwise the stage skips:
+
+- wide-EP is on in ``vllm_distributed`` or ``vllm_disagg_distributed`` and ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``;
+- ``vllm_disagg_distributed`` has ``server_params.kv_connector`` set to ``MoRIIOConnector``, with or without wide-EP.
+
+Use an image that ships ``amd_mori``.
 
 ``vllm_single`` accepts the same wide-EP settings and runs the GPU check in ``test_discover_topology``, but it has no ``test_wide_ep_mori`` stage. A one-host run that uses the MoRI backend is therefore not checked for ``mori`` before the server starts.
 

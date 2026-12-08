@@ -17,7 +17,7 @@ SHIPPED = (
     / "config_file"
     / "inference"
     / "vllm"
-    / "mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json"
+    / "mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json"
 )
 PREFILL, DECODE = "10.0.0.1", "10.0.0.2"
 
@@ -188,7 +188,7 @@ class TestVllmDisaggJobSetup(unittest.TestCase):
         for argv in (prefill, decode):
             self.assertIn("--tensor-parallel-size 8", argv)
             self.assertIn("--max-model-len 2056", argv)
-            self.assertIn("--kv-cache-dtype fp8_e4m3", argv)
+            self.assertIn("--gpu-memory-utilization 0.85", argv)
         self.assertIn("--port 8100", prefill)
         self.assertIn("--max-num-seqs 64", prefill)
         self.assertIn("--max-num-batched-tokens 8192", prefill)

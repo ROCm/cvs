@@ -222,9 +222,10 @@ row. The row names correspond to the test functions:
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
    * - ``test_wide_ep_mori``
-     - ``vllm_distributed`` only. Check that every node's container can
-       import ``mori``.
-       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
+     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that
+       every node's container can import ``mori``. Skipped unless wide-EP uses a
+       MoRI all-to-all backend or ``vllm_disagg_distributed`` uses the
+       ``MoRIIOConnector`` KV connector. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
        count on every node, on one host too.
@@ -343,19 +344,19 @@ needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`
 needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4) or ``MooncakeConnector``
 (which needs ``mooncake-transfer-engine``).
 
-Copy the DeepSeek-V4-Flash pair and replace the placeholders as for the distributed
+Copy the DeepSeek-R1-0528 pair and replace the placeholders as for the distributed
 file:
 
 .. code:: bash
 
-  cvs config copy inference/vllm/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json \
-    --output /tmp/cvs/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
-  cvs config copy inference/vllm/mi325x_vllm_deepseek-v4-flash_base_disaggregated_threshold.json \
-    --output /tmp/cvs/mi325x_vllm_deepseek-v4-flash_base_disaggregated_threshold.json
+  cvs config copy inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json \
+    --output /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+  cvs config copy inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json \
+    --output /tmp/cvs/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json
 
   cvs run vllm_disagg_distributed \
     --cluster_file /tmp/cvs/cluster.json \
-    --config_file /tmp/cvs/mi3xx_vllm_deepseek-v4-flash_base_disaggregated.json
+    --config_file /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
 
 ``server_params.engine_args`` applies to both instances and must not set
 ``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_connector``.

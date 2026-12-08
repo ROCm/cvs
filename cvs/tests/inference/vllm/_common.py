@@ -8,7 +8,7 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import load_variant
+from cvs.lib.inference.utils.vllm_config_loader import MORIIO_CONNECTOR, load_variant
 from cvs.parsers.schemas import container_ib_hcas
 from cvs.lib.inference.utils.vllm_metrics import (
     METRIC_REGISTRY,
@@ -105,14 +105,24 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
         pytest.fail("support matrix gate blocked this run: " + "; ".join(result.violations))
 
 
+def _mori_needed_by(variant_config):
+    """What in the config needs mori in the container: a MoRI all-to-all backend on a wide-EP run, a MoRIIO KV connector."""
+    needed_by = []
+    if wide_ep_enabled(variant_config) and wide_ep_uses_mori(variant_config):
+        needed_by.append("the MoRI all2all backend")
+    if is_disaggregated(variant_config) and variant_config.server_params.kv_connector == MORIIO_CONNECTOR:
+        needed_by.append(f"server_params.kv_connector {MORIIO_CONNECTOR}")
+    return needed_by
+
+
 def wide_ep_mori(orch, variant_config, lifecycle, request):
-    """Wide-EP with a MoRI all-to-all backend: check that every node's container can import mori."""
+    """Check that every node's container can import mori when a MoRI all-to-all backend or the MoRIIO KV connector
+    needs it; on a miss the run stops here and the later stages skip."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if not wide_ep_enabled(variant_config):
-        pytest.skip("wide-EP is not enabled (needs server_params.ep and server_params.dp > 1)")
-    if not wide_ep_uses_mori(variant_config):
-        pytest.skip("engine_args.all2all_backend is not a mori backend")
+    needed_by = _mori_needed_by(variant_config)
+    if not needed_by:
+        pytest.skip("neither a MoRI all2all backend on a wide-EP run nor the MoRIIO KV connector is configured")
     started = time.monotonic()
     try:
         out = orch.exec(MORI_CHECK_CMD, timeout=MORI_CHECK_TIMEOUT_SEC, detailed=True)
@@ -120,10 +130,10 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
         lifecycle.failed = True
         raise
     lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)
-    failures = mori_failures(out)
+    failures = mori_failures(out, " and ".join(needed_by))
     if failures:
         lifecycle.failed = True
-        pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
+        pytest.fail("mori check failed:\n" + "\n".join(failures))
 
 
 def _new_job(orch, variant_config, **kwargs):

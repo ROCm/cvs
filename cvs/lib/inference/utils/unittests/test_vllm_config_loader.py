@@ -432,7 +432,7 @@ class TestVerdicts(unittest.TestCase):
 class TestShippedConfigs(unittest.TestCase):
     def test_vllm_shipped_configs_load(self):
         templates = sorted(path for path in SHIPPED.glob("mi*_vllm_*.json") if "threshold" not in path.name)
-        self.assertEqual(len(templates), 36)
+        self.assertEqual(len(templates), 35)
         for template in templates:
             with self.subTest(config=template.name), tempfile.TemporaryDirectory() as tmp:
                 path = write_filled_config(template, tmp)
