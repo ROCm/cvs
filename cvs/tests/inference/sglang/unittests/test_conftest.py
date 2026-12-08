@@ -28,5 +28,34 @@ class TestOrchFixture(unittest.TestCase):
                 bind.assert_called_once_with(run_nodes=",".join(hosts))
 
 
+class TestModeAndCollection(unittest.TestCase):
+    def test_module_file_name_picks_the_mode(self):
+        for name, mode in (
+            ("cvs.tests.inference.sglang.sglang_single", "single"),
+            ("sglang_distributed", "distributed"),
+            ("sglang_disagg_distributed", "disaggregated"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(conftest._sglang_mode(SimpleNamespace(__name__=name)), mode)
+        with self.assertRaises(conftest.pytest.fail.Exception):
+            conftest._sglang_mode(SimpleNamespace(__name__="sglang_wide_ep"))
+
+    def test_only_the_empty_niah_placeholder_is_deselected(self):
+        def item(name, acc_cell=None, callspec=True):
+            spec = SimpleNamespace(params={"acc_cell": acc_cell}) if callspec else None
+            return SimpleNamespace(originalname=name, name=name, callspec=spec, module=SimpleNamespace(__name__="x"))
+
+        placeholder = item("test_run_long_context_accuracy")
+        real = item("test_run_long_context_accuracy", {"cell_key": "ACC_ISL=1,OSL=1"})
+        other = item("test_launch_server", callspec=False)
+        items = [placeholder, real, other]
+        config = Mock()
+        conftest.pytest_collection_modifyitems(config, items)
+        self.assertNotIn(placeholder, items)
+        self.assertIn(real, items)
+        self.assertIn(other, items)
+        config.hook.pytest_deselected.assert_called_once_with(items=[placeholder])
+
+
 if __name__ == "__main__":
     unittest.main()

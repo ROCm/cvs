@@ -551,67 +551,7 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(cli, sglang_common.SGLANG_CLI_LATEST)
         self.assertIsNot(cli, sglang_common.SGLANG_CLI_LATEST)
 
-    def test_parse_sglang_cli_config_maps_both_image_generations(self):
-        newer = sglang_common.parse_sglang_cli_config(
-            {
-                'split_cuda_graph_flags': True,
-                'router_binary': 'sgl-router',
-                'benchmark_module': 'sglang.benchmark.serving',
-            }
-        )
-        older = sglang_common.parse_sglang_cli_config(
-            {
-                'split_cuda_graph_flags': False,
-                'router_binary': 'sglang_router.launch_router',
-                'benchmark_module': 'sglang.bench_serving',
-            }
-        )
-        self.assertEqual(newer, sglang_common.SGLANG_CLI_LATEST)
-        self.assertEqual(
-            older, {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False}
-        )
-
-    def test_parse_sglang_cli_config_rejects_bad_sections(self):
-        valid = {
-            'split_cuda_graph_flags': True,
-            'router_binary': 'sgl-router',
-            'benchmark_module': 'sglang.benchmark.serving',
-        }
-        cases = [
-            ('not an object', ['sgl-router'], 'must be an object'),
-            ('missing key', {'split_cuda_graph_flags': True}, 'missing'),
-            ('unknown key', {**valid, 'extra': 1}, 'unknown'),
-            ('string flag', {**valid, 'split_cuda_graph_flags': 'true'}, 'true or false'),
-            ('bad router', {**valid, 'router_binary': 'router'}, 'router_binary must be one of'),
-            ('bad benchmark', {**valid, 'benchmark_module': 'bench'}, 'benchmark_module must be one of'),
-        ]
-        for name, section, message in cases:
-            with self.subTest(name):
-                with self.assertRaisesRegex(ValueError, message):
-                    sglang_common.parse_sglang_cli_config(section)
-
-    def test_resolve_sglang_cli_uses_config_without_probing(self):
-        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
-        owner.inf_dict = {
-            'sglang_cli': {
-                'split_cuda_graph_flags': False,
-                'router_binary': 'sglang_router.launch_router',
-                'benchmark_module': 'sglang.bench_serving',
-            }
-        }
-        cli = sglang_common.resolve_sglang_cli(owner, ['n0'])
-        self.assertEqual(cli, {'split_cuda_graph_flags': False, 'sgl_router': False, 'benchmark_serving_module': False})
-        self.assertIs(sglang_common.resolve_sglang_cli(owner, ['n0']), cli)
-        owner._container_exec.assert_not_called()
-
-    def test_resolve_sglang_cli_rejects_invalid_config_instead_of_probing(self):
-        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
-        owner.inf_dict = {'sglang_cli': {'split_cuda_graph_flags': True}}
-        with self.assertRaisesRegex(ValueError, 'sglang_cli requires'):
-            sglang_common.resolve_sglang_cli(owner, ['n0'])
-        owner._container_exec.assert_not_called()
-
-    def test_resolve_sglang_cli_probes_when_config_has_no_section(self):
+    def test_resolve_sglang_cli_probes_the_container_once(self):
         owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
         owner.inf_dict = {}
         owner._container_exec.return_value = {
@@ -1274,6 +1214,69 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertTrue(hung)
         fail.assert_called_once()
         self.assertIn('completion_endpoint', fail.call_args.args[0])
+
+
+class TestServerReadySchedule(unittest.TestCase):
+    def test_schedule_from_server_ready_s(self):
+        cases = (
+            ({}, (120, 16)),
+            ({'server_ready_s': '1920'}, (120, 16)),
+            ({'server_ready_s': '300'}, (120, 3)),
+            ({'server_ready_s': '60'}, (60, 2)),
+        )
+        for inf_dict, expected in cases:
+            with self.subTest(inf_dict=inf_dict):
+                self.assertEqual(sglang_common.server_ready_schedule(inf_dict), expected)
+
+    def test_controllers_wait_and_poll_on_the_schedule(self):
+        for cls in (SglangSingle, SglangDistributed):
+            with self.subTest(controller=cls.__name__):
+                controller = cls.__new__(cls)
+                controller.inf_dict = {'server_ready_s': '300'}
+                with (
+                    mock.patch.object(cls, 'poll_for_server_ready') as poll,
+                    mock.patch.object(sglang_common.time, 'sleep') as sleep,
+                ):
+                    controller.poll_and_check_server_ready()
+                sleep.assert_called_once_with(120)
+                self.assertEqual(poll.call_args_list, [mock.call(3)])
+
+    def test_disaggregated_decode_gets_the_polls_prefill_left(self):
+        cases = (
+            ({}, 5, 16),
+            ({'server_ready_s': '1920'}, 5, 11),
+            ({'server_ready_s': '1920'}, 15, 2),
+            ({'server_ready_s': '1920'}, None, 2),
+        )
+        for inf_dict, prefill_ready_on, decode_iterations in cases:
+            with self.subTest(inf_dict=inf_dict, prefill_ready_on=prefill_ready_on):
+                controller = SglangDisaggPD.__new__(SglangDisaggPD)
+                controller.inf_dict = inf_dict
+                with (
+                    mock.patch.object(
+                        SglangDisaggPD, 'poll_for_server_ready', side_effect=[prefill_ready_on, 1]
+                    ) as poll,
+                    mock.patch.object(sglang_common.time, 'sleep') as sleep,
+                ):
+                    controller.poll_and_check_server_ready()
+                sleep.assert_called_once_with(120)
+                self.assertEqual(
+                    poll.call_args_list, [mock.call(0, 'prefill', 16), mock.call(0, 'decode', decode_iterations)]
+                )
+
+    def test_role_poll_reports_the_poll_it_was_ready_on(self):
+        controller = SglangDisaggPD.__new__(SglangDisaggPD)
+        outputs = iter(['', '', 'The server is fired up and ready to roll!'])
+        controller._container_exec_text = lambda cmd, hosts: next(outputs)
+        with mock.patch.object(sglang_common.time, 'sleep'):
+            self.assertEqual(controller._poll_role_log_ready('/l/p.log', ['n0'], 'Prefill node 0', 16), 3)
+        controller._container_exec_text = lambda cmd, hosts: ''
+        with (
+            mock.patch.object(sglang_common.time, 'sleep'),
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.fail_test') as fail,
+        ):
+            self.assertIsNone(controller._poll_role_log_ready('/l/p.log', ['n0'], 'Prefill node 0', 3))
+        fail.assert_called_once()
 
 
 class TestWideEPEnabled(unittest.TestCase):

@@ -29,6 +29,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     hf_token_export_line,
     random_length_flags,
     resolve_sglang_cli,
+    server_ready_schedule,
     require_hf_token_on_nodes,
     hsa_force_fine_grain_pcie,
     collect_sglang_gpu_topology,
@@ -603,10 +604,14 @@ class SglangDisaggPD:
         This method enforces a startup delay and then actively polls each server
         to confirm readiness before inference traffic is sent.
         """
-        log.info('Waiting 120 secs after launching decode script')
-        time.sleep(120)
-        self.poll_for_server_ready(0, 'prefill')
-        self.poll_for_server_ready(0, 'decode')
+        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        log.info('Waiting %s secs after launching decode script', first_wait)
+        time.sleep(first_wait)
+        ready_on = self.poll_for_server_ready(0, 'prefill', iterations)
+        if self.inf_dict.get('server_ready_s') is not None:
+            # Both roles start together, so decode gets only the polls prefill left.
+            iterations = max(1, iterations - 1 - (ready_on or iterations - 1)) + 1
+        self.poll_for_server_ready(0, 'decode', iterations)
 
     def launch_proxy_router(
         self,
@@ -758,16 +763,16 @@ class SglangDisaggPD:
             self.verify_inference_results('bench_serv', i_dict['expected_results'][d_type])
 
     def poll_for_server_ready(self, node_no, sglang_function, no_of_iterations=16):
-        """Poll Prefill or Decode server logs inside the container for readiness."""
+        """Poll Prefill or Decode server logs inside the container; the poll it was ready on, or None."""
         if re.search('prefill', sglang_function):
-            self._poll_role_log_ready(
+            return self._poll_role_log_ready(
                 f"{self.log_dir}/prefill_node{node_no}/prefill_server.log",
                 [self.prefill_node_list[node_no]],
                 f'Prefill node {node_no}',
                 no_of_iterations,
             )
         elif re.search('decode', sglang_function):
-            self._poll_role_log_ready(
+            return self._poll_role_log_ready(
                 f"{self.log_dir}/decode_node{node_no}/decode_server.log",
                 [self.decode_node_list[node_no]],
                 f'Decode node {node_no}',
@@ -780,7 +785,7 @@ class SglangDisaggPD:
         hosts: list[str],
         label: str,
         no_of_iterations: int = 16,
-    ) -> None:
+    ):
         for iteration in range(1, no_of_iterations):
             log.info('Starting %s readiness poll iteration %d', label, iteration)
             grep_cmd = f"grep -a -o -m 1 -E {_SERVER_READY_RE.pattern!r} {shlex.quote(log_path)} || true"
@@ -788,10 +793,11 @@ class SglangDisaggPD:
             if _SERVER_READY_RE.search(text):
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
-                return
+                return iteration
             log.info('Wait 120 secs and continue polling')
             time.sleep(120)
         fail_test(f'{label} on {hosts[0]!r} did not reach ready state in {no_of_iterations} iterations')
+        return None
 
     def get_inference_results_dict(self, out_dict):
         """

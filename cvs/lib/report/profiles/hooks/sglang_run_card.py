@@ -22,10 +22,10 @@ def _format_nodes(raw: Any) -> str:
 
 def sglang_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str, bool]]:
     """Topology-aware run card shared by every SGLang suite entry point."""
-    bp = getattr(variant, "benchmark_params", None) or {}
+    bp = getattr(variant, "bp_dict", None) or {}
     inf = getattr(variant, "inference", None) or {}
     rows: List[Tuple[str, str, bool]] = [
-        ("Model", variant.model.id, False),
+        ("Model", variant.server_params.model, False),
         ("GPU", variant.gpu_arch, False),
     ]
 

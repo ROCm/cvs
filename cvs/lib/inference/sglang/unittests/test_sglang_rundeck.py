@@ -7,7 +7,7 @@ from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_displa
 class TestSglangRunCard(unittest.TestCase):
     def test_single_lists_first_host_as_benchmark_node(self):
         variant = SimpleNamespace(
-            model=SimpleNamespace(id="meta-llama/Llama-3.1-70B-Instruct"),
+            server_params=SimpleNamespace(model="meta-llama/Llama-3.1-70B-Instruct"),
             gpu_arch="mi325",
             topology="single",
             inference={
@@ -15,7 +15,7 @@ class TestSglangRunCard(unittest.TestCase):
                 "_execution_hosts": ["node-a"],
                 "benchmark_serv_node": "node-a",
             },
-            benchmark_params={"tensor_parallelism": "8", "pipeline_parallelism": "1"},
+            bp_dict={"tensor_parallelism": "8", "pipeline_parallelism": "1"},
             enforce_thresholds=False,
         )
         rows = {label: value for label, value, _ in sglang_run_card_display(variant, {})}
@@ -24,7 +24,7 @@ class TestSglangRunCard(unittest.TestCase):
 
     def test_distributed_uses_first_host_as_benchmark_node(self):
         variant = SimpleNamespace(
-            model=SimpleNamespace(id="meta-llama/Llama-3.1-70B-Instruct"),
+            server_params=SimpleNamespace(model="meta-llama/Llama-3.1-70B-Instruct"),
             gpu_arch="mi325",
             topology="distributed",
             inference={
@@ -32,7 +32,7 @@ class TestSglangRunCard(unittest.TestCase):
                 "_execution_hosts": ["node-a", "node-b"],
                 "benchmark_serv_node": "node-a",
             },
-            benchmark_params={"tensor_parallelism": "8", "pipeline_parallelism": "2"},
+            bp_dict={"tensor_parallelism": "8", "pipeline_parallelism": "2"},
             enforce_thresholds=False,
         )
         rows = {label: value for label, value, _ in sglang_run_card_display(variant, {})}
@@ -42,7 +42,7 @@ class TestSglangRunCard(unittest.TestCase):
 
     def test_disagg_lists_prefill_decode_and_first_host_roles(self):
         variant = SimpleNamespace(
-            model=SimpleNamespace(id="meta-llama/Llama-3.1-70B-Instruct"),
+            server_params=SimpleNamespace(model="meta-llama/Llama-3.1-70B-Instruct"),
             gpu_arch="mi325",
             topology="disaggregated",
             inference={
@@ -52,7 +52,7 @@ class TestSglangRunCard(unittest.TestCase):
                 "proxy_router_node": "n0",
                 "benchmark_serv_node": "n0",
             },
-            benchmark_params={"tensor_parallelism": "8", "pipeline_parallelism": "1"},
+            bp_dict={"tensor_parallelism": "8", "pipeline_parallelism": "1"},
             enforce_thresholds=False,
         )
         rows = {label: value for label, value, _ in sglang_run_card_display(variant, {})}
@@ -63,7 +63,7 @@ class TestSglangRunCard(unittest.TestCase):
 
     def test_wide_ep_shows_ep_in_place_of_pp(self):
         variant = SimpleNamespace(
-            model=SimpleNamespace(id="deepseek-ai/DeepSeek-V4.1-Flash"),
+            server_params=SimpleNamespace(model="deepseek-ai/DeepSeek-V4.1-Flash"),
             gpu_arch="mi325",
             topology="distributed",
             inference={
@@ -72,7 +72,7 @@ class TestSglangRunCard(unittest.TestCase):
                 "_execution_hosts": ["node-a", "node-b"],
                 "benchmark_serv_node": "node-a",
             },
-            benchmark_params={
+            bp_dict={
                 "tensor_parallelism": "16",
                 "pipeline_parallelism": "1",
                 "expert_parallelism": "16",
@@ -87,7 +87,7 @@ class TestSglangRunCard(unittest.TestCase):
 
     def test_plain_distributed_keeps_pp_and_has_no_ep(self):
         variant = SimpleNamespace(
-            model=SimpleNamespace(id="deepseek-ai/DeepSeek-V4.1-Flash"),
+            server_params=SimpleNamespace(model="deepseek-ai/DeepSeek-V4.1-Flash"),
             gpu_arch="mi325",
             topology="distributed",
             inference={
@@ -96,7 +96,7 @@ class TestSglangRunCard(unittest.TestCase):
                 "_execution_hosts": ["node-a", "node-b"],
                 "benchmark_serv_node": "node-a",
             },
-            benchmark_params={"tensor_parallelism": "8", "pipeline_parallelism": "2"},
+            bp_dict={"tensor_parallelism": "8", "pipeline_parallelism": "2"},
             enforce_thresholds=False,
         )
         rows = {label: value for label, value, _ in sglang_run_card_display(variant, {})}
