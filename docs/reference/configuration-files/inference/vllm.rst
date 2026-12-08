@@ -1265,7 +1265,14 @@ accuracy schema also exposes that release's evaluation controls, including
 ``system_instruction``, ``fewshot_as_multiturn``, ``predict_only``, ``seed``,
 ``trust_remote_code``, ``confirm_run_unsafe_code``, ``metadata``, and
 ``gen_kwargs``. CVS owns the endpoint, model path, output path, and sample
-logging. Results land under ``<log_dir>/accuracy``.
+logging. Results land under ``<log_dir>/accuracy``. Before running lm-eval, CVS
+resolves any Hub-ID tokenizer to its cached local snapshot under
+``paths.models_dir`` and then directs ``HF_HOME``
+(``<log_dir>/accuracy/hf-cache``) and ``HF_HUB_CACHE``
+(``<log_dir>/accuracy/hf-cache/hub``) to writable paths so ``datasets`` Hub
+downloads do not write to a read-only models mount. If ``HF_HOME`` is already
+set in ``container.env``, CVS keeps it and points ``HF_HUB_CACHE`` at
+``$HF_HOME/hub`` unless a separate writable ``HF_HUB_CACHE`` was set.
 
 .. note::
 
@@ -1275,7 +1282,8 @@ logging. Results land under ``<log_dir>/accuracy``.
   fails to load with ``OfflineModeIsEnabled``, and ``test_accuracy_eval`` fails
   after the whole performance sweep. Set these flags only on clusters without
   Hub access, and pre-cache every task's dataset first, for example by mounting
-  a populated datasets cache and pointing ``HF_DATASETS_CACHE`` at it. The
+  a populated datasets cache and pointing ``HF_DATASETS_CACHE`` (or ``HF_HOME``)
+  at it in ``container.env``; CVS then leaves that cache in place. The
   server needs no Hub access, because ``server_params.model`` is a local path.
 
 Accuracy metric keys

@@ -32,6 +32,7 @@ class LmEvalCtx:
     model_id: str
     model_path: str
     output_dir: str
+    models_dir: str = ""
 
 
 def normalize_client_base_url(base_url: str) -> str:
@@ -88,6 +89,102 @@ def _optional_arg(args: List[str], name: str, value) -> None:
         args += [name, str(value)]
 
 
+def _is_local_model_path(model_path: str) -> bool:
+    return not model_path or model_path.startswith(("/", "./", "../"))
+
+
+def tokenizer_resolve_shell(model_path: str, models_dir: str = "") -> str | None:
+    """Shell snippet that resolves a Hub-ID tokenizer to its local snapshot before HF_HUB_CACHE moves.
+
+    Returns ``None`` when ``model_path`` is already a local path, so ``--model_args``
+    keeps the literal path untouched. For a Hub ID (as ATOM configs use), checks
+    ``$HF_HUB_CACHE`` and ``models_dir`` for either a standard HF Hub cache snapshot
+    (``models--<org>--<repo>/snapshots/<rev>``, preferring ``refs/main``) or a flat
+    ``<root>/<model_path>`` directory, falling back to ``model_path`` itself if absent.
+    """
+    if _is_local_model_path(model_path):
+        return None
+    repo_dir = f"models--{model_path.replace('/', '--')}"
+    q_model = shlex.quote(model_path)
+    q_repo = shlex.quote(repo_dir)
+    roots = ['"${HF_HUB_CACHE:-}"']
+    norm_models = models_dir.rstrip("/")
+    if norm_models:
+        roots.append(shlex.quote(norm_models))
+    roots_expr = " ".join(roots)
+    return (
+        f"CVS_LM_EVAL_TOKENIZER={q_model}; "
+        f"for _cvs_root in {roots_expr}; do "
+        '[ -n "$_cvs_root" ] || continue; '
+        f'_cvs_repo="${{_cvs_root%/}}/"{q_repo}; '
+        'if [ -f "$_cvs_repo/refs/main" ]; then '
+        '_cvs_rev="$(tr -d \'[:space:]\' < "$_cvs_repo/refs/main")"; '
+        'if [ -n "$_cvs_rev" ] && [ -d "$_cvs_repo/snapshots/$_cvs_rev" ]; then '
+        'CVS_LM_EVAL_TOKENIZER="$_cvs_repo/snapshots/$_cvs_rev"; break; fi; fi; '
+        'for _cvs_snap in "$_cvs_repo"/snapshots/*; do '
+        'if [ -d "$_cvs_snap" ]; then CVS_LM_EVAL_TOKENIZER="$_cvs_snap"; break 2; fi; done; '
+        f'if [ -d "${{_cvs_root%/}}/"{q_model} ]; then '
+        f'CVS_LM_EVAL_TOKENIZER="${{_cvs_root%/}}/"{q_model}; break; fi; '
+        "done"
+    )
+
+
+def hf_cache_exports(output_dir: str, models_dir: str = "") -> str:
+    """Shell snippet that gives lm-eval writable HF_HOME and HF_HUB_CACHE directories.
+
+    The server environment exports HF_HUB_CACHE at paths.models_dir so the
+    server resolves weights from it. Since datasets >= 3.0 fetches Hub dataset
+    files via hf_hub_download into HF_HUB_CACHE (ignoring HF_HOME), leaving
+    HF_HUB_CACHE on a read-only models mount fails lm-eval with "Read-only
+    file system".
+
+    When HF_HOME is unset, both HF_HOME (<output_dir>/hf-cache) and HF_HUB_CACHE
+    (<output_dir>/hf-cache/hub) move under the writable output directory. When
+    the user already set HF_HOME (for example a pre-populated offline cache in
+    container.env), HF_HOME is kept and <output_dir>/hf-cache is not created;
+    HF_HUB_CACHE moves to $HF_HOME/hub only if it is unset, still points at
+    models_dir, or is not writable (a custom writable HF_HUB_CACHE stays as set).
+    """
+    cache = f"{output_dir.rstrip('/')}/hf-cache"
+    hub = f"{cache}/hub"
+    q_cache = shlex.quote(cache)
+    q_hub = shlex.quote(hub)
+    norm_models = models_dir.rstrip("/")
+    hub_checks = ['[ -z "${HF_HUB_CACHE:-}" ]']
+    if norm_models:
+        hub_checks.append(f'[ "${{HF_HUB_CACHE%/}}" = {shlex.quote(norm_models)} ]')
+    hub_checks.append('[ ! -w "$HF_HUB_CACHE" ]')
+    hub_cond = " || ".join(hub_checks)
+    return (
+        f'if [ -z "${{HF_HOME:-}}" ]; then '
+        f"mkdir -p {q_hub} && export HF_HOME={q_cache} HF_HUB_CACHE={q_hub}; "
+        f"elif {hub_cond}; then "
+        'export HF_HUB_CACHE="${HF_HOME%/}/hub" && '
+        '{ [ -d "$HF_HUB_CACHE" ] || mkdir -p "$HF_HUB_CACHE"; }; fi'
+    )
+
+
+def _quote_model_args(model_args: Dict[str, str], dynamic_tokenizer: bool) -> str:
+    if not dynamic_tokenizer:
+        return shlex.quote(",".join(f"{key}={value}" for key, value in model_args.items()))
+    before = []
+    after = []
+    seen_tokenizer = False
+    for key, value in model_args.items():
+        if key == "tokenizer":
+            seen_tokenizer = True
+        elif not seen_tokenizer:
+            before.append(f"{key}={value}")
+        else:
+            after.append(f"{key}={value}")
+    prefix = f"{','.join(before)},tokenizer=" if before else "tokenizer="
+    suffix = f",{','.join(after)}" if after else ""
+    parts = [shlex.quote(prefix), '"$CVS_LM_EVAL_TOKENIZER"']
+    if suffix:
+        parts.append(shlex.quote(suffix))
+    return "".join(parts)
+
+
 def build_lm_eval_cmd(task: AccuracyTask, ctx: LmEvalCtx) -> str:
     model_flag = task.resolved_lm_eval_model
     endpoint_path = "/v1/chat/completions" if model_flag == "local-chat-completions" else "/v1/completions"
@@ -106,14 +203,10 @@ def build_lm_eval_cmd(task: AccuracyTask, ctx: LmEvalCtx) -> str:
     if collisions:
         raise ValueError(f"extra_model_args cannot override CVS-owned model args: {collisions}")
     model_args.update({key: value for key, value in extras.items() if key not in model_args})
-    rendered_model_args = ",".join(f"{key}={value}" for key, value in model_args.items())
+    resolve_cmd = tokenizer_resolve_shell(ctx.model_path, ctx.models_dir)
+    rendered_model_args = _quote_model_args(model_args, dynamic_tokenizer=resolve_cmd is not None)
 
     args = [
-        "lm_eval",
-        "--model",
-        model_flag,
-        "--model_args",
-        rendered_model_args,
         "--tasks",
         ",".join(task.task_names()),
         "--output_path",
@@ -160,8 +253,15 @@ def build_lm_eval_cmd(task: AccuracyTask, ctx: LmEvalCtx) -> str:
     if task.confirm_run_unsafe_code:
         args.append("--confirm_run_unsafe_code")
 
-    lm_eval_cmd = " ".join(shlex.quote(str(a)) for a in args)
-    return f"source /tmp/server_env_script.sh && {LM_EVAL_INSTALL_CHECK_CMD} && {lm_eval_cmd}"
+    lm_eval_cmd = f"lm_eval --model {shlex.quote(model_flag)} --model_args {rendered_model_args} " + " ".join(
+        shlex.quote(str(a)) for a in args
+    )
+    steps = ["source /tmp/server_env_script.sh", LM_EVAL_INSTALL_CHECK_CMD]
+    if resolve_cmd is not None:
+        steps.append(f"{{ {resolve_cmd}; }}")
+    steps.append(hf_cache_exports(ctx.output_dir, ctx.models_dir))
+    steps.append(lm_eval_cmd)
+    return " && ".join(steps)
 
 
 def run_accuracy_tasks(
@@ -172,12 +272,14 @@ def run_accuracy_tasks(
     model_id: str,
     model_path: str,
     output_dir: str,
+    models_dir: str = "",
 ) -> Dict[str, Dict[str, float]]:
     ctx = LmEvalCtx(
         base_url=normalize_client_base_url(base_url),
         model_id=model_id,
         model_path=model_path,
         output_dir=output_dir,
+        models_dir=models_dir,
     )
     results: Dict[str, Dict[str, float]] = {}
 

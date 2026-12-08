@@ -76,7 +76,12 @@ as shipped and customize only the host side of the models volume. ATOM
 defaults ``HF_HUB_CACHE`` to that path for Hub weight lookups. SGLang
 ``bench_serving`` with ``dataset_name=random`` downloads ShareGPT into
 ``HF_HUB_CACHE``; Qwen SGLang samples override ``HF_HUB_CACHE`` and
-``HF_HOME`` to ``{paths.shared_fs}/.cache/huggingface``.
+``HF_HOME`` to ``{paths.shared_fs}/.cache/huggingface``. The accuracy step
+resolves a Hub-ID tokenizer to its local snapshot under ``paths.models_dir``
+and then caches lm-eval Hub and dataset files under
+``<paths.log_dir>/accuracy/hf-cache`` (``HF_HOME`` and ``HF_HUB_CACHE``) unless
+``HF_HOME`` (and a writable ``HF_HUB_CACHE``) or ``HF_DATASETS_CACHE`` is
+already set.
 
 For multinode PP, also set:
 

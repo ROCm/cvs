@@ -27,12 +27,12 @@ from cvs.lib.utils.verdict import ThresholdViolation
 from cvs.parsers.schemas import InferenceVariantConfig
 
 
-def _variant_config(tasks=(), task_thresholds=None, enforce_thresholds=True):
+def _variant_config(tasks=(), task_thresholds=None, enforce_thresholds=True, models_dir="/models"):
     return SimpleNamespace(
         lm_eval_tasks=lambda: list(tasks),
         lm_eval_thresholds=lambda task_id: (task_thresholds or {}).get(task_id, {}),
         server_params=SimpleNamespace(port=8000, model="meta-llama/Llama-3-8b"),
-        paths=SimpleNamespace(log_dir="/logs"),
+        paths=SimpleNamespace(log_dir="/logs", models_dir=models_dir),
         enforce_thresholds=enforce_thresholds,
     )
 
@@ -100,6 +100,7 @@ class TestAccuracyEvalRun(unittest.TestCase):
         self.assertEqual(kwargs["model_id"], "meta-llama/Llama-3-8b")
         self.assertEqual(kwargs["model_path"], "meta-llama/Llama-3-8b")
         self.assertEqual(kwargs["output_dir"], "/logs/accuracy")
+        self.assertEqual(kwargs["models_dir"], "/models")
         self.assertEqual([t.id for t in kwargs["tasks"]], ["mmlu"])
 
     def test_record_only_when_no_threshold_entry(self):

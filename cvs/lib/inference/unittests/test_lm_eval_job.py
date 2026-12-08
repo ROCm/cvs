@@ -12,7 +12,9 @@ cvs/lib/inference/unittests/test_vllm_job_server_reuse.py.
 
 import copy
 import json
+import os
 import shlex
+import tempfile
 import unittest
 
 from cvs.parsers.schemas import AccuracyTask
@@ -21,10 +23,12 @@ from cvs.lib.inference.utils.lm_eval_job import (
     LM_EVAL_VERSION,
     LmEvalCtx,
     build_lm_eval_cmd,
+    hf_cache_exports,
     normalize_client_base_url,
     run_accuracy_tasks,
+    tokenizer_resolve_shell,
 )
-from cvs.unittests.support import TMP
+from cvs.unittests.support import TMP, run_trusted
 
 
 def _task(**overrides):
@@ -447,6 +451,196 @@ class TestRunAccuracyTasks(unittest.TestCase):
             output_dir=f"{TMP}/accuracy-out",
         )
         self.assertIn("base_url=http://127.0.0.1:8000/v1/completions", orch.head_cmds[0])
+
+
+class TestHfCacheExports(unittest.TestCase):
+    def _hf_vars_after(self, line, env):
+        proc = run_trusted(
+            ["bash", "-c", f'{line} && printf "%s\\n%s" "$HF_HOME" "$HF_HUB_CACHE"'],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        )
+        home, _, hub = proc.stdout.partition("\n")
+        return home, hub
+
+    def test_defaults_hf_home_and_hub_cache_under_output_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_models = os.path.join(tmp, "ro_models")
+            os.makedirs(ro_models)
+            os.chmod(ro_models, 0o500)
+            try:
+                line = hf_cache_exports(f"{tmp}/accuracy", models_dir=ro_models)
+                env = {"PATH": os.environ["PATH"], "HF_HUB_CACHE": ro_models}
+                home, hub = self._hf_vars_after(line, env)
+                self.assertEqual(home, f"{tmp}/accuracy/hf-cache")
+                self.assertEqual(hub, f"{tmp}/accuracy/hf-cache/hub")
+                self.assertTrue(os.path.isdir(hub))
+            finally:
+                os.chmod(ro_models, 0o700)
+
+    def test_user_set_hf_home_wins_and_moves_models_dir_hub_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            offline = os.path.join(tmp, "offline hf")
+            models = os.path.join(tmp, "models")
+            os.makedirs(offline)
+            os.makedirs(models)
+            line = hf_cache_exports(f"{tmp}/accuracy", models_dir=models)
+            env = {"PATH": os.environ["PATH"], "HF_HOME": offline, "HF_HUB_CACHE": models}
+            home, hub = self._hf_vars_after(line, env)
+            self.assertEqual(home, offline)
+            self.assertEqual(hub, f"{offline}/hub")
+            self.assertTrue(os.path.isdir(hub))
+            self.assertFalse(os.path.exists(f"{tmp}/accuracy/hf-cache"))
+        self.assertNotIn("HF_DATASETS_CACHE", line)
+
+    def test_user_set_hf_home_and_custom_writable_hub_cache_both_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            offline = os.path.join(tmp, "offline")
+            custom_hub = os.path.join(tmp, "custom-hub")
+            models = os.path.join(tmp, "models")
+            os.makedirs(offline)
+            os.makedirs(custom_hub)
+            os.makedirs(models)
+            line = hf_cache_exports(f"{tmp}/accuracy", models_dir=models)
+            env = {"PATH": os.environ["PATH"], "HF_HOME": offline, "HF_HUB_CACHE": custom_hub}
+            home, hub = self._hf_vars_after(line, env)
+            self.assertEqual(home, offline)
+            self.assertEqual(hub, custom_hub)
+            self.assertFalse(os.path.exists(f"{tmp}/accuracy/hf-cache"))
+
+    def test_user_set_readonly_offline_hf_home_with_existing_hub_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            offline = os.path.join(tmp, "ro_offline")
+            offline_hub = os.path.join(offline, "hub")
+            models = os.path.join(tmp, "models")
+            os.makedirs(offline_hub)
+            os.makedirs(models)
+            os.chmod(offline, 0o500)
+            os.chmod(models, 0o500)
+            try:
+                line = hf_cache_exports(f"{tmp}/accuracy", models_dir=models)
+                env = {"PATH": os.environ["PATH"], "HF_HOME": offline, "HF_HUB_CACHE": models}
+                home, hub = self._hf_vars_after(line, env)
+                self.assertEqual(home, offline)
+                self.assertEqual(hub, offline_hub)
+            finally:
+                os.chmod(offline, 0o700)
+                os.chmod(models, 0o700)
+
+    def test_quotes_paths_with_spaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            line = hf_cache_exports(f"{tmp}/l o g/")
+            self.assertIn(f"'{tmp}/l o g/hf-cache'", line)
+            home, hub = self._hf_vars_after(line, {"PATH": os.environ["PATH"]})
+            self.assertEqual(home, f"{tmp}/l o g/hf-cache")
+            self.assertEqual(hub, f"{tmp}/l o g/hf-cache/hub")
+            self.assertTrue(os.path.isdir(hub))
+
+    def test_cache_exports_follow_the_install_guard_and_precede_lm_eval(self):
+        cmd = build_lm_eval_cmd(
+            _task(id="gsm8k_flex", task="gsm8k"), _ctx(output_dir="/logs/accuracy", models_dir="/models")
+        )
+        guard = cmd.index(LM_EVAL_INSTALL_CHECK_CMD)
+        cache = cmd.index(hf_cache_exports("/logs/accuracy", "/models"))
+        run = cmd.index(" lm_eval ")
+        self.assertLess(guard, cache)
+        self.assertLess(cache, run)
+
+
+class TestTokenizerResolveShell(unittest.TestCase):
+    def _resolve(self, model_path, models_dir, env):
+        snippet = tokenizer_resolve_shell(model_path, models_dir)
+        self.assertIsNotNone(snippet)
+        proc = run_trusted(
+            ["bash", "-c", f'{snippet} && printf %s "$CVS_LM_EVAL_TOKENIZER"'],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+        )
+        return proc.stdout
+
+    def test_local_path_returns_none(self):
+        self.assertIsNone(tokenizer_resolve_shell("/models/Llama-3-8b", "/models"))
+        self.assertIsNone(tokenizer_resolve_shell("./local-model", "/models"))
+
+    def test_resolves_hf_cache_snapshot_via_refs_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = os.path.join(tmp, "models dir")
+            repo = os.path.join(models, "models--deepseek-ai--DeepSeek-R1-0528")
+            snap = os.path.join(repo, "snapshots", "abc123")
+            os.makedirs(snap)
+            os.makedirs(os.path.join(repo, "refs"))
+            with open(os.path.join(repo, "refs", "main"), "w", encoding="utf-8") as fp:
+                fp.write("abc123\n")
+            env = {"PATH": os.environ["PATH"], "HF_HUB_CACHE": models}
+            self.assertEqual(self._resolve("deepseek-ai/DeepSeek-R1-0528", models, env), snap)
+
+    def test_resolves_snapshot_without_refs_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = os.path.join(tmp, "models")
+            snap = os.path.join(models, "models--amd--Qwen3.5", "snapshots", "rev999")
+            os.makedirs(snap)
+            env = {"PATH": os.environ["PATH"], "HF_HUB_CACHE": models}
+            self.assertEqual(self._resolve("amd/Qwen3.5", models, env), snap)
+
+    def test_resolves_flat_directory_under_models_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = os.path.join(tmp, "models")
+            flat = os.path.join(models, "amd", "Qwen3.5")
+            os.makedirs(flat)
+            env = {"PATH": os.environ["PATH"]}
+            self.assertEqual(self._resolve("amd/Qwen3.5", models, env), flat)
+
+    def test_falls_back_to_hub_id_when_not_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"PATH": os.environ["PATH"], "HF_HUB_CACHE": tmp}
+            self.assertEqual(self._resolve("org/not-present", tmp, env), "org/not-present")
+
+    def test_hub_id_resolved_before_hf_hub_cache_redirects_in_built_cmd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = os.path.join(tmp, "ro models")
+            out = os.path.join(tmp, "accuracy")
+            repo = os.path.join(models, "models--amd--DeepSeek-R1")
+            snap = os.path.join(repo, "snapshots", "deadbeef")
+            os.makedirs(snap)
+            os.makedirs(os.path.join(repo, "refs"))
+            with open(os.path.join(repo, "refs", "main"), "w", encoding="utf-8") as fp:
+                fp.write("deadbeef\n")
+            ctx = _ctx(model_id="amd/DeepSeek-R1", model_path="amd/DeepSeek-R1", output_dir=out, models_dir=models)
+            cmd = build_lm_eval_cmd(_task(id="gsm8k", task="gsm8k"), ctx)
+            # Replace the server_env source + install guard prefix and run with a fake lm_eval function
+            # to prove the exact tokenizer arg and redirected HF_HUB_CACHE seen by lm_eval.
+            prefix = f"source /tmp/server_env_script.sh && {LM_EVAL_INSTALL_CHECK_CMD} && "
+            self.assertTrue(cmd.startswith(prefix))
+            tail = cmd[len(prefix) :]
+            script = 'lm_eval() { printf "ARGS=%s\\nHUB=%s\\nHOME=%s\\n" "$*" "$HF_HUB_CACHE" "$HF_HOME"; }; ' + tail
+            proc = run_trusted(
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={"PATH": os.environ["PATH"], "HF_HUB_CACHE": models},
+            )
+            self.assertIn(f"tokenizer={snap},", proc.stdout)
+            self.assertIn(f"HUB={out}/hf-cache/hub\n", proc.stdout)
+            self.assertIn(f"HOME={out}/hf-cache\n", proc.stdout)
+
+    def test_hub_id_resolve_keeps_and_chain_intact_on_prior_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _ctx(
+                model_id="amd/DeepSeek-R1", model_path="amd/DeepSeek-R1", output_dir=f"{tmp}/acc", models_dir=tmp
+            )
+            cmd = build_lm_eval_cmd(_task(id="gsm8k", task="gsm8k"), ctx)
+            prefix = f"source /tmp/server_env_script.sh && {LM_EVAL_INSTALL_CHECK_CMD} && "
+            self.assertTrue(cmd.startswith(prefix))
+            tail = cmd[len(prefix) :]
+            script = 'lm_eval() { echo "SHOULD_NOT_RUN"; }; false && ' + tail
+            proc = run_trusted(["bash", "-c", script], capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("SHOULD_NOT_RUN", proc.stdout)
 
 
 if __name__ == "__main__":
