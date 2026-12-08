@@ -92,6 +92,9 @@ class TestVllmDeckProfile(unittest.TestCase):
             "container_launch",
             "topology_discovery",
             "model_fetch",
+            "prefill_launch",
+            "decode_launch",
+            "proxy_router_launch",
             "openai_smoke",
             "server_ready",
             "teardown",
@@ -103,7 +106,7 @@ class TestVllmDeckProfile(unittest.TestCase):
         class _FakeConfig:
             pass
 
-        for stem in ("vllm_single", "vllm_distributed"):
+        for stem in ("vllm_single", "vllm_distributed", "vllm_disagg_distributed"):
             with self.subTest(stem=stem):
                 cfg = _FakeConfig()
                 cfg._suite_name = stem
@@ -115,7 +118,7 @@ class TestVllmDeckProfile(unittest.TestCase):
                 self.assertEqual(resolve_suite_report_config(cfg).suite_id, "vllm")
 
     def test_split_suite_stems_reuse_vllm_profile(self):
-        for stem in ("vllm_single", "vllm_distributed"):
+        for stem in ("vllm_single", "vllm_distributed", "vllm_disagg_distributed"):
             with self.subTest(stem=stem):
                 profile = load_json_profile(stem)
                 self.assertIsNotNone(profile)
