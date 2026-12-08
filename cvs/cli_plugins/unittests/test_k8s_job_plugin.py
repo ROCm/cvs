@@ -83,6 +83,21 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertFalse(os.path.exists(self.output))
 
+    def test_data_fills_in_shared_fs(self):
+        self._write_config({"paths": {"shared_fs": "<changeme>"}})
+        self._run("--data", "pvc=models,readonly")
+        shipped = json.loads(self._manifest()[0]["data"]["config.json"])
+        self.assertEqual(shipped["paths"]["shared_fs"], "/cvs/data")
+
+    def test_missing_env_script_stops_generate(self):
+        missing = os.path.join(self.tmp.name, "env.sh")
+        self._write_config({"rvs": {"env_source_script": missing}})
+        with self.assertRaises(SystemExit) as cm:
+            self._run()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn(f"env_source_script {missing}", self.err.getvalue())
+        self.assertFalse(os.path.exists(self.output))
+
     def test_errors_exit_2_with_message(self):
         cases = {
             ("--ttl", "soon"): "--ttl",

@@ -1,17 +1,24 @@
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from cvs.k8s.spec import (
+    DEFAULT_DATA_TARGET,
     DEFAULT_WORKSPACE_TARGET,
+    EnvScript,
     RunSpec,
     SpecError,
     Workspace,
     format_duration,
     image_tag,
+    parse_data,
     parse_duration,
     parse_node_selector,
     parse_port,
     parse_toleration,
     parse_workspace,
+    ship_env_scripts,
 )
 
 
@@ -73,6 +80,66 @@ class TestWorkspace(unittest.TestCase):
                 parse_workspace(value)
         with self.assertRaisesRegex(SpecError, "unknown option"):
             parse_workspace("pvc=shared,readonly")
+
+    def test_subpath_and_target(self):
+        ws = parse_workspace("pvc=shared,subpath=team/cvs,target=/scratch/ws/")
+        self.assertEqual((ws.subpath, ws.target, ws.readonly), ("team/cvs", "/scratch/ws", False))
+        for bad in ("subpath=/abs", "subpath=a/../b", "target=rel", "target=/", "target=/etc", "target=/etc/cvs/x"):
+            with self.subTest(option=bad), self.assertRaisesRegex(SpecError, "--workspace"):
+                parse_workspace(f"pvc=shared,{bad}")
+
+    def test_data_defaults_and_readonly(self):
+        data = parse_data("hostpath=/models,readonly")
+        self.assertEqual((data.target, data.readonly), (DEFAULT_DATA_TARGET, True))
+
+    @mock.patch("cvs.k8s.spec.subprocess.run")
+    def test_nfs_local_path_resolved_with_findmnt(self, run):
+        run.return_value = mock.Mock(
+            returncode=0, stdout='FSTYPE="nfs4" SOURCE="nfs.example.com:/export" TARGET="/mnt/shared"\n'
+        )
+        ws = parse_workspace("nfs=/mnt/shared/team/")
+        self.assertEqual((ws.value, ws.export), ("nfs.example.com", "/export/team"))
+        self.assertEqual(run.call_args[0][0][-1], "/mnt/shared/team")
+
+    @mock.patch("cvs.k8s.spec.subprocess.run")
+    def test_nfs_local_path_must_be_nfs(self, run):
+        run.return_value = mock.Mock(returncode=0, stdout='FSTYPE="ext4" SOURCE="/dev/sda1" TARGET="/"\n')
+        with self.assertRaisesRegex(SpecError, "not an NFS mount"):
+            parse_workspace("nfs=/home/me")
+        run.side_effect = FileNotFoundError(2, "No such file or directory")
+        with self.assertRaisesRegex(SpecError, "cannot run findmnt"):
+            parse_workspace("nfs=/home/me")
+
+
+class TestEnvScripts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.script = os.path.join(tmp.name, "ainic_env.sh")
+        with open(self.script, "w") as handle:
+            handle.write("export NCCL_IB_HCA=rdma0\n")
+        self.other = os.path.join(tmp.name, "sub")
+        os.mkdir(self.other)
+
+    def test_copied_and_path_rewritten(self):
+        config = {"rccl": {"env_source_script": self.script}, "list": [{"env_source_script": self.script}]}
+        shipped, scripts = ship_env_scripts(config)
+        self.assertEqual(shipped["rccl"]["env_source_script"], "/etc/cvs/env/ainic_env.sh")
+        self.assertEqual(shipped["list"][0]["env_source_script"], "/etc/cvs/env/ainic_env.sh")
+        self.assertEqual(scripts, [EnvScript("ainic_env.sh", "export NCCL_IB_HCA=rdma0\n")])
+        self.assertEqual(config["rccl"]["env_source_script"], self.script)
+
+    def test_missing_script_names_the_path(self):
+        missing = os.path.join(self.other, "gone.sh")
+        with self.assertRaisesRegex(SpecError, f"env_source_script {missing}: No such file"):
+            ship_env_scripts({"env_source_script": missing})
+
+    def test_same_name_from_two_paths_refused(self):
+        twin = os.path.join(self.other, "ainic_env.sh")
+        with open(twin, "w") as handle:
+            handle.write("")
+        with self.assertRaisesRegex(SpecError, "unique file name"):
+            ship_env_scripts({"a": {"env_source_script": self.script}, "b": {"env_source_script": twin}})
 
 
 class TestSelectorsAndTolerations(unittest.TestCase):
@@ -159,6 +226,18 @@ class TestRunSpec(unittest.TestCase):
     def test_config_must_be_object(self):
         with self.assertRaisesRegex(SpecError, "--config_file"):
             self._spec(config=[])
+
+    def test_shared_fs_points_to_data_else_workspace(self):
+        config = {"paths": {"shared_fs": "<changeme>", "log_dir": "{shared_fs}/logs"}}
+        self.assertEqual(self._spec(config=config).config["paths"]["shared_fs"], DEFAULT_WORKSPACE_TARGET)
+        spec = self._spec(config=config, data="pvc=models,readonly")
+        self.assertEqual(spec.config["paths"], {"shared_fs": DEFAULT_DATA_TARGET, "log_dir": "{shared_fs}/logs"})
+        self.assertEqual(config["paths"]["shared_fs"], "<changeme>")
+        self.assertEqual(self._spec(config={"rvs": {}}).config, {"rvs": {}})
+
+    def test_data_must_not_overlap_workspace(self):
+        with self.assertRaisesRegex(SpecError, "overlaps the workspace"):
+            self._spec(data="pvc=models,target=/cvs/workspace/data")
 
 
 if __name__ == "__main__":
