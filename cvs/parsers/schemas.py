@@ -2906,7 +2906,7 @@ class PreflightNodeSmokeConfig(BaseModel):
     )
     pip_install_mode: str = Field(
         default="minimal",
-        description="Venv deps: minimal (torch only), requirements, or skip",
+        description="Venv deps: minimal (ROCm torch + numpy from torch_pip_index_url), requirements, or skip",
     )
     torch_pip_index_url: str = Field(
         default="https://download.pytorch.org/whl/rocm7.2",
