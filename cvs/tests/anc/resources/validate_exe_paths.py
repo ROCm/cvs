@@ -11,7 +11,8 @@ Usage:
 Scans <content_dir>/*/exe/ for .yml/.yaml files, reads the 'exe_path' key
 from each, and checks that the directory exists on the local filesystem.
 exe_path may be one directory or a list of alternate directories; a list
-passes when at least one of those directories exists.
+passes when at least one of those directories exists. ${AMDTOOLS_PATH},
+${ROCM_PATH} and other variables in an entry are expanded first.
 
 Exit codes:
     0 - All exe_path entries validated successfully
@@ -22,6 +23,7 @@ Exit codes:
 import os
 import sys
 import glob
+import string
 
 try:
     import yaml
@@ -50,6 +52,21 @@ def _exe_dirs(exe_path):
     return None, (f"exe_path is {type(exe_path).__name__}, expected a path string or list of paths: {exe_path!r}")
 
 
+def expand_exe_path(path, content_dir, env=None):
+    '''Expand the shell-style variables ANC resolves at run time.
+
+    AMDTOOLS_PATH is always the install under test (content lives at
+    <prefix>/anc/content), never the caller's environment. ROCM_PATH is the
+    ROCm root, /opt/rocm unless the environment sets it. Any other variable
+    comes from the environment; an unset one stays in the path, so that entry
+    is reported missing.
+    '''
+    values = {"ROCM_PATH": "/opt/rocm"}
+    values.update(os.environ if env is None else env)
+    values["AMDTOOLS_PATH"] = os.path.dirname(os.path.dirname(os.path.abspath(content_dir)))
+    return string.Template(path).safe_substitute(values)
+
+
 def validate(content_dir):
     """Validate all exe_path entries under content_dir/*/exe/*.yml|yaml."""
     exe_dirs = glob.glob(os.path.join(content_dir, "*/exe"))
@@ -75,6 +92,7 @@ def validate(content_dir):
                 invalid.append(f"{error} (from {yml_file})")
                 print(f"INVALID: {error} (from {basename})")
                 continue
+            entries = [expand_exe_path(path, content_dir) for path in entries]
             found = [path for path in entries if os.path.isdir(path)]
             if found:
                 print(f"OK: {', '.join(found)} (from {basename})")

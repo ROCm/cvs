@@ -15,6 +15,36 @@ def _patch_run_dir(run_dir):
     return patch("cvs.core.run_layout.RunLayout.get", return_value=layout)
 
 
+class TestAncExtraArgs(unittest.TestCase):
+    """anc_extra_args / anc_py_args: config anc.extra_args is appended before the selection."""
+
+    def test_missing_key_is_empty(self):
+        self.assertEqual(anc_lib.anc_extra_args({}), "")
+        self.assertEqual(anc_lib.anc_extra_args(None), "")
+
+    def test_empty_values_are_empty(self):
+        self.assertEqual(anc_lib.anc_extra_args({"extra_args": []}), "")
+        self.assertEqual(anc_lib.anc_extra_args({"extra_args": ["  "]}), "")
+
+    def test_list_is_quoted_and_joined(self):
+        cfg = {"extra_args": ["--syssettings-skip", "--item-skip", "skip me"]}
+        self.assertEqual(anc_lib.anc_extra_args(cfg), "--syssettings-skip --item-skip 'skip me'")
+
+    def test_non_string_items_are_rejected(self):
+        with self.assertRaises(ValueError):
+            anc_lib.anc_extra_args({"extra_args": ["--syssettings-skip", 7]})
+        with self.assertRaises(ValueError):
+            anc_lib.anc_extra_args({"extra_args": {"flag": True}})
+        with self.assertRaisesRegex(ValueError, "anc.extra_args must be a list"):
+            anc_lib.anc_extra_args({"extra_args": "--syssettings-skip"})
+
+    def test_py_args_without_extras_is_the_plain_selection(self):
+        self.assertEqual(anc_lib.anc_py_args("", "-i", "no_op"), "-i no_op")
+
+    def test_py_args_puts_extras_before_the_selection(self):
+        self.assertEqual(anc_lib.anc_py_args("--syssettings-skip", "-g", "cpu gpu"), "--syssettings-skip -g cpu gpu")
+
+
 class TestResolveAncInstallPrefix(unittest.TestCase):
     '''resolve_anc_install_prefix: tar honours ANC_INSTALL_PATH; deb/rpm ignore it.'''
 
@@ -1265,6 +1295,21 @@ class TestRunAncItems(unittest.TestCase):
         self.assertIn("sudo ./anc.py -i gemm_fp8_trig", cmd)
         # Quiet mode greps for a missing group OR item FATAL line.
         self.assertIn("FATAL: (Group|Item)", cmd)
+
+    def test_extra_args_precede_the_selection_in_both_console_modes(self):
+        for print_all in ("True", "False"):
+            with self.subTest(print_all=print_all):
+                cmd = self._run({"anc": {"print_all_to_console": print_all, "extra_args": ["--syssettings-skip"]}})
+                self.assertIn("sudo ./anc.py --syssettings-skip -i gemm_fp8_trig", cmd)
+
+    def test_bad_extra_args_fail_the_test_before_anc_runs(self):
+        cluster = {"node_dict": {"node1": {}}, "username": "bob", "priv_key_file": "k"}
+        orch = MagicMock()
+        with _patch_run_dir("/ws/cvs_runs/1"):
+            with patch.object(anc_lib, "update_test_result"), patch.object(anc_lib, "fail_test") as ft:
+                anc_lib.run_anc_items(orch, cluster, {"anc": {"extra_args": "--x"}}, ["gemm_fp8_trig"], "t")
+        ft.assert_called_once()
+        orch.exec.assert_not_called()
 
 
 class TestNotFoundRegexScopedToUnit(unittest.TestCase):

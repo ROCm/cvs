@@ -262,6 +262,31 @@ ERRORS_JSON = "errors.json"
 # always print. Default: print everything.
 PRINT_ALL_TO_CONSOLE_KEY = "print_all_to_console"
 
+# Extra anc.py options appended to every group/item run (config anc.extra_args).
+# Whether ANC may change host settings before testing is the operator's call,
+# not CVS's, so the option list is theirs to set.
+EXTRA_ARGS_KEY = "extra_args"
+
+
+def anc_extra_args(anc_cfg):
+    '''Shell-ready extra anc.py options from config, or an empty string.
+
+    Each option is quoted on its own so a value with spaces survives the remote shell.
+    '''
+    raw = (anc_cfg or {}).get(EXTRA_ARGS_KEY)
+    if raw is None:
+        return ""
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ValueError(f"anc.{EXTRA_ARGS_KEY} must be a list of strings, got {raw!r}")
+    options = [item.strip() for item in raw if item.strip()]
+    return " ".join(shlex.quote(item) for item in options)
+
+
+def anc_py_args(extra_args, selector, selection_arg):
+    '''Argument string for anc.py: extra options first, then the selection.'''
+    return f"{extra_args} {selector} {selection_arg}".strip()
+
+
 # The collected ANC log tree lands under this run's run_dir (resolved by
 # RunLayout, the same directory pytest writes its --html/--log-file into). The
 # fixed layout appended under run_dir is owned by the code: CVS lays down the
@@ -1101,10 +1126,11 @@ def install_anc(orch, cluster_dict, config_dict, strict=False):
         return
 
     # Resolve the on-node anc.py location (validates ANC_INSTALL_PATH shell-safe /
-    # non-root at its resolve chokepoint); a bad path fails here rather than deep
-    # in the install.
+    # non-root at its resolve chokepoint); a bad path or a bad anc.extra_args value
+    # fails here rather than deep in the install or at the first group run.
     try:
         paths = resolve_anc_paths_from_config(config_dict)
+        anc_extra_args(anc_cfg)
     except ValueError as exc:
         fail_test(str(exc))
         update_test_result()
@@ -2180,7 +2206,7 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
     '''
     Run one or more ANC groups OR items in a single invocation on all nodes.
 
-    Executes ``cd <ANC_DIR> && sudo ./anc.py <selector> <selection...>`` on every
+    Executes ``cd <ANC_DIR> && sudo ./anc.py [anc.extra_args...] <selector> <selection...>`` on every
     node (``selector`` is ``-g`` for groups or ``-i`` for items), copies the
     ENTIRE ANC log directory under this run's run_dir (laid down as
     ``<run_dir>/anc_logs/<node>/<test_name>/<timestamp>``, where ``<node>`` is
@@ -2219,6 +2245,13 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
     log_pattern = resolve_anc_log_folder(test_name, timestamp)
     expected_nodes = list(cluster_dict["node_dict"].keys())
     selection_arg = " ".join(selection)
+    try:
+        extra_args = anc_extra_args(anc_cfg)
+    except ValueError as exc:
+        fail_test(str(exc))
+        update_test_result()
+        return
+    anc_args = anc_py_args(extra_args, selector, selection_arg)
 
     # Announce the resolved (substituted) log directory up front so the user
     # knows exactly where this run's ANC logs will land.
@@ -2248,7 +2281,7 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
         # Run ANC normally so its full output streams back, and print it. ANC's
         # own progress lines keep the SSH channel active, which continually
         # resets the inactivity timer (only a genuine stall trips it).
-        cmd = f"{env_prelude}cd '{anc_dir}' && sudo {sudo_env}./anc.py {selector} {selection_arg}"
+        cmd = f"{env_prelude}cd '{anc_dir}' && sudo {sudo_env}./anc.py {anc_args}"
     else:
         # Suppress the (potentially huge) ANC output: redirect stdout/stderr to
         # a per-run file on the node and echo ONLY the "Log directory:" line.
@@ -2270,7 +2303,7 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
         cmd = (
             f"{env_prelude}"
             f"mkdir -p '{user_tmp}' && cd '{anc_dir}' && "
-            f"( sudo {sudo_env}./anc.py {selector} {selection_arg} > '{remote_stdout}' 2>&1 ) & "
+            f"( sudo {sudo_env}./anc.py {anc_args} > '{remote_stdout}' 2>&1 ) & "
             f"anc_pid=$! && "
             f"last=-1; "
             f"while kill -0 $anc_pid 2>/dev/null; do "
@@ -2296,6 +2329,8 @@ def run_anc_selection(orch, cluster_dict, config_dict, selection, test_name, sel
         log_pattern,
     )
     log.info("ANC '%s': %ss=%s", test_name, unit, selection_arg)
+    if extra_args:
+        log.info("ANC '%s': extra anc.py options: %s", test_name, extra_args)
 
     try:
         out_dict = orch.exec(cmd, inactivity_timeout=inactivity_timeout)
