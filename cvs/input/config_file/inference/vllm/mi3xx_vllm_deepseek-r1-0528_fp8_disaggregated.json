@@ -74,7 +74,7 @@
     "max_model_length": 2056,
     "engine_args": {
       "trust_remote_code": true,
-      "gpu_memory_utilization": 0.70
+      "gpu_memory_utilization": 0.50
     },
     "_comment_kv_connector": "NixlConnector is the shipped default. Switch to MoRIIOConnector only on images that ship amd_mori.",
     "kv_connector": "NixlConnector",
