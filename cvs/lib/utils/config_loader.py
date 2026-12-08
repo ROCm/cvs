@@ -46,6 +46,7 @@ from typing_extensions import Literal
 
 from cvs.lib import globals
 from cvs.lib.utils_lib import config_placeholder_map
+from cvs.lib.utils.placeholders import is_placeholder
 from cvs.parsers.schemas import (  # noqa: F401 - re-exported for suite loaders
     ContainerSpec,
     ModelSpec,
@@ -176,6 +177,33 @@ def _find_packaged_threshold(name):
     return matches[0] if matches else None
 
 
+def exempt_unused_checkpoint(raw):
+    """Drop the unused checkpoint settings of a training config when checkpoint testing is off.
+
+    ``checkpoint.checkpoint_dir`` and the container volume that mounts it are unused
+    then, so a template can run without filling them in. Only the volume whose
+    container path is ``checkpoint_dir`` and that still holds a placeholder goes; any
+    other unfilled volume, such as a model mount, is kept for the placeholder check.
+    """
+    checkpoint = raw.get("checkpoint")
+    if not isinstance(checkpoint, dict) or checkpoint.get("enforce", False):
+        return
+    target = checkpoint.pop("checkpoint_dir", None)
+    if target is None:
+        return
+    try:
+        args = raw["container"]["runtime"]["args"]
+        args["volumes"] = [v for v in args["volumes"] if not (is_placeholder(v) and _mount_target(v) == target)]
+    except (KeyError, TypeError):
+        pass
+
+
+def _mount_target(volume):
+    """The container path of a ``host:container[:mode]`` volume, or None."""
+    parts = str(volume).split(":")
+    return parts[1] if len(parts) > 1 else None
+
+
 def _find_threshold_file(raw, config_path):
     """Return the threshold file a variant config names or sits next to.
 
@@ -184,7 +212,7 @@ def _find_threshold_file(raw, config_path):
     - a sole ``*threshold.json`` sibling next to the config (atom style).
     """
     threshold_json = (raw.get("threshold_json") or "").strip()
-    if "<changeme>" in threshold_json.lower():
+    if is_placeholder(threshold_json):
         raise ValueError(
             f"threshold_json is still a placeholder ('{threshold_json}'). Set it to the correct "
             "threshold file for your setup (e.g. the GPU-specific *_threshold.json) before running."

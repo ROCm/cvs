@@ -46,7 +46,7 @@ paths or the shared loader's supported references.
    * - ``paths`` and ``model``
      - Shared schema fields. Aorta does not use ``models_dir`` or ``hf_token_file`` to download models; ``model.remote`` must be zero.
    * - ``output_dir``
-     - Local CVS output root; default ``aorta_results``. Each invocation gets a unique run subdirectory.
+     - Local CVS output root on the machine running CVS; default ``aorta_results``. A relative path resolves against the ``cvs run`` working directory. Each invocation gets a unique run subdirectory.
 
 Use storage writable by the container user. Root-squashed NFS might prevent root containers
 from writing output. The suite restores repository ownership to each host's login user
@@ -72,6 +72,7 @@ Workload and launch
        ``base_config`` with the overrides applied
        (``<container_mount_path>/.cvs-aorta/<run-id>/node_0/<base name>``). Launchers that
        read only the YAML path, such as Aorta's ``scripts/launch_rocm.sh``, still honour the overrides.
+       Runs with ``MASTER_ADDR``, ``MASTER_PORT``, ``NODE_RANK`` and ``NPROC`` (ranks per node) exported.
    * - ``build_script``, ``skip_rccl_build``
      - Optional RCCL build script and skip gate. The sample skips the build and uses container-native RCCL.
    * - ``rccl``
@@ -83,23 +84,23 @@ Workload and launch
        crosses a non-mapping value fails the benchmark stage. The applied YAML is saved as
        ``effective_config.yaml`` in the run output directory.
    * - ``gpus_per_node``
-     - Required positive GPU count used per node. Match it to the workload and configured hardware.
+     - Required positive GPU count used per node. Sets the ranks launched per node unless ``multi_node.nproc_per_node`` is set: exported as ``NPROC`` to ``experiment_script`` (read by Aorta's ``launch_rocm.sh``) and passed as torchrun ``--nproc_per_node``. Also used to aggregate metrics. A configured ``NPROC`` is replaced, with a warning. Script mode fails before launch when a non-empty ``HIP_VISIBLE_DEVICES`` list has fewer devices than ranks.
    * - ``timeout_seconds``
      - Positive bound for each build, benchmark or analysis phase; default 3600 seconds.
    * - ``multi_node.master_launch_mode``
      - ``auto`` selects script mode for one node and torchrun for multiple nodes. Explicit ``script`` requires one node; explicit ``torchrun`` also works with one node.
    * - ``multi_node.nproc_per_node``
-     - Torchrun processes per node. Omit or use zero to select ``gpus_per_node``.
+     - Ranks per node in both launch modes. Omit or use zero to select ``gpus_per_node``.
    * - ``multi_node.master_addr``
-     - Optional rendezvous override. Default: first node's ``vpc_ip``, then its node identifier.
+     - Optional rendezvous address, exported as ``MASTER_ADDR`` in both launch modes. Default: first node's ``vpc_ip``, then its node identifier.
    * - ``multi_node.master_port``
-     - Rendezvous port in 1024..65535. Omit or use zero to select an available port on the first node.
+     - Rendezvous port in 1024..65535 in both launch modes. Omit or use zero to probe an available port on the first node; the head container needs ``python3`` for this probe. The selected port is reused for this run.
    * - ``multi_node.train_script``
      - Training entry point relative to the repository; default ``train.py``.
    * - ``multi_node.extra_torchrun_args``, ``extra_train_args``
      - Additional shell argument fragments, preserving the previous launcher convention.
    * - ``multi_node.extra_env``
-     - Environment overrides, including cluster-specific ``NCCL_SOCKET_IFNAME`` and ``NCCL_IB_HCA``.
+     - Environment overrides, including cluster-specific ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME`` and ``NCCL_IB_HCA``. Set the socket interfaces to the data-plane interface that carries the rendezvous address; otherwise NCCL or Gloo can pick an unreachable interface and ranks hang after initialising.
    * - ``multi_node.collect_traces``
      - Default true: gather all node traces in torchrun mode. False: collect only the head's newest tree; use true for complete distributed metrics.
 

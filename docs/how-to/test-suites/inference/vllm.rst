@@ -215,11 +215,19 @@ row. The row names correspond to the test functions:
      - What it covers
    * - ``test_launch_container``
      - Start the container.
+   * - ``test_support_matrix_gate``
+     - Stop the run when the model is unsupported on the detected GPU
+       architecture or ROCm version.
    * - ``test_setup_sshd``
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
+   * - ``test_wide_ep_mori``
+     - ``vllm_distributed`` only. Check that every node's container can
+       import ``mori``.
+       Skipped unless wide-EP is on. See :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
-     - HCA preflight. A no-op when the effective topology is one host.
+     - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
+       count on every node, on one host too.
    * - ``test_model_fetch``
      - Verify that ``paths.models_dir`` (``/models`` in the packaged file)
        contains bytes inside the container.
@@ -310,7 +318,7 @@ Going multinode
 
 ``vllm_distributed`` with one host calls ``resolve_vllm_topology`` and gets an effective ``single`` topology. That path does not raise. ``vllm serve`` is the single-node command: no ``--node-rank``, ``--master-addr``, ``--master-port``, ``--nnodes``, or ``--distributed-executor-backend``. ``--pipeline-parallel-size`` is added only when ``server_params.pp`` is greater than 1. Ray is not started.
 
-Two or more hosts on the default ``mp`` backend require ``server_params.pp`` greater than 1. The exact error is:
+Two or more hosts on the default ``mp`` backend require ``server_params.pp`` greater than 1, unless wide-EP is on (see :ref:`vllm-wide-ep-run`). The exact error is:
 
 .. code:: text
 
@@ -329,7 +337,7 @@ A legacy top-level ``ib_netdev`` also satisfies that check. Set ``GLOO_SOCKET_IF
 HCA preflight
 -------------
 
-``test_discover_topology`` runs only when the effective host list has two or more hosts. It does not run for ``vllm_single`` or for one-host ``vllm_distributed``.
+``test_discover_topology`` checks HCAs only when the effective host list has two or more hosts. With wide-EP on, it also runs on one host and checks GPUs: each node must have ``tp`` divided by the host count, and a short node fails before launch.
 
 On a multi-host run it checks:
 
@@ -392,6 +400,33 @@ CVS then bootstraps a Ray cluster before serving: ``ray start --head --port=<mas
 
   Only the exact lowercase string ``"ray"`` selects it.
 
+.. _vllm-wide-ep-run:
+
+Using wide expert parallelism (wide-EP)
+---------------------------------------
+
+Wide-EP serves a mixture-of-experts model across several data-parallel ranks.
+This is the layout of the packaged two-host config, with ``server_params``
+set as below:
+
+.. code:: json
+
+    {
+      "server_params": {
+        "tp": 16,
+        "pp": 1,
+        "dp": 16,
+        "ep": true
+      },
+      "vllm": {
+        "distributed_executor_backend": "mp"
+      }
+    }
+
+The meaning of each field, the rules CVS checks when the config loads, the
+flags it passes to ``vllm serve``, and the GPU and MoRI checks are in
+:ref:`vllm-wide-ep`.
+
 Troubleshooting
 ===============
 
@@ -410,8 +445,8 @@ Troubleshooting
    * - ``vllm_distributed requires server_params.pp>1 unless
        vllm.distributed_executor_backend=ray``
      - Two or more hosts are configured on ``mp`` without pipeline
-       parallelism. Raise ``server_params.pp``, or set
-       ``vllm.distributed_executor_backend`` to ``"ray"``.
+       parallelism or wide-EP. Raise ``server_params.pp``, set
+       ``vllm.distributed_executor_backend`` to ``"ray"``, or turn on wide-EP.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on
        multi-host clusters``
      - Set the socket interface. If you set any of
@@ -441,6 +476,21 @@ Troubleshooting
        already does this (concurrency 16, then 32).
    * - ``runtime.name`` is not ``docker``
      - The vLLM schema accepts only ``"docker"`` as the runtime name.
+   * - ``server_params.dp > 1 requires ...``
+     - A wide-EP setting is inconsistent. Set ``server_params.ep`` to
+       ``true``, ``server_params.pp`` to 1,
+       ``vllm.distributed_executor_backend`` to ``"mp"``, and
+       ``server_params.tp`` to a multiple of ``server_params.dp``. See
+       :ref:`vllm-wide-ep-run`.
+   * - ``wide-EP mori check failed``
+     - The container on the named node cannot import ``mori``. The message
+       ends with the import error. Use an image that includes ``amd_mori``.
+   * - ``wide-EP GPU count check failed``
+     - A node reports fewer GPUs than ``tp`` divided by the host count. The
+       message gives the count the node reported. Lower ``tp``, or run on
+       hosts with enough GPUs. ``could not read the GPU
+       count`` means ``python3`` or ``torch`` did not load in the container;
+       the message ends with that output.
 
 Related resources
 =================

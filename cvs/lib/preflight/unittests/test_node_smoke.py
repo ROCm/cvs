@@ -1,7 +1,12 @@
 """Unit tests for Primus node_smoke preflight integration."""
 
+import json
 import os
+import re
+import socket
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -14,18 +19,34 @@ from cvs.lib.preflight.node_smoke import (
     NodeSmokeCheck,
     build_node_smoke_flags,
     build_remote_node_smoke_command,
+    missing_socket_ifname_warning,
     parse_node_smoke_output,
     resolve_rdma_gid_index,
     resolve_rdma_interfaces,
     resolve_expected_rdma_nic_count,
 )
-from cvs.unittests.support import TMP
+from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
+from cvs.unittests.support import TMP, skip_unless_shell_tools
+
+
+def _clean_cleanup(cmd, hosts=None, **kwargs):
+    return {host: {"output": "", "exit_code": 0} for host in hosts}
 
 
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
+    orch.config = {"env_vars": {}}
+    orch.exec_on_host_isolated.side_effect = _clean_cleanup
     return orch
+
+
+class TestMissingSocketIfnameWarning(unittest.TestCase):
+    def test_names_section_field_and_tier(self):
+        warning = missing_socket_ifname_warning("node_smoke_tier1", "Node Smoke Tier 2")
+        self.assertIn("node_smoke_tier1.nccl_socket_ifname", warning)
+        self.assertIn("Node Smoke Tier 2", warning)
+        self.assertIn("more than one IP interface", warning)
 
 
 class TestBuildNodeSmokeFlags(unittest.TestCase):
@@ -108,6 +129,8 @@ class TestBuildRemoteCommand(unittest.TestCase):
             gpus_per_node=8,
             dump_path=f"{TMP}/preflight/node_smoke",
             smoke_flags="--dump-path /tmp/preflight/node_smoke",
+            run_id="run123",
+            ssh_timeout=300,
             nccl_ib_hca="rdma0,rdma1",
             nccl_ib_gid_index=3,
         )
@@ -120,13 +143,9 @@ class TestBuildRemoteCommand(unittest.TestCase):
         self.assertIn("NCCL_IB_HCA=rdma0,rdma1", cmd)
         self.assertIn("NCCL_IB_GID_INDEX=3", cmd)
 
+    @skip_unless_shell_tools("bash", "timeout", "date", "cat", "hostname")
     def test_reads_this_nodes_json_from_a_shared_dump_path(self):
         """Every node writes smoke/<short host>.json to one shared dir; read only our own."""
-        import json
-        import socket
-        import subprocess
-        import tempfile
-
         with tempfile.TemporaryDirectory() as root:
             primus = os.path.join(root, "Primus")
             os.makedirs(os.path.join(primus, "runner"))
@@ -150,12 +169,45 @@ class TestBuildRemoteCommand(unittest.TestCase):
                 gpus_per_node=8,
                 dump_path=dump,
                 smoke_flags="",
+                run_id="run123",
+                ssh_timeout=300,
             )
-            out = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True).stdout
+            out = subprocess.run(
+                ["bash", "-c", cmd], capture_output=True, text=True, check=True, start_new_session=True
+            ).stdout
         self.assertEqual(parse_node_smoke_output(out)["node_payload"]["host"], me)
+
+    def test_tags_and_bounds_the_launch(self):
+        cmd = build_remote_node_smoke_command(
+            primus_dir="/home/testuser/Primus",
+            venv_activate="/home/testuser/envs/preflight/.venv/bin/activate",
+            node_rank=0,
+            nnodes=2,
+            master_addr="node0",
+            master_port=1234,
+            gpus_per_node=8,
+            dump_path=f"{TMP}/preflight/node_smoke",
+            smoke_flags="",
+            run_id="run123",
+            ssh_timeout=300,
+        )
+        self.assertIn(f"export {RUN_TAG_ENV}=run123 &&", cmd)
+        self.assertIn("timeout -k 5 290 /home/testuser/Primus/runner/primus-cli direct --single", cmd)
+        self.assertTrue(cmd.endswith("exit $rc"))
 
 
 class TestParseNodeSmokeOutput(unittest.TestCase):
+    def test_remote_timeout_fails_even_with_a_pass_payload(self):
+        payload = '{"host": "node0", "status": "PASS"}'
+        output = f"{_JSON_BEGIN}\n{payload}\n{_JSON_END}\n{REMOTE_TIMEOUT_MARKER}\n"
+        parsed = parse_node_smoke_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
+
+    def test_ssh_timeout_marker_fails_after_status_line(self):
+        output = "wrote /tmp/smoke/host.json status=PASS\nWARNING Timeout()\nABORT: Timeout Error in Host: node0"
+        self.assertEqual(parse_node_smoke_output(output)["status"], "FAIL")
+
     def test_parse_status_from_log_line(self):
         output = "some log\nwrote /tmp/smoke/host.json status=PASS duration=12.3s\n"
         parsed = parse_node_smoke_output(output)
@@ -219,6 +271,102 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
             }
         }
 
+    def test_empty_ifname_with_tier2_warns_before_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        order = []
+        phdl.exec_cmd_list.side_effect = lambda *a, **k: order.append("exec") or {
+            "node0": "wrote /tmp/smoke/a.json status=PASS\n"
+        }
+
+        with patch.object(NodeSmokeCheck, "log_warning", side_effect=lambda message: order.append(message)):
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        warnings = [item for item in order if "nccl_socket_ifname" in item]
+        self.assertEqual(order[-1], "exec")
+        self.assertEqual(len(warnings), 1)
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertNotIn("NCCL_SOCKET_IFNAME", command)
+        self.assertNotIn("GLOO_SOCKET_IFNAME", command)
+
+    def test_empty_ifname_tier2_off_no_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"]["tier2_perf"] = False
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
+
+    def test_cluster_ifname_suppresses_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        log_warning.assert_not_called()
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
+
+    def test_empty_cluster_ifname_still_warns(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = ""
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier1.nccl_socket_ifname", log_warning.call_args.args[0])
+
+    def test_explicit_ifname_no_warning_and_gloo_follows(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"].update({"nccl_socket_ifname": "if0", "gloo_socket_ifname": ""})
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
+        self.assertIn("export GLOO_SOCKET_IFNAME=if0", command)
+
+    def test_explicit_gloo_ifname_wins(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"].update({"nccl_socket_ifname": "if0", "gloo_socket_ifname": "if1"})
+
+        NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
+        self.assertIn("export GLOO_SOCKET_IFNAME=if1", command)
+
+    def test_skipped_run_does_not_warn(self):
+        phdl = MagicMock()
+        cfg = self._config()
+        cfg["node_smoke"]["connectivity_mode"] = "skip"
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertTrue(results["skipped"])
+        log_warning.assert_not_called()
+        phdl.exec_cmd_list.assert_not_called()
+
     def test_exec_cmd_list_aligns_with_reachable_hosts_subset(self):
         """cmd_list[i] must match reachable_hosts[i]; non-target hosts get 'true'."""
         phdl = MagicMock()
@@ -261,6 +409,107 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         self.assertIn("--gemm-tflops-min 600", cmd)
         self.assertIn("--hbm-gbs-min 2000", cmd)
         self.assertIn("--rccl-gbs-min 100", cmd)
+
+    def test_cleanup_runs_on_host_after_launch_with_the_launched_tag(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "wrote /tmp/smoke/a.json status=PASS\n",
+            "node1": "wrote /tmp/smoke/b.json status=PASS\n",
+        }
+        orch = _make_orch(phdl)
+        order = []
+        phdl.exec_cmd_list.side_effect = lambda *a, **k: order.append("launch") or phdl.exec_cmd_list.return_value
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: order.append("cleanup") or _clean_cleanup(
+            cmd, hosts
+        )
+
+        NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(order, ["launch", "cleanup"])
+        orch.exec.assert_not_called()
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
+        launched = phdl.exec_cmd_list.call_args.args[0]
+        run_ids = {re.search(rf"export {RUN_TAG_ENV}=(\w+)", c).group(1) for c in launched}
+        self.assertEqual(len(run_ids), 1)
+        self.assertIn(f"{RUN_TAG_ENV}={run_ids.pop()}", orch.exec_on_host_isolated.call_args.args[0])
+
+    def test_cleanup_still_targets_a_node_pruned_during_the_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+
+        def launch(*args, **kwargs):
+            phdl.reachable_hosts = ["node0"]
+            return {
+                "node0": "wrote /tmp/smoke/a.json status=PASS\n",
+                "node1": "ABORT: Host Unreachable Error",
+            }
+
+        phdl.exec_cmd_list.side_effect = launch
+        orch = _make_orch(phdl)
+
+        NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(orch.exec_on_host_isolated.call_args.kwargs["hosts"], ["node0", "node1"])
+        orch.exec_on_host.assert_not_called()
+        self.assertEqual(phdl.reachable_hosts, ["node0"])
+
+    def test_cleanup_that_could_not_reach_a_node_is_warned_about(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "wrote /tmp/smoke/a.json status=PASS\n",
+            "node1": "wrote /tmp/smoke/b.json status=PASS\n",
+        }
+        orch = _make_orch(phdl)
+        orch.exec_on_host_isolated.side_effect = lambda cmd, hosts=None, **k: {
+            "node0": {"output": "", "exit_code": 0},
+            "node1": {"output": "ABORT: Host Unreachable Error", "exit_code": -1},
+        }
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(orch, ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        messages = [c.args[0] for c in log_warning.call_args_list if "process cleanup" in c.args[0]]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("node1", messages[0])
+        self.assertIn("Tier 1", messages[0])
+
+    def test_cleanup_runs_when_launch_raises(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.side_effect = RuntimeError("ssh broke")
+        orch = _make_orch(phdl)
+
+        with self.assertRaises(RuntimeError):
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        orch.exec_on_host_isolated.assert_called_once()
+
+    def test_cleanup_failure_is_logged_not_raised(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.exec_on_host_isolated.side_effect = RuntimeError("unreachable")
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertTrue(any("process cleanup failed" in c.args[0] for c in log_warning.call_args_list))
+
+    def test_no_cleanup_when_skipped(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        orch = _make_orch(phdl)
+        cfg = self._config()
+        cfg["node_smoke"]["connectivity_mode"] = "skip"
+
+        NodeSmokeCheck(orch, ["node0"], cfg).run()
+
+        orch.exec_on_host_isolated.assert_not_called()
 
     def test_auto_setup_passes_orchestrator_not_handle(self):
         phdl = MagicMock()
@@ -459,6 +708,131 @@ class TestLegacyNodeSmokeConfigNormalization(unittest.TestCase):
         normalized, warning = normalize_legacy_preflight_node_smoke_sections(cfg)
         self.assertIsNone(warning)
         self.assertEqual(normalized["node_smoke_tier1"]["primus_dir"], "/tier1/Primus")
+
+
+class TestLauncherNonzeroExit(unittest.TestCase):
+    def test_pass_payload_followed_by_nonzero_exit_fails(self):
+        payload = '{"host": "node0", "status": "PASS"}'
+        output = "%s\n%s\n%s\n%s=1\n" % (_JSON_BEGIN, payload, _JSON_END, EXIT_MARKER)
+        parsed = parse_node_smoke_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+
+    def test_kill_without_timeout_marker_is_not_reported_as_a_timeout(self):
+        output = "wrote /tmp/smoke/host.json status=PASS\n%s=137\n" % EXIT_MARKER
+        parsed = parse_node_smoke_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertFalse(any("timed out" in reason for reason in parsed["fail_reasons"]))
+        self.assertTrue(any("signal 9" in reason for reason in parsed["fail_reasons"]))
+
+    def test_status_line_followed_by_nonzero_exit_fails(self):
+        output = "wrote /tmp/smoke/host.json status=PASS\n%s=1\n" % EXIT_MARKER
+        self.assertEqual(parse_node_smoke_output(output)["status"], "FAIL")
+
+    def test_zero_exit_keeps_the_payload_status(self):
+        payload = '{"host": "node0", "status": "PASS"}'
+        output = "%s\n%s\n%s\n" % (_JSON_BEGIN, payload, _JSON_END)
+        self.assertEqual(parse_node_smoke_output(output)["status"], "PASS")
+
+    def test_timeout_keeps_its_own_reason(self):
+        output = "status=PASS\n%s=124\n%s\n" % (EXIT_MARKER, REMOTE_TIMEOUT_MARKER)
+        reasons = parse_node_smoke_output(output)["fail_reasons"]
+        self.assertTrue(any("timed out" in reason for reason in reasons))
+
+
+_SHOW_ENV = (
+    'echo "run_tag=$CVS_PREFLIGHT_RUN_ID node_rank=$NODE_RANK nnodes=$NNODES master=$MASTER_ADDR:$MASTER_PORT"\n'
+)
+
+
+@skip_unless_shell_tools("bash", "timeout", "date", "cat", "hostname")
+class TestComposedNodeSmokeCommand(unittest.TestCase):
+    """Runs the command build_remote_node_smoke_command composes, against a fake primus-cli."""
+
+    def _launch(self, cli_body, payload=None, ssh_timeout=300, node_rank=1):
+        with tempfile.TemporaryDirectory() as root:
+            primus = os.path.join(root, "Primus")
+            os.makedirs(os.path.join(primus, "runner"))
+            cli = os.path.join(primus, "runner", "primus-cli")
+            with open(cli, "w") as f:
+                f.write("#!/bin/sh\n" + cli_body)
+            os.chmod(cli, 0o700)
+            dump = os.path.join(root, "node_smoke")
+            os.makedirs(os.path.join(dump, "smoke"))
+            me = socket.gethostname().split(".")[0]
+            if payload is not None:
+                with open(os.path.join(dump, "smoke", me + ".json"), "w") as f:
+                    json.dump(dict(payload, host=me), f)
+            cmd = build_remote_node_smoke_command(
+                primus_dir=primus,
+                venv_activate="/dev/null",
+                node_rank=node_rank,
+                nnodes=2,
+                master_addr="node0",
+                master_port=1234,
+                gpus_per_node=8,
+                dump_path=dump,
+                smoke_flags="",
+                run_id="run123",
+                ssh_timeout=ssh_timeout,
+            )
+            proc = subprocess.run(
+                ["bash", "-c", cmd], capture_output=True, text=True, check=False, start_new_session=True
+            )
+        return proc, me
+
+    def test_passing_launcher_exits_zero_and_prints_its_payload(self):
+        proc, me = self._launch(_SHOW_ENV, payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(EXIT_MARKER, proc.stdout)
+        self.assertNotIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["node_payload"]["host"], me)
+
+    def test_launcher_gets_the_run_tag_and_distributed_environment(self):
+        for rank in (0, 1):
+            proc, _ = self._launch(_SHOW_ENV, payload={"status": "PASS"}, node_rank=rank)
+            self.assertIn("run_tag=run123 node_rank=%d nnodes=2 master=node0:1234" % rank, proc.stdout)
+
+    def test_launcher_that_writes_pass_json_then_exits_nonzero_is_a_fail(self):
+        proc, _ = self._launch("exit 4\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 4)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 4", parsed["fail_reasons"])
+
+    def test_nonzero_exit_is_reported_when_the_last_output_line_has_no_trailing_newline(self):
+        proc, _ = self._launch("printf 'status=PASS'\nexit 4\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 4)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 4", parsed["fail_reasons"])
+
+    def test_passing_launcher_without_a_trailing_newline_still_passes(self):
+        proc, me = self._launch("printf 'status=PASS'\n", payload={"status": "PASS"})
+        self.assertEqual(proc.returncode, 0)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["node_payload"]["host"], me)
+
+    def test_failing_payload_keeps_its_reasons_next_to_the_exit_status(self):
+        proc, _ = self._launch("exit 1\n", payload={"status": "FAIL", "fail_reasons": ["gpu_processes: pid=99"]})
+        self.assertEqual(proc.returncode, 1)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("gpu_processes: pid=99", parsed["fail_reasons"])
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+
+    def test_hanging_launcher_is_stopped_before_the_ssh_timeout_and_fails_as_a_timeout(self):
+        proc, _ = self._launch("echo partial-output\nsleep 60\n", payload={"status": "PASS"}, ssh_timeout=2)
+        self.assertEqual(proc.returncode, 124)
+        self.assertIn("partial-output", proc.stdout)
+        self.assertIn(REMOTE_TIMEOUT_MARKER, proc.stdout)
+        self.assertNotIn("ABORT: Timeout Error", proc.stdout)
+        parsed = parse_node_smoke_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
 
 
 if __name__ == "__main__":

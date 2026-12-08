@@ -12,8 +12,9 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
-from cvs.unittests.support import parse_trusted_xml, run_trusted
+from cvs.unittests.support import missing_shell_requirements, parse_trusted_xml, run_trusted, skip_unless_shell_tools
 
 
 class TestRunTrusted(unittest.TestCase):
@@ -38,6 +39,47 @@ class TestRunTrusted(unittest.TestCase):
     def test_shell_false_is_allowed(self):
         proc = run_trusted([sys.executable, "-c", "pass"], shell=False)
         self.assertEqual(proc.returncode, 0)
+
+
+class TestShellRequirements(unittest.TestCase):
+    def test_nothing_missing_when_every_tool_is_found(self):
+        self.assertEqual(missing_shell_requirements(["bash", "timeout"], which=lambda name: "/bin/" + name), [])
+
+    def test_names_the_tools_that_are_not_found(self):
+        def which(name):
+            return None if name == "timeout" else "/bin/" + name
+
+        self.assertEqual(missing_shell_requirements(["bash", "timeout", "pgrep"], which=which), ["timeout"])
+
+    def test_proc_is_required_only_when_asked(self):
+        absent = Path("/nonexistent/proc/self/environ")
+        self.assertEqual(missing_shell_requirements([], proc_environ=absent), [])
+        self.assertEqual(missing_shell_requirements([], needs_proc=True, proc_environ=absent), ["/proc"])
+
+    def test_proc_present_is_not_missing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            present = Path(tmpdir) / "environ"
+            present.write_text("")
+            self.assertEqual(missing_shell_requirements([], needs_proc=True, proc_environ=present), [])
+
+    def test_decorator_skips_when_a_tool_is_missing(self):
+        @skip_unless_shell_tools("definitely-not-a-real-tool-xyz")
+        def body():
+            raise AssertionError("must be skipped")
+
+        with self.assertRaises(unittest.SkipTest) as ctx:
+            body()
+        self.assertIn("definitely-not-a-real-tool-xyz", str(ctx.exception))
+
+    def test_decorator_runs_when_nothing_is_missing(self):
+        calls = []
+
+        @skip_unless_shell_tools()
+        def body():
+            calls.append(1)
+
+        body()
+        self.assertEqual(calls, [1])
 
 
 class TestParseTrustedXml(unittest.TestCase):

@@ -1,5 +1,5 @@
 {
-  "_comment": "Set every <changeme> for your cluster. gpus_per_node is the number of GPUs used per node; keep it consistent with the Aorta YAML and torchrun configuration.",
+  "_comment": "Set every <changeme> for your cluster. gpus_per_node is the number of ranks launched per node (NPROC for experiment_script, torchrun --nproc_per_node otherwise). Set NCCL_SOCKET_IFNAME and GLOO_SOCKET_IFNAME to the interface that carries the node's vpc_ip or multi_node.master_addr, or remove them when the node has a single routable interface.",
   "schema_version": 1,
   "threshold_json": "mi3xx_aorta_profile_overlap_2gpu_threshold.json",
   "enforce_thresholds": true,
@@ -90,6 +90,7 @@
     "extra_train_args": [],
     "extra_env": {
       "NCCL_SOCKET_IFNAME": "<changeme>",
+      "GLOO_SOCKET_IFNAME": "<changeme>",
       "NCCL_IB_HCA": "<changeme>"
     },
     "collect_traces": true

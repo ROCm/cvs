@@ -17,6 +17,7 @@ from cvs.lib.report.artifacts import write_html_json_artifacts
 from cvs.lib.report.ci_summary import write_inference_ci_summary
 from cvs.lib.report.provenance import build_inference_report_provenance
 from cvs.lib.report.registry import get_resolved_profile, get_session_results
+from cvs.lib.report.run_record import run_record_fields
 from cvs.lib.report.rundeck.config_adapter import resolve_report_config
 from cvs.lib.report.rundeck.payload import SummaryMetaApplier, build_rundeck_payload
 from cvs.lib.report.rundeck.publish_helpers import bundle_artifact_hrefs, cvs_version, enrich_provenance
@@ -99,6 +100,13 @@ class RundeckPublisher:
             config=config,
             variant_config=variant_config,
             runtime_provenance=runtime if isinstance(runtime, dict) else None,
+        )
+        provenance.update(
+            run_record_fields(
+                self.config,
+                cluster_file=provenance.get("cluster_file"),
+                nodes=provenance.get("run_nodes"),
+            )
         )
 
         payload = build_rundeck_payload(

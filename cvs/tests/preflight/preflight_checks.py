@@ -1144,8 +1144,14 @@ def test_node_smoke_tier2(orch, config_dict, lifecycle=None):
 
     results = preflight_results.get('node_smoke_tier1') or preflight_results.get('node_smoke') or {}
     if not results:
-        preflight_update_test_result({'skipped': True, 'message': f'{NODE_SMOKE_TIER1_LABEL} has not run'})
-        return
+        message = (
+            f"{NODE_SMOKE_TIER2_LABEL} requires {NODE_SMOKE_TIER1_LABEL} results; "
+            "include test_node_smoke_tier1 in the same run"
+        )
+        # Tier 2 has no payload of its own, so without this the summary scores it as skipped.
+        _record_check_crash(NODE_SMOKE_TIER2, RuntimeError(message))
+        preflight_update_test_result()
+        pytest.fail(message)
     if results.get('skipped'):
         preflight_update_test_result({'skipped': True, 'message': f'{NODE_SMOKE_TIER1_LABEL} was skipped'})
         return

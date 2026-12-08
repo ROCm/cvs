@@ -171,12 +171,43 @@ def parse_gid_table_output(output):
     return tables
 
 
-def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEFAULT_GID_TYPE):
-    """Find the lowest GID index usable on every selected NIC.
+def usable_gid_indices(table, expected_gid_type=DEFAULT_GID_TYPE):
+    """Return the set of GID indices in one device's table that a verbs QP can use.
 
     On RoCE, a candidate must have the expected type and an IPv4-mapped address.
     On InfiniBand, where GID types and IPv4 addresses do not apply, every
-    populated index is a candidate, so index 0 (the port GID) normally wins.
+    populated index is a candidate.
+    """
+    return {
+        index
+        for index, entry in table.items()
+        if is_infiniband(entry.get('link_layer'))
+        or (gid_type_matches(entry['gid_type'], expected_gid_type) and gid_scope(entry['gid']) == 'ipv4-mapped')
+    }
+
+
+def nic_gid_candidates(table, label, expected_gid_type=DEFAULT_GID_TYPE):
+    """Return ``(candidates, error)`` for one NIC's GID table.
+
+    ``error`` is None when the NIC has a usable index. Otherwise it names the NIC
+    (``label``) and lists what its table holds, so a NIC with nothing usable is
+    reported instead of silently narrowing a common index to nothing.
+    """
+    candidates = usable_gid_indices(table, expected_gid_type)
+    if candidates:
+        return candidates, None
+    summary = (
+        ', '.join(f"idx={index} type={entry['gid_type']} gid={entry['gid']}" for index, entry in sorted(table.items()))
+        or 'none'
+    )
+    return candidates, f'{label}: no {expected_gid_type} GID with an IPv4-mapped address (found: {summary})'
+
+
+def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEFAULT_GID_TYPE):
+    """Find the lowest GID index usable on every selected NIC.
+
+    Candidates per NIC come from usable_gid_indices; on InfiniBand index 0 (the
+    port GID) normally wins.
     """
     common = None
     errors = []
@@ -184,24 +215,10 @@ def select_common_gid_index(tables_by_node, node_dev_dict, expected_gid_type=DEF
     for node, devices in node_dev_dict.items():
         for device in devices:
             table = tables_by_node.get(node, {}).get(device, {})
-            candidates = {
-                index
-                for index, entry in table.items()
-                if is_infiniband(entry.get('link_layer'))
-                or (gid_type_matches(entry['gid_type'], expected_gid_type) and gid_scope(entry['gid']) == 'ipv4-mapped')
-            }
+            candidates, error = nic_gid_candidates(table, f'Node {node} NIC {device}', expected_gid_type)
             candidates_by_nic[f'{node}/{device}'] = candidates
-            if not candidates:
-                summary = (
-                    ', '.join(
-                        f"idx={index} type={entry['gid_type']} gid={entry['gid']}"
-                        for index, entry in sorted(table.items())
-                    )
-                    or 'none'
-                )
-                errors.append(
-                    f'Node {node} NIC {device}: no {expected_gid_type} GID with an IPv4-mapped address (found: {summary})'
-                )
+            if error:
+                errors.append(error)
             common = candidates if common is None else common & candidates
     if errors:
         return None, errors

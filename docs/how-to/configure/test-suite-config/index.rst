@@ -48,6 +48,8 @@ For cluster file templates (``--cluster_file``), use the same ``cvs config copy`
 
 For a suite-by-suite index of example config paths, see :doc:`/how-to/configure/test-suite-config/pick-config-file`.
 
+Many ``<changeme>`` fields are facts about your nodes, such as NIC names, RDMA devices and firmware versions. To read them from a node instead of looking each one up, see :doc:`/how-to/configure/test-suite-config/detect-cluster-facts`.
+
 Next steps
 ==========
 

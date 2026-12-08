@@ -508,6 +508,20 @@ class TestWanOutputVerification(unittest.TestCase):
         errors = validate_wan_xfuser_mounts(FakePssh(), ["10.0.0.1"], inference_dict, wan_params)
         self.assertTrue(any("placeholder" in err.lower() for err in errors))
 
+    def test_validate_xfuser_mounts_rejects_every_placeholder_form(self):
+        class FakePssh:
+            host_list = ["10.0.0.1"]
+
+        wan_params = {
+            "wan_diffusers_launcher": WAN_DIFFUSERS_LAUNCHER_XFUSER,
+            "wan_diffusers_run_script": "/benchmark/wan_i2v_example.py",
+        }
+        for host_path in ("<changeme-scripts>/wan_i2v_example.py", "<detect>/wan_i2v_example.py"):
+            inference_dict = {"container_config": {"volume_dict": {host_path: "/benchmark/wan_i2v_example.py"}}}
+            with self.subTest(host_path=host_path):
+                errors = validate_wan_xfuser_mounts(FakePssh(), ["10.0.0.1"], inference_dict, wan_params)
+                self.assertTrue(any("placeholder" in err.lower() for err in errors))
+
     def test_validate_xfuser_mounts_allows_auto_input(self):
         class FakePssh:
             host_list = ["10.0.0.1"]

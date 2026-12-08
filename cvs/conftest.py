@@ -15,6 +15,7 @@ from cvs.lib.report.pytest_hooks import (
     cvs_rundeck_bind_module_fixture,
     cvs_rundeck_session_fixture,
 )
+from cvs.lib.report.run_record import mark_run_started
 from cvs.lib.report.subtest_reports import called_from_subtest_context
 from cvs.lib.report_plugins import HtmlReportManager, cli_option_value
 
@@ -139,6 +140,7 @@ def pytest_metadata(metadata):
 
 # Prepare a clean per-run log directory before tests start.
 def pytest_sessionstart(session):
+    mark_run_started(session.config)
     _auto_register_suite_report(session.config)
     _ensure_html_report_manager(session.config).setup_log_dir()
 
