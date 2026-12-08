@@ -4,7 +4,7 @@
         "_comment_path": "Directory that contains the agfhc executable. /opt/amd/agfhc is the root install. Any other path runs ./install --rocm-tar -o on the parent of path, without sudo, and that parent must be writable on the nodes.",
         "package_tar_ball": "/home/{user-id}/PACKAGES/agfhc-mi300x_1.22.0_ub2204.tar.bz2",
         "install_dir": "/home/{user-id}/INSTALL/agfhc/",
-        "_comment_env": "Companion-tool paths. Defaults match an /opt/amd install. Update every value when path changes. A missing key falls back to <parent of path>/transferbench, minihpl, memrocker, firexs2, or <path>/sag for AFIDSAG_PATH. FIREXS2_APP_PATH and LD_LIBRARY_PATH are derived from FIREXS_PATH.",
+        "_comment_env": "Companion-tool paths. Defaults match an /opt/amd install. Update every value when path changes. A missing key falls back to <parent of path>/transferbench, minihpl, memrocker, firexs2, or <path>/sag for AFIDSAG_PATH. FIREXS2_APP_PATH and LD_LIBRARY_PATH are derived from FIREXS_PATH; LD_LIBRARY_PATH also gets <ROCM_PATH>/lib. Optional ROCM_PATH is exported too; unset, each node uses its newest /opt/rocm/core-X.Y that has a lib directory, else /opt/rocm.",
         "env": {
             "TXB_PATH": "/opt/amd/transferbench",
             "MINIHPL_PATH": "/opt/amd/minihpl",

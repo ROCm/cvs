@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from cvs.lib.agfhc_results import REMOTE_TIMEOUT_MARKER
+from cvs.unittests.support import run_trusted
 from cvs.lib.agfhc_cmd import (
     RECIPE_NAMES,
     agfhc_command,
@@ -92,6 +93,38 @@ class TestAgfhcCmd(unittest.TestCase):
         self.assertIn('FIREXS2_APP_PATH=/home/user/INSTALL/agfhc/prefix/firexs2/usr/lib/firexs2', cmd)
         self.assertIn('MINIHPL_PATH=/home/user/INSTALL/agfhc/prefix/minihpl', cmd)
         self.assertNotIn('sudo', cmd)
+
+    def _script(self, env=None):
+        return shlex.split(agfhc_command('sudo -n ', '/opt/amd/agfhc', '-r hbm', env))[-1]
+
+    def test_rocm_path_is_detected_on_the_node_and_its_lib_added(self):
+        script = self._script()
+        self.assertIn(
+            'ROCM_PATH=$(ls -d /opt/rocm/core-*/lib 2>/dev/null | sort -V | tail -1 | xargs -r dirname)', script
+        )
+        self.assertIn('export ROCM_PATH="${ROCM_PATH:-/opt/rocm}"', script)
+        self.assertIn('export LD_LIBRARY_PATH=/opt/amd/firexs2/usr/lib":$ROCM_PATH/lib"', script)
+        self.assertLess(script.index('export ROCM_PATH'), script.index('export LD_LIBRARY_PATH'))
+
+    def test_configured_rocm_path_is_exported_without_probing(self):
+        script = self._script({'ROCM_PATH': '/opt/rocm/core-7.14/'})
+        self.assertIn('export ROCM_PATH=/opt/rocm/core-7.14;', script)
+        self.assertNotIn('ls -d /opt/rocm/core-*', script)
+
+    def test_rocm_path_probe_prefers_a_core_directory_only_when_it_has_lib(self):
+        # The probe is run with /opt/rocm replaced by a scratch tree so the shell logic itself is exercised.
+        probe = [line for line in self._script().split('; ') if line.startswith(('ROCM_PATH=', 'export ROCM_PATH'))]
+        self.assertEqual(len(probe), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(f'{tmp}/core-7.9')
+            os.makedirs(f'{tmp}/core-7.14/lib')
+            os.makedirs(f'{tmp}/core-7.20')
+            script = '; '.join(probe).replace('/opt/rocm', tmp) + '; printf %s "$ROCM_PATH"'
+            proc = run_trusted(['bash', '-c', script], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout, f'{tmp}/core-7.14')
+            script = '; '.join(probe).replace('/opt/rocm', f'{tmp}/absent') + '; printf %s "$ROCM_PATH"'
+            proc = run_trusted(['bash', '-c', script], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout, f'{tmp}/absent')
 
     def test_config_defaults_override_derived_afidsag(self):
         env = {

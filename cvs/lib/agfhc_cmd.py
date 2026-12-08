@@ -81,13 +81,32 @@ def agfhc_command(sudo_prefix, path, args, env=None, timeout=None):
     With ``timeout`` the node kills agfhc and its tools shortly before that many seconds.
     The bound runs inside the sudo shell so it can signal the root-owned tools; the
     transport timeout alone only stops CVS waiting and leaves agfhc running.
+
+    ROCM_PATH is exported and its lib directory added to LD_LIBRARY_PATH because
+    the sudo environment does not carry the caller's path and FireXS2 links
+    against libamdhip64, which is not in the system linker path on every ROCm
+    layout. agfhc.env.ROCM_PATH wins; otherwise the node picks it the way
+    detect_rocm_path does: the newest /opt/rocm/core-X.Y that has a lib
+    directory, else /opt/rocm.
     """
     tool = f'{path.rstrip("/")}/agfhc'
     resolved = resolve_agfhc_env(path, env)
     firexs = resolved['FIREXS_PATH'].rstrip('/')
     lines = [f'export {key}={shlex.quote(resolved[key])}' for key in _COMPANION_KEYS]
+    rocm = ((env or {}).get('ROCM_PATH') or '').rstrip('/')
+    if rocm:
+        lines.append(f'export ROCM_PATH={shlex.quote(rocm)}')
+    else:
+        # a core-X.Y directory a partial upgrade left without lib must not shadow a working /opt/rocm
+        lines.append('ROCM_PATH=$(ls -d /opt/rocm/core-*/lib 2>/dev/null | sort -V | tail -1 | xargs -r dirname)')
+        lines.append('export ROCM_PATH="${ROCM_PATH:-/opt/rocm}"')
     lines.append(f'export FIREXS2_APP_PATH={shlex.quote(firexs + "/usr/lib/firexs2")}')
-    lines.append('export LD_LIBRARY_PATH=' + shlex.quote(firexs + '/usr/lib') + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}')
+    lines.append(
+        'export LD_LIBRARY_PATH='
+        + shlex.quote(f'{firexs}/usr/lib')
+        + '":$ROCM_PATH/lib"'
+        + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}'
+    )
     launch = f'exec {shlex.quote(tool)} {args}'
     if timeout is not None:
         launch = bound_remote_command(launch, timeout, REMOTE_TIMEOUT_MARKER)
