@@ -159,7 +159,7 @@ class TestAgfhcCommandTimeout(unittest.TestCase):
             tool = os.path.join(root, 'agfhc')
             with open(tool, 'w') as handle:
                 handle.write('#!/bin/bash\nsleep 60\n')
-            os.chmod(tool, 0o755)
+            os.chmod(tool, 0o700)
             cmd = agfhc_command('', root, '-r hbm', timeout=31)
             result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
         self.assertIn(f'{REMOTE_TIMEOUT_MARKER}1s rc=', result.stdout)
