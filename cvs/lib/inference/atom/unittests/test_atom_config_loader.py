@@ -410,7 +410,6 @@ class TestEngineFlags(unittest.TestCase):
             ("vllm_atom", "master_port"),
             ("vllm_atom", "tensor_parallel_size"),
             ("sglang", "dist_init_addr"),
-            ("sglang", "context_length"),
             ("atom", "server_port"),
         ):
             with self.subTest(driver=driver, flag=flag):

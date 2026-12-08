@@ -304,7 +304,7 @@ The job keeps the server across cells that share model, shape, and server argume
      - Coordinator port on a multinode run.
    * - ``max_model_length``
      - ``8192``
-     - Context length the server runs with, and the bound on the client's length ratio.
+     - The bound on the client's length ratio, and on ``atom`` and ``vllm_atom`` the server's context length. The ``sglang`` server takes its context length only from ``context_length`` in ``engine_args``.
    * - ``engine_args``
      - ``{}``
      - Every other server flag of the selected driver, in snake case. See below.
@@ -360,7 +360,7 @@ A 0.3.0 ATOM config and its threshold file still load. CVS converts each old key
    * - ``master_addr``, ``reuse_server_across_sweep``
      - Dropped. Delete them; the job uses the first cluster host and always reuses the server. ``reuse_server_across_sweep`` set to ``false`` fails at load.
    * - ``atom_args``, ``serve_args``, ``add_flags`` or ``sglang_args``
-     - ``server_params.engine_args``, in snake case. ``-tp`` must equal ``server_params.tp`` and moves out.
+     - ``server_params.engine_args``, in snake case. ``-tp`` must equal ``server_params.tp`` and moves out. A context-length flag in ``atom_args`` or ``serve_args`` moves to ``server_params.max_model_length``; one in ``add_flags`` stays in ``engine_args``.
    * - ``roles.server.env``, ``server_params.env``, ``runtime.args.env``
      - ``container.env``
    * - ``roles.server.ib_hca_devices``, ``roles.server.ib_netdev``

@@ -82,14 +82,21 @@ class TestServerFlagsByDriver(unittest.TestCase):
 
 
 class TestContextLengthFlag(unittest.TestCase):
-    def test_each_driver_writes_its_own_context_flag_when_the_length_is_set(self):
+    def test_the_atom_and_vllm_atom_servers_take_the_length_when_it_is_set(self):
         atom = _job(make_variant(driver="atom", max_model_length=4096))._server_argv_for_driver()
         vllm_atom = _job(make_variant(driver="vllm_atom", max_model_length=4096))._server_argv_for_driver()
-        sglang = _job(make_variant(driver="sglang", max_model_length=16384))._server_argv_for_driver()
         self.assertEqual(atom[atom.index("--max-model-len") + 1], "4096")
         self.assertEqual(vllm_atom[vllm_atom.index("--max-model-len") + 1], "4096")
-        self.assertEqual(sglang[sglang.index("--context-length") + 1], "16384")
-        self.assertNotIn("--max-model-len", sglang)
+
+    def test_the_sglang_server_takes_its_context_length_only_from_engine_args(self):
+        bounded = _job(make_variant(driver="sglang", max_model_length=4096))
+        argv = bounded._server_argv_for_driver()
+        self.assertNotIn("--context-length", argv)
+        self.assertNotIn("--max-model-len", argv)
+        self.assertEqual(bounded.max_model_length, "4096")
+        flagged = _job(make_variant(driver="sglang", max_model_length=16384, engine_args={"context_length": "16384"}))
+        argv = flagged._server_argv_for_driver()
+        self.assertEqual(argv[argv.index("--context-length") + 1], "16384")
 
     def test_no_driver_writes_a_context_flag_when_the_length_is_unset(self):
         for driver in ("atom", "vllm_atom", "sglang"):

@@ -492,8 +492,6 @@ class AtomJob:
                     dist_init,
                 ]
             )
-        if self.max_model_length is not None:
-            argv.extend(["--context-length", self.max_model_length])
         argv.extend(self.sglang_server_args)
         return argv
 

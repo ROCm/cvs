@@ -530,7 +530,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
         job = AtomJob(
             orch=orch,
-            variant=make_variant(driver="atom", nnodes=2, pp=2, master_addr="10.0.0.1"),
+            variant=make_variant(driver="atom", nnodes=2, pp=2),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -548,7 +548,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_atom_spmd_env_and_dp_when_tp_allows(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = make_variant(driver="atom", tp=4, nnodes=2, pp=2, master_addr="10.0.0.1")
+        variant = make_variant(driver="atom", tp=4, nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -567,7 +567,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_atom_tp8_multinode_couples_spmd_dp(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = make_variant(driver="atom", tp=8, nnodes=2, pp=2, master_addr="10.0.0.1")
+        variant = make_variant(driver="atom", tp=8, nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -650,7 +650,6 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             driver="atom",
             nnodes=2,
             pp=2,
-            master_addr="10.0.0.1",
             engine_args={"pipeline_parallel_size": 2, "distributed_executor_backend": "mp"},
         )
         job = AtomJob(
@@ -735,7 +734,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_vllm_atom_pp2_passes_vllm_executor_flags(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = make_variant(driver="vllm_atom", nnodes=2, pp=2, master_addr="10.0.0.1")
+        variant = make_variant(driver="vllm_atom", nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -765,7 +764,6 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             driver="sglang",
             nnodes=2,
             pp=2,
-            master_addr="10.0.0.1",
             engine_args={"trust_remote_code": True},
         )
         job = AtomJob(
@@ -828,7 +826,6 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
                         driver="vllm_atom",
                         nnodes=2,
                         pp=2,
-                        master_addr="10.0.0.1",
                     ),
                     hf_token=FAKE_CRED,
                     isl="1024",
@@ -854,7 +851,6 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
                 driver="vllm_atom",
                 nnodes=2,
                 pp=2,
-                master_addr="10.0.0.1",
             ),
             hf_token=FAKE_CRED,
             isl="1024",
@@ -888,7 +884,6 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
             driver="vllm_atom",
             nnodes=2,
             pp=2,
-            master_addr="10.0.0.1",
             env={
                 "NCCL_IB_HCA": "ionic_0,ionic_1",
                 "NCCL_SOCKET_IFNAME": "ens3",
@@ -925,7 +920,6 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
                 driver="vllm_atom",
                 nnodes=2,
                 pp=2,
-                master_addr="10.32.80.112",
                 ib_netdev="auto",
                 ib_hca_devices="auto",
             ),
@@ -985,7 +979,6 @@ class TestATOMAtomIsReady(unittest.TestCase):
                 driver="vllm_atom",
                 nnodes=2,
                 pp=2,
-                master_addr=head,
             ),
             hf_token=FAKE_CRED,
             isl="512",
@@ -999,7 +992,6 @@ class TestATOMAtomIsReady(unittest.TestCase):
         self.assertTrue(any(hosts == [head] for _cmd, hosts in orch.calls))
 
     def test_multinode_vllm_atom_false_when_head_not_ready(self):
-        head = _RecordingOrch.hosts[0]
         orch = _RecordingOrch(responder=_readiness_responder(exit_code=1))
         job = AtomJob(
             orch=orch,
@@ -1007,7 +999,6 @@ class TestATOMAtomIsReady(unittest.TestCase):
                 driver="vllm_atom",
                 nnodes=2,
                 pp=2,
-                master_addr=head,
             ),
             hf_token=FAKE_CRED,
             isl="512",

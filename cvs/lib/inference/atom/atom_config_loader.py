@@ -238,9 +238,7 @@ _HARNESS_FLAGS = {
             "master_port",
         }
     ),
-    "sglang": frozenset(
-        {"host", "port", "model_path", "tp", "pp_size", "nnodes", "node_rank", "dist_init_addr", "context_length"}
-    ),
+    "sglang": frozenset({"host", "port", "model_path", "tp", "pp_size", "nnodes", "node_rank", "dist_init_addr"}),
 }
 # Flags that set the context length; on the atom and vllm_atom drivers the old-key rules fold them into
 # server_params.max_model_length.
