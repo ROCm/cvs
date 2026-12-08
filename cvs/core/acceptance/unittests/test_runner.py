@@ -9,13 +9,20 @@ from unittest import mock
 from cvs.core.acceptance import runner
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY
 from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest
+from cvs.core.acceptance.unittests.test_generate import in_process_generator
+
+
+def answered_manifest():
+    data = base_manifest()
+    data['suite_inputs']['suite_a']['config_overrides'] = {'a.path': '/opt/a'}
+    return data
 
 
 class RunnerCase(AcceptanceCase):
     def setUp(self):
         super().setUp()
         self.cluster = self.write_json('cluster.json', {'node_dict': {'10.0.0.1': {}}})
-        self.manifest = self.write_json('manifest.json', base_manifest())
+        self.manifest = self.write_json('manifest.json', answered_manifest())
         cwd = os.getcwd()
         os.chdir(self.dir)
         self.addCleanup(os.chdir, cwd)
@@ -27,11 +34,15 @@ class RunnerCase(AcceptanceCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.cvs_calls = []
-        patcher = mock.patch('cvs.core.acceptance.facts.run_cvs', side_effect=self.fake_cvs)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.generator = in_process_generator(self.cvs_calls)
+        for target in ('cvs.core.acceptance.facts.run_cvs', 'cvs.core.acceptance.generate.run_cvs'):
+            patcher = mock.patch(target, side_effect=self.fake_cvs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def fake_cvs(self, *args):
+        if args[:2] == ('generate', 'suite_config_json'):
+            return self.generator(*args)
         self.cvs_calls.append(args)
         if args[:2] == ('generate', 'detected_config_json'):
             with open(args[args.index('-o') + 1], 'w', encoding='utf-8') as handle:
@@ -81,7 +92,8 @@ class TestDryRun(RunnerCase):
         self.run_accept()
         code, out, err = self.run_accept()
         self.assertEqual(code, runner.EXIT_PASSED, err)
-        self.assertEqual(len(self.cvs_calls), 1)
+        detections = [call for call in self.cvs_calls if call[1] == 'detected_config_json']
+        self.assertEqual(len(detections), 1)
         self.assertIn('has no _provenance', out)
         for name in self.attempts():
             copy = os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'acceptance_configs', 'detected_config_inputs.json')
@@ -140,6 +152,30 @@ class TestStops(RunnerCase):
     def test_inside_a_job_step(self):
         with mock.patch('cvs.core.acceptance.runner.is_managed_compute', return_value=True):
             self.assert_stopped('inside a scheduler job step')
+
+    def test_generated_configs_and_override_files(self):
+        code, out, _ = self.run_accept()
+        self.assertEqual(code, runner.EXIT_PASSED)
+        self.assertIn('Generated 1 config(s)', out)
+        [name] = self.attempts()
+        gen_dir = os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'acceptance_configs')
+        with open(os.path.join(gen_dir, 'site', 'a_config.json'), encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle)['a']['path'], '/opt/a')
+        self.assertTrue(os.path.isfile(os.path.join(gen_dir, '_overrides', 'site', 'a_config.json')))
+
+    def test_unanswered_field_stops_before_anything_runs(self):
+        self.write_json('manifest.json', base_manifest())
+        code, out, err = self.run_accept()
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn('1 unresolved field(s)', err)
+        self.assertIn('a.path', err)
+        self.assertNotIn('Dry run: nothing', out)
+
+    def test_generator_failure(self):
+        data = answered_manifest()
+        data['suite_inputs']['suite_a']['config_overrides'] = {'a.path': '/x', '.a.path': '/y'}
+        self.write_json('manifest.json', data)
+        self.assert_stopped('both set a.path')
 
     def test_fact_detection_failure(self):
         with mock.patch('cvs.core.acceptance.facts.run_cvs', return_value=1):
