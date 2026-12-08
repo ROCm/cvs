@@ -138,6 +138,19 @@ class TestParsePreflightInfoOutput(unittest.TestCase):
         self.assertEqual(parsed["fail_reasons"], ["first failure", "second failure"])
         self.assertEqual(parsed["warn_reasons"], ["a warning"])
 
+    def test_repeated_finding_lines_are_reported_once(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+            "[Primus:Preflight] FAIL: GPU count mismatch\n"
+            "[Primus:Preflight] FAIL: GPU count mismatch\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["warn_reasons"], ["Socket IFNAME does not match route-to-master interface"])
+        self.assertEqual(parsed["fail_reasons"], ["GPU count mismatch"])
+
     def test_warn_status_with_zero_exit_code_stays_warn(self):
         output = (
             "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"

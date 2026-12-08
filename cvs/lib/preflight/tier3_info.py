@@ -209,10 +209,9 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     for match in _FINDINGS_RE.finditer(text):
         level = match.group("level").upper()
         message = match.group("message").strip()
-        if level == "FAIL":
-            result["fail_reasons"].append(message)
-        else:
-            result["warn_reasons"].append(message)
+        bucket = result["fail_reasons"] if level == "FAIL" else result["warn_reasons"]
+        if message not in bucket:
+            bucket.append(message)
 
     if "ABORT: Host Unreachable Error" in text:
         result["status"] = "FAIL"
