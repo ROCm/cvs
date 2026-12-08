@@ -338,7 +338,7 @@ class RdmaConnectivityCheck(PreflightCheck):
 
         # Execute via ScriptLet infrastructure
         log.info(f"Executing {len(assignments)} test assignments via ScriptLet")
-        results = self._execute_test_assignments(assignments, f"{self.mode}_mode", f"{self.mode}_single")
+        results = self._execute_assignments_with_port_retries(assignments, f"{self.mode}_mode", f"{self.mode}_single")
 
         log.info(f"Completed {self.mode} mode testing: {len(results)} results")
         return results
@@ -903,7 +903,17 @@ class RdmaConnectivityCheck(PreflightCheck):
         assignments = self._calculate_port_assignments(test_groups, round_type, port_start)
         if not assignments:
             return {}
+        return self._execute_assignments_with_port_retries(assignments, round_type, work_segment)
 
+    def _execute_assignments_with_port_retries(self, assignments, round_type, work_segment):
+        """
+        Execute ``assignments`` via ScriptLet, retrying pairs whose server reported
+        ``PORT_LISTEN_FAILED`` on new TCP ports (``port_retry_max`` extra batches,
+        ``port_retry_gap`` above the highest port of the batch).
+
+        Returns:
+            dict: {pair_key: result} with each pair's last result
+        """
         max_pl_retries = self._port_listen_retry_max()
         gap = self._port_listen_retry_gap()
         merged: dict = {}
