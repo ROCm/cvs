@@ -20,6 +20,7 @@ class TestConfigPlugin(unittest.TestCase):
             os.path.join(cvs_dir, "input", "config_file"),
             os.path.join(cvs_dir, "input", "cluster_file"),
             os.path.join(cvs_dir, "input", "env_file"),
+            os.path.join(cvs_dir, "input", "acceptance_manifest"),
         ]
 
     def setUp(self):
@@ -101,6 +102,27 @@ class TestConfigPlugin(unittest.TestCase):
         self.assertIn("training/torchtitan/mi355x_torchtitan_llama-3.1-8b_single.json", output)
         self.assertNotIn("inference/atom/", output)
         self.assertNotIn("config_file:", output)
+
+    def test_list_acceptance_manifests(self):
+        captured = io.StringIO()
+        with redirect_stdout(captured):
+            self.plugin.run(argparse.Namespace(config_command="list", path="acceptance_manifest"))
+        output = captured.getvalue()
+        self.assertIn("mi325x_acceptance_manifest_v1.json", output)
+        self.assertNotIn("host_config.json", output)
+
+    def test_copy_with_a_root_prefix(self):
+        for path, name in (
+            ("acceptance_manifest/mi325x_acceptance_manifest_v1.json", "manifest.json"),
+            ("config_file/platform/host_config.json", "host.json"),
+        ):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                dest = os.path.join(tmpdir, name)
+                with redirect_stdout(io.StringIO()):
+                    self.plugin.run(
+                        argparse.Namespace(config_command="copy", path=path, output=dest, all=False, force=False)
+                    )
+                self.assertTrue(os.path.isfile(dest), path)
 
     def test_copy_single_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:

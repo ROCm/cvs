@@ -125,7 +125,7 @@ files. Subcommands: ``list-dirs``, ``list``, ``copy``.
 ``list-dirs [path]``
 --------------------
 
-List config directories grouped by category (``config_file_dirs:``, ``cluster_file_dirs:``, ``env_file_dirs:``). Optional ``path`` scopes to a subtree (for example ``training``).
+List config directories grouped by category (``config_file_dirs:``, ``cluster_file_dirs:``, ``env_file_dirs:``, ``acceptance_manifest_dirs:``). Optional ``path`` scopes to a subtree (for example ``training``).
 
 ``list [path]``
 ---------------
