@@ -1,0 +1,108 @@
+import os
+import unittest
+
+from cvs.core.acceptance import manifest as mf
+from cvs.core.acceptance.plan import build_plan
+from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
+
+
+def multi_suite_manifest():
+    data = base_manifest()
+    data['acceptance_check_list'] = [
+        {'REQ_ID': 'R-1', 'enabled': True},
+        {'REQ_ID': 'R-2', 'enabled': True},
+        {'REQ_ID': 'R-3', 'enabled': True},
+        {'REQ_ID': 'R-4', 'enabled': False, '_reason': 'later'},
+        {'REQ_ID': 'R-5', 'enabled': True},
+    ]
+    data['guide_requirements'] = {
+        'R-1': requirement('suite_a', ['test_a']),
+        'R-2': requirement('rvs_cvs', ['test_rvs_level_config']),
+        'R-3': requirement('suite_a', ['test_b']),
+        'R-4': requirement('suite_b', ['test_c']),
+        'R-5': requirement('rccl_perf', ['test_rccl_perf[all_reduce_perf]']),
+    }
+    config = {'config_file': 'a_config.json', 'config_overrides': {}}
+    data['suite_inputs'] = {
+        name: dict(config) for name in ('suite_a', 'suite_b', 'rvs_cvs', 'rccl_perf', 'install_rvs', 'install_ompi')
+    }
+    data['suite_inputs']['install_rccl_tests'] = dict(config)
+    return data
+
+
+class TestBuildPlan(AcceptanceCase):
+    def test_suites_in_first_use_order_with_their_requirements(self):
+        plan = build_plan(self.load(multi_suite_manifest()))
+        self.assertEqual([run.suite for run in plan.suites], ['suite_a', 'rvs_cvs', 'rccl_perf'])
+        self.assertEqual([req.req_id for req in plan.suites[0].requirements], ['R-1', 'R-3'])
+        self.assertTrue(all(not run.installer for run in plan.suites))
+
+    def test_suite_with_only_disabled_requirements_does_not_run(self):
+        plan = build_plan(self.load(multi_suite_manifest()))
+        self.assertNotIn('suite_b', [run.suite for run in plan.runs])
+        self.assertEqual([req.req_id for req in plan.disabled], ['R-4'])
+
+    def test_installers_first_once_each(self):
+        plan = build_plan(self.load(multi_suite_manifest()))
+        self.assertEqual([run.suite for run in plan.installers], ['install_rvs', 'install_ompi', 'install_rccl_tests'])
+        self.assertTrue(all(run.installer and run.installers == () for run in plan.installers))
+        self.assertEqual(plan.runs[:3], plan.installers)
+        self.assertEqual(plan.suites[2].installers, ('install_ompi', 'install_rccl_tests'))
+
+    def test_missing_installer_input_names_the_suite_needing_it(self):
+        data = multi_suite_manifest()
+        del data['suite_inputs']['install_ompi']
+        with self.assertRaises(mf.ManifestError) as ctx:
+            build_plan(self.load(data))
+        self.assertIn('installer install_ompi (needed by rccl_perf) has no suite_inputs entry', str(ctx.exception))
+
+    def test_installer_overrides_are_checked(self):
+        data = multi_suite_manifest()
+        data['suite_inputs']['install_rvs']['config_overrides'] = {'nope.key': 1}
+        with self.assertRaises(mf.ManifestError) as ctx:
+            build_plan(self.load(data))
+        self.assertIn('suite_inputs.install_rvs.config_overrides', str(ctx.exception))
+
+    def test_nothing_enabled_gives_an_empty_plan(self):
+        data = base_manifest()
+        data['acceptance_check_list'][0]['enabled'] = False
+        plan = build_plan(self.load(data))
+        self.assertEqual(plan.runs, [])
+        self.assertIn('0 suite run(s)', plan.describe())
+
+    def test_describe(self):
+        text = build_plan(self.load(multi_suite_manifest())).describe()
+        self.assertIn('3 installer(s), 3 suite run(s), 4 of 5 requirements enabled', text)
+        self.assertIn('1. install_rvs  (for rvs_cvs)', text)
+        self.assertIn('2. install_ompi  (for rccl_perf)', text)
+        self.assertIn('1. suite_a  config a_config.json', text)
+        self.assertIn('R-3: test_b', text)
+        self.assertIn('Disabled: R-4', text)
+
+
+class TestShippedPlan(unittest.TestCase):
+    def test_mi325x_plan(self):
+        manifest = mf.load_manifest(os.path.join(mf.shipped_manifest_dir(), 'mi325x_acceptance_manifest_v1.json'))
+        plan = build_plan(manifest)
+        self.assertEqual(
+            [run.suite for run in plan.suites],
+            [
+                'host_configs_cvs',
+                'preflight_checks',
+                'rvs_cvs',
+                'csp_qual_agfhc',
+                'rccl_perf',
+                'jaxmaxtext_single',
+                'jaxmaxtext_distributed',
+                'transferbench_cvs',
+            ],
+        )
+        self.assertEqual(
+            [run.suite for run in plan.installers],
+            ['install_rvs', 'install_agfhc', 'install_ompi', 'install_rccl_tests', 'install_transferbench'],
+        )
+        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 26)
+
+
+if __name__ == '__main__':
+    unittest.main()
