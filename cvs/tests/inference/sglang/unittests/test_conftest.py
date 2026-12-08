@@ -13,7 +13,7 @@ class TestOrchFixture(unittest.TestCase):
         for suite, hosts in (("sglang_single", ["node-a"]), ("sglang_distributed", ["node-a", "node-b"])):
             with self.subTest(suite=suite):
                 request = SimpleNamespace(module=SimpleNamespace(__name__=suite))
-                variant = SimpleNamespace(inference={"_execution_hosts": hosts, "nnodes": len(hosts)})
+                variant = SimpleNamespace(hosts=hosts, server_params=SimpleNamespace(nnodes=len(hosts)))
                 orchestrator = Mock()
                 lifecycle = SimpleNamespace(torn_down=True)
                 with (

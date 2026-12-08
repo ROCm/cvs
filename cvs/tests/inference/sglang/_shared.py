@@ -17,7 +17,6 @@ import pytest
 
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_config_loader import ACC_CELL_RE, perf_specs_for_cell
-from cvs.lib.inference.sglang.sglang_common import perf_enforce_thresholds
 from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
 
 log = globals.log
@@ -192,8 +191,6 @@ def test_print_results_table(inf_res_dict, lifecycle, variant_config=None):
             ),
         )
 
-    bp = variant_config.bp_dict if variant_config else {}
-
     acc_by_cell = phase_labels.get("accuracy_by_cell") or {}
     if acc_by_cell:
         long_ctx_rows = []
@@ -222,7 +219,7 @@ def test_print_results_table(inf_res_dict, lifecycle, variant_config=None):
                 ),
             )
 
-    enforce_thresholds = perf_enforce_thresholds(bp)
+    enforce_thresholds = variant_config.enforce_thresholds if variant_config else True
 
     PERF_METRICS = [
         ("Mean TTFT (ms)", "mean_ttft_ms"),

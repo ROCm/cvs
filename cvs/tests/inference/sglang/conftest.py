@@ -32,10 +32,9 @@ import pytest
 
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
 from cvs.lib import globals
-from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir
+from cvs.lib.inference.sglang.sglang_common import assign_disagg_pd_roles, cleanup_sglang_log_dir
 from cvs.lib.inference.sglang.sglang_config_loader import (
     acc_cells_for_variant,
-    flat_expected_from_specs,
     load_variant,
     orchestrator_container,
     perf_cells_for_variant,
@@ -70,9 +69,6 @@ log = globals.log
 
 SGLANG_PERF_BENCHMARK_TEST = 'test_run_performance_benchmark_test'
 
-# Re-exported for sglang_single.py / sglang_disagg_distributed.py imports.
-__all__ = ["flat_expected_from_specs"]
-
 
 def _sglang_suite_stem(module_name):
     return (module_name or "").rsplit(".", 1)[-1]
@@ -102,12 +98,12 @@ def _sglang_mode(module):
     return _SGLANG_MODES[stem]
 
 
-def _execution_hosts_from_variant(inference, min_hosts=1):
-    """Hosts already stamped by ``load_variant()``; do not re-resolve topology here."""
-    hosts = list(inference.get("_execution_hosts") or [])
+def _execution_hosts_from_variant(variant, min_hosts=1):
+    """Hosts ``load_variant()`` picked from cluster.json; do not re-resolve topology here."""
+    hosts = variant.hosts
     if len(hosts) < min_hosts:
         pytest.fail(
-            "load_variant() did not stamp _execution_hosts from cluster.json "
+            "load_variant() picked no execution hosts from cluster.json "
             f"(need at least {min_hosts} host(s), got {hosts!r})"
         )
     return hosts
@@ -260,34 +256,25 @@ def cluster_file(pytestconfig):
 @pytest.fixture(scope="module")
 def orch(request, cluster_dict, variant_config, lifecycle):
     """``ContainerOrchestrator`` for single-node, distributed, and disagg SGLang suites."""
-    cluster = cluster_dict
-    inf = variant_config.inference
+    nnodes = variant_config.server_params.nnodes
     if _use_sglang_single(request):
-        hosts = _execution_hosts_from_variant(inf)
-        cluster = _cluster_dict_for_disagg_roles(cluster_dict, hosts, hosts[0])
+        hosts = _execution_hosts_from_variant(variant_config)
         log.info("sglang_single: first cluster host only hosts=%s", hosts)
     elif _use_sglang_distributed(request):
-        hosts = _execution_hosts_from_variant(inf, min_hosts=2)
-        cluster = _cluster_dict_for_disagg_roles(cluster_dict, hosts, hosts[0])
-        log.info(
-            "sglang_distributed: first nnodes=%s hosts=%s master/benchmark=%s",
-            inf.get("nnodes"),
-            hosts,
-            inf.get("benchmark_serv_node") or hosts[0],
-        )
+        hosts = _execution_hosts_from_variant(variant_config, min_hosts=2)
+        log.info("sglang_distributed: first nnodes=%s hosts=%s master/benchmark=%s", nnodes, hosts, hosts[0])
     else:
-        hosts = _execution_hosts_from_variant(inf, min_hosts=2)
-        if not (inf.get("prefill_node_list") and inf.get("decode_node_list")):
-            pytest.fail("load_variant() did not stamp disagg PD roles on the inference config")
-        cluster = _cluster_dict_for_disagg_roles(cluster_dict, hosts, hosts[0])
+        hosts = _execution_hosts_from_variant(variant_config, min_hosts=2)
+        roles = assign_disagg_pd_roles(hosts, nnodes)
         log.info(
             "sglang_disagg: nnodes=%s prefill=%s decode=%s proxy/benchmark=%s decode_coord=%s",
-            inf.get("nnodes"),
-            inf.get("prefill_node_list"),
-            inf.get("decode_node_list"),
-            inf.get("benchmark_serv_node") or hosts[0],
-            inf.get("decode_coordinator_addr") or hosts[1],
+            nnodes,
+            roles["prefill_node_list"],
+            roles["decode_node_list"],
+            roles["benchmark_serv_node"],
+            roles["decode_coordinator_addr"],
         )
+    cluster = _cluster_dict_for_disagg_roles(cluster_dict, hosts, hosts[0])
     o = _create_container_orchestrator(cluster, variant_config)
     bind_runtime_provenance(run_nodes=",".join(hosts))
 
@@ -307,14 +294,9 @@ def gpu_type(request, orch, variant_config):
     if _use_sglang_single(request):
         smi_out_dict = orch.all.exec("rocm-smi -a | head -30")
         smi_out = next(iter(smi_out_dict.values()))
-    elif _use_sglang_distributed(request):
-        probe_node = (variant_config.inference.get("_execution_hosts") or orch.hosts)[0]
-        smi_out_dict = orch.all.exec("rocm-smi -a | head -30")
-        smi_out = smi_out_dict.get(probe_node) or next(iter(smi_out_dict.values()))
     else:
-        # Disagg: probe first prefill node (may differ from cluster head).
-        prefill_nodes = variant_config.inference["prefill_node_list"]
-        probe_node = prefill_nodes[0] if isinstance(prefill_nodes, list) else prefill_nodes
+        # Rank 0: the distributed master, or the first prefill node in disaggregated mode.
+        probe_node = (variant_config.hosts or orch.hosts)[0]
         smi_out_dict = orch.all.exec("rocm-smi -a | head -30")
         smi_out = smi_out_dict.get(probe_node) or next(iter(smi_out_dict.values()))
     detected = get_model_from_rocm_smi_output(smi_out)
@@ -345,32 +327,12 @@ def im_obj(
     # earlier stage failed (e.g. the support-matrix gate) stops the rest of the
     # run -- the same lifecycle.failed guard the other suites use per stage.
     lifecycle.skip_if_prior_failure()
-    model_name = variant_config.bp_dict["model"]
 
     if _use_sglang_single(request):
-        return SglangSingle(
-            model_name,
-            variant_config.inference,
-            variant_config.bp_dict,
-            orch=orch,
-            gpu_type=gpu_type,
-        )
+        return SglangSingle(variant_config, orch=orch, gpu_type=gpu_type)
     if _use_sglang_distributed(request):
-        controller = distributed_controller_class(variant_config.inference)
-        return controller(
-            model_name,
-            variant_config.inference,
-            variant_config.bp_dict,
-            orch=orch,
-            gpu_type=gpu_type,
-        )
-    return SglangDisaggPD(
-        model_name,
-        variant_config.inference,
-        variant_config.bp_dict,
-        orch=orch,
-        gpu_type=gpu_type,
-    )
+        return distributed_controller_class(variant_config)(variant_config, orch=orch, gpu_type=gpu_type)
+    return SglangDisaggPD(variant_config, orch=orch, gpu_type=gpu_type)
 
 
 # ---------- pytest hooks ----------

@@ -10,7 +10,12 @@ from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
 from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
+from cvs.lib.inference.sglang.unittests._sglang_configs import perf_cell, sglang_config
+from cvs.parsers.schemas import ServingServerParams
 from cvs.unittests.support import TMP
+
+_SINGLE_SLEEP = 'cvs.lib.inference.sglang.sglang_single_lib.time.sleep'
+_DISAGG_SLEEP = 'cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'
 
 
 def _orch_with_token_file():
@@ -73,159 +78,63 @@ class _FakeSubtests:
 
 class TestSglangCommonHelpers(unittest.TestCase):
     def test_hsa_force_fine_grain_pcie_uses_config_or_defaults_to_one(self):
-        self.assertEqual(sglang_common.hsa_force_fine_grain_pcie(None), '1')
         self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({}), '1')
-        self.assertEqual(
-            sglang_common.hsa_force_fine_grain_pcie({'hsa_force_fine_grain_pcie': '  '}),
-            '1',
+        self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({'HSA_FORCE_FINE_GRAIN_PCIE': '  '}), '1')
+        self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({'HSA_FORCE_FINE_GRAIN_PCIE': ' 0 '}), '0')
+
+    def _env_scripts(self, env, model='/root/models/m'):
+        """Every env script the single and disaggregated controllers write, in order."""
+        cmds = []
+        single = SglangSingle(sglang_config('single', server={'model': model}, env=env), orch=_orch_with_token_file())
+        disagg = SglangDisaggPD(
+            sglang_config('disaggregated', server={'model': model}, env=env), orch=_orch_with_token_file()
         )
-        self.assertEqual(
-            sglang_common.hsa_force_fine_grain_pcie({'hsa_force_fine_grain_pcie': '0'}),
-            '0',
-        )
-        self.assertEqual(
-            sglang_common.hsa_force_fine_grain_pcie(
-                {'container_config': {'env_dict': {'HSA_FORCE_FINE_GRAIN_PCIE': '0'}}}
-            ),
-            '0',
-        )
-        self.assertEqual(
-            sglang_common.hsa_force_fine_grain_pcie(
-                {
-                    'hsa_force_fine_grain_pcie': '1',
-                    'container_config': {'env_dict': {'HSA_FORCE_FINE_GRAIN_PCIE': '0'}},
-                }
-            ),
-            '1',
-        )
+        for obj in (single, disagg):
+            obj._container_exec = lambda cmd, **kwargs: cmds.append(cmd) or {}
+        with mock.patch(_SINGLE_SLEEP), mock.patch(_DISAGG_SLEEP):
+            single.setup_server_container_env()
+            disagg.setup_prefill_container_env()
+            disagg.setup_decode_container_env()
+            disagg.setup_proxy_router_container_env()
+            disagg.setup_benchmark_serv_container_env()
+        return cmds
+
+    def test_env_scripts_use_main_defaults(self):
+        body = SglangDistributed(sglang_config('distributed'), orch=_orch_with_token_file())._server_env_body()
+        for line in (
+            'export NCCL_DEBUG=ERROR\n',
+            'export NCCL_IB_HCA=rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7\n',
+            'export NCCL_IB_GID_INDEX=1\n',
+            'export NCCL_SOCKET_IFNAME=eno0\n',
+            'export GLOO_SOCKET_IFNAME=eno0\n',
+            'export GLOO_TCP_IFNAME=eno0\n',
+            'export HSA_FORCE_FINE_GRAIN_PCIE=1\n',
+        ):
+            self.assertIn(line, body)
+        env = {'NCCL_IB_HCA': 'rdma9', 'GLOO_SOCKET_IFNAME': 'ens1', 'GLOO_TCP_IFNAME': 'ens2'}
+        body = SglangDistributed(sglang_config('distributed', env=env), orch=_orch_with_token_file())._server_env_body()
+        self.assertIn('export NCCL_IB_HCA=rdma9\n', body)
+        self.assertIn('export GLOO_TCP_IFNAME=ens1\n', body)
+        self.assertNotIn('ens2', body)
 
     def test_env_scripts_export_configured_hsa_force_fine_grain_pcie(self):
-        inf_dict = {
-            'nccl_debug': 'ERROR',
-            'nccl_ib_hca': 'rdma0',
-            'nccl_ib_gid_index': '1',
-            'nccl_socket_ifname': 'eno0',
-            'gloo_socket_ifname': 'eno0',
-            'hsa_force_fine_grain_pcie': '0',
-            'prefill_coordinator_addr': '10.0.0.1',
-            'prefill_coordinator_port': '40001',
-            'decode_coordinator_addr': '10.0.0.2',
-            'decode_coordinator_port': '40002',
-        }
-        bp_dict = {
-            'model': '/root/models/m',
-            'tensor_parallelism': '8',
-            'pipeline_parallelism': '1',
-        }
-
-        distributed = SglangDistributed.__new__(SglangDistributed)
-        distributed.inf_dict = dict(inf_dict)
-        distributed.bp_dict = dict(bp_dict)
-        self.assertIn('export HSA_FORCE_FINE_GRAIN_PCIE=0\n', distributed._server_env_body())
-        distributed.inf_dict.pop('hsa_force_fine_grain_pcie')
-        self.assertIn('export HSA_FORCE_FINE_GRAIN_PCIE=1\n', distributed._server_env_body())
-
-        single = SglangSingle.__new__(SglangSingle)
-        single.inf_dict = dict(inf_dict)
-        single.bp_dict = dict(bp_dict)
-        single.execution_hosts = ['n0']
-        single.orch = mock.Mock()
-        single_cmds = []
-        single._container_exec = lambda cmd, **kwargs: single_cmds.append(cmd) or {}
-
-        disagg = SglangDisaggPD.__new__(SglangDisaggPD)
-        disagg.inf_dict = dict(inf_dict)
-        disagg.bp_dict = dict(bp_dict)
-        disagg.orch = mock.Mock()
-        disagg.prefill_node_list = ['prefill0']
-        disagg.decode_node_list = ['decode0']
-        disagg.proxy_node = ['proxy0']
-        disagg.benchmark_serv_node = ['bench0']
-        disagg_cmds = []
-        disagg._container_exec = lambda cmd, **kwargs: disagg_cmds.append(cmd) or {}
-
-        single_sleep = 'cvs.lib.inference.sglang.sglang_single_lib.time.sleep'
-        disagg_sleep = 'cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'
-        with mock.patch(single_sleep), mock.patch(disagg_sleep):
-            single.setup_server_container_env()
-            disagg.setup_prefill_container_env()
-            disagg.setup_decode_container_env()
-            disagg.setup_proxy_router_container_env()
-            disagg.setup_benchmark_serv_container_env()
-
-        self.assertEqual(len(single_cmds), 1)
-        self.assertIn('export HSA_FORCE_FINE_GRAIN_PCIE=0\n', single_cmds[0])
-        self.assertEqual(len(disagg_cmds), 4)
-        for cmd in disagg_cmds:
+        cmds = self._env_scripts({'HSA_FORCE_FINE_GRAIN_PCIE': '0'})
+        self.assertEqual(len(cmds), 5)
+        for cmd in cmds:
             self.assertIn('export HSA_FORCE_FINE_GRAIN_PCIE=0\n', cmd)
+            self.assertNotIn('export HSA_FORCE_FINE_GRAIN_PCIE=1', cmd)
 
     def test_env_scripts_read_hf_token_from_file(self):
-        hf_value = 'hf_secret_value'
-        cred_file = '/home/user/.hf_token'
-        inf_dict = {
-            'nccl_debug': 'ERROR',
-            'nccl_ib_hca': 'rdma0',
-            'nccl_ib_gid_index': '1',
-            'nccl_socket_ifname': 'eno0',
-            'gloo_socket_ifname': 'eno0',
-            'hsa_force_fine_grain_pcie': '1',
-            'hf_token_file': cred_file,
-            'prefill_coordinator_addr': '10.0.0.1',
-            'prefill_coordinator_port': '40001',
-            'decode_coordinator_addr': '10.0.0.2',
-            'decode_coordinator_port': '40002',
-        }
-        bp_dict = {
-            'model': 'org/model',
-            'tensor_parallelism': '8',
-            'pipeline_parallelism': '1',
-            'add_export_env': [f'HF_TOKEN={hf_value}', 'FOO=bar'],
-        }
-
-        distributed = SglangDistributed.__new__(SglangDistributed)
-        distributed.inf_dict = dict(inf_dict)
-        distributed.bp_dict = dict(bp_dict)
-        body = distributed._server_env_body()
-        self.assertNotIn(hf_value, body)
-        self.assertIn('if [ ! -s /home/user/.hf_token ]; then ', body)
-        self.assertIn('exit 1', body)
-        self.assertIn("export HF_TOKEN=\"$(tr -d '[:space:]' < /home/user/.hf_token)\"", body)
+        config = sglang_config('distributed', server={'model': 'org/model'}, env={'FOO': 'bar'})
+        body = SglangDistributed(config, orch=_orch_with_token_file())._server_env_body()
+        self.assertIn('if [ ! -s /home/u/.hf_token ]; then ', body)
+        self.assertIn("export HF_TOKEN=\"$(tr -d '[:space:]' < /home/u/.hf_token)\"\n", body)
         self.assertNotIn('else export HF_TOKEN=', body)
         self.assertIn('export FOO=bar', body)
-        self.assertNotIn('export HF_TOKEN=hf_', body)
-
-        single = SglangSingle.__new__(SglangSingle)
-        single.inf_dict = dict(inf_dict)
-        single.bp_dict = dict(bp_dict)
-        single.orch = _orch_with_token_file()
-        single.execution_hosts = ['n0']
-        single_cmds = []
-        single._container_exec = lambda cmd, **kwargs: single_cmds.append(cmd) or {}
-
-        disagg = SglangDisaggPD.__new__(SglangDisaggPD)
-        disagg.inf_dict = dict(inf_dict)
-        disagg.bp_dict = dict(bp_dict)
-        disagg.orch = _orch_with_token_file()
-        disagg.prefill_node_list = ['prefill0']
-        disagg.decode_node_list = ['decode0']
-        disagg.proxy_node = ['proxy0']
-        disagg.benchmark_serv_node = ['bench0']
-        disagg_cmds = []
-        disagg._container_exec = lambda cmd, **kwargs: disagg_cmds.append(cmd) or {}
-
-        single_sleep = 'cvs.lib.inference.sglang.sglang_single_lib.time.sleep'
-        disagg_sleep = 'cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'
-        with mock.patch(single_sleep), mock.patch(disagg_sleep):
-            single.setup_server_container_env()
-            disagg.setup_prefill_container_env()
-            disagg.setup_decode_container_env()
-            disagg.setup_proxy_router_container_env()
-            disagg.setup_benchmark_serv_container_env()
-
-        for cmd in single_cmds + disagg_cmds:
-            self.assertNotIn(hf_value, cmd)
-            self.assertNotIn('export HF_TOKEN=hf_', cmd)
-            self.assertIn('/home/user/.hf_token', cmd)
+        cmds = self._env_scripts({'FOO': 'bar'}, model='org/model')
+        self.assertEqual(len(cmds), 5)
+        for cmd in cmds:
+            self.assertIn('if [ ! -s /home/u/.hf_token ]; then ', cmd)
             self.assertIn('tr -d', cmd)
 
     def test_local_model_keeps_optional_token_export(self):
@@ -380,38 +289,14 @@ class TestSglangCommonHelpers(unittest.TestCase):
                 'node-c': {'mgmt_ip': 'node-c'},
             }
         }
-        hosts = sglang_common.resolve_distributed_execution_hosts(cluster, {'nnodes': 2})
+        hosts = sglang_common.resolve_distributed_execution_hosts(cluster, 2)
         self.assertEqual(hosts, ['node-a', 'node-b'])
-
-    def test_resolve_distributed_execution_hosts_ignores_pinned_server_list(self):
-        cluster = {
-            'node_dict': {
-                'node-a': {'mgmt_ip': 'node-a'},
-                'node-b': {'mgmt_ip': 'node-b'},
-            }
-        }
-        hosts = sglang_common.resolve_distributed_execution_hosts(
-            cluster,
-            {
-                'nnodes': 2,
-                'server_node_list': ['node-b', 'node-a'],
-                'benchmark_serv_node': 'node-b',
-            },
-        )
-        self.assertEqual(hosts, ['node-a', 'node-b'])
-
-    def test_resolve_distributed_execution_hosts_rejects_nnodes_less_than_2(self):
-        with self.assertRaisesRegex(ValueError, 'nnodes >= 2'):
-            sglang_common.resolve_distributed_execution_hosts(
-                {'node_dict': {'node-a': {}, 'node-b': {}}},
-                {'nnodes': 1},
-            )
 
     def test_resolve_distributed_execution_hosts_rejects_nnodes_larger_than_cluster(self):
         with self.assertRaisesRegex(ValueError, 'requests 4 nodes'):
             sglang_common.resolve_distributed_execution_hosts(
                 {'node_dict': {'node-a': {}, 'node-b': {}}},
-                {'nnodes': 4},
+                4,
             )
 
     def test_assign_disagg_pd_roles_two_nodes(self):
@@ -441,64 +326,61 @@ class TestSglangCommonHelpers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requests 4 nodes'):
             sglang_common.assign_disagg_pd_roles(['n0', 'n1'], 4)
 
-    def test_resolve_disagg_execution_roles_rejects_cluster_smaller_than_two(self):
-        with self.assertRaisesRegex(ValueError, 'at least 2 cluster.json hosts'):
-            sglang_common.resolve_disagg_execution_roles(
-                {'node_dict': {'n0': {}}},
-                {'nnodes': 2},
-            )
-
-    def test_disagg_bind_roles_requires_stamped_pd_lists(self):
-        from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
-
-        obj = SglangDisaggPD.__new__(SglangDisaggPD)
-        obj.inf_dict = {'_execution_hosts': ['n0', 'n1'], 'nnodes': 2}
-        with self.assertRaisesRegex(ValueError, 'load_variant\\(\\) to stamp PD roles'):
-            obj._bind_roles()
-
-    def test_disagg_bind_roles_consumes_stamped_lists(self):
-        from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
-
-        obj = SglangDisaggPD.__new__(SglangDisaggPD)
-        obj.inf_dict = {
-            'prefill_node_list': ['n0'],
-            'decode_node_list': ['n1'],
-            'proxy_router_node': 'n0',
-            'benchmark_serv_node': 'n0',
-        }
-        obj._bind_roles()
-        self.assertEqual(obj.prefill_node_list, ['n0'])
-        self.assertEqual(obj.decode_node_list, ['n1'])
-        self.assertEqual(obj.proxy_node, ['n0'])
-        self.assertEqual(obj.benchmark_serv_node, ['n0'])
-
     def _proxy_router_launch(self, cli):
-        obj = SglangDisaggPD.__new__(SglangDisaggPD)
-        obj.inf_dict = {
-            'prefill_coordinator_addr': '10.0.0.1',
-            'prefill_serv_port': '30001',
-            'decode_coordinator_addr': '10.0.0.2',
-            'decode_serv_port': '30002',
-            'proxy_router_serv_port': '8000',
-            'log_dir': '/logs/sglang',
-        }
-        obj.bp_dict = {'model': '/root/models/DeepSeek-R1-0528'}
-        obj.log_dir = '/logs/sglang'
-        obj.prefill_node_list = ['proxy0']
-        obj.proxy_node = ['proxy0']
+        obj = SglangDisaggPD(
+            sglang_config('disaggregated', server={'model': '/root/models/DeepSeek-R1-0528'}, hosts=['proxy0', 'n1']),
+            orch=_orch_with_token_file(),
+        )
         obj._sglang_cli = cli
 
         with (
             mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'),
+            mock.patch(_DISAGG_SLEEP),
         ):
             obj.launch_proxy_router()
 
         stage.assert_called_once()
         self.assertEqual(stage.call_args.args[1], ['proxy0'])
         self.assertEqual(stage.call_args.args[2], '/tmp/proxy_router_launch_script.sh')
-        self.assertEqual(stage.call_args.args[5], '/logs/sglang/proxy_router_node/proxy_router.log')
+        self.assertEqual(stage.call_args.args[5], '/logs/proxy_router_node/proxy_router.log')
         return stage.call_args.args[3]
+
+    def _proxy_router_launch(self, cli):
+        obj = SglangDisaggPD(
+            sglang_config('disaggregated', server={'model': '/root/models/DeepSeek-R1-0528'}, hosts=['proxy0', 'n1']),
+            orch=_orch_with_token_file(),
+        )
+        obj._sglang_cli = cli
+
+        with (
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
+            mock.patch(_DISAGG_SLEEP),
+        ):
+            obj.launch_proxy_router()
+
+        stage.assert_called_once()
+        self.assertEqual(stage.call_args.args[1], ['proxy0'])
+        self.assertEqual(stage.call_args.args[2], '/tmp/proxy_router_launch_script.sh')
+        self.assertEqual(stage.call_args.args[5], '/logs/proxy_router_node/proxy_router.log')
+        return stage.call_args.args[3]
+
+    def test_disagg_long_context_flags_reach_prefill_and_only_the_context_length_reaches_decode(self):
+        config = sglang_config('disaggregated', server={'prefill_engine_args': {'chunked_prefill_size': 8192}})
+        obj = SglangDisaggPD(config, orch=_orch_with_token_file())
+        obj._sglang_cli = dict(sglang_common.SGLANG_CLI_LATEST)
+        with (
+            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
+            mock.patch(_DISAGG_SLEEP),
+        ):
+            obj.launch_prefill_servers()
+            obj.launch_decode_servers()
+        prefill, decode = (call.args[3] for call in stage.call_args_list)
+        for body in (prefill, decode):
+            self.assertIn('    --context-length 131072 \\\n', body)
+            self.assertIn('    --mem-fraction-static 0.85 \\\n', body)
+            self.assertTrue(body.endswith('    --log-level info\n'))
+        self.assertIn('    --chunked-prefill-size 8192 \\\n', prefill)
+        self.assertNotIn('--chunked-prefill-size', decode)
 
     def test_proxy_router_launches_sgl_router_on_newer_images(self):
         self.assertEqual(
@@ -506,9 +388,9 @@ class TestSglangCommonHelpers(unittest.TestCase):
             "sgl-router \\\n"
             "    --model-id /root/models/DeepSeek-R1-0528 \\\n"
             "    --no-tokenizer \\\n"
-            "    --worker-urls http://10.0.0.1:30001 http://10.0.0.2:30002 \\\n"
+            "    --worker-urls http://proxy0:30001 http://n1:30002 \\\n"
             "    --host 0.0.0.0 \\\n"
-            "    --port 8000\n",
+            "    --port 8010\n",
         )
 
     def test_proxy_router_launches_sglang_router_module_on_older_images(self):
@@ -516,11 +398,11 @@ class TestSglangCommonHelpers(unittest.TestCase):
             self._proxy_router_launch({**sglang_common.SGLANG_CLI_LATEST, 'sgl_router': False}),
             "python3 -m sglang_router.launch_router \\\n"
             "    --pd-disaggregation \\\n"
-            "    --prefill http://10.0.0.1:30001 \\\n"
-            "    --decode http://10.0.0.2:30002 \\\n"
+            "    --prefill http://proxy0:30001 \\\n"
+            "    --decode http://n1:30002 \\\n"
             "    --host 0.0.0.0 \\\n"
-            "    --port 8000 \\\n"
-            "    --log-dir /logs/sglang\n",
+            "    --port 8010 \\\n"
+            "    --log-dir /logs\n",
         )
 
     def test_parse_sglang_cli_probe_reads_first_host_with_marker(self):
@@ -552,8 +434,7 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertIsNot(cli, sglang_common.SGLANG_CLI_LATEST)
 
     def test_resolve_sglang_cli_probes_the_container_once(self):
-        owner = mock.Mock(spec=['_container_exec', 'inf_dict'])
-        owner.inf_dict = {}
+        owner = mock.Mock(spec=['_container_exec'])
         owner._container_exec.return_value = {
             'n0': 'CVS_SGLANG_CLI {"split_cuda_graph_flags": false, "sgl_router": false, '
             '"benchmark_serving_module": false}'
@@ -620,37 +501,17 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(sglang_common.random_length_flags(older), ('--random-input', '--random-output'))
 
     def _single_commands(self, cli):
-        obj = SglangSingle.__new__(SglangSingle)
-        obj.execution_hosts = ['n0']
-        obj.log_dir = '/logs'
-        obj.inf_dict = {'proxy_router_serv_port': '8000', 'log_level': 'info'}
-        obj.bp_dict = {
-            'model': 'm',
-            'tensor_parallelism': '8',
-            'memory_fraction': '0.85',
-            'max_concurrency': '64',
-            'inference_tests': {
-                'bench_serv_random': {
-                    'backend': 'sglang',
-                    'num_prompts': '10',
-                    'input_length': '1024',
-                    'output_length': '256',
-                    'random_range_ratio': '1.0',
-                }
-            },
-        }
+        obj = SglangSingle(sglang_config('single', server={'model': 'm'}), orch=_orch_with_token_file())
         obj._sglang_cli = cli
-        obj.inference_results_dict = {}
         obj._container_exec_per_host = mock.Mock()
         obj.poll_for_inference_completion = mock.Mock()
-        obj.verify_inference_results = mock.Mock()
 
         with (
             mock.patch('cvs.lib.inference.sglang.sglang_single_lib.stage_and_start_launch_script') as stage,
-            mock.patch('cvs.lib.inference.sglang.sglang_single_lib.time.sleep'),
+            mock.patch(_SINGLE_SLEEP),
         ):
             obj.launch_server()
-            obj.benchserv_test_random(verify=False)
+            obj.benchserv_test_random(perf_cell(obj.config))
 
         bench_cmd = obj._container_exec_per_host.call_args.args[0]('n0')
         return stage.call_args.args[3], bench_cmd
@@ -703,97 +564,51 @@ class TestSglangCommonHelpers(unittest.TestCase):
         obj._host_exec('dmesg')
         obj.orch.exec_on_host.assert_called_once_with('dmesg', hosts=['n0'], timeout=None)
 
-    def test_add_cli_flags_block_includes_activated_long_context_flags(self):
-        block = sglang_common.add_cli_flags_block(
-            {
-                'add_flags': ['--attention-backend aiter'],
-                'lng_ctx_activate': True,
-                'context_length': '262144',
-                'chunked_prefill_size': '8192',
-                'max_prefill_tokens': '8192',
-            },
-            indent='',
-        )
+    def _long_context(self, **server):
+        server = {'engine_args': {'attention_backend': 'aiter', 'mem_fraction_static': 0.5}, **server}
+        return sglang_config('disaggregated', server=server)
 
+    def test_server_flags_block_adds_long_context_flags_after_engine_args(self):
+        config = self._long_context(
+            max_model_length=262144, prefill_engine_args={'chunked_prefill_size': 8192, 'max_prefill_tokens': 8192}
+        )
         self.assertEqual(
-            block.splitlines(),
+            sglang_common.server_flags_block(config, '').splitlines(),
             [
                 '--attention-backend aiter \\',
+                '--disaggregation-transfer-backend mooncake \\',
                 '--context-length 262144 \\',
                 '--chunked-prefill-size 8192 \\',
                 '--max-prefill-tokens 8192 \\',
             ],
         )
 
-    def test_add_cli_flags_block_accepts_string_true(self):
-        block = sglang_common.add_cli_flags_block(
-            {
-                'lng_ctx_activate': 'true',
-                'context_length': '262144',
-                'chunked_prefill_size': '8192',
-            },
-            indent='',
-        )
+    def test_server_flags_block_keeps_deepep_mode_without_ep(self):
+        config = sglang_config('distributed', server={'engine_args': {'deepep_mode': 'normal'}})
+        self.assertEqual(sglang_common.server_flags_block(config, ''), '--deepep-mode normal \\')
 
-        self.assertIn('--context-length 262144 \\', block.splitlines())
-
-    def test_add_cli_flags_block_omits_long_context_flags_when_disabled(self):
-        block = sglang_common.add_cli_flags_block(
-            {
-                'add_flags': ['--attention-backend aiter'],
-                'lng_ctx_activate': False,
-                'context_length': '262144',
-                'chunked_prefill_size': '8192',
-            },
-            indent='',
-        )
-
-        self.assertEqual(block, '--attention-backend aiter \\')
-
-    def test_add_cli_flags_block_omits_chunked_prefill_for_decode(self):
-        block = sglang_common.add_cli_flags_block(
-            {
-                'add_flags': ['--attention-backend aiter'],
-                'lng_ctx_activate': True,
-                'context_length': '262144',
-                'chunked_prefill_size': '8192',
-                'max_prefill_tokens': '8192',
-            },
-            indent='',
-            include_chunked_prefill=False,
-        )
-
+    def test_server_flags_block_omits_long_context_flags_when_inactive(self):
         self.assertEqual(
-            block.splitlines(),
+            sglang_common.server_flags_block(self._long_context(), '').splitlines(),
+            ['--attention-backend aiter \\', '--disaggregation-transfer-backend mooncake \\'],
+        )
+
+    def test_server_flags_block_omits_chunked_prefill_for_decode_and_defaults_context(self):
+        config = self._long_context(prefill_engine_args={'chunked_prefill_size': 8192})
+        self.assertEqual(
+            sglang_common.server_flags_block(
+                config, '', include_chunked_prefill=False, default_context_length=131072
+            ).splitlines(),
             [
                 '--attention-backend aiter \\',
-                '--context-length 262144 \\',
+                '--disaggregation-transfer-backend mooncake \\',
+                '--context-length 131072 \\',
             ],
         )
-
-    def test_add_cli_flags_block_requires_long_context_parameters(self):
-        with self.assertRaisesRegex(ValueError, 'chunked_prefill_size'):
-            sglang_common.add_cli_flags_block(
-                {
-                    'lng_ctx_activate': True,
-                    'context_length': '262144',
-                }
-            )
 
     def test_thresholds_from_expected_latency(self):
         specs = sglang_common.thresholds_from_expected({'mean_ttft_ms': 100.0})
         self.assertEqual(specs['mean_ttft_ms']['kind'], 'max_ms')
-
-    def test_perf_enforce_thresholds_defaults_true(self):
-        self.assertTrue(sglang_common.perf_enforce_thresholds({}))
-
-    def test_perf_enforce_thresholds_reads_bench_serv_random(self):
-        bp = {
-            'inference_tests': {
-                'bench_serv_random': {'enforce_thresholds': False},
-            }
-        }
-        self.assertFalse(sglang_common.perf_enforce_thresholds(bp))
 
     def test_node_threshold_actuals_filters_metrics(self):
         inference = {'node1': {'mean_ttft_ms': '50.0', 'other': '1'}}
@@ -871,16 +686,6 @@ class TestSglangCommonHelpers(unittest.TestCase):
             end = sglang_common.finalize_inference_verification(host_exec)
         host_exec.assert_called_once()
         self.assertEqual(end, {'head': 'Mon Aug 12 18:00'})
-
-    def test_verify_inference_results_passes(self):
-        host_exec = mock.Mock(return_value={'head': 'time'})
-        with mock.patch.object(sglang_common.time, 'sleep'):
-            end = sglang_common.verify_inference_results(
-                {'node1': {'mean_ttft_ms': '50.0'}},
-                {'mean_ttft_ms': 100.0},
-                host_exec,
-            )
-        self.assertEqual(end, {'head': 'time'})
 
     def test_verify_inference_results_subtests(self):
         host_exec = mock.Mock(return_value={'head': 'time'})
@@ -1219,20 +1024,20 @@ class TestSglangCommonHelpers(unittest.TestCase):
 class TestServerReadySchedule(unittest.TestCase):
     def test_schedule_from_server_ready_s(self):
         cases = (
-            ({}, (120, 16)),
-            ({'server_ready_s': '1920'}, (120, 16)),
-            ({'server_ready_s': '300'}, (120, 3)),
-            ({'server_ready_s': '60'}, (60, 2)),
+            (None, (120, 16)),
+            (1920, (120, 16)),
+            (300, (120, 3)),
+            (60, (60, 2)),
         )
-        for inf_dict, expected in cases:
-            with self.subTest(inf_dict=inf_dict):
-                self.assertEqual(sglang_common.server_ready_schedule(inf_dict), expected)
+        for server_ready_s, expected in cases:
+            with self.subTest(server_ready_s=server_ready_s):
+                self.assertEqual(sglang_common.server_ready_schedule(server_ready_s), expected)
 
     def test_controllers_wait_and_poll_on_the_schedule(self):
-        for cls in (SglangSingle, SglangDistributed):
+        for cls, mode in ((SglangSingle, 'single'), (SglangDistributed, 'distributed')):
             with self.subTest(controller=cls.__name__):
                 controller = cls.__new__(cls)
-                controller.inf_dict = {'server_ready_s': '300'}
+                controller.config = sglang_config(mode, timeouts={'server_ready_s': 300})
                 with (
                     mock.patch.object(cls, 'poll_for_server_ready') as poll,
                     mock.patch.object(sglang_common.time, 'sleep') as sleep,
@@ -1244,14 +1049,14 @@ class TestServerReadySchedule(unittest.TestCase):
     def test_disaggregated_decode_gets_the_polls_prefill_left(self):
         cases = (
             ({}, 5, 16),
-            ({'server_ready_s': '1920'}, 5, 11),
-            ({'server_ready_s': '1920'}, 15, 2),
-            ({'server_ready_s': '1920'}, None, 2),
+            ({'server_ready_s': 1920}, 5, 11),
+            ({'server_ready_s': 1920}, 15, 2),
+            ({'server_ready_s': 1920}, None, 2),
         )
-        for inf_dict, prefill_ready_on, decode_iterations in cases:
-            with self.subTest(inf_dict=inf_dict, prefill_ready_on=prefill_ready_on):
+        for timeouts, prefill_ready_on, decode_iterations in cases:
+            with self.subTest(timeouts=timeouts, prefill_ready_on=prefill_ready_on):
                 controller = SglangDisaggPD.__new__(SglangDisaggPD)
-                controller.inf_dict = inf_dict
+                controller.config = sglang_config('disaggregated', timeouts=timeouts)
                 with (
                     mock.patch.object(
                         SglangDisaggPD, 'poll_for_server_ready', side_effect=[prefill_ready_on, 1]
@@ -1300,75 +1105,34 @@ class TestWideEPEnabled(unittest.TestCase):
 
 
 class TestValidateWideEPLayout(unittest.TestCase):
-    _VALID = {
-        'tensor_parallelism': '16',
-        'pipeline_parallelism': '1',
-        'expert_parallelism': '16',
-        'attn_data_parallelism': '16',
-    }
+    def _server(self, **overrides):
+        fields = {'model': 'm', 'tp': 16, 'ep': True, 'dp': 16, 'nnodes': 2, **overrides}
+        return ServingServerParams(**fields)
 
-    def test_accepts_matching_expert_and_attention_sizes(self):
-        sglang_common.validate_wide_ep_layout(dict(self._VALID))
-
-    def test_rejects_missing_key_before_checking_sizes(self):
-        params = dict(self._VALID)
-        del params['attn_data_parallelism']
-        with self.assertRaisesRegex(ValueError, 'enable_wideEP requires attn_data_parallelism'):
-            sglang_common.validate_wide_ep_layout(params)
-
-    def test_rejects_blank_value_as_missing(self):
-        params = dict(self._VALID, expert_parallelism='')
-        with self.assertRaisesRegex(ValueError, 'requires expert_parallelism'):
-            sglang_common.validate_wide_ep_layout(params)
+    def test_accepts_a_layout_the_launcher_can_run(self):
+        sglang_common.validate_wide_ep_layout(self._server())
+        for mode in sglang_common.WIDE_EP_DEEPEP_MODES:
+            sglang_common.validate_wide_ep_layout(self._server(engine_args={'deepep_mode': mode}))
+        sglang_common.validate_wide_ep_layout(
+            self._server(engine_args={'attention_backend': 'aiter', 'moe_a2a_backend': 'mori'})
+        )
 
     def test_rejects_pipeline_parallel(self):
-        with self.assertRaisesRegex(ValueError, 'pipeline_parallelism 1, got 2'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, pipeline_parallelism='2'))
-
-    def test_rejects_expert_size_that_differs_from_tensor_parallel(self):
-        with self.assertRaisesRegex(ValueError, 'expert_parallelism == tensor_parallelism'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, expert_parallelism='8', attn_data_parallelism='8'))
-
-    def test_rejects_attention_dp_that_differs_from_expert_size(self):
-        with self.assertRaisesRegex(ValueError, 'attn_data_parallelism == expert_parallelism'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, attn_data_parallelism='8'))
+        with self.assertRaisesRegex(ValueError, 'requires server_params.pp 1'):
+            sglang_common.validate_wide_ep_layout(self._server(pp=2))
 
     def test_rejects_tensor_parallel_that_does_not_split_across_nnodes(self):
-        with self.assertRaisesRegex(ValueError, 'tensor_parallelism=16 nnodes=3'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID), nnodes=3)
-
-    def test_rejects_fewer_than_two_nnodes(self):
-        for nnodes in (0, 1, '0', '1'):
-            with self.subTest(nnodes=nnodes), self.assertRaisesRegex(ValueError, 'nnodes >= 2'):
-                sglang_common.validate_wide_ep_layout(dict(self._VALID), nnodes=nnodes)
-
-    def test_reads_nnodes_from_params_when_not_passed(self):
-        with self.assertRaisesRegex(ValueError, 'split evenly across nnodes'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, nnodes='3'))
-        sglang_common.validate_wide_ep_layout(dict(self._VALID, nnodes='2'))
+        with self.assertRaisesRegex(ValueError, 'split evenly across server_params.nnodes'):
+            sglang_common.validate_wide_ep_layout(self._server(nnodes=3))
 
     def test_rejects_unknown_deepep_mode(self):
         with self.assertRaisesRegex(ValueError, 'deepep_mode in normal, low_latency, auto'):
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, deepep_mode='fast'))
-        for mode in sglang_common.WIDE_EP_DEEPEP_MODES:
-            sglang_common.validate_wide_ep_layout(dict(self._VALID, deepep_mode=mode))
+            sglang_common.validate_wide_ep_layout(self._server(engine_args={'deepep_mode': 'fast'}))
 
-    def test_rejects_add_flags_that_repeat_launcher_owned_flags(self):
-        for flag in (
-            '--ep-size 8',
-            '--tp-size=8',
-            '--enable-dp-attention',
-            '--dp-size 8',
-            '--nnodes 4',
-            '--model-path /root/models/other',
-        ):
-            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'add_flags may not set'):
-                sglang_common.validate_wide_ep_layout(dict(self._VALID, add_flags=['--moe-a2a-backend mori', flag]))
-
-    def test_accepts_add_flags_the_launcher_does_not_own(self):
-        sglang_common.validate_wide_ep_layout(
-            dict(self._VALID, add_flags=['--attention-backend aiter', '--moe-a2a-backend mori'])
-        )
+    def test_rejects_engine_args_the_launcher_sets(self):
+        for name in sglang_common.WIDE_EP_LAUNCHER_ARGS:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f'engine_args may not set {name}'):
+                sglang_common.validate_wide_ep_layout(self._server(engine_args={'moe_a2a_backend': 'mori', name: 8}))
 
 
 class TestWideEPPreflight(unittest.TestCase):
@@ -1380,17 +1144,11 @@ class TestWideEPPreflight(unittest.TestCase):
         kwargs.update(overrides)
         return sglang_common.wide_ep_preflight_failures(out_dict, **kwargs)
 
-    def test_uses_mori_reads_the_a2a_backend_flag(self):
-        mori = {'add_flags': ['--attention-backend aiter', '--moe-a2a-backend mori']}
-        self.assertTrue(sglang_common.wide_ep_uses_mori(mori))
-        self.assertTrue(sglang_common.wide_ep_uses_mori({'add_flags': ['--moe-a2a-backend=MORI']}))
-        self.assertFalse(sglang_common.wide_ep_uses_mori({'add_flags': ['--moe-a2a-backend mooncake']}))
-        self.assertFalse(sglang_common.wide_ep_uses_mori({'add_flags': ['--attention-backend aiter']}))
+    def test_uses_mori_reads_the_a2a_backend_engine_arg(self):
+        self.assertTrue(sglang_common.wide_ep_uses_mori({'attention_backend': 'aiter', 'moe_a2a_backend': 'mori'}))
+        self.assertTrue(sglang_common.wide_ep_uses_mori({'moe_a2a_backend': 'MORI'}))
+        self.assertFalse(sglang_common.wide_ep_uses_mori({'moe_a2a_backend': 'mooncake'}))
         self.assertFalse(sglang_common.wide_ep_uses_mori({}))
-
-    def test_last_a2a_flag_wins(self):
-        params = {'add_flags': ['--moe-a2a-backend mooncake', '--moe-a2a-backend mori']}
-        self.assertTrue(sglang_common.wide_ep_uses_mori(params))
 
     def test_cmd_carries_model_and_mori_switch_as_arguments(self):
         cmd = sglang_common.wide_ep_preflight_cmd('/root/models/DeepSeek V4', True)
