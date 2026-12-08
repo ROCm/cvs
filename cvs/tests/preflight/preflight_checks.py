@@ -1061,15 +1061,21 @@ def _report_tier_node_verdict(label, results):
     Called only after the results are stored, so later checks and the generated report
     still see them even though this row fails.
     """
+    passing_nodes = results.get('passing_nodes') or []
     failed_nodes = results.get('failed_nodes') or []
     unknown_nodes = results.get('unknown_nodes') or []
     total = results.get('total_nodes', 0)
     not_passing = failed_nodes + unknown_nodes
 
+    if not passing_nodes and not not_passing:
+        log.warning("%s FAIL: no node passed (%d node(s) reported)", label, total)
+        preflight_update_test_result()
+        pytest.fail(f"{label} had no passing node ({total} reported)")
+
     if not_passing:
         log.warning("%s FAIL on %d/%d node(s): %s", label, len(not_passing), total, ", ".join(not_passing))
     else:
-        log.info("%s PASS on %d/%d nodes", label, len(results.get('passing_nodes') or []), total)
+        log.info("%s PASS on %d/%d nodes", label, len(passing_nodes), total)
 
     preflight_update_test_result()
 

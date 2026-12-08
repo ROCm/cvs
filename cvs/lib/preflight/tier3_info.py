@@ -36,8 +36,10 @@ LEGACY_TIER3_INFO_SECTION = "tier3_info"
 
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
+_EXIT_MARKER = "---CVS_TIER3_EXIT_CODE"
+_EXIT_RE = re.compile(rf"{_EXIT_MARKER}=(?P<code>\d+)---")
 _STATUS_RE = re.compile(
-    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>PASS|FAIL|WARN)",
+    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>OK|PASS|FAIL|WARN)",
     re.IGNORECASE,
 )
 _FINDINGS_RE = re.compile(
@@ -149,11 +151,15 @@ def build_remote_preflight_info_command(
     run_cmd = f"{primus_cli} direct -- preflight {preflight_flags}"
 
     report_cat = f"echo '{_REPORT_BEGIN}'; if [ -f {report_md_q} ]; then cat {report_md_q}; fi; echo '{_REPORT_END}'"
+    # Primus can print a status line and still exit non-zero (for example when torchrun
+    # loses a rank), and exec_cmd_list does not return per-host exit codes.
+    exit_marker = f"echo '{_EXIT_MARKER}='$rc'---'"
+    run = f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {exit_marker}"
 
     if node_rank == 0:
-        return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {report_cat}; exit $rc"
+        return f"{run}; {report_cat}; exit $rc"
 
-    return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}"
+    return f"{run}; exit $rc"
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -192,6 +198,8 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     for match in _STATUS_RE.finditer(text):
         host = match.group("host")
         status = match.group("status").upper()
+        if status == "OK":  # Primus prints OK for a clean host; CVS reports it as PASS
+            status = "PASS"
         checks = match.group("checks")
         if checks and checks not in checks_seen:
             checks_seen.append(checks)
@@ -208,6 +216,11 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         result["fail_reasons"].append("SSH unreachable")
         return result
 
+    if "ABORT: Timeout Error" in text:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append("Tier 3 preflight timed out before the run finished")
+        return result
+
     if "[Primus:Preflight] ERROR: distributed init failed" in text:
         result["status"] = "FAIL"
         result["fail_reasons"].append("distributed init failed during Tier 3 preflight")
@@ -215,6 +228,12 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
 
     result["host_statuses"] = host_statuses
     result["checks"] = checks_seen
+
+    exit_match = _EXIT_RE.search(text)
+    if exit_match and int(exit_match.group("code")) != 0:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(f"Primus preflight exited with code {exit_match.group('code')}")
+        return result
 
     if host_statuses:
         statuses = list(host_statuses.values())
@@ -228,7 +247,11 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         result["status"] = "FAIL"
     else:
         result["status"] = "FAIL"
-        result["fail_reasons"].append("could not determine Tier 3 preflight status from output")
+        result["fail_reasons"].append(
+            "no [Primus:Preflight] status line in the output, so Primus may have hung or crashed before "
+            "reporting; check that NCCL_SOCKET_IFNAME and GLOO_SOCKET_IFNAME name the interface that "
+            "routes to the first node"
+        )
 
     return result
 
@@ -410,7 +433,7 @@ class Tier3InfoCheck(PreflightCheck):
                     self.log_error(f"Node {host} {NODE_SMOKE_TIER3_LABEL}: {reason}")
 
         failed_nodes = [n for n, r in node_results.items() if r.get("status") == "FAIL"]
-        passing_nodes = [n for n, r in node_results.items() if r.get("status") == "PASS"]
+        passing_nodes = [n for n, r in node_results.items() if r.get("status") in ("PASS", "WARN")]
         unknown_nodes = [n for n, r in node_results.items() if r.get("status") not in ("PASS", "FAIL", "WARN")]
 
         summary_status = "FAIL" if failed_nodes or unknown_nodes else "PASS"
