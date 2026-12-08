@@ -920,7 +920,7 @@ class TestSudoEnvForward(unittest.TestCase):
 
 
 class TestWarnOnSudoCaptureFailure(unittest.TestCase):
-    '''_warn_on_sudo_capture_failure surfaces a degraded merge as a warning.'''
+    '''_warn_on_sudo_capture_failure surfaces a dropped search-path addition as a warning.'''
 
     def test_marker_logs_a_warning_naming_host_and_var(self):
         out = {"node1": f"something\n{anc_lib.SUDO_ENV_CAPTURE_FAILED}=PATH\nmore"}
@@ -929,6 +929,18 @@ class TestWarnOnSudoCaptureFailure(unittest.TestCase):
         warn.assert_called_once()
         self.assertEqual(warn.call_args[0][1], "node1")
         self.assertEqual(warn.call_args[0][2], "PATH")
+
+    def test_warning_reports_the_dropped_additions_not_a_lost_root_path(self):
+        # _sudo_env_forward emits NO assignment when the capture fails, so root
+        # keeps its own PATH. A warning claiming the value replaced root's would
+        # send the user to debug a system path that is still intact.
+        out = {"node1": f"{anc_lib.SUDO_ENV_CAPTURE_FAILED}=PATH"}
+        with patch.object(anc_lib.log, "warning") as warn:
+            anc_lib._warn_on_sudo_capture_failure(out)
+        message = warn.call_args[0][0] % tuple(warn.call_args[0][1:])
+        self.assertIn("NOT forwarded", message)
+        self.assertIn("root's PATH", message)
+        self.assertNotIn("REPLACES", message)
 
     def test_no_marker_logs_nothing(self):
         with patch.object(anc_lib.log, "warning") as warn:
