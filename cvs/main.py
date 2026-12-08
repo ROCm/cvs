@@ -5,7 +5,7 @@ import os
 import importlib
 import pkgutil
 import importlib.metadata as metadata
-from cvs.cli_plugins.base import SubcommandPlugin
+from cvs.cli_plugins.base import SubcommandPlugin, visible_plugins, warn_if_not_supported
 from cvs.extension import ExtensionConfig
 
 PLUGIN_DIR = os.path.join(os.path.dirname(__file__), "cli_plugins")
@@ -121,14 +121,15 @@ def build_arg_parser(plugins):
 
 
 def main(plugins=None):
-    if plugins is None:
-        plugins = discover_plugins()
+    plugins = visible_plugins(discover_plugins() if plugins is None else plugins, "cvs")
     parser = build_arg_parser(plugins)
     args, extra_pytest_args = parser.parse_known_args()
     args.extra_pytest_args = extra_pytest_args
 
     # Dispatch to plugin
     if hasattr(args, "_plugin"):
+        # After parsing, so --help exits without the warning.
+        warn_if_not_supported(args._plugin, "cvs")
         args._plugin.run(args)
     else:
         parser.print_help()
