@@ -1,0 +1,240 @@
+import io
+import json
+import os
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from cvs.core.acceptance import generate as gen
+from cvs.core.acceptance import manifest as mf
+from cvs.core.acceptance.attempt import Attempt
+from cvs.core.acceptance.plan import build_plan
+from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
+from cvs.input.generate.suite_config_json import GenerationError, generate_suite_config
+
+
+class FakeFacts:
+    def __init__(self, path):
+        self.path = path
+
+
+def in_process_generator(calls):
+    """Stand in for the cvs process by calling the real generator in this process."""
+
+    def run(*args):
+        calls.append(args)
+        value = {flag: args[args.index(flag) + 1] for flag in ('--base_json', '--detected_config', '--override_config')}
+        try:
+            result = generate_suite_config(
+                value['--base_json'], value['--detected_config'], value['--override_config'], args[-1]
+            )
+        except GenerationError:
+            return 1
+        return 2 if result.unresolved else 0
+
+    return run
+
+
+class TestTokens(unittest.TestCase):
+    def test_expand_tokens(self):
+        tokens = {'shared_fs': '/shared', 'n': 2}
+        self.assertEqual(gen.expand_tokens('{shared_fs}/x', tokens), '/shared/x')
+        self.assertEqual(gen.expand_tokens(['{n}', {'a': '{shared_fs}'}], tokens), ['2', {'a': '/shared'}])
+        self.assertEqual(gen.expand_tokens('/home/{user-id}/{run_dir}', tokens), '/home/{user-id}/{run_dir}')
+        self.assertEqual(gen.expand_tokens(5, tokens), 5)
+
+    def test_globals_chain(self):
+        resolved = gen.resolve_globals(
+            {'shared_fs': '/shared', 'hf_token_file': '{shared_fs}/.hf', 'deep': '{hf_token_file}!'}
+        )
+        self.assertEqual(resolved['deep'], '/shared/.hf!')
+
+    def test_globals_loop(self):
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.resolve_globals({'a': '{b}', 'b': '{a}', 'c': 'fine'})
+        self.assertIn('loop: a, b', str(ctx.exception))
+
+
+class TestGlobalEntries(unittest.TestCase):
+    CONFIG = {
+        'one': {'rocm_dir': '<changeme>', 'script': '/home/{user-id}/env.sh', 'blank': ''},
+        'two': {'rocm_dir': '/opt/rocm', 'blank': '', 'ifaces': ['<changeme>']},
+        'block': {'inner': 1},
+    }
+
+    def test_fills_placeholders_and_tokens_only(self):
+        entries, skipped = gen.global_entries(
+            self.CONFIG, {'rocm_dir': '/r', 'script': '/s.sh', 'blank': 'x', 'ifaces': ['e0'], 'absent': 1}, owned=[]
+        )
+        self.assertEqual(entries, {'one.rocm_dir': '/r', 'one.script': '/s.sh', 'two.ifaces': ['e0']})
+        self.assertEqual(
+            sorted(skipped), [('blank', 'one.blank'), ('blank', 'two.blank'), ('rocm_dir', 'two.rocm_dir')]
+        )
+
+    def test_never_replaces_an_object(self):
+        entries, skipped = gen.global_entries(self.CONFIG, {'block': {'inner': 2}}, owned=[])
+        self.assertEqual(entries, {})
+        self.assertEqual(skipped, [('block', 'block.inner')])
+
+    def test_suite_owned_fields_are_left_alone(self):
+        entries, _ = gen.global_entries(self.CONFIG, {'rocm_dir': '/r'}, owned=[('one', 'rocm_dir')])
+        self.assertEqual(entries, {})
+        entries, _ = gen.global_entries(self.CONFIG, {'rocm_dir': '/r'}, owned=[('one',)])
+        self.assertEqual(entries, {})
+
+
+class TestConfigLocation(unittest.TestCase):
+    def test_shipped_and_site_configs(self):
+        shipped = mf.resolve_config_file('cvs/input/config_file/health/health_config.json', '.')
+        self.assertEqual(gen.config_location(shipped), os.path.join('health', 'health_config.json'))
+        self.assertEqual(gen.config_location('/site/configs/mine.json'), os.path.join('site', 'mine.json'))
+
+
+class GenerateCase(AcceptanceCase):
+    def setUp(self):
+        super().setUp()
+        self.write_json('b_config.json', {'b': {'path': '<changeme>', 'image': 'img <changeme>'}})
+        self.facts = FakeFacts(self.write_json('facts.json', {}))
+        self.attempt = Attempt.create(os.path.join(self.dir, 'ws'))
+        self.attempt.use_config_gen_dir('gen')
+        self.calls = []
+
+    def manifest(self):
+        data = base_manifest()
+        data['acceptance_check_list'] = [{'REQ_ID': rid, 'enabled': True} for rid in ('R-1', 'R-2', 'R-3')]
+        data['guide_requirements'] = {
+            'R-1': requirement('suite_a', ['test_a']),
+            'R-2': requirement('suite_b', ['test_b']),
+            'R-3': requirement('rvs_cvs', ['test_rvs_level_config']),
+        }
+        data['global_config_overrides'] = {'shared': '/shared', 'path': '{shared}/global'}
+        data['suite_inputs'] = {
+            'suite_a': {'config_file': 'a_config.json', 'config_overrides': {'a.level': 3}},
+            'suite_b': {'config_file': 'a_config.json', 'config_overrides': {'b.level': 4}},
+            'rvs_cvs': {
+                'config_file': 'b_config.json',
+                'config_overrides': {'b.image': '<amd-pending: an image>', 'b.path': '{shared}/rvs'},
+            },
+            'install_rvs': {'config_file': 'b_config.json', 'config_overrides': {}},
+        }
+        return data
+
+    def generate(self, data=None, runner=None):
+        plan = build_plan(self.load(data or self.manifest()))
+        out = io.StringIO()
+        with mock.patch.object(gen, 'run_cvs', side_effect=runner or in_process_generator(self.calls)):
+            with redirect_stdout(out):
+                generated = gen.generate_configs(plan, self.attempt, self.facts)
+        return plan, generated, out.getvalue()
+
+
+class TestGenerateConfigs(GenerateCase):
+    def test_one_file_per_base_config_with_merged_overrides(self):
+        plan, generated, _ = self.generate()
+        self.assertEqual(len(generated), 2)
+        self.assertEqual(len(self.calls), 2)
+        rvs, first = generated
+        self.assertEqual(rvs.suites, ['install_rvs', 'rvs_cvs'])
+        self.assertEqual(first.suites, ['suite_a', 'suite_b'])
+        self.assertEqual(first.output, os.path.join(self.attempt.config_gen_dir, 'site', 'a_config.json'))
+        with open(first.override_file, encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle), {'a.path': '/shared/global', 'a.level': 3, 'b.level': 4})
+        for run in plan.runs:
+            self.assertIn(run.config, generated)
+
+    def test_suite_override_wins_and_pending_is_not_written(self):
+        _, generated, out = self.generate()
+        with open(generated[0].override_file, encoding='utf-8') as handle:
+            self.assertEqual(json.load(handle), {'b.path': '/shared/rvs'})
+        self.assertEqual(generated[0].pending, [('rvs_cvs', 'b.image', '<amd-pending: an image>')])
+        self.assertIn('b.image is <amd-pending: an image>; the shipped value is used', out)
+
+    def test_command_line(self):
+        _, generated, _ = self.generate()
+        self.assertEqual(
+            self.calls[0],
+            (
+                'generate',
+                'suite_config_json',
+                '--base_json',
+                os.path.realpath(os.path.join(self.dir, 'b_config.json')),
+                '--detected_config',
+                self.facts.path,
+                '--override_config',
+                generated[0].override_file,
+                '--output',
+                generated[0].output,
+            ),
+        )
+
+    def test_unresolved_fields_are_listed_by_file(self):
+        _, generated, _ = self.generate()
+        fields = gen.unresolved_fields(generated)
+        self.assertEqual([(os.path.basename(p), k) for p, k, _ in fields], [('b_config.json', 'b.image')])
+        text = gen.format_unresolved(fields, generated, self.attempt)
+        self.assertIn('1 unresolved field(s) across 1 generated file(s). No suite has run.', text)
+        self.assertIn(os.path.join('gen', 'site', 'b_config.json') + '  (suite_inputs: install_rvs, rvs_cvs)', text)
+        self.assertIn('b.image  <changeme>', text)
+
+    def test_generator_failure_stops(self):
+        with self.assertRaises(gen.GenerateError) as ctx:
+            self.generate(runner=lambda *args: 1)
+        self.assertIn('failed for b_config.json (exit 1)', str(ctx.exception))
+
+    def test_exit_two_is_not_a_failure(self):
+        _, generated, _ = self.generate(runner=lambda *args: 2)
+        self.assertEqual([g.exit_code for g in generated], [2, 2])
+
+    def test_two_spellings_of_one_field_stop_cleanly(self):
+        data = self.manifest()
+        data['suite_inputs']['suite_b']['config_overrides'] = {'.a.level': 3}
+        with self.assertRaises(gen.GenerateError) as ctx:
+            self.generate(data)
+        self.assertIn('both set a.level', str(ctx.exception))
+
+    def test_threshold_copy_is_scanned(self):
+        self.write_json('t_config.json', {'threshold_json': 't_threshold.json', 'x': 1})
+        self.write_json('t_threshold.json', {'cell': {'metric': {'value': '<changeme>'}}})
+        data = base_manifest()
+        data['suite_inputs']['suite_a']['config_file'] = 't_config.json'
+        _, generated, _ = self.generate(data)
+        self.assertTrue(generated[0].threshold.endswith('t_config_threshold.json'))
+        self.assertEqual([k for _, k, _ in gen.unresolved_fields(generated)], ['cell.metric.value'])
+
+
+class TestShippedManifest(AcceptanceCase):
+    def test_mi325x_leaves_only_site_answers(self):
+        shipped = os.path.join(mf.shipped_manifest_dir(), 'mi325x_acceptance_manifest_v1.json')
+        plan = build_plan(mf.load_manifest(shipped))
+        template_path = os.path.join(os.path.dirname(gen.__file__), '..', '..', 'input', 'generate')
+        with open(os.path.join(template_path, 'detected_config_template.json'), encoding='utf-8') as handle:
+            template = json.load(handle)
+
+        def answer(node):
+            if isinstance(node, dict):
+                return {k: answer(v) for k, v in node.items() if not k.startswith('_')}
+            if node == '<detect-ambiguous>':
+                return '<ambiguous a|b>'
+            return 'detected' if node == '<detect>' else node
+
+        facts = FakeFacts(self.write_json('facts.json', answer(template)))
+        attempt = Attempt.create(os.path.join(self.dir, 'ws'))
+        attempt.use_config_gen_dir('acceptance_configs')
+        calls = []
+        with mock.patch.object(gen, 'run_cvs', side_effect=in_process_generator(calls)):
+            with redirect_stdout(io.StringIO()):
+                generated = gen.generate_configs(plan, attempt, facts)
+        keys = {key for _, key, _ in gen.unresolved_fields(generated)}
+        self.assertEqual(len(generated), 8)
+        for answered_by_facts in ('host.rocm_version', 'host.fw_dict.CP_MEC1', 'rvs.path', 'transferbench.rocm_path'):
+            self.assertNotIn(answered_by_facts, keys)
+        for site_answer in (
+            'container.image',
+            'rccl_install.rccl_git_tag',
+            'preflight.node_check.expected_rocm_version',
+        ):
+            self.assertIn(site_answer, keys)
+
+
+if __name__ == '__main__':
+    unittest.main()

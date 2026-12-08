@@ -17,6 +17,7 @@ import sys
 from cvs.core.acceptance import PREVIEW_NOTICE
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, Attempt
 from cvs.core.acceptance.facts import FactsError, prepare_facts
+from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
 from cvs.core.acceptance.plan import build_plan
 from cvs.core.scheduler import is_managed_compute
@@ -79,11 +80,17 @@ def run_acceptance(args):
         say(plan.describe())
         facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect)
         say(f'Facts for this attempt: {facts.path}')
+        generated = generate_configs(plan, attempt, facts)
+        fields = unresolved_fields(generated)
+        if fields:
+            print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
+            return EXIT_STOPPED
+        say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
         raise AcceptError('running the plan is not available yet; pass --dry_run')
-    except (ManifestError, AcceptError, FactsError) as exc:
+    except (ManifestError, AcceptError, FactsError, GenerateError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
         print('No suite has run.', file=sys.stderr, flush=True)
         return EXIT_STOPPED

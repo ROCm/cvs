@@ -29,6 +29,7 @@ class SuiteRun:
         self.inputs = inputs
         self.requirements = list(requirements)
         self.installer = installer
+        self.config = None
 
     @property
     def installers(self):
