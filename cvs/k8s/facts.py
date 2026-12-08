@@ -10,6 +10,7 @@ from collections import namedtuple
 GPUS_PER_NODE = "gpus_per_node"
 LIMIT_RANGE = "limit_range"
 QUOTA_REMAINING = "quota_remaining"
+NODE_LABELS = "node_labels"
 
 DEFAULT_SOURCE = "default"
 
@@ -19,6 +20,7 @@ _DEFAULTS = {
     GPUS_PER_NODE: 8,
     LIMIT_RANGE: None,
     QUOTA_REMAINING: None,
+    NODE_LABELS: None,
 }
 
 

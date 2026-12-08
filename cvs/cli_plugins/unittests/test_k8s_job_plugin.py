@@ -129,6 +129,17 @@ class TestK8sJobGenerate(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.parser.parse_args(["k8s-job", "generate", "rvs_cvs"])
 
+    def test_nodelist_instead_of_nodes(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self._run("--nodelist", "gpu-a,gpu-b")
+        argv = ["k8s-job", "generate", "rvs_cvs", "--config_file", self.config, "--nodelist", "gpu-a,gpu-b"]
+        argv += ["--workspace", "pvc=s", "--image", "r/cvs:0.4.0", "--namespace", "cvs", "-o", self.output]
+        args = self.parser.parse_args(argv)
+        args.extra_pytest_args = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            args._plugin.run(args)
+        self.assertEqual(self._manifest()[2]["spec"]["completions"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

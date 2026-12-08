@@ -18,6 +18,10 @@ class TestLookup(unittest.TestCase):
         self.assertEqual((suite.profile, suite.nics, suite.ssh), (GPU, "multi_node", True))
         self.assertFalse(lookup("mori_benchmark_test").ssh)
 
+    def test_node_count_comes_from_the_metadata(self):
+        self.assertEqual(lookup("rccl_perf").node_count, ("rccl", "mpi_params", "no_of_nodes"))
+        self.assertIsNone(lookup("rccl_pairwise").node_count)
+
     def test_unsupported_suites_name_the_reason(self):
         cases = {
             "install_rvs": "ship in the CVS image",
