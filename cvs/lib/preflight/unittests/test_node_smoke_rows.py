@@ -17,6 +17,7 @@ from cvs.lib.preflight.node_smoke_rows import (
     build_tier1_metric_rows,
     build_tier2_metric_rows,
     build_tier3_metric_rows,
+    check_warnings,
     tier1_check_catalog,
     tier1_runner_outcome,
     tier1_unattributed_fail_reasons,
@@ -237,6 +238,92 @@ class TestNodeSmokeRows(unittest.TestCase):
         rows = build_tier3_metric_rows(results)
         self.assertEqual(len(rows), len(TIER3_TOP_LEVEL_GROUPS))
         self.assertTrue(all(row["status"] == "skip" for row in rows))
+
+
+class TestCheckWarningsOnRows(unittest.TestCase):
+    def _tier2_results(self, tier2=None, fail_reasons=None):
+        return {
+            "tier2_perf": True,
+            "gpus_per_node": 2,
+            "tier2_thresholds": {"rccl_gbs_min": 100},
+            "node_results": {
+                "node0": {
+                    "status": "FAIL" if fail_reasons else "PASS",
+                    "fail_reasons": fail_reasons or [],
+                    "node_payload": {"tier2": tier2 or {}},
+                }
+            },
+        }
+
+    def _rccl_row(self, results):
+        return next(row for row in build_tier2_metric_rows(results) if row["metric"] == "node0/local_rccl")
+
+    def test_check_warnings_none_missing_nonlist(self):
+        for results in (None, {}, {"warnings": None}, {"warnings": "text"}):
+            with self.subTest(results=results):
+                self.assertEqual(check_warnings(results), [])
+
+    def test_check_warnings_drops_blank(self):
+        self.assertEqual(check_warnings({"warnings": ["", "  ", "w"]}), ["w"])
+
+    def test_failed_rccl_row_carries_warning(self):
+        results = self._tier2_results(fail_reasons=["rccl: timeout"])
+        results["warnings"] = ["W"]
+        row = self._rccl_row(results)
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["reason"], "rccl: timeout; Warning: W")
+
+    def test_unreported_rccl_row_carries_warning(self):
+        results = self._tier2_results()
+        results["warnings"] = ["W"]
+        row = self._rccl_row(results)
+        self.assertEqual(row["status"], "skip")
+        self.assertTrue(row["reason"].startswith("Primus did not report this check"))
+        self.assertTrue(row["reason"].endswith("Warning: W"))
+
+    def test_passing_rccl_row_has_no_warning(self):
+        results = self._tier2_results(tier2={"rccl": {"status": "PASS", "gbs": 120}})
+        results["warnings"] = ["W"]
+        row = self._rccl_row(results)
+        self.assertEqual(row["status"], "pass")
+        self.assertNotIn("W", row["reason"])
+
+    def test_gemm_hbm_rows_never_carry_warning(self):
+        results = self._tier2_results(tier2={"per_gpu": [{"large_gemm": {"status": "FAIL"}}]})
+        results["warnings"] = ["W"]
+        rows = build_tier2_metric_rows(results)
+        gpu_rows = [row for row in rows if "/gpu" in row["metric"]]
+        self.assertTrue(any(row["status"] == "fail" for row in gpu_rows))
+        self.assertTrue(any(row["status"] == "skip" for row in gpu_rows))
+        self.assertTrue(all("Warning:" not in row["reason"] for row in gpu_rows))
+
+    def test_no_warnings_key_leaves_rows_unchanged(self):
+        results = self._tier2_results(fail_reasons=["rccl: timeout"])
+        without_key = build_tier2_metric_rows(results)
+        results["warnings"] = []
+        self.assertEqual(build_tier2_metric_rows(results), without_key)
+
+    def test_tier3_non_pass_rows_carry_warning(self):
+        results = {
+            "warnings": ["W"],
+            "failed_nodes": ["node0"],
+            "node_results": {
+                "node0": {"status": "FAIL", "fail_reasons": ["host: CPU mismatch"], "checks": ["host,gpu,network"]}
+            },
+        }
+        rows = build_tier3_metric_rows(results)
+        self.assertTrue(any(row["status"] == "fail" for row in rows))
+        self.assertTrue(any(row["status"] == "skip" for row in rows))
+        self.assertTrue(all(row["reason"].endswith("Warning: W") for row in rows if row["status"] != "pass"))
+
+    def test_tier3_pass_rows_have_no_warning(self):
+        results = {
+            "warnings": ["W"],
+            "node_results": {"node0": {"status": "PASS", "checks": ["host,gpu,network"]}},
+        }
+        rows = build_tier3_metric_rows(results)
+        self.assertTrue(all(row["status"] == "pass" for row in rows))
+        self.assertTrue(all("W" not in row["reason"] for row in rows))
 
 
 class TestNodeSmokeCheckCatalogs(unittest.TestCase):

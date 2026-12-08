@@ -280,9 +280,10 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         }
 
         with patch.object(NodeSmokeCheck, "log_warning", side_effect=lambda message: order.append(message)):
-            NodeSmokeCheck(_make_orch(phdl), ["node0"], self._config()).run()
+            results = NodeSmokeCheck(_make_orch(phdl), ["node0"], self._config()).run()
 
         warnings = [item for item in order if "nccl_socket_ifname" in item]
+        self.assertEqual(results["warnings"], [missing_socket_ifname_warning("node_smoke_tier1", "Node Smoke Tier 2")])
         self.assertEqual(order[-1], "exec")
         self.assertEqual(len(warnings), 1)
         command = phdl.exec_cmd_list.call_args.args[0][0]
@@ -297,8 +298,9 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         cfg["node_smoke"]["tier2_perf"] = False
 
         with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
-            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+            results = NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
 
+        self.assertEqual(results["warnings"], [])
         self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
 
     def test_cluster_ifname_suppresses_warning(self):
@@ -309,8 +311,9 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
 
         with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
-            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+            results = NodeSmokeCheck(orch, ["node0"], self._config()).run()
 
+        self.assertEqual(results["warnings"], [])
         log_warning.assert_not_called()
         self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
 
@@ -322,8 +325,9 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = ""
 
         with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
-            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+            results = NodeSmokeCheck(orch, ["node0"], self._config()).run()
 
+        self.assertEqual(len(results["warnings"]), 1)
         self.assertEqual(log_warning.call_count, 1)
         self.assertIn("node_smoke_tier1.nccl_socket_ifname", log_warning.call_args.args[0])
 
@@ -335,8 +339,9 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
         cfg["node_smoke"].update({"nccl_socket_ifname": "if0", "gloo_socket_ifname": ""})
 
         with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
-            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+            results = NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
 
+        self.assertEqual(results["warnings"], [])
         self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
         command = phdl.exec_cmd_list.call_args.args[0][0]
         self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
@@ -364,6 +369,7 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
             results = NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
 
         self.assertTrue(results["skipped"])
+        self.assertNotIn("warnings", results)
         log_warning.assert_not_called()
         phdl.exec_cmd_list.assert_not_called()
 

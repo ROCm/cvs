@@ -523,9 +523,12 @@ class NodeSmokeCheck(PreflightCheck):
         hosts_set = set(hosts)
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
 
+        warnings = []
         cluster_env = self.orch.config.get("env_vars") or {}
         if self.tier2_perf and not self.nccl_socket_ifname and not cluster_env.get("NCCL_SOCKET_IFNAME"):
-            self.log_warning(missing_socket_ifname_warning(NODE_SMOKE_TIER1_SECTION, NODE_SMOKE_TIER2_LABEL))
+            warnings.append(missing_socket_ifname_warning(NODE_SMOKE_TIER1_SECTION, NODE_SMOKE_TIER2_LABEL))
+        for warning in warnings:
+            self.log_warning(warning)
 
         tier2_note = (
             f", tier2_perf=ON (gemm>={self.gemm_tflops_min} TFLOPS, "
@@ -598,6 +601,7 @@ class NodeSmokeCheck(PreflightCheck):
             "passing_nodes": passing_nodes,
             "failed_nodes": failed_nodes,
             "unknown_nodes": unknown_nodes,
+            "warnings": warnings,
             "node_results": node_results,
             "dump_path": self.dump_path,
             "primus_dir": self.primus_dir,

@@ -32,6 +32,7 @@ from cvs.lib.preflight.node_smoke_rows import (
     build_tier1_metric_rows,
     build_tier2_metric_rows,
     build_tier3_metric_rows,
+    check_warnings,
     row_is_failure,
     tier1_runner_outcome,
     tier2_runner_outcome,
@@ -114,6 +115,18 @@ def _empty_tested_summary(message, counts):
     summary['status'] = 'ERROR'
     summary['summary'] = message
     return summary
+
+
+def _warning_list_items(warnings):
+    """Render amber warning list items shared by preflight checks."""
+    return [f'<li style="color:#664d03;">&#9888; {html.escape(str(warning))}</li>' for warning in warnings]
+
+
+def _check_warnings_html(warnings):
+    """Render check-level warnings once above a section's table."""
+    if not warnings:
+        return ''
+    return '<ul class="cvs-check-warnings" style="margin:8px 0;">' + ''.join(_warning_list_items(warnings)) + '</ul>'
 
 
 def _apply_crashed_checks(checks, crashed, results=None):
@@ -1759,9 +1772,7 @@ class PreflightReportGenerator(PreflightCheck):
             # against a FAIL node, whose errors are the real verdict.
             warnings = result.get('warnings') or [] if node_status == 'PASS' else []
             issue_items = [f'<li style="color:#721c24;">{html.escape(str(error))}</li>' for error in errors]
-            issue_items += [
-                f'<li style="color:#664d03;">&#9888; {html.escape(str(warning))}</li>' for warning in warnings
-            ]
+            issue_items += _warning_list_items(warnings)
             error_html = '—' if not issue_items else '<ul style="margin:0;">' + ''.join(issue_items) + '</ul>'
             if node_status == 'PASS' and warnings:
                 status_cell = '<span class="status-pass">PASS</span> <span title="degraded fabric">&#9888; WARN</span>'
@@ -1925,11 +1936,14 @@ class PreflightReportGenerator(PreflightCheck):
             )
         rows = build_tier2_metric_rows(node_smoke_results)
         thresholds = node_smoke_results.get('tier2_thresholds') or {}
-        extra = f"""
+        extra = (
+            _check_warnings_html(check_warnings(node_smoke_results))
+            + f"""
             <p>Thresholds: GEMM &ge; {html.escape(str(thresholds.get('gemm_tflops_min', '?')))} TFLOPS,
             HBM &ge; {html.escape(str(thresholds.get('hbm_gbs_min', '?')))} GB/s,
             local RCCL &ge; {html.escape(str(thresholds.get('rccl_gbs_min', '?')))} GB/s.</p>
         """
+        )
         return self._render_node_smoke_metric_section(NODE_SMOKE_TIER2_LABEL, rows, extra_html=extra)
 
     def _generate_node_smoke_tier3_html(self, tier3_results):
@@ -1941,6 +1955,9 @@ class PreflightReportGenerator(PreflightCheck):
             return self._render_node_smoke_metric_section(NODE_SMOKE_TIER3_LABEL, [], skipped_message=msg)
         rows = build_tier3_metric_rows(tier3_results)
         extra_parts = []
+        warning_html = _check_warnings_html(check_warnings(tier3_results))
+        if warning_html:
+            extra_parts.append(warning_html)
         dump_path = tier3_results.get('dump_path', '')
         report_name = tier3_results.get('report_file_name', 'node_smoke_tier3')
         if dump_path:
