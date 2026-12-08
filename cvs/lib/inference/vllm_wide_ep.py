@@ -23,10 +23,11 @@ def wide_ep_uses_mori(variant):
     return backend == MORI_BACKEND_PREFIX or backend.startswith(MORI_BACKEND_PREFIX + "_")
 
 
-def mori_failures(out_dict):
+def mori_failures(out_dict, needed_by="the MoRI all2all backend"):
     """Failure messages from per-node ``MORI_CHECK_CMD`` results; empty when every node imports mori.
 
     ``out_dict`` maps host to the ``detailed=True`` result dict (``output`` and ``exit_code``).
+    ``needed_by`` names what in the config requires mori, for the failure message.
     """
     failures = []
     for node, result in (out_dict or {}).items():
@@ -35,7 +36,7 @@ def mori_failures(out_dict):
             output = str(result.get("output") or "")
             failures.append(
                 f"{node}: mori is not importable in the container; the image must ship the "
-                f"{MORI_DISTRIBUTION} package for the MoRI all2all backend: {output.strip()[-500:]!r}"
+                f"{MORI_DISTRIBUTION} package for {needed_by}: {output.strip()[-500:]!r}"
             )
     return failures
 
