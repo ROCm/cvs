@@ -100,12 +100,6 @@ def run_pairwise_rccl(orch, node_pair_vpc, node_pair_mgmt, config_dict, phase_la
     try:
         pair_config = dict(config_dict)
         pair_config['mpi_params'] = mpi_params_pair
-        # Flat results.<test_name> thresholds aren't rank-count scoped; keep named references, and let a missing
-        # rank key warn instead of failing, since pairwise_min_bw is this suite's own gate.
-        reference_namespaces = (*rccl_lib.NIC_TYPES, rccl_lib.SCALE_OUT, rccl_lib.SCALE_UP)
-        pair_config['results'] = {
-            key: value for key, value in config_dict.get('results', {}).items() if key in reference_namespaces
-        }
         job = rccl_lib.RcclJob.from_config(
             orch,
             'all_reduce_perf',

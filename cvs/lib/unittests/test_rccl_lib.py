@@ -3074,7 +3074,12 @@ class TestRcclLib(unittest.TestCase):
     @patch('cvs.lib.rccl_lib.fail_test')
     def test_optional_reference_missing_key_warns_and_skips_gate(self, mock_fail_test):
         rows = self._taper_results()
-        references = ({}, {'ainic': {}}, {'ainic': {'all_reduce_perf-float-8': {'1024': {'bus_bw': '1'}}}})
+        references = (
+            {},
+            {'ainic': {}},
+            {'ainic': {'all_reduce_perf-float-8': {'1024': {'bus_bw': '1'}}}},
+            {'ainic': {}, 'all_reduce_perf': {'bus_bw': {'8589934592': '999'}}},
+        )
         for results, fabric in [*((results, 'scale_out') for results in references), ({}, 'scale_up')]:
             with self.subTest(results=results, fabric=fabric):
                 config = self._shipped_config()
@@ -3123,7 +3128,9 @@ class TestRcclLib(unittest.TestCase):
         job.expected_results = {'ainic': {key: {}}}
         self.assertIsNone(job._expected_results(['float']))
         job._verify_results(self._taper_results(), None, data_types=['float'])
-        self.assertIn('No bus bandwidth thresholds', mock_fail_test.call_args.args[0])
+        mock_fail_test.assert_called_once_with(
+            'No bus bandwidth thresholds for all_reduce_perf in rccl.results.ainic.all_reduce_perf-float-16'
+        )
 
         mock_fail_test.reset_mock()
         job.expected_results = {'ainic': {key: {'1024': 'bad'}}}
@@ -3136,6 +3143,38 @@ class TestRcclLib(unittest.TestCase):
         job.expected_results = 'invalid'
         self.assertIsNone(job._expected_results(['float']))
         self.assertIn('Invalid rccl.results', mock_fail_test.call_args.args[0])
+
+    @patch('cvs.lib.rccl_lib.fail_test')
+    def test_optional_reference_dip_failure_names_only_nic_key(self, mock_fail_test):
+        config = self._shipped_config()
+        config['cvs_params']['nic_model'] = 'ainic'
+        config['cvs_params']['verify_bw_dip'] = 'True'
+        flat = {'all_reduce_perf': {'bus_bw': {'8589934592': '999'}}}
+        key = 'all_reduce_perf-float-16'
+        job = rccl_lib.RcclJob.from_config(
+            _FakeOrch(), 'all_reduce_perf', config, ['n1', 'n2'], ['v1', 'v2'], require_reference=False
+        )
+        for nic_results in ({}, {key: None}, {key: {}}):
+            with self.subTest(nic_results=nic_results):
+                mock_fail_test.reset_mock()
+                job.expected_results = {'ainic': nic_results, **flat}
+                expected = job._expected_results(['float'])
+                job._verify_results(self._taper_results(), expected, data_types=['float'])
+                messages = [call.args[0] for call in mock_fail_test.call_args_list]
+                self.assertIn(
+                    'No reference message sizes for BW dip check of all_reduce_perf in '
+                    'rccl.results.ainic.all_reduce_perf-float-16',
+                    messages,
+                )
+                self.assertTrue(all('rccl.results.all_reduce_perf' not in message for message in messages))
+                if nic_results == {key: {}}:
+                    self.assertIn(
+                        'No bus bandwidth thresholds for all_reduce_perf in '
+                        'rccl.results.ainic.all_reduce_perf-float-16',
+                        messages,
+                    )
+                else:
+                    self.assertEqual(len(messages), 1)
 
     def test_optional_reference_run_perf_is_clean(self):
         rows = [{'size': 8589934592, 'inPlace': 1, 'busBw': 400.0}]
@@ -3188,6 +3227,8 @@ class TestRcclLib(unittest.TestCase):
             job._reference_paths(['float', 'half']),
             ('rccl.results.thor.all_reduce_perf-float_half-16', 'rccl.results.all_reduce_perf'),
         )
+        job.require_reference = False
+        self.assertEqual(job._reference_paths(['float']), ('rccl.results.thor.all_reduce_perf-float-16',))
         job.fabric = rccl_lib.SCALE_UP
         self.assertEqual(job._reference_paths(['float']), ('rccl.results.scale_up.all_reduce_perf-float-16',))
 

@@ -1547,7 +1547,7 @@ class RcclJob:
     def _reference_paths(self, data_types):
         namespace, result_key = self._reference_key(data_types)
         path = f'rccl.results.{namespace}.{result_key}'
-        if self.fabric == SCALE_UP:
+        if self.fabric == SCALE_UP or not self.require_reference:
             return (path,)
         return (path, f'rccl.results.{self.test_name}')
 
@@ -1568,7 +1568,7 @@ class RcclJob:
         if isinstance(nic_results, dict) and result_key in nic_results:
             log.info(f'Found expected results: {path}')
             return self._normalize_thresholds(nic_results[result_key], path)
-        if self.fabric != SCALE_UP and self.test_name in self.expected_results:
+        if self.require_reference and self.fabric != SCALE_UP and self.test_name in self.expected_results:
             return self._normalize_thresholds(self.expected_results[self.test_name], f'rccl.results.{self.test_name}')
         if not self.require_reference:
             log.warning(
