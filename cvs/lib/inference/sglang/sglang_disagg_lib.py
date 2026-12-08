@@ -604,7 +604,7 @@ class SglangDisaggPD:
         This method enforces a startup delay and then actively polls each server
         to confirm readiness before inference traffic is sent.
         """
-        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        first_wait, iterations = server_ready_schedule(self.inf_dict, roles=2)
         log.info('Waiting %s secs after launching decode script', first_wait)
         time.sleep(first_wait)
         self.poll_for_server_ready(0, 'prefill', iterations)

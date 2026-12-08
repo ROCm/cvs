@@ -16,6 +16,7 @@ the controllers read.
 import json
 import math
 import re
+import shlex
 from copy import deepcopy
 from collections import namedtuple
 from pathlib import Path
@@ -24,6 +25,7 @@ from pydantic import Field, PositiveFloat, PrivateAttr, create_model, model_vali
 from typing import Optional
 
 from cvs.lib.inference.sglang.sglang_common import (
+    _is_sglang_latency_metric,
     DEFAULT_SGLANG_DECODE_COORD_PORT,
     DEFAULT_SGLANG_DECODE_SERV_PORT,
     DEFAULT_SGLANG_DIST_INIT_PORT,
@@ -53,6 +55,7 @@ from cvs.parsers.schemas import (
     not_implemented_names,
     old_timeout_rule,
     parse_cell_key,
+    poll_schedule,
     resolve_old_keys,
 )
 
@@ -114,8 +117,29 @@ SglangBlock = create_model(
 ControllerViews = namedtuple("ControllerViews", "inference bp_dict server_env")
 
 
+def _gated_kinds(config):
+    """Specs whose kind SGLang can't gate: perf direction comes from the metric name, accuracy bars are minimums."""
+    wrong = []
+    for cell_key, cell in config.thresholds.cells.items():
+        for metric, spec in cell.items():
+            if spec.kind != ("max" if _is_sglang_latency_metric(metric) else "min"):
+                wrong.append(f"thresholds {cell_key}.{metric}")
+    for section in ("lm_eval", "custom_eval"):
+        for entry_id, cell in getattr(config.thresholds.accuracy, section).items():
+            wrong.extend(
+                f"thresholds accuracy.{section}.{entry_id}.{m}" for m, spec in cell.items() if spec.kind != "min"
+            )
+    return wrong
+
+
 def _check_sglang(self):
     refuse_false(self.server_params.engine_args, "server_params.engine_args")
+    wrong = _gated_kinds(self)
+    if wrong:
+        raise ValueError(
+            f"SGLang gates latency metrics as max and every other metric as min; these specs set another kind: "
+            f"{', '.join(wrong)}"
+        )
     if self.threshold_json:
         missing = [key for key in self.runs if key not in self.thresholds.cells]
         if missing:
@@ -254,6 +278,7 @@ _OLD_CLIENT_WAITS = (
 )
 _HF_TOKEN_NAMES = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
 _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
+_OLD_UNSUPPORTED_KINDS = frozenset({"within", "min_ratio"})
 _OLD_NIAH_DEFAULTS = {"request_timeout_sec": 7200, "exec_timeout_sec": 21600}
 _OLD_TOLERANCE = 0.05
 _OLD_NIAH_PROMPTS = 16
@@ -285,7 +310,7 @@ def _refuse_pre_030(config_path):
     marker = None
     if "benchmark_params" in raw:
         marker = next((key for key in ("config", "container_image") if key in raw), None)
-    if marker is None:
+    if marker is None and not _is_old_config(raw):
         marker = next(
             (
                 f"server_params.{key}"
@@ -331,16 +356,23 @@ def _port_rule(config):
         return {}
     server = _server(config)
     rows = {}
+    # The router serves on proxy_router_serv_port when set, else serve_port.
+    if "proxy_router_serv_port" in server:
+        rows["server_params.proxy_router_serv_port"] = OldKey("server_params.port")
+        if "serve_port" in server:
+            rows["server_params.serve_port"] = OLD_KEY_DROPPED
+    if "benchmark_serv_node" in server:
+        rows["server_params.benchmark_serv_node"] = OLD_KEY_DROPPED
     for old, new, default in (
         ("serve_port", "port", DEFAULT_SGLANG_SERVE_PORT),
         ("dist_init_port", "master_port", DEFAULT_SGLANG_DIST_INIT_PORT),
     ):
         if old in server:
-            rows[f"server_params.{old}"] = OldKey(f"server_params.{new}")
-        elif new not in server:
+            rows.setdefault(f"server_params.{old}", OldKey(f"server_params.{new}"))
+        elif new not in server and not (new == "port" and "proxy_router_serv_port" in server):
             rows[f"server_params.{old}"] = OldKey(f"server_params.{new}", value=int(default))
     if "proxy_router_port" in server:
-        serve_port = server.get("serve_port", DEFAULT_SGLANG_SERVE_PORT)
+        serve_port = server.get("proxy_router_serv_port", server.get("serve_port", DEFAULT_SGLANG_SERVE_PORT))
         same = _same_value(server["proxy_router_port"], str(serve_port).strip())
         rows["server_params.proxy_router_port"] = OLD_KEY_DROPPED if same else OLD_KEY_UNMAPPED
     return rows
@@ -361,31 +393,40 @@ def _flag_value(value):
 
 
 def _parse_add_flags(raw):
-    """Map ``add_flags`` entries to snake_case flags, keeping each value's text."""
+    """Map ``add_flags`` to snake_case flags, reading the entries as one list of shell words.
+
+    The controllers wrote each entry into a bash script as is, so a value
+    is a shell word: quotes group it, and a flag's values may follow it in the next entry.
+    """
+    if raw is None:
+        return {}
     if isinstance(raw, str):
         entries = [raw]
     elif isinstance(raw, list):
         entries = raw
     else:
         raise ValueError("server_params.add_flags must be a list of strings")
+    try:
+        tokens = shlex.split(" ".join(str(entry) for entry in entries))
+    except ValueError:
+        raise ValueError("server_params.add_flags has an unmatched quote") from None
     flags = {}
-    for entry in entries:
-        name = None
-        for token in str(entry).split():
-            if token.startswith("--"):
-                name, _, value = token.partition("=")
-                if not _FLAG_RE.fullmatch(name):
-                    raise ValueError(
-                        "server_params.add_flags entries must start with a --lowercase-flag; move this one to engine_args"
-                    )
-                key = name[2:].replace("-", "_")
-                if key in flags:
-                    raise ValueError(f"server_params.add_flags sets --{name[2:]} twice")
-                flags[key] = [value] if value else []
-            elif name is None:
-                raise ValueError("server_params.add_flags entries must start with a --lowercase-flag")
-            else:
-                flags[name[2:].replace("-", "_")].append(token)
+    name = None
+    for token in tokens:
+        if token.startswith("--"):
+            name, equals, value = token.partition("=")
+            if not _FLAG_RE.fullmatch(name):
+                raise ValueError(
+                    "server_params.add_flags entries must start with a --lowercase-flag; move this one to engine_args"
+                )
+            key = name[2:].replace("-", "_")
+            if key in flags:
+                raise ValueError(f"server_params.add_flags sets --{name[2:]} twice")
+            flags[key] = [value] if equals else []
+        elif name is None:
+            raise ValueError("server_params.add_flags entries must start with a --lowercase-flag")
+        else:
+            flags[name[2:].replace("-", "_")].append(token)
     return {
         key: True if not values else _flag_value(values[0]) if len(values) == 1 else [_flag_value(v) for v in values]
         for key, values in flags.items()
@@ -503,7 +544,14 @@ def _lm_eval_tasks_rule(config):
         if not isinstance(task, dict):
             converted.append(task)
             continue
-        task = {key: value for key, value in task.items() if key != "backend"}
+        task = {key: value for key, value in task.items() if key not in ("backend", "label")}
+        if "pip_install" in task and not bool(task.pop("pip_install")):
+            raise ValueError(
+                f"Unsupported SGLang config options: accuracy.tasks.{index}.pip_install; "
+                "SGLang's lm-eval stage always installs lm-eval"
+            )
+        if "tasks" not in task and "task" not in task and isinstance(task.get("id"), str):
+            task["tasks"] = task["id"].removeprefix("lm_eval_")
         if "tolerance_frac" in task:
             if (
                 _old_number(task.pop("tolerance_frac"), float, f"accuracy.tasks.{index}.tolerance_frac")
@@ -526,6 +574,8 @@ def _converted_specs(cell, fold=None):
         spec = dict(spec)
         if spec.get("kind") in _OLD_THRESHOLD_KINDS:
             spec["kind"] = _OLD_THRESHOLD_KINDS[spec["kind"]]
+        if isinstance(spec.get("value"), str):
+            spec["value"] = _old_number(spec["value"], float, f"threshold {metric} value")
         if fold is not None and metric == "pass_rate" and isinstance(spec.get("value"), (int, float)):
             spec["value"] = fold(spec["value"])
         specs[metric] = spec
@@ -569,11 +619,12 @@ def _shape_matches(keys, key):
     return matches
 
 
-def _old_runs(config):
-    """The runs ``sweep.runs`` names, or every perf threshold cell, keyed with the server's TP and PP.
+def _old_run_pairs(config):
+    """Each run as ``(key as written, key with the server's TP and PP)``.
 
-    The server runs every cell with its own parallelism, so a run key's TP and PP
-    are only labels.
+    The runs are ``sweep.runs``, or every perf threshold cell when it names none.
+    The server runs every cell with its own parallelism, so a written key's TP
+    and PP are only labels.
     """
     sweep = _section(config, "sweep")
     named = []
@@ -583,17 +634,26 @@ def _old_runs(config):
     server = _server(config)
     tp = str(server.get("tensor_parallelism", server.get("tp", ""))).strip()
     pp = str(server.get("pipeline_parallelism", server.get("pp", 1))).strip()
-    keys = []
+    pairs = []
     for key in named or _perf_cell_keys(config):
         try:
             axes = parse_cell_key(key)
         except ValueError:
-            run = key
-        else:
-            run = f"ISL={axes['isl']},OSL={axes['osl']},TP={tp},PP={pp},CONC={axes['concurrency']}"
-        if run not in keys:
-            keys.append(run)
-    return keys
+            pairs.append((key, key))
+            continue
+        pairs.append((key, f"ISL={axes['isl']},OSL={axes['osl']},TP={tp},PP={pp},CONC={axes['concurrency']}"))
+    collapsed = {}
+    for source, run in pairs:
+        collapsed.setdefault(run, []).append(source)
+    repeated = {run: sources for run, sources in collapsed.items() if len(sources) > 1}
+    if repeated:
+        run, sources = next(iter(repeated.items()))
+        raise ValueError(f"SGLang runs {sources} all run as {run} with this server's TP and PP; keep one")
+    return pairs
+
+
+def _old_runs(config):
+    return [run for _source, run in _old_run_pairs(config)]
 
 
 def _threshold_rule(config):
@@ -604,9 +664,15 @@ def _threshold_rule(config):
         if key.startswith(_BENCH_PREFIX):
             new = ("thresholds", "accuracy", "lm_eval", key[len(_BENCH_PREFIX) :])
             rows[("thresholds", key)] = OldKey(new, value=_converted_specs(cell))
-    runs = config.get("runs") if isinstance(config.get("runs"), list) else _old_runs(config)
-    for run in runs:
+    if isinstance(config.get("runs"), list):
+        pairs = [(run, run) for run in config["runs"]]
+    else:
+        pairs = _old_run_pairs(config)
+    for source, run in pairs:
         if run in cells:
+            continue
+        if source in cells:
+            rows[("thresholds", run)] = OldKey(("thresholds", run), value=_converted_specs(cells[source]))
             continue
         try:
             matches = _shape_matches(cells, run)
@@ -631,8 +697,11 @@ def _runs_rule(config):
         str(server.get("tensor_parallelism", server.get("tp", ""))).strip(),
         str(server.get("pipeline_parallelism", server.get("pp", 1))).strip(),
     )
-    for run in runs:
+    for source, run in _old_run_pairs(config):
         if run in sweeps:
+            continue
+        if source in sweeps:
+            rows[("sweeps", run)] = OldKey(("sweeps", run), value=dict(sweeps[source]))
             continue
         try:
             matches = _shape_matches(sweeps, run)
@@ -669,7 +738,8 @@ def _niah_rule(mode):
             return rows
         niah = niah if isinstance(niah, dict) else {}
         unknown = sorted(set(niah) - {*_NIAH_SETTINGS, *_OLD_NIAH_DEFAULTS, "tolerance_frac", "local_files_only"})
-        if "local_files_only" in niah and _old_bool(niah["local_files_only"], "long_ctx_niah.local_files_only"):
+        # The probe read bool(local_files_only), so any value but false, 0 or null set it.
+        if niah.get("local_files_only"):
             unknown.append("local_files_only")
         off_default = [
             key
@@ -679,6 +749,8 @@ def _niah_rule(mode):
         if unknown or off_default:
             names = ", ".join(f"long_ctx_niah.{key}" for key in unknown + off_default)
             raise ValueError(f"Unsupported SGLang config options: {names}; they have no place in the new format")
+        if not acc_cells:
+            raise ValueError("SGLang NIAH is on (lng_ctx_activate true) but the threshold file has no ACC_ISL cells")
         tolerance = _old_number(niah.get("tolerance_frac", _OLD_TOLERANCE), float, "long_ctx_niah.tolerance_frac")
         fold = None if tolerance == _OLD_TOLERANCE else (lambda value: value * (1 - tolerance) / (1 - _OLD_TOLERANCE))
         settings = {"num_prompts": niah.get("num_prompts", _OLD_NIAH_PROMPTS)}
@@ -719,12 +791,17 @@ def resolve_old_sglang_keys(raw, mode):
     ``None`` when it holds no old key. Old threshold kinds are named by kind,
     such as ``min_tok_s -> min``, rather than once per spec.
     """
+    specs = [spec for cell in _threshold_cells(raw).values() for spec in cell.values() if isinstance(spec, dict)]
+    unsupported = sorted({str(spec["kind"]) for spec in specs if spec.get("kind") in _OLD_UNSUPPORTED_KINDS})
+    if unsupported:
+        raise ValueError(
+            f"Unsupported SGLang threshold kinds: {', '.join(unsupported)}; rewrite them as a min or max bound"
+        )
     kinds = {
-        spec["kind"]: _OLD_THRESHOLD_KINDS[spec["kind"]]
-        for cell in _threshold_cells(raw).values()
-        for spec in cell.values()
-        if isinstance(spec, dict) and spec.get("kind") in _OLD_THRESHOLD_KINDS
+        spec["kind"]: _OLD_THRESHOLD_KINDS[spec["kind"]] for spec in specs if spec.get("kind") in _OLD_THRESHOLD_KINDS
     }
+    quoted = any(isinstance(spec.get("value"), str) for spec in specs)
+    enforce = raw.get("enforce_thresholds") if isinstance(raw, dict) else None
     converted, keys = resolve_old_keys(
         raw,
         _OLD_KEYS,
@@ -744,13 +821,21 @@ def resolve_old_sglang_keys(raw, mode):
         message="{keys}",
         label="SGLang config",
     )
-    if kinds:
+    changes = [keys] if keys else []
+    if kinds or quoted or isinstance(enforce, str):
         if converted is raw:
             converted = deepcopy(raw)
         for key, cell in _threshold_cells(converted).items():
             converted["thresholds"][key] = _converted_specs(cell)
-        kind_changes = "threshold kinds " + ", ".join(f"{old} -> {new}" for old, new in sorted(kinds.items()))
-        keys = f"{keys}, {kind_changes}" if keys else kind_changes
+    if kinds:
+        changes.append("threshold kinds " + ", ".join(f"{old} -> {new}" for old, new in sorted(kinds.items())))
+    if quoted:
+        changes.append("quoted threshold values -> numbers")
+    if isinstance(enforce, str):
+        # The 0.3.x loader read any text but 0, false and no as true.
+        converted["enforce_thresholds"] = enforce.strip().lower() not in ("0", "false", "no")
+        changes.append(f"enforce_thresholds as text -> {str(converted['enforce_thresholds']).lower()}")
+    keys = ", ".join(changes)
     if not keys:
         return converted, None
     return converted, (
@@ -762,7 +847,7 @@ def resolve_old_sglang_keys(raw, mode):
 
 
 def _flag_entry(name, value):
-    return " ".join(serialize_cli_options({name: value}))
+    return shlex.join(serialize_cli_options({name: value}))
 
 
 def _legacy_server_params(config):
@@ -799,7 +884,7 @@ def _legacy_server_params(config):
         legacy["add_flags"] = [_flag_entry(name, value) for name, value in engine_args.items()]
     client_s = config.timeouts.client_s
     if client_s is not None:
-        polls = math.ceil(max(client_s - _CLIENT_FIRST_WAIT_S, 0) / _CLIENT_POLL_INTERVAL_S)
+        _first, polls = poll_schedule(client_s, _CLIENT_FIRST_WAIT_S, _CLIENT_POLL_INTERVAL_S)
         legacy["inference_poll_iterations"] = str(polls)
         # A backstop only: the poll count bounds the wait, and a tighter total could
         # cut the last poll when each log read takes a few seconds.

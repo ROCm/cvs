@@ -258,16 +258,6 @@ def cluster_file(pytestconfig):
 
 
 @pytest.fixture(scope="module")
-def inference_dict(variant_config):
-    return variant_config.inference
-
-
-@pytest.fixture(scope="module")
-def thresholds_dict(variant_config):
-    return variant_config.thresholds
-
-
-@pytest.fixture(scope="module")
 def orch(request, cluster_dict, variant_config, lifecycle):
     """``ContainerOrchestrator`` for single-node, distributed, and disagg SGLang suites."""
     cluster = cluster_dict
