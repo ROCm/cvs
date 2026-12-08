@@ -48,7 +48,12 @@ class TestAttempt(unittest.TestCase):
 
     def test_manifest_copy_is_the_bytes_validated_and_read_only(self):
         attempt = Attempt.create(self.workspace, now=self.now)
-        path = attempt.save_manifest(FakeManifest())
+        previous = os.umask(0o077)
+        try:
+            path = attempt.save_manifest(FakeManifest())
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o400)
         self.assertEqual(os.path.basename(path), MANIFEST_COPY)
         with open(path, 'rb') as handle:
             self.assertEqual(handle.read(), FakeManifest.raw)

@@ -17,7 +17,7 @@ class TestLauncher(unittest.TestCase):
         path = os.path.join(folder, name)
         with open(path, 'w', encoding='utf-8') as handle:
             handle.write('#!/bin/sh\n')
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
         return path
 
     def test_cvs_next_to_the_interpreter_wins(self):

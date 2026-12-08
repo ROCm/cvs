@@ -12,8 +12,9 @@ overwritten and its results never reach a later attempt's report.
 '''
 
 import os
-import stat
 from datetime import datetime
+
+from cvs.input.generate.suite_config_json import _umask
 
 DEFAULT_WORKSPACE = 'cvs_accept_workspace'
 ATTEMPT_PREFIX = 'accept-'
@@ -74,10 +75,11 @@ class Attempt:
         """Write the exact bytes the manifest was validated from, read-only, and return the path.
 
         The copy is the record of what ran: the summary's hash is of these bytes, and a later
-        edit to the operator's manifest does not change it.
+        edit to the operator's manifest does not change it. Who may read it follows the umask,
+        like every other file of the attempt.
         """
         path = os.path.join(self.path, MANIFEST_COPY)
         with open(path, 'wb') as handle:
             handle.write(manifest.raw)
-        os.chmod(path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        os.chmod(path, 0o444 & ~_umask())
         return path
