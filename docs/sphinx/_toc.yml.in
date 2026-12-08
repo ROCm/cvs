@@ -86,6 +86,8 @@ subtrees:
             title: SGLang tests
           - file: how-to/test-suites/inference/xdit
             title: xDiT tests
+  - file: how-to/run-acceptance
+    title: Run an acceptance guide
   - file: how-to/run-on-managed-compute
     title: Run on managed compute
   - file: how-to/execute-cluster-commands

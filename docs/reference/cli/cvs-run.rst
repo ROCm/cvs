@@ -28,6 +28,8 @@ CVS provides the following top-level commands.
      - Run a test suite (wrapper over pytest).
    * - ``cvs consolidate-report``
      - Combine the Run Decks of many runs into one report zip.
+   * - ``cvs accept``
+     - Run an acceptance guide from an acceptance manifest (preview).
    * - ``cvs list``
      - List available tests.
    * - ``cvs monitor``
