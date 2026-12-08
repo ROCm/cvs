@@ -8,6 +8,13 @@ Run CVS platform host configuration check tests on AMD Instinct clusters
 
 Platform tests validate host OS configuration, BIOS version, firmware, driver, PCIe settings, and GPU health on each cluster node. Run platform tests before burn-in to catch configuration mismatches early.
 
+.. _platform-prerequisites:
+
+Prerequisites
+=============
+
+``test_check_dmesg_driver_errors`` reads each node's kernel journal with ``journalctl -k``. The user that runs CVS must be in the ``systemd-journal`` or ``adm`` group, or have passwordless ``sudo`` for ``journalctl -k``. A node where neither works fails the check as denied. A ``sudo`` rule that allows only ``dmesg`` is no longer enough.
+
 .. _platform-set-up-config:
 
 Set up config

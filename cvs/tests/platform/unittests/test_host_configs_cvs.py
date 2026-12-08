@@ -42,7 +42,8 @@ def _journal_entry(message, priority='3', facility='0'):
 
 RING_GFX_TIMEOUT = _journal_entry('amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout')
 FATAL_GPU_INIT = _journal_entry('amdgpu: Fatal error during GPU init', priority='4', facility='1')
-NO_JOURNAL_ACCESS = 'No journal files were opened due to insufficient permissions.'
+JOURNAL_DENIED = 'CVS_CMD_DENIED sudo: a password is required'
+JOURNAL_NOTICE = 'No journal files were opened due to insufficient permissions.'
 
 
 class TestCheckDmesgDriverErrors(unittest.TestCase):
@@ -77,9 +78,13 @@ class TestCheckDmesgDriverErrors(unittest.TestCase):
 
     def test_node_without_journal_access_is_reported_as_denied(self):
         with self.assertRaises(Failed):
-            self._run({'n1': NO_JOURNAL_ACCESS + '\n', 'n2': '\n'})
+            self._run({'n1': JOURNAL_DENIED + '\n', 'n2': '\n'})
         self.assertTrue(any('could not run on node n1' in message for message in globals.error_list))
         self.assertFalse(any('n2' in message for message in globals.error_list))
+
+    def test_journalctl_notice_before_a_successful_read_is_not_a_denial(self):
+        self._run({'n1': JOURNAL_NOTICE + '\n', 'n2': '\n'})
+        self.assertEqual(globals.error_list, [])
 
     def test_missing_start_time_fails_without_reading_the_log(self):
         orch = _orch({'n1': '\n', 'n2': '\n'})

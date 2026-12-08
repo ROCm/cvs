@@ -648,8 +648,8 @@ class TestDmesgMigrations(unittest.TestCase):
 
     def test_journal_read_denied(self):
         self.assertTrue(verify_lib.journal_read_denied("CVS_CMD_DENIED boom"))
-        no_access = "No journal files were opened due to insufficient permissions."
-        self.assertTrue(verify_lib.journal_read_denied(no_access))
+        notice = "No journal files were opened due to insufficient permissions."
+        self.assertFalse(verify_lib.journal_read_denied(notice))
         self.assertFalse(verify_lib.journal_read_denied("-- No entries --"))
         self.assertFalse(verify_lib.journal_read_denied(None))
 

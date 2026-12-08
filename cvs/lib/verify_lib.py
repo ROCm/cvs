@@ -509,9 +509,12 @@ def kernel_journal_since_cmd(start_epoch):
 
 
 def journal_read_denied(output):
-    """True when a node's journal read was refused: denial marker or no access to the system journal."""
-    text = str(output or '')
-    return 'CVS_CMD_DENIED' in text or 'No journal files were opened' in text
+    """True when linux_utils._sudo_n_or_denied reported the node's journal read as refused.
+
+    Only the denial marker counts. journalctl's own notices vary by version and
+    can reach the output of a read that later succeeds through sudo.
+    """
+    return 'CVS_CMD_DENIED' in str(output or '')
 
 
 _DMESG_FACILITIES = ('kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news')
