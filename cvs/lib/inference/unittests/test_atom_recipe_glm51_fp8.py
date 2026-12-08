@@ -8,12 +8,12 @@ Behavior checks for the GLM-5.1-FP8 vLLM recipe stems.
 import unittest
 from pathlib import Path
 
-from cvs.lib.inference.atom.atom_config_loader import load_variant
+from cvs.lib.inference.atom.atom_config_loader import load_legacy_variant
 
 
 def _load(name):
     root = Path(__file__).resolve().parents[3]
-    return load_variant(
+    return load_legacy_variant(
         root / "input/config_file/inference/atom" / name,
         {"username": "testuser"},
     )

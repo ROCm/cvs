@@ -4,13 +4,13 @@ import unittest
 import warnings
 from pathlib import Path
 
-from cvs.lib.inference.atom.atom_inference_config import (
+from cvs.lib.inference.atom.atom_config_loader import (
     _QUEUE_PREFILL_METRICS,
     GPU_METRICS,
     REQUIRED_METRICS,
     UNFILLED_METRICS,
     ConfigError,
-    load_inference_config,
+    load_variant,
     resolve_old_atom_keys,
     wait_schedule,
 )
@@ -67,7 +67,7 @@ def _load(config, thresholds=None, stem="mi355x_atom_test", category=FutureWarni
         path = _write(tmp, config, thresholds, stem)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            loaded = load_inference_config(path, {"username": "jdoe"})
+            loaded = load_variant(path, {"username": "jdoe"})
     return loaded, [str(w.message) for w in caught if issubclass(w.category, category)]
 
 
@@ -99,7 +99,7 @@ class TestLoad(unittest.TestCase):
     def test_a_minimal_new_config_loads_with_atom_defaults_and_no_warning(self):
         loaded, caught = _load(_new_config())
         self.assertEqual(caught, [])
-        self.assertEqual(loaded.server_params.port, 8000)
+        self.assertEqual(loaded.server_params.port, 8888)
         self.assertEqual(loaded.atom.driver, "vllm_atom")
         self.assertEqual(loaded.model_id, "m")
         self.assertEqual(loaded.runs, [CELL])
@@ -229,16 +229,19 @@ class TestOldKeys(unittest.TestCase):
         loaded, _ = _load(config)
         self.assertEqual(loaded.benchmark_params.client_args, {"dataset_name": "sharegpt"})
 
-    def test_master_addr_and_reuse_server_move_to_the_atom_block(self):
+    def test_master_addr_is_dropped_and_reuse_true_is_dropped(self):
         config = _old_config(master_addr="10.0.0.1")
-        config["benchmark_params"]["reuse_server_across_sweep"] = "false"
+        config["benchmark_params"]["reuse_server_across_sweep"] = "true"
         loaded, caught = _load(config)
-        self.assertEqual(loaded.atom.master_addr, "10.0.0.1")
-        self.assertFalse(loaded.atom.reuse_server_across_sweep)
-        self.assertIn("server_params.master_addr -> atom.master_addr", caught[0])
-        self.assertIn("benchmark_params.reuse_server_across_sweep -> atom.reuse_server_across_sweep", caught[0])
-        loaded, _ = _load(_old_config())
-        self.assertEqual((loaded.atom.master_addr, loaded.atom.reuse_server_across_sweep), ("", True))
+        self.assertFalse(hasattr(loaded.atom, "master_addr"))
+        self.assertIn("server_params.master_addr (dropped)", caught[0])
+        self.assertIn("benchmark_params.reuse_server_across_sweep (dropped)", caught[0])
+
+    def test_reuse_false_is_refused_because_the_new_format_cannot_express_it(self):
+        config = _old_config()
+        config["benchmark_params"]["reuse_server_across_sweep"] = "false"
+        with self.assertRaisesRegex(ValueError, "options: benchmark_params.reuse_server_across_sweep;"):
+            _load(config)
 
     def test_empty_runs_select_every_sweeps_key(self):
         config = _old_config()
@@ -348,6 +351,22 @@ class TestEngineFlags(unittest.TestCase):
         with self.assertRaises(ConfigError):
             _load(_new_config(server_params={"model": "m", "tp": 8, "engine_args": {"tp": 4}}))
 
+    def test_flags_the_job_writes_itself_are_refused_per_driver(self):
+        for driver, flag in (
+            ("vllm_atom", "master_addr"),
+            ("vllm_atom", "master_port"),
+            ("vllm_atom", "tensor_parallel_size"),
+            ("sglang", "dist_init_addr"),
+            ("atom", "server_port"),
+        ):
+            with self.subTest(driver=driver, flag=flag):
+                with self.assertRaisesRegex(ConfigError, flag):
+                    _load(
+                        _new_config(
+                            server_params={"model": "m", "tp": 8, "engine_args": {flag: "1"}}, atom={"driver": driver}
+                        )
+                    )
+
 
 class TestNotImplemented(unittest.TestCase):
     FIELD_VALUES = {
@@ -447,8 +466,8 @@ class TestDriverRules(unittest.TestCase):
         ray = _new_config(
             server_params={"model": "m", "tp": 8, "nnodes": 2, "engine_args": {"distributed_executor_backend": "ray"}}
         )
-        loaded, _ = _load(ray)
-        self.assertEqual(loaded.server_params.nnodes, 2)
+        with self.assertRaisesRegex(ConfigError, "distributed_executor_backend"):
+            _load(ray)
         single_pp = _new_config(server_params={"model": "m", "tp": 8, "pp": 2}, sweeps={CELL_PP2: {}}, runs=[CELL_PP2])
         with self.assertRaisesRegex(ConfigError, "requires nnodes > 1"):
             _load(single_pp)
@@ -460,11 +479,11 @@ class TestDriverRules(unittest.TestCase):
             "sweeps": {CELL_PP2: {}},
             "runs": [CELL_PP2],
         }
-        with self.assertRaisesRegex(ConfigError, "scaling_efficiency_pct"):
+        with self.assertRaisesRegex(ConfigError, "scaling.efficiency_pct"):
             _load(_new_config(enforce_thresholds=True, **base), {CELL_PP2: _required_cell()})
         _, caught = _load(_new_config(enforce_thresholds=False, **base), category=UserWarning)
-        self.assertTrue(any("scaling_efficiency_pct" in message for message in caught))
-        scaled = {CELL_PP2: {**_required_cell(), "scaling_efficiency_pct": {"kind": "min", "value": 0.5}}}
+        self.assertTrue(any("scaling.efficiency_pct" in message for message in caught))
+        scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
 
@@ -516,7 +535,7 @@ class TestDeadKeys(unittest.TestCase):
             with self.subTest(stem=stem):
                 old = {"quant_parity": {"enabled": True, "reference_config_stem": stem}}
                 converted, message = resolve_old_atom_keys(old)
-                self.assertEqual(converted, {"accuracy": {"quant_parity": {"enabled": True}}})
+                self.assertEqual(converted["accuracy"], {"quant_parity": {"enabled": True}})
                 self.assertIn("quant_parity.reference_config_stem (dropped)", message)
 
 
@@ -698,7 +717,6 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertEqual(loaded.benchmark_params.num_prompts, 1000)
         self.assertEqual(loaded.benchmark_params.random_range_ratio, 0.8)
         self.assertEqual(loaded.timeouts.client_s, 120 + 50 * 60)
-        self.assertFalse(loaded.atom.reuse_server_across_sweep)
         self.assertEqual(loaded.runs, [CELL])
 
     def _profiles_config(self, default="perf"):
@@ -764,10 +782,9 @@ class TestLegacyLayout(unittest.TestCase):
             _load(_legacy_config(driver="vllm"), {CELL: {}})
 
     def test_legacy_server_keys_land_where_the_serving_layout_puts_them(self):
-        config = _legacy_config(master_addr="10.0.0.1", nnodes="1")
+        config = _legacy_config(nnodes="1")
         config["roles"]["server"].update(ib_hca_devices=["mlx5_0"], ib_netdev="ens1")
         loaded, _ = _load(config, {CELL: {}})
-        self.assertEqual(loaded.atom.master_addr, "10.0.0.1")
         self.assertEqual((loaded.ib_hca_devices, loaded.ib_netdev), (["mlx5_0"], "ens1"))
 
     def test_legacy_sglang_and_serve_args_become_engine_args(self):

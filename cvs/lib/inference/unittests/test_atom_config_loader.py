@@ -21,7 +21,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     expand_sweep_parametrize,
     gpu_arch_from_config_path,
     _prune_orphan_sweep_thresholds,
-    load_variant,
+    load_legacy_variant,
     merge_mxfp4_triton_env,
     orchestrator_container_from_variant,
     placeholder_gated_threshold_cell,
@@ -40,7 +40,7 @@ def _cluster_dict():
 
 
 def _atom_config(root: Path, name: str, profile: str | None = None):
-    return load_variant(root / f"input/config_file/inference/atom/{name}", _cluster_dict(), profile=profile)
+    return load_legacy_variant(root / f"input/config_file/inference/atom/{name}", _cluster_dict(), profile=profile)
 
 
 class TestATOMAtomConfigLoader(unittest.TestCase):
@@ -814,11 +814,11 @@ class TestATOMAtomConfigLoader(unittest.TestCase):
                 continue
             raw = json.loads(cfg.read_text(encoding="utf-8"))
             profiles = raw.get("profiles")
-            # load_variant without a profile uses default_profile, which is perf.
+            # load_legacy_variant without a profile uses default_profile, which is perf.
             selected = list(profiles) if isinstance(profiles, dict) and profiles else [None]
             for profile in selected:
                 with self.subTest(config=cfg.name, profile=profile or "default"):
-                    variant = load_variant(cfg, cluster, profile=profile)
+                    variant = load_legacy_variant(cfg, cluster, profile=profile)
                     loaded += 1
                     if not variant.threshold_json:
                         continue
