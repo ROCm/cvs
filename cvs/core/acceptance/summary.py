@@ -1,0 +1,194 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+Write acceptance_compliance_summary.json: one result per requirement, and what they came from.
+
+The summary is the machine-readable record of an attempt, the file CI and audit tooling
+read. Every path in it is relative to the attempt folder, so the folder can be moved or
+archived as a whole.
+'''
+
+import json
+import os
+import tempfile
+
+from cvs.core.acceptance import PREVIEW
+from cvs.core.acceptance.attempt import MANIFEST_COPY
+from cvs.core.acceptance.generate import bkc_pending
+from cvs.core.acceptance.outcome import (
+    REQ_DISABLED,
+    REQ_FAILED,
+    REQ_NOT_RUN,
+    REQ_SKIPPED,
+    gate,
+    readiness,
+)
+
+SCHEMA_VERSION = 1
+UNLABELED = 'Unlabeled'
+
+
+def display_verdict(label, passed_gate, counts):
+    """The one string every rendering shows, so the label is never read without the gate."""
+    name = label or UNLABELED
+    enabled = counts['requirements_enabled']
+    if passed_gate:
+        return f'{name} — PASSED ({counts["requirements_passed"]} of {enabled} requirements)'
+    failed, skipped, not_run = (counts[f'requirements_{s}'] for s in ('failed', 'skipped', 'not_run'))
+    if failed and not skipped and not not_run:
+        return f'{name} — FAILED ({failed} of {enabled} requirements failed)'
+    parts = [f'{n} {word}' for n, word in ((failed, 'failed'), (skipped, 'skipped'), (not_run, 'not run')) if n]
+    if not parts:
+        return f'{name} — FAILED (no enabled requirement counts toward the gate)'
+    return f'{name} — FAILED ({", ".join(parts)}, of {enabled} requirements)'
+
+
+def _relative(attempt, path):
+    return attempt.relative(path) if path else None
+
+
+def _result(req, result, record, attempt):
+    entry = dict(req.block)
+    entry['enabled'] = req.enabled
+    entry['status'] = result.status
+    if result.status == REQ_DISABLED:
+        entry.update(reason=result.reason or 'no reason given', verdict=None, test_results=None, bundle=None)
+        return entry
+    entry['reason'] = result.reason
+    entry['verdict'] = result.verdict
+    entry['failed_nodes'] = []
+    entry['test_results'] = result.test_results
+    entry['failure_messages'] = result.failure_messages
+    entry['skip_reasons'] = result.skip_reasons
+    entry['run_time_s'] = round(result.run_time, 1)
+    entry['bundle'] = _relative(attempt, record.bundle) if record else None
+    return entry
+
+
+def _suite_coverage(plan, judgement, records, attempt):
+    coverage = {}
+    for req in plan.manifest.requirements:
+        if not req.suite:
+            continue
+        entry = coverage.setdefault(req.suite, {'suite_status': REQ_DISABLED, 'tests': None, 'bundle': None})
+        entry.setdefault('requirements', {})[req.req_id] = judgement.results[req.req_id].status
+    for run in plan.suites:
+        record, cases = records.get(run.name), judgement.cases.get(run.name)
+        entry = coverage[run.suite]
+        entry['suite_status'] = judgement.outcomes.get(run.name, REQ_NOT_RUN)
+        entry['bundle'] = _relative(attempt, record.bundle) if record else None
+        if cases is not None:
+            counts = {'passed': 0, 'failed': 0, 'error': 0, 'skipped': 0}
+            for case in cases.values():
+                counts[case.outcome] += 1
+            entry['tests'] = counts
+    return coverage
+
+
+def _deviations(plan, judgement, generated):
+    manifest = plan.manifest
+    disabled = [
+        {'REQ_ID': req.req_id, 'reason': judgement.results[req.req_id].reason or 'no reason given'}
+        for req in manifest.requirements
+        if not req.enabled
+    ]
+    skipped = []
+    for req in manifest.requirements:
+        for test, reason in judgement.results[req.req_id].skip_reasons.items():
+            skipped.append({'REQ_ID': req.req_id, 'suite': req.suite, 'test': test, 'reason': reason})
+    pending = [{'where': f'bkc.{field}', 'value': manifest.bkc[field]} for field in bkc_pending(manifest.bkc)]
+    for config in generated:
+        for suite, key, value in config.pending:
+            pending.append({'where': f'suite_inputs.{suite}.config_overrides.{key}', 'value': value})
+    return {'disabled_requirements': disabled, 'skipped_tests': skipped, 'amd_pending': pending}
+
+
+def _suite_runs(execution, attempt):
+    runs = []
+    for order, record in enumerate(execution.records, 1):
+        run = record.run
+        runs.append(
+            {
+                'order': order,
+                'suite': run.suite,
+                'installer': run.installer,
+                'status': record.status,
+                'reason': record.reason,
+                'exit_code': record.exit_code,
+                'started_at': record.started_at,
+                'finished_at': record.finished_at,
+                'config': _relative(attempt, run.config.output) if run.config else None,
+                'requirements': [req.req_id for req in run.requirements],
+                'run_dir': _relative(attempt, record.run_dir),
+                'junit': _relative(attempt, record.junit),
+                'bundle': _relative(attempt, record.bundle),
+            }
+        )
+    return runs
+
+
+def build_summary(plan, attempt, facts, generated, execution, judgement, evidence=None, label=None):
+    """The summary document of one attempt."""
+    manifest = plan.manifest
+    records = {record.run.name: record for record in execution.records}
+    suite_run = {run.suite: run.name for run in plan.suites}
+    passed_gate = gate(manifest, judgement.results)
+    counts = readiness(manifest, judgement.results)
+    canonical = manifest.canonical
+    results = {}
+    for req in manifest.requirements:
+        record = records.get(suite_run.get(req.suite)) if req.enabled else None
+        results[req.req_id] = _result(req, judgement.results[req.req_id], record, attempt)
+    return {
+        'schema_version': SCHEMA_VERSION,
+        'preview': PREVIEW,
+        'manifest': {
+            'file': os.path.abspath(manifest.path),
+            'copy': MANIFEST_COPY,
+            'sha256': manifest.sha256,
+            'canonical': {'file': canonical.path, 'sha256': canonical.sha256} if canonical else None,
+        },
+        'guide': manifest.guide,
+        'accept_run_dir': attempt.path,
+        'label': label,
+        'gate': passed_gate,
+        'display_verdict': display_verdict(label, passed_gate, counts),
+        'interrupted': execution.interrupted,
+        'readiness': counts,
+        'failed_requirements': [rid for rid, r in judgement.results.items() if r.status == REQ_FAILED],
+        'skipped_requirements': [rid for rid, r in judgement.results.items() if r.status == REQ_SKIPPED],
+        'failed_nodes': [],
+        'results': results,
+        'suite_coverage': _suite_coverage(plan, judgement, records, attempt),
+        'deviations': _deviations(plan, judgement, generated),
+        'detected_config_provenance': dict(facts.provenance, copy=_relative(attempt, facts.path)),
+        'generated_configs': [
+            {
+                'config_file': config.config_file,
+                'output': _relative(attempt, config.output),
+                'override_file': _relative(attempt, config.override_file),
+                'suites': config.suites,
+                'globals_skipped': [{'key': key, 'field': field} for key, field in config.skipped_globals],
+            }
+            for config in generated
+        ],
+        'suite_runs': _suite_runs(execution, attempt),
+        'evidence': evidence or {},
+    }
+
+
+def write_summary(path, summary):
+    """Write ``summary`` to ``path`` atomically, so a reader never sees half a file."""
+    folder = os.path.dirname(path)
+    handle = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, suffix='.tmp', delete=False)
+    try:
+        with handle:
+            json.dump(summary, handle, indent=2, ensure_ascii=False)
+            handle.write('\n')
+        os.replace(handle.name, path)
+    finally:
+        if os.path.exists(handle.name):
+            os.unlink(handle.name)

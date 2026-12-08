@@ -7,7 +7,7 @@ from unittest import mock
 from cvs.core.acceptance import execute as ex
 from cvs.core.acceptance.attempt import Attempt
 from cvs.core.acceptance.plan import build_plan
-from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
+from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, junit_xml, requirement
 
 
 class FakeConfig:
@@ -34,10 +34,11 @@ def plan_manifest():
 class FakeCvsRun:
     """Stand in for ``cvs run``: write a run folder, a bundle and a JUnit file, and exit as told."""
 
-    def __init__(self, codes=None, interrupt_on=None, junit=True):
+    def __init__(self, codes=None, interrupt_on=None, junit=True, cases=None):
         self.codes = codes or {}
         self.interrupt_on = interrupt_on
         self.junit = junit
+        self.cases = cases or {}
         self.calls = []
 
     def __call__(self, *args):
@@ -51,7 +52,7 @@ class FakeCvsRun:
         if self.junit:
             junit = next(a for a in args if a.startswith('--junitxml=')).split('=', 1)[1]
             with open(junit, 'w', encoding='utf-8') as handle:
-                handle.write('<testsuites/>')
+                handle.write(junit_xml(self.cases.get(suite, [])))
         if suite == self.interrupt_on:
             raise KeyboardInterrupt
         return self.codes.get(suite, 0)
