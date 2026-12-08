@@ -136,6 +136,7 @@ def _suite_runs(execution, attempt):
                 'name': run.name,
                 'installer': run.installer,
                 'tests': None if run.installer else run.tests,
+                'setup_tests': [] if run.installer else run.setup_tests,
                 'status': record.status,
                 'reason': record.reason,
                 'exit_code': record.exit_code,

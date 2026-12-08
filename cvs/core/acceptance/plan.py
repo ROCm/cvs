@@ -19,6 +19,32 @@ import os
 from cvs.core.acceptance.installers import installers_for, installers_for_plan
 from cvs.core.acceptance.manifest import ManifestError
 
+# Tests a suite needs around the ones it is asked for: setup (containers, firewall, host and
+# network inventory, version checks) and the report built from the run. They run whenever the
+# suite runs a selection, and are recorded with the suite but credited to no requirement.
+_RCCL_SETUP = ('test_collect_hostinfo', 'test_collect_networkinfo', 'test_disable_firewall', 'test_print_env_once')
+SETUP_TESTS = {
+    'preflight_checks': ('test_generate_preflight_report',),
+    'csp_qual_agfhc': ('test_version_check',),
+    'rccl_perf': _RCCL_SETUP + ('test_gen_graph',),
+    'rccl_regression': _RCCL_SETUP + ('test_gen_graph',),
+    'rccl_pairwise': ('test_collect_hostinfo', 'test_collect_networkinfo', 'test_gen_graph'),
+    'ib_perf_bw_test': (
+        'test_launch_containers',
+        'test_build_ib_bw_perf_chart',
+        'test_build_ib_lat_perf_chart',
+        'test_teardown_containers',
+    ),
+    'jaxmaxtext_single': ('test_launch_container', 'test_support_matrix_gate', 'test_setup_tokenizer', 'test_teardown'),
+    'jaxmaxtext_distributed': (
+        'test_launch_container',
+        'test_support_matrix_gate',
+        'test_setup_rdma',
+        'test_setup_tokenizer',
+        'test_teardown',
+    ),
+}
+
 
 class SuiteRun:
     """One ``cvs run`` of the plan.
@@ -49,6 +75,20 @@ class SuiteRun:
         for req in self.requirements:
             names.extend(test for test in req.tests if test not in names)
         return names
+
+    @property
+    def setup_tests(self):
+        """The suite's setup and report tests this run adds to its selection; none for a whole-suite run."""
+        tests = self.tests
+        if tests is None:
+            return []
+        return [test for test in SETUP_TESTS.get(self.suite, ()) if test not in tests]
+
+    @property
+    def selection(self):
+        """Every test this run asks pytest for, or None for the whole suite."""
+        tests = self.tests
+        return None if tests is None else tests + self.setup_tests
 
 
 class Plan:
@@ -94,6 +134,8 @@ class Plan:
             tests = 'whole suite' if run.tests is None else ', '.join(run.tests)
             lines.append(f'    {index}. {run.name}  config {run.inputs.config_file}')
             lines.append(f'         tests: {tests}')
+            if run.setup_tests:
+                lines.append(f'         setup and report tests: {", ".join(run.setup_tests)}')
             for req in run.requirements:
                 lines.append(f'         {req.req_id}: {", ".join(req.tests)}')
         if self.disabled:

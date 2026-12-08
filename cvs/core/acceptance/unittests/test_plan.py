@@ -1,8 +1,9 @@
 import os
 import unittest
 
+from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.core.acceptance import manifest as mf
-from cvs.core.acceptance.plan import build_plan
+from cvs.core.acceptance.plan import SETUP_TESTS, build_plan
 from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
 
 
@@ -69,6 +70,37 @@ class TestBuildPlan(AcceptanceCase):
         plan = build_plan(self.load(data))
         self.assertEqual(plan.suites[0].tests, ['test_a', 'test_b', 'test_c'])
         self.assertIsNone(plan.installers[0].tests)
+
+    def test_setup_and_report_tests_join_a_selection(self):
+        plan = build_plan(self.load(multi_suite_manifest()))
+        rccl = plan.suites[2]
+        self.assertEqual(rccl.tests, ['test_rccl_perf[all_reduce_perf]'])
+        self.assertEqual(rccl.setup_tests, list(SETUP_TESTS['rccl_perf']))
+        self.assertEqual(rccl.selection, rccl.tests + list(SETUP_TESTS['rccl_perf']))
+        self.assertEqual(plan.suites[0].setup_tests, [])
+        self.assertIn('setup and report tests: test_collect_hostinfo', plan.describe())
+
+    def test_a_setup_test_a_requirement_names_is_not_repeated(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-5']['tests'] = ['test_rccl_perf', 'test_gen_graph']
+        rccl = build_plan(self.load(data)).suites[2]
+        self.assertEqual(rccl.selection.count('test_gen_graph'), 1)
+        self.assertNotIn('test_gen_graph', rccl.setup_tests)
+
+    def test_whole_suite_adds_no_setup_tests(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-5']['tests'] = ['*']
+        rccl = build_plan(self.load(data)).suites[2]
+        self.assertEqual((rccl.setup_tests, rccl.selection), ([], None))
+
+    def test_setup_tests_exist_in_their_suites(self):
+        listing = ListPlugin()
+        for suite, tests in SETUP_TESTS.items():
+            path = listing.get_test_file(listing._find_test(suite))
+            with open(path, encoding='utf-8') as handle:
+                source = handle.read()
+            for test in tests:
+                self.assertIn(f'def {test}(', source, f'{suite}: {test}')
 
     def test_whole_suite_from_any_requirement(self):
         data = multi_suite_manifest()
