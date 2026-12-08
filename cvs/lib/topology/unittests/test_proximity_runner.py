@@ -7,6 +7,8 @@ recollection of perftest's table, and one test asserts the two cannot drift.
 """
 
 import shlex
+import shutil
+import subprocess
 import unittest
 from unittest.mock import MagicMock
 
@@ -41,6 +43,11 @@ MIXED_PAIRS = [
     {'src': ('n1', 'nic0'), 'dst': ('n2', 'nic0')},
     {'src': ('n2', 'nic1'), 'dst': ('n3', 'nic1')},
 ]
+# Addresses perftest dials for its TCP rendezvous: per node, not per NIC.
+# The backend NIC's own address is deliberately not used -- on a routed
+# fabric those /31 links carry no host-to-host traffic (found on 10E).
+RDV = {'n1': '192.0.2.1', 'n2': '192.0.2.2', 'n3': '192.0.2.3'}
+# Per-NIC addresses, still needed by traceroute.
 IPV4 = {
     ('n1', 'nic0'): '10.0.0.1',
     ('n1', 'nic1'): '10.0.1.1',
@@ -72,6 +79,53 @@ class TestSharedRegex(unittest.TestCase):
 
     def test_the_signal_column_is_one_ibperf_reports(self):
         self.assertIn(runner.SIGNAL_COLUMN, ibperf_lib.LAT_RESULT_KEYS)
+
+
+class TestGeneratedCommandParses(unittest.TestCase):
+    """The command must be valid shell, which matching text cannot tell you.
+
+    Every other test here asserts that some substring is present. That is
+    blind to the one defect that matters most: a round whose pieces are
+    joined wrongly is a syntax error, every substring is still present, and
+    nothing runs. ``bash -n`` parses without executing, so this is an oracle
+    rather than another text match.
+    """
+
+    def _assert_parses(self, command):
+        bash = shutil.which('bash')
+        if bash is None:  # pragma: no cover - bash is present wherever CVS runs
+            self.skipTest('bash is not available to parse the command')
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [bash, '-n'], input=command, capture_output=True, text=True, check=False
+        )
+        self.assertEqual(done.returncode, 0, f'generated command is not valid bash:\n{done.stderr}\n{command}')
+
+    def test_a_server_and_client_round_parses(self):
+        plan, _ = runner.plan_round(MIXED_PAIRS, RDV, GIDS)
+        for node, entries in plan.items():
+            with self.subTest(node=node):
+                self._assert_parses(runner.build_round_command(entries, '/usr/bin/ib_write_lat', 0))
+
+    def test_a_backgrounded_invocation_is_not_followed_by_a_semicolon(self):
+        # The exact defect found on hardware: '&' already terminates a
+        # command, so '& ;' is a syntax error and the whole round dies.
+        command = runner.build_round_command(runner.plan_round(PAIRS, RDV, GIDS)[0]['n2'], '/usr/bin/ib_write_lat')
+        self.assertNotIn('&;', command.replace(' ', ''))
+
+    def test_a_servers_only_round_parses(self):
+        plan, _ = runner.plan_round(PAIRS, RDV, GIDS)
+        self._assert_parses(runner.build_round_command(plan['n1'], '/usr/bin/ib_write_lat', 96))
+
+    def test_a_hostile_value_cannot_break_the_parse(self):
+        entry = {
+            'tag': 'c0',
+            'nic': "x'; rm -rf /; echo '",
+            'gid': '3',
+            'port': 18515,
+            'peer': '10.0.0.1',
+            'pair': None,
+        }
+        self._assert_parses(runner.build_round_command({'clients': [entry]}, '/usr/bin/ib_write_lat'))
 
 
 class TestLimits(unittest.TestCase):
@@ -107,18 +161,18 @@ class TestLimits(unittest.TestCase):
 
 class TestRoundCommand(unittest.TestCase):
     def setUp(self):
-        self.plan, self.skipped = runner.plan_round(PAIRS, IPV4, GIDS)
+        self.plan, self.skipped = runner.plan_round(PAIRS, RDV, GIDS)
 
     def test_a_mixed_node_starts_its_servers_before_the_settle(self):
         # A node is the server for some pairs in a round and the client for
         # others, which is the case the ordering has to get right.
-        plan, _ = runner.plan_round(MIXED_PAIRS, IPV4, GIDS)
+        plan, _ = runner.plan_round(MIXED_PAIRS, RDV, GIDS)
         command = runner.build_round_command(plan['n2'], '/usr/bin/ib_write_lat')
         before, settle, after = command.partition(f'sleep {runner.SETTLE_SECONDS}')
         self.assertTrue(settle, 'a node with clients must settle first')
         self.assertIn('ib_write_lat', before, 'its servers start before the settle')
-        self.assertIn('10.0.0.1', after, 'its clients connect after it')
-        self.assertNotIn('10.0.0.1', before)
+        self.assertIn(RDV['n1'], after, 'its clients connect after it')
+        self.assertNotIn(RDV['n1'], before)
 
     def test_a_node_with_only_servers_has_nothing_to_wait_for(self):
         command = runner.build_round_command(self.plan['n1'], '/usr/bin/ib_write_lat')
@@ -142,7 +196,7 @@ class TestRoundCommand(unittest.TestCase):
 
     def test_the_client_names_the_server_address_and_its_port(self):
         command = runner.build_round_command(self.plan['n2'], '/usr/bin/ib_write_lat')
-        self.assertIn('10.0.0.1', command)
+        self.assertIn(RDV['n1'], command)
         self.assertIn('-p 18515', command)
 
     def test_tclass_is_only_passed_when_the_binary_takes_it(self):
@@ -189,13 +243,13 @@ class TestRoundCommand(unittest.TestCase):
 
 class TestPlanRound(unittest.TestCase):
     def test_ports_do_not_collide_on_one_server_node(self):
-        plan, skipped = runner.plan_round(PAIRS, IPV4, GIDS)
+        plan, skipped = runner.plan_round(PAIRS, RDV, GIDS)
         self.assertEqual(skipped, [])
         ports = [entry['port'] for entry in plan['n1']['servers']]
         self.assertEqual(len(ports), len(set(ports)))
 
     def test_both_halves_of_a_pair_agree_on_the_port(self):
-        plan, _ = runner.plan_round(PAIRS, IPV4, GIDS)
+        plan, _ = runner.plan_round(PAIRS, RDV, GIDS)
         by_pair = {}
         for entries in plan.values():
             for entry in entries['servers'] + entries['clients']:
@@ -203,15 +257,24 @@ class TestPlanRound(unittest.TestCase):
         for pair, ports in by_pair.items():
             self.assertEqual(len(ports), 1, f'{pair} disagrees on its port')
 
-    def test_a_missing_address_skips_the_pair_with_a_reason(self):
+    def test_a_missing_rendezvous_address_skips_the_pair_with_a_reason(self):
         _, skipped = runner.plan_round(PAIRS, {}, GIDS)
         self.assertEqual(len(skipped), 2)
-        self.assertIn('no IPv4 address', skipped[0][1])
+        self.assertIn('no address its peers can reach', skipped[0][1])
+
+    def test_the_client_dials_the_node_address_not_the_backend_nic(self):
+        # Found on hardware: the backend NICs are point-to-point /31 links
+        # that do not route host to host, so dialling them never connects.
+        plan, _ = runner.plan_round(PAIRS, RDV, GIDS)
+        command = runner.build_round_command(plan['n2'], '/usr/bin/ib_write_lat')
+        self.assertIn(RDV['n1'], command)
+        for nic_addr in IPV4.values():
+            self.assertNotIn(nic_addr, command)
 
     def test_a_missing_gid_skips_the_pair_rather_than_defaulting(self):
         # Falling back to index 0 would measure a link nothing resolved,
         # which is the mistake the per-NIC inference exists to prevent.
-        plan, skipped = runner.plan_round(PAIRS, IPV4, {'n1': {'nic0': '3'}, 'n2': {'nic0': '3'}})
+        plan, skipped = runner.plan_round(PAIRS, RDV, {'n1': {'nic0': '3'}, 'n2': {'nic0': '3'}})
         self.assertEqual(len(skipped), 1)
         self.assertIn('no usable GID index', skipped[0][1])
         self.assertEqual(len(plan['n1']['servers']), 1)
@@ -219,7 +282,7 @@ class TestPlanRound(unittest.TestCase):
 
 class TestCollectRound(unittest.TestCase):
     def setUp(self):
-        self.plan, _ = runner.plan_round(PAIRS, IPV4, GIDS)
+        self.plan, _ = runner.plan_round(PAIRS, RDV, GIDS)
         self.tags = [entry['tag'] for entry in self.plan['n2']['clients']]
 
     def _output(self, logs):
@@ -278,7 +341,7 @@ class TestRunLatency(unittest.TestCase):
             return {'n1': '', 'n2': _logs_for(commands)}
 
         orch.exec_cmd_list.side_effect = exec_cmd_list
-        latencies, problems = runner.run_latency(orch, PAIRS, BINS, GIDS, IPV4)
+        latencies, problems = runner.run_latency(orch, PAIRS, BINS, GIDS, RDV)
         self.assertEqual(problems, [])
         self.assertEqual(len(latencies), 2)
 
@@ -296,7 +359,7 @@ class TestRunLatency(unittest.TestCase):
             return {'n1': '', 'n2': _logs_for(commands)}
 
         orch.exec_cmd_list.side_effect = exec_cmd_list
-        latencies, problems = runner.run_latency(orch, SERIAL_PAIRS, BINS, GIDS, IPV4)
+        latencies, problems = runner.run_latency(orch, SERIAL_PAIRS, BINS, GIDS, RDV)
         self.assertEqual(calls['n'], 2, 'the run must continue past the failed round')
         self.assertTrue(any('did not run (ssh died)' in problem for problem in problems))
         self.assertEqual(len(latencies), 1)
@@ -304,20 +367,20 @@ class TestRunLatency(unittest.TestCase):
     def test_a_node_that_dropped_out_skips_its_rounds_rather_than_half_running(self):
         orch = fake_orch(hosts=['n1'])
         orch.exec_cmd_list.side_effect = lambda commands, **_kw: {'n1': ''}
-        latencies, problems = runner.run_latency(orch, PAIRS, BINS, GIDS, IPV4)
+        latencies, problems = runner.run_latency(orch, PAIRS, BINS, GIDS, RDV)
         self.assertEqual(latencies, {})
         self.assertTrue(all('no longer reachable' in problem for problem in problems))
 
     def test_a_node_without_the_binary_skips_its_rounds(self):
         orch = fake_orch()
         orch.exec_cmd_list.side_effect = lambda commands, **_kw: {'n1': '', 'n2': ''}
-        latencies, problems = runner.run_latency(orch, PAIRS, {'n1': '/usr/bin/ib_write_lat'}, GIDS, IPV4)
+        latencies, problems = runner.run_latency(orch, PAIRS, {'n1': '/usr/bin/ib_write_lat'}, GIDS, RDV)
         self.assertEqual(latencies, {})
         self.assertTrue(all('is not available on n2' in problem for problem in problems))
 
     def test_no_pairs_runs_nothing(self):
         orch = fake_orch()
-        latencies, problems = runner.run_latency(orch, [], BINS, GIDS, IPV4)
+        latencies, problems = runner.run_latency(orch, [], BINS, GIDS, RDV)
         self.assertEqual((latencies, problems), ({}, []))
         orch.exec_cmd_list.assert_not_called()
 

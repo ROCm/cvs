@@ -181,18 +181,25 @@ def assign_roles(pair):
     return proximity.pair_key(pair['src'], pair['dst'])
 
 
-def plan_round(round_pairs, ipv4_by_endpoint, gid_by_node, base_port=DEFAULT_LAT_PORT):
+def plan_round(round_pairs, rendezvous_by_node, gid_by_node, base_port=DEFAULT_LAT_PORT):
     """Turn one round's pairs into per-node server and client invocations.
 
     Ports are numbered per server node, so two servers on one node never
     collide; a round is a matching, so a node hosts at most one server per
     NIC. Returns ``(by_node, skipped)``.
 
-    A pair missing an IPv4 address or a GID index on either endpoint is
-    skipped and says which. Neither has a safe default: an empty address
-    measures nothing, and falling back to GID index 0 would measure a
-    different link from the one the inventory resolved, which is the mistake
-    the per-NIC inference exists to prevent.
+    ``rendezvous_by_node`` maps a node to an address its peers can open a TCP
+    connection to. That is **not** the backend NIC's own address: perftest
+    exchanges queue-pair details over an ordinary TCP socket before any RDMA
+    happens, and on a routed fabric the backend NICs are point-to-point /31
+    links towards the switch which do not carry host-to-host IP traffic. The
+    link actually measured is fixed by ``-d`` and ``-x``, so using the node
+    address CVS already reaches changes the rendezvous and not the result.
+
+    A pair missing a rendezvous address or a GID index on either endpoint is
+    skipped and says which. Neither has a safe default: falling back to GID
+    index 0 would measure a different link from the one the inventory
+    resolved, which is the mistake the per-NIC inference exists to prevent.
     """
     by_node = {}
     skipped = []
@@ -200,9 +207,9 @@ def plan_round(round_pairs, ipv4_by_endpoint, gid_by_node, base_port=DEFAULT_LAT
     for index, pair in enumerate(round_pairs):
         server, client = assign_roles(pair)
         key = proximity.pair_key(server, client)
-        address = (ipv4_by_endpoint or {}).get(server)
+        address = (rendezvous_by_node or {}).get(server[0])
         if not address:
-            skipped.append((key, f'{server[0]}:{server[1]} has no IPv4 address'))
+            skipped.append((key, f'{server[0]} has no address its peers can reach'))
             continue
         gids = {}
         for endpoint in (server, client):
@@ -278,7 +285,12 @@ def build_round_command(entries, binary, traffic_class=None, tclass_supported=Tr
         tag = _validate_tag(entry['tag'])
         lines.append(f'echo "{LOG_BEGIN}|{tag}"; cat "$LATDIR"/{tag} 2>/dev/null; echo "{LOG_END}|{tag}"')
     lines.append('rm -rf "$LATDIR"')
-    return '; '.join(lines)
+    # Newline-separated, not '; '-separated. Every invocation above ends in
+    # '&', which already terminates a command, and bash rejects '& ;' as a
+    # syntax error -- so joining these with a semicolon makes the whole round
+    # unparseable and nothing runs. test_the_generated_command_is_valid_bash
+    # pins this by parsing the result rather than by matching text.
+    return '\n'.join(lines)
 
 
 def parse_round_output(text, tag):
@@ -347,7 +359,7 @@ def run_latency(
     pairs,
     binary_by_node,
     gid_by_node,
-    ipv4_by_endpoint,
+    rendezvous_by_node,
     traffic_class=None,
     tclass_supported=True,
     base_port=None,
@@ -367,7 +379,7 @@ def run_latency(
     log.info('Measuring %d NIC pair(s) in %d round(s) of up to %ds', len(pairs), len(scheduled), ROUND_TIMEOUT_SECONDS)
 
     for index, round_pairs in enumerate(scheduled, 1):
-        plan, skipped = plan_round(round_pairs, ipv4_by_endpoint, gid_by_node, base_port)
+        plan, skipped = plan_round(round_pairs, rendezvous_by_node, gid_by_node, base_port)
         for pair, reason in skipped:
             problems.append(f'{_pair_label(pair)} was not measured: {reason}')
         if not plan:
