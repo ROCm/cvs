@@ -328,7 +328,7 @@ class TestOldKeys(_Case):
     def test_old_mode_and_schema_keys_drop(self):
         for top in ({"topology": "distributed"}, {"framework": "sglang_single"}, {"schema_version": 1}):
             with self.subTest(top=top):
-                loaded = self.load(self.old(**top), mode="single")
+                loaded = self.load(self.old(server={"nnodes": "1"}, **top), mode="single")
                 self.assertEqual(loaded.inference["_execution_hosts"], ["n0"])
         for top, name in (({"framework": "vllm"}, "framework"), ({"schema_version": 2}, "schema_version")):
             with self.subTest(top=top):
@@ -834,7 +834,7 @@ class TestChecksAndModes(_Case):
         self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
 
     def test_mode_from_module_node_counts(self):
-        single = self.load(self.old(), mode="single")
+        single = self.load(self.old(server={"nnodes": "1"}), mode="single")
         self.assertEqual(single.inference["_execution_hosts"], ["n0"])
         distributed = self.load(self.old(), mode="distributed")
         self.assertEqual(distributed.inference["server_node_list"], ["n0", "n1"])
@@ -842,8 +842,12 @@ class TestChecksAndModes(_Case):
         self.assertEqual(
             (disagg.inference["prefill_node_list"], disagg.inference["decode_node_list"]), (["n0"], ["n1"])
         )
-        self.assertEqual(self.load(self.old(), mode="single", cluster={}).inference.get("_execution_hosts"), None)
+        self.assertEqual(
+            self.load(self.old(server={"nnodes": "1"}), mode="single", cluster={}).inference.get("_execution_hosts"),
+            None,
+        )
         for mode, nnodes, message in (
+            ("single", "2", "single-node SGLang runs on one host; set server_params.nnodes to 1"),
             ("distributed", "1", "distributed SGLang requires server_params.nnodes >= 2"),
             ("disaggregated", "1", "disaggregated SGLang requires server_params.nnodes >= 2"),
             ("disaggregated", "3", "requires an even server_params.nnodes"),

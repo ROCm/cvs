@@ -160,6 +160,8 @@ def _not_implemented(config, mode):
 
 def _check_node_count(config, mode):
     nnodes = config.server_params.nnodes or 1
+    if mode == "single" and nnodes > 1:
+        raise ValueError("single-node SGLang runs on one host; set server_params.nnodes to 1")
     if mode == "distributed" and nnodes < 2:
         raise ValueError("distributed SGLang requires server_params.nnodes >= 2")
     if mode == "disaggregated":
