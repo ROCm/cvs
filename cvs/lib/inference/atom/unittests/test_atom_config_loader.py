@@ -1007,14 +1007,13 @@ class TestShippedConfigs(unittest.TestCase):
                 self.assertFalse(perf.accuracy.mtp_quality.enabled)
                 self.assertTrue(mtp3.accuracy.mtp_quality.enabled)
 
-    def test_a_shipped_config_warns_once_and_names_its_old_keys(self):
+    def test_a_shipped_config_loads_without_a_deprecation_warning(self):
         name = "mi3xx_atom_vllm_deepseek-r1_fp8_single.json"
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             loaded = load_shipped(name, warn=True)
         messages = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
-        self.assertEqual(len(messages), 1)
-        self.assertIn("server_params.tensor_parallelism -> server_params.tp", messages[0])
+        self.assertEqual(messages, [])
         self.assertEqual(loaded.atom.driver, "vllm_atom")
 
     def test_the_mxfp4_config_gets_the_triton_env_on_the_gfx942_file_name(self):

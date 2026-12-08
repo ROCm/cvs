@@ -51,3 +51,5 @@ files use ``mi325x_*`` or ``mi355x_*``. Copy each
 config + its ``threshold_json`` into a dedicated subdirectory before running.
 
 New MI355X stems ship ``enforce_thresholds: false`` until lab calibration.
+
+Shipped configs leave a bare ``<changeme>`` in ``container.image`` and in the models volume. Replace both before a run. The ``perf``/``mtp3`` profile files still use the 0.3.0 layout until they are split into one file per profile.

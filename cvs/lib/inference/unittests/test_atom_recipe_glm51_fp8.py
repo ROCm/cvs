@@ -18,7 +18,7 @@ class TestAtomRecipeGlm51Fp8(unittest.TestCase):
         self.assertEqual(variant.model_id, "zai-org/GLM-5.1-FP8")
         self.assertEqual((server.tp, server.pp, server.nnodes), (8, 1, 1))
         self.assertEqual(server.engine_args["kv_cache_dtype"], "fp8")
-        self.assertEqual(server.engine_args["gpu_memory_utilization"], "0.9")
+        self.assertEqual(server.engine_args["gpu_memory_utilization"], 0.9)
         self.assertTrue(server.engine_args["trust_remote_code"])
         self.assertEqual(variant.container.env["AITER_QUICK_REDUCE_QUANTIZATION"], "INT4")
         for cell in variant.expected_cells():

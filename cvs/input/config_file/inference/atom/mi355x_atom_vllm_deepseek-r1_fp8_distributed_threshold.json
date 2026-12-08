@@ -1,96 +1,92 @@
 {
   "ISL=512,OSL=512,TP=8,PP=2,CONC=16": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 402
+      "value": 402,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 15441
+      "value": 15441,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 42
+      "value": 42,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 43
+      "value": 43,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -103,100 +99,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=512,OSL=512,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -209,100 +205,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=512,OSL=512,TP=8,PP=2,CONC=128": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -315,100 +311,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=16": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -421,100 +417,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -527,100 +523,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -633,100 +629,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=1024,TP=8,PP=2,CONC=16": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -739,100 +735,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 10
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=1024,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -845,100 +841,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 37
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=1024,TP=8,PP=2,CONC=128": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -951,100 +947,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=2048,TP=8,PP=2,CONC=16": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1057,100 +1053,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=2048,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1163,100 +1159,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=1024,OSL=2048,TP=8,PP=2,CONC=128": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1269,100 +1265,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=2048,TP=8,PP=2,CONC=16": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1375,100 +1371,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=2048,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1481,100 +1477,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=2048,OSL=2048,TP=8,PP=2,CONC=128": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1587,100 +1583,100 @@
     "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "ISL=128,OSL=32,TP=8,PP=2,CONC=1": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 0
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 0
+      "value": 0,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -1693,25 +1689,31 @@
     "scaling_efficiency_pct": {
       "kind": "info",
       "value": 0.0
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 0
     }
   },
   "accuracy": {
-    "gsm8k_flex": {
-      "gsm8k.exact_match__flexible-extract": {
-        "kind": "info",
-        "value": 0.0
-      }
-    },
-    "hellaswag": {
-      "hellaswag.acc_norm__none": {
-        "kind": "info",
-        "value": 0.0
-      }
-    },
-    "mmlu_pro": {
-      "mmlu_pro.exact_match__custom-extract": {
-        "kind": "info",
-        "value": 0.0
+    "lm_eval": {
+      "gsm8k_flex": {
+        "gsm8k.exact_match__flexible-extract": {
+          "kind": "info",
+          "value": 0.0
+        }
+      },
+      "hellaswag": {
+        "hellaswag.acc_norm__none": {
+          "kind": "info",
+          "value": 0.0
+        }
+      },
+      "mmlu_pro": {
+        "mmlu_pro.exact_match__custom-extract": {
+          "kind": "info",
+          "value": 0.0
+        }
       }
     }
   }

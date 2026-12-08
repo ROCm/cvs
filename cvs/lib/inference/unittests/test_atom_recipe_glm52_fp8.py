@@ -42,7 +42,7 @@ class TestAtomRecipeGlm52Fp8(unittest.TestCase):
         )
         for variant in (sglang, sglang_pp):
             self.assertEqual(variant.server_params.max_model_length, 16384)
-            self.assertEqual(variant.server_params.engine_args["context_length"], "16384")
+            self.assertEqual(variant.server_params.engine_args["context_length"], 16384)
 
 
 if __name__ == "__main__":
