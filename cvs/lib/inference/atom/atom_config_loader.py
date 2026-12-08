@@ -16,7 +16,6 @@ Generic paths/model/container/threshold plumbing lives in
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 import warnings
@@ -661,7 +660,8 @@ _HARNESS_FLAGS = {
     ),
     "sglang": frozenset({"host", "port", "model_path", "tp", "pp_size", "nnodes", "node_rank", "dist_init_addr"}),
 }
-# Flags that set the context length; the old-key rules fold them into server_params.max_model_length.
+# Flags that set the context length; on the atom and vllm_atom drivers the old-key rules fold them into
+# server_params.max_model_length.
 _CONTEXT_FLAGS = ("context_length", "max_model_len")
 
 # Shared fields ATOM does not run yet, one entry each so a later ticket can drop
@@ -696,7 +696,8 @@ GPU_METRICS = frozenset(
 UNRECORDED_P90_METRICS = frozenset({"p90_ttft_ms", "p90_tpot_ms", "p90_e2el_ms"})
 # Shared gated metrics the fill skips: ATOM does not record them under the shared name.
 UNFILLED_METRICS = _QUEUE_PREFILL_METRICS | GPU_METRICS | UNRECORDED_P90_METRICS
-# With thresholds enforced, every run needs a spec for each of these, as on main.
+# With thresholds enforced, every run needs a spec for each of ATOM's own gated
+# metrics (not the shared UNIFIED_GATED_METRICS), as on main.
 # That includes the p90 metrics, which ATOM never records, so an enforced config
 # carries p90 specs that cannot pass; no shipped config enforces.
 REQUIRED_METRICS = frozenset(GATED_METRICS)
@@ -987,7 +988,8 @@ def _flags_rule(config):
             tp = str(server.get("tensor_parallelism", "8")).strip()
             if str(flags.pop("tp")) != tp:
                 raise ValueError(f"{where}: -tp must equal server_params.tensor_parallelism")
-        context = [key for key in _CONTEXT_FLAGS if key in flags]
+        # sglang's --context-length went to the server as written; max_model_length bounds only its client.
+        context = [key for key in _CONTEXT_FLAGS if key in flags] if name != "add_flags" else []
         if context:
             if context_given or len(context) > 1:
                 raise ValueError(f"{where}: give the context length once, as server_params.max_model_length")
@@ -1130,8 +1132,19 @@ def _dead_default_rule(config):
 
 
 def _sets_context_length(server):
-    flags = json.dumps({name: server[name] for name in _OLD_FLAG_KEYS if name in server})
-    return "context_length" in server or bool(re.search(r"context.length|max.model.len", flags))
+    if "context_length" in server:
+        return True
+    for name in ("serve_args", "atom_args"):
+        value = server.get(name)
+        if isinstance(value, dict):
+            flags = {str(flag).replace("-", "_") for flag in value}
+        elif isinstance(value, list):
+            flags = set(_parse_flags([str(item) for item in value], f"server_params.{name}"))
+        else:
+            continue
+        if flags.intersection(_CONTEXT_FLAGS):
+            return True
+    return False
 
 
 def _serving_defaults_rule(legacy):
@@ -1258,6 +1271,7 @@ _LEGACY_PARAM_PATHS = {
 _LEGACY_PARAM_DEFAULTS = {
     "driver": "vllm",
     "tensor_parallelism": "8",
+    "port_no": "8000",
     "num_prompts": "1000",
     "random_range_ratio": "0.8",
     "max_model_length": "8192",

@@ -317,6 +317,15 @@ class TestEngineFlags(unittest.TestCase):
         )
         self.assertIn("server_params.add_flags -> server_params.engine_args", caught[0])
 
+    def test_an_sglang_context_flag_stays_a_server_flag_and_the_client_bound_keeps_its_own_value(self):
+        loaded, _ = _load(_old_config(backend="sglang", add_flags=["--context-length", "16384"]))
+        self.assertEqual(loaded.server_params.engine_args, {"context_length": "16384"})
+        self.assertEqual(loaded.server_params.max_model_length, 8192)
+        config = _old_config(backend="sglang", context_length="4096", add_flags=["--trust-remote-code"])
+        loaded, _ = _load(config)
+        self.assertEqual(loaded.server_params.engine_args, {"trust_remote_code": True})
+        self.assertEqual(loaded.server_params.max_model_length, 4096)
+
     def test_atom_args_become_engine_args_keeping_the_spelling_of_each_flag(self):
         tokens = [
             "-tp",
@@ -747,6 +756,7 @@ class TestLegacyLayout(unittest.TestCase):
         self.assertEqual(loaded.server_params.engine_args, {})
         self.assertEqual(loaded.container.env, {"AITER_FLAG": "1"})
         self.assertEqual(loaded.server_params.tp, 8)
+        self.assertEqual(loaded.server_params.port, 8000)
         self.assertEqual(loaded.server_params.max_model_length, 8192)
         self.assertEqual(loaded.benchmark_params.num_prompts, 1000)
         self.assertEqual(loaded.benchmark_params.random_range_ratio, 0.8)
