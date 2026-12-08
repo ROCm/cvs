@@ -21,7 +21,7 @@ Follow these steps to set up the preflight configuration.
 
      cvs config copy preflight/preflight_config.json --output ~/cvs_workspace/preflight/preflight_config.json
 
-2. Edit paths, thresholds, and Node Smoke settings. Replace every ``<changeme>`` placeholder. Node Smoke runs unless ``connectivity_mode`` is ``"skip"``.
+2. Edit paths, thresholds, and Node Smoke settings. Replace every ``<changeme>`` placeholder. Node Smoke runs unless ``connectivity_mode`` is ``"skip"``. On nodes with more than one IP interface, set ``nccl_socket_ifname`` in ``node_smoke_tier1`` and ``node_smoke_tier3``, or set ``NCCL_SOCKET_IFNAME`` in the cluster file ``env_vars``.
 
 For the complete field reference including Node Smoke tier options and RDMA inventory settings, see :doc:`/reference/configuration-files/burn-in-diag/preflight`.
 

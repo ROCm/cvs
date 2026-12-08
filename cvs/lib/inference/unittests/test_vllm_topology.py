@@ -5,9 +5,9 @@ from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.lib.inference.vllm_topology import build_vllm_targets, scope_vllm_cluster
 
 
-def _variant(pp="1", ray=False, ib_netdev=None, env=None):
+def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1):
     return SimpleNamespace(
-        server_params=SimpleNamespace(pp=int(pp)),
+        server_params=SimpleNamespace(pp=int(pp), dp=dp),
         vllm=SimpleNamespace(distributed_executor_backend="ray" if ray else "mp"),
         ib_netdev=ib_netdev,
         container=SimpleNamespace(env=dict(env or {})),
@@ -60,6 +60,23 @@ class TestVllmTopology(unittest.TestCase):
     def test_multi_host_mp_requires_pipeline_parallelism(self):
         with self.assertRaisesRegex(ValueError, "server_params.pp>1"):
             build_vllm_targets("distributed", _variant(), ["node0", "node1"])
+
+    def test_multi_host_data_parallel_runs_mp_without_pipeline_parallelism(self):
+        variant = _variant(env={"NCCL_SOCKET_IFNAME": "eno0"}, dp=16)
+        targets, pp = build_vllm_targets("distributed", variant, ["node0", "node1"])
+        self.assertEqual(targets, (("node0", "node1"),))
+        self.assertEqual(pp, 1)
+
+    def test_data_parallel_size_must_be_a_multiple_of_the_host_count(self):
+        variant = _variant(env={"NCCL_SOCKET_IFNAME": "eno0"}, dp=16)
+        with self.assertRaisesRegex(ValueError, r"server_params.dp \(16\).*hosts \(3\)"):
+            build_vllm_targets("distributed", variant, ["node0", "node1", "node2"])
+
+    def test_host_count_does_not_constrain_a_run_without_data_parallelism(self):
+        variant = _variant(pp="3", env={"NCCL_SOCKET_IFNAME": "eno0"})
+        targets, pp = build_vllm_targets("distributed", variant, ["node0", "node1", "node2"])
+        self.assertEqual(targets, (("node0", "node1", "node2"),))
+        self.assertEqual(pp, 3)
 
     def test_multi_host_ray_requires_network_interface(self):
         with self.assertRaisesRegex(ValueError, "NCCL_SOCKET_IFNAME"):

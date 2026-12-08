@@ -3,6 +3,8 @@ from unittest.mock import patch
 import os
 import tempfile
 
+import pytest
+
 from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.extension import CORE_PKG_NAME
 
@@ -210,6 +212,97 @@ class TestListPluginIntegration(unittest.TestCase):
         except Exception as e:
             # If initialization fails, it should be a known/expected error
             self.assertIsNotNone(e)
+
+
+class TestListPluginInputValidation(unittest.TestCase):
+    """cvs list rejects missing input files and reports collection failures"""
+
+    def setUp(self):
+        self.plugin = ListPlugin()
+        self.plugin.test_map = {CORE_PKG_NAME: {"fake_suite": f"{CORE_PKG_NAME}.tests.fake_suite"}}
+        patcher = patch.object(self.plugin, "get_test_file", return_value="fake_suite.py")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _list(self, *args, **kwargs):
+        import io
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(io.StringIO()) as buf:
+            try:
+                self.plugin.list_tests(*args, **kwargs)
+                exit_code = None
+            except SystemExit as exc:
+                exit_code = exc.code
+        return exit_code, buf.getvalue()
+
+    def test_files_without_suite_warn_on_stderr_and_list_normally(self):
+        import io
+        from contextlib import redirect_stderr
+
+        with redirect_stderr(io.StringIO()) as err:
+            exit_code, output = self._list(
+                cluster_file="/nonexistent/cluster.json", config_file="/nonexistent/config.json"
+            )
+        self.assertIsNone(exit_code)
+        self.assertIn("Available Tests", output)
+        self.assertNotIn("Warning", output)
+        warnings = err.getvalue()
+        self.assertIn("--config_file is ignored unless a suite is named; ignoring '/nonexistent/config.json'", warnings)
+        self.assertIn(
+            "--cluster_file is ignored unless a suite is named; ignoring '/nonexistent/cluster.json'", warnings
+        )
+
+    def test_no_files_without_suite_does_not_warn(self):
+        import io
+        from contextlib import redirect_stderr
+
+        with redirect_stderr(io.StringIO()) as err:
+            self._list()
+        self.assertEqual(err.getvalue(), "")
+
+    def test_missing_config_file_exits_with_suite(self):
+        with patch("cvs.cli_plugins.list_plugin.pytest.main") as mock_main:
+            exit_code, output = self._list("fake_suite", config_file="/nonexistent/config.json")
+        self.assertEqual(exit_code, 1)
+        self.assertIn("--config_file '/nonexistent/config.json' does not exist", output)
+        mock_main.assert_not_called()
+
+    def test_missing_cluster_file_exits_with_suite_before_collecting(self):
+        with patch("cvs.cli_plugins.list_plugin.pytest.main") as mock_main:
+            exit_code, output = self._list("fake_suite", cluster_file="/nonexistent/cluster.json")
+        self.assertEqual(exit_code, 1)
+        self.assertIn("--cluster_file '/nonexistent/cluster.json' does not exist", output)
+        mock_main.assert_not_called()
+
+    def test_existing_files_are_passed_to_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = os.path.join(tmp, "cluster.json")
+            config = os.path.join(tmp, "config.json")
+            for path in (cluster, config):
+                open(path, "w").close()
+            with patch("cvs.cli_plugins.list_plugin.pytest.main", return_value=pytest.ExitCode.OK) as mock_main:
+                exit_code, _ = self._list("fake_suite", cluster_file=cluster, config_file=config)
+        self.assertIsNone(exit_code)
+        pytest_args = mock_main.call_args.args[0]
+        self.assertIn(f"--cluster_file={cluster}", pytest_args)
+        self.assertIn(f"--config_file={config}", pytest_args)
+
+    def test_collection_error_exits_nonzero_with_pytest_output(self):
+        def fake_main(args):
+            print("ERROR fake_suite.py - FileNotFoundError")
+            return pytest.ExitCode.INTERRUPTED
+
+        with patch("cvs.cli_plugins.list_plugin.pytest.main", side_effect=fake_main):
+            exit_code, output = self._list("fake_suite")
+        self.assertEqual(exit_code, 1)
+        self.assertIn("FileNotFoundError", output)
+        self.assertIn("could not collect tests from 'fake_suite' (pytest exit code 2)", output)
+
+    def test_no_tests_collected_does_not_exit(self):
+        with patch("cvs.cli_plugins.list_plugin.pytest.main", return_value=pytest.ExitCode.NO_TESTS_COLLECTED):
+            exit_code, _ = self._list("fake_suite")
+        self.assertIsNone(exit_code)
 
 
 if __name__ == "__main__":

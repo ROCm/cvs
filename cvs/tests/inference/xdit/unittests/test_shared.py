@@ -47,6 +47,25 @@ class _Variant:
         self.benchmark_params = {"flux1_dev_t2i": {}}
 
 
+class TestOrchFixture(unittest.TestCase):
+    def test_distributed_hosts_are_recorded(self):
+        cluster = {"node_dict": {"node-a": {}, "node-b": {}, "node-c": {}}}
+        variant = SimpleNamespace(inference={"nnodes": 2})
+        orchestrator = MagicMock()
+        lifecycle = SimpleNamespace(torn_down=True)
+        with (
+            patch.object(conftest, "_create_container_orchestrator", return_value=orchestrator) as create,
+            patch.object(conftest, "bind_runtime_provenance") as bind,
+            patch.object(conftest, "cleanup_staged_artifacts"),
+        ):
+            fixture = conftest.orch.__wrapped__(cluster, variant, {"distributed": True}, lifecycle)
+            self.assertIs(next(fixture), orchestrator)
+            with self.assertRaises(StopIteration):
+                next(fixture)
+        self.assertEqual(list(create.call_args.args[0]["node_dict"]), ["node-a", "node-b"])
+        bind.assert_called_once_with(run_nodes="node-a,node-b")
+
+
 class TestVariantHelpers(unittest.TestCase):
     def test_reads_object_variant(self):
         variant = _Variant()

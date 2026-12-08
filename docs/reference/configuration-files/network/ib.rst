@@ -36,7 +36,7 @@ The suite reads the ``ibperf`` object. The shipped file is ``input/config_file/i
           "ib_bw_test_list": [ "ib_write_bw", "ib_send_bw" ],
           "ib_lat_test_list": [ "ib_write_lat", "ib_send_lat", "ib_read_lat" ],
           "msg_size_list": [ 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536 ],
-          "gid_index": "3",
+          "gid_index": "auto",
           "gid_type": "RoCE v2",
           "port_no": "1516",
           "duration": "10",
@@ -124,7 +124,7 @@ Write ``install_perf_package``, ``install_system_packages``, and ``verify_bw`` a
      - Message sizes in bytes, passed as perftest ``-s``, for both bandwidth and latency.
    * - ``gid_index``
      - ``auto``
-     - GID index passed as perftest ``-x``, checked on every selected NIC before launch. ``auto``, ``""``, or omitting the key selects the lowest index common to every NIC: ``gid_type`` with an IPv4-mapped address on RoCE, or the lowest populated index (normally 0) on InfiniBand.
+     - GID index passed as perftest ``-x``, checked on every selected NIC before launch. ``auto``, ``""``, or omitting the key selects the lowest index common to every NIC: ``gid_type`` with an IPv4-mapped address on RoCE, or the lowest populated index (normally 0) on InfiniBand. The shipped file uses ``auto``. To pin an index, set it as a string such as ``"1"``; on RoCE, use the RoCE v2 entry whose address is the NIC's IPv4 (``::ffff:a.b.c.d``) in ``show_gids`` or ``ibv_devinfo -v`` output. A pinned index that is missing, all-zero, or not ``gid_type`` on any NIC fails the test before launch.
    * - ``gid_type``
      - ``RoCE v2``
      - Expected sysfs GID type. ``any`` skips the type check. InfiniBand link layers are not type-checked. An all-zero GID still fails on every link layer.

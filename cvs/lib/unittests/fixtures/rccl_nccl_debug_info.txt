@@ -1,0 +1,45 @@
+# nThread 1 nGpus 1 minBytes 1048576 maxBytes 67108864 step: 2(factor) warmup iters: 2 iters: 5 agg iters: 1 validation: 1 graph: 0
+#
+rccl-tests: Version develop
+# Using devices
+#  Rank  0 Group  0 Pid 12345 on node-a device  0 [0000:05:00] AMD Instinct MI300X
+#  Rank  1 Group  0 Pid 12346 on node-a device  1 [0000:26:00] AMD Instinct MI300X
+#  Rank  8 Group  0 Pid 23456 on node-b device  0 [0000:05:00] AMD Instinct MI300X
+node-a:12345:12345 [0] NCCL INFO Kernel version: 6.8.0-31-generic
+node-a:12345:12345 [0] NCCL INFO Hipruntime version: 70152802, firmware version: 192
+node-a:12345:12345 [0] NCCL INFO NCCL_SOCKET_IFNAME set by environment to eth1,eth0
+[1,0]<stdout>:node-a:12345:12345 [0] NCCL INFO Bootstrap: Using eth1:10.0.0.1<0>
+[1,9]<stdout>:node-b:23456:23456 [1] NCCL INFO Bootstrap: Using eth1:10.0.0.2<0>
+node-b:23456:23456 [1] NCCL INFO ROCr version 1.18
+node-b:23456:23456 [1] NCCL INFO NCCL_DMABUF_ENABLE set by environment to 1.
+node-a:12345:12345 [0] NCCL INFO RCCL version : 2.27.7-HEAD
+node-b:23456:23456 [1] NCCL INFO RCCL version : 2.27.7-HEAD
+node-a:12345:12345 [0] NCCL INFO CONFIG_PCI_P2PDMA=y in /boot/config-6.8.0-31-generic
+node-a:12345:12345 [0] NCCL INFO DMA_BUF Support Enabled
+node-b:23456:23470 [1] NCCL INFO NET/Plugin: Could not find: libnccl-net.so.
+node-a:12345:12345 [0] NCCL INFO NET/Plugin : dlerror=librccl-net.so: cannot open shared object file: No such file or directory No plugin found (librccl-net.so), using internal implementation
+[1,9]<stdout>:node-b:23456:23470 [1] NCCL INFO NET/Plugin : dlerror=librccl-net.so: cannot open shared object file: No such file or directory No plugin found (librccl-net.so), using internal implementation
+node-a:12345:12345 [0] NCCL INFO TUNER/Plugin: Could not find: librccl-tuner.so. librccl-tuner.so: cannot open shared object file: No such file or directory
+node-a:12345:12345 [0] NCCL INFO PROFILER/Plugin: Could not find: librccl-profiler.so.
+node-b:23456:23470 [1] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB [RO]; OOB eth1:10.0.0.2<0>
+node-a:12345:12350 [0] NCCL INFO NET/IB : Using [0]mlx5_0:1/IB [1]mlx5_1:1/IB [RO]; OOB eth1:10.0.0.1<0>
+node-a:12345:12350 [0] NCCL INFO Channel 00/0 : 0[5000] -> 1[26000] via P2P/IPC comm 0x1234 nRanks 16
+node-a:12345:12350 [0] NCCL INFO Channel 01/0 : 0[5000] -> 8[5000] via NET/IB comm 0x1234 nRanks 16
+node-b:23456:23470 [1] NCCL INFO Channel 00/0 : 8[5000] -> 9[26000] via P2P/IPC comm 0x5678 nRanks 16
+node-a:12345:12345 [0] NCCL INFO P2P Chunksize set to 131072
+node-b:23456:23456 [1] NCCL INFO P2P Chunksize set to 131072
+node-a:12345:12345 [0] NCCL INFO Optional unit Test failure count 0 during setup
+node-a:12345:12345 [0] NCCL INFO ncclCommInitRank_impl comm 0x1234 rank 0 nranks 16 cudaDev 0 busId 5000 - Init COMPLETE
+node-b:23456:23456 [1] NCCL INFO ncclCommInitRank_impl comm 0x5678 rank 8 nranks 16 cudaDev 0 busId 5000 - Init COMPLETE
+#
+#                                                              out-of-place                       in-place
+#       size         count      type   redop    root     time   algbw   busbw #wrong     time   algbw   busbw #wrong
+#        (B)    (elements)                               (us)  (GB/s)  (GB/s)            (us)  (GB/s)  (GB/s)
+     1048576        262144     float     sum      -1    116.5    9.00   16.88      0    113.9    9.20   17.26      0
+     2097152        524288     float     sum      -1    110.4   19.00   35.63      0    111.3   18.84   35.33      0
+     4194304       1048576     float     sum      -1    129.4   32.40   60.76      0    125.4   33.44   62.69      0
+node-a:12345:12345 [0] NCCL INFO Memory used = 1608500144
+node-b:23456:23456 [1] NCCL INFO Memory used = 1602208688
+# Errors with asterisks indicate errors that have exceeded the maximum threshold.
+# Out of bounds values : 0 OK
+# Avg bus bandwidth    : 87.6294

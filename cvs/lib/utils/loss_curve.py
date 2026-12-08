@@ -2,14 +2,14 @@
 Copyright 2025 Advanced Micro Devices, Inc.
 All rights reserved.
 
-Loss-curve PNG rendering for the JAX MaxText suite (row 32).
+Loss-curve PNG rendering shared by the training suites.
 
-Kept separate from the pure log parser (`maxtext_parsing.py`) because it does
-file I/O and lazily imports matplotlib. matplotlib is imported inside the
-function with the headless ``Agg`` backend so that importing this module never
-hard-requires the dependency, and a missing/broken matplotlib degrades to
-``None`` rather than failing the run -- the loss-curve verdict is computed
-independently of the plot.
+Kept separate from the suites' log/artifact parsers because it does file I/O
+and lazily imports matplotlib. matplotlib is imported inside the function with
+the headless ``Agg`` backend so that importing this module never hard-requires
+the dependency, and a missing/broken matplotlib degrades to ``None`` rather
+than failing the run -- the loss-curve verdict is computed independently of the
+plot.
 '''
 
 from __future__ import annotations

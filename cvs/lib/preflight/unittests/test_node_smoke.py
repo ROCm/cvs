@@ -14,6 +14,7 @@ from cvs.lib.preflight.node_smoke import (
     NodeSmokeCheck,
     build_node_smoke_flags,
     build_remote_node_smoke_command,
+    missing_socket_ifname_warning,
     parse_node_smoke_output,
     resolve_rdma_gid_index,
     resolve_rdma_interfaces,
@@ -25,7 +26,16 @@ from cvs.unittests.support import TMP
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
+    orch.config = {"env_vars": {}}
     return orch
+
+
+class TestMissingSocketIfnameWarning(unittest.TestCase):
+    def test_names_section_field_and_tier(self):
+        warning = missing_socket_ifname_warning("node_smoke_tier1", "Node Smoke Tier 2")
+        self.assertIn("node_smoke_tier1.nccl_socket_ifname", warning)
+        self.assertIn("Node Smoke Tier 2", warning)
+        self.assertIn("more than one IP interface", warning)
 
 
 class TestBuildNodeSmokeFlags(unittest.TestCase):
@@ -218,6 +228,102 @@ class TestNodeSmokeCheckRun(unittest.TestCase):
                 "venv_activate": "/home/testuser/envs/preflight/.venv/bin/activate",
             }
         }
+
+    def test_empty_ifname_with_tier2_warns_before_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        order = []
+        phdl.exec_cmd_list.side_effect = lambda *a, **k: order.append("exec") or {
+            "node0": "wrote /tmp/smoke/a.json status=PASS\n"
+        }
+
+        with patch.object(NodeSmokeCheck, "log_warning", side_effect=lambda message: order.append(message)):
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        warnings = [item for item in order if "nccl_socket_ifname" in item]
+        self.assertEqual(order[-1], "exec")
+        self.assertEqual(len(warnings), 1)
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertNotIn("NCCL_SOCKET_IFNAME", command)
+        self.assertNotIn("GLOO_SOCKET_IFNAME", command)
+
+    def test_empty_ifname_tier2_off_no_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"]["tier2_perf"] = False
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
+
+    def test_cluster_ifname_suppresses_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        log_warning.assert_not_called()
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
+
+    def test_empty_cluster_ifname_still_warns(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = ""
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier1.nccl_socket_ifname", log_warning.call_args.args[0])
+
+    def test_explicit_ifname_no_warning_and_gloo_follows(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"].update({"nccl_socket_ifname": "if0", "gloo_socket_ifname": ""})
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
+        self.assertIn("export GLOO_SOCKET_IFNAME=if0", command)
+
+    def test_explicit_gloo_ifname_wins(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "wrote /tmp/smoke/a.json status=PASS\n"}
+        cfg = self._config()
+        cfg["node_smoke"].update({"nccl_socket_ifname": "if0", "gloo_socket_ifname": "if1"})
+
+        NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
+        self.assertIn("export GLOO_SOCKET_IFNAME=if1", command)
+
+    def test_skipped_run_does_not_warn(self):
+        phdl = MagicMock()
+        cfg = self._config()
+        cfg["node_smoke"]["connectivity_mode"] = "skip"
+
+        with patch.object(NodeSmokeCheck, "log_warning") as log_warning:
+            results = NodeSmokeCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertTrue(results["skipped"])
+        log_warning.assert_not_called()
+        phdl.exec_cmd_list.assert_not_called()
 
     def test_exec_cmd_list_aligns_with_reachable_hosts_subset(self):
         """cmd_list[i] must match reachable_hosts[i]; non-target hosts get 'true'."""

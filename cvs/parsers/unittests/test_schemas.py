@@ -12,6 +12,7 @@ from cvs.lib.benchmark.aorta.aorta_config_loader import AortaVariantConfig
 from cvs.lib.benchmark.aorta.unittests.fixtures import variant_dict
 from cvs.parsers.schemas import (
     InferenceVariantConfig,
+    ClusterConfigFile,
     _ForbidWithHfId,
     PreflightConfigFile,
     check_container_network_env,
@@ -151,11 +152,35 @@ class TestInferenceVariantConfigPlaceholders(unittest.TestCase):
             ],
         )
 
+    def test_auto_detect_markers_rejected_like_changeme(self):
+        raw = inference_config()
+        raw["container"]["image"] = "<detect>"
+        raw["container"]["env"] = {"NCCL_IB_HCA": "<auto-detect>", SECRET: "<ambiguous a|b>"}
+        self.assertEqual(
+            problems(raw),
+            ["container: replace <changeme> with the value for your setup in image, env.NCCL_IB_HCA, env.<key>"],
+        )
+
     def test_comment_keys_are_not_checked_for_changeme(self):
         raw = inference_config()
         raw["_comment"] = "replace every <changeme> before running"
         raw["container"]["runtime"]["args"]["_volumes_example"] = ["<changeme>:/models:ro"]
         self.assertEqual(problems(raw), [])
+
+
+class TestClusterUsernamePlaceholder(unittest.TestCase):
+    NODES = {"10.0.0.1": {"bmc_ip": "NA", "vpc_ip": "10.0.0.1"}}
+
+    def test_any_placeholder_username_rejected(self):
+        for username in ("<changeme>", "<detect>", "<auto-detect>"):
+            with (
+                self.subTest(username=username),
+                self.assertRaisesRegex(ValidationError, "Username contains a placeholder"),
+            ):
+                ClusterConfigFile(username=username, priv_key_file="/k", node_dict=self.NODES)
+
+    def test_real_username_accepted(self):
+        self.assertEqual(ClusterConfigFile(username="jdoe", priv_key_file="/k", node_dict=self.NODES).username, "jdoe")
 
 
 class TestInferenceVariantConfigBlocks(unittest.TestCase):
@@ -286,6 +311,15 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
                 lines = problems(inference_config(**overrides))
                 self.assertEqual(len(lines), 1, lines)
                 self.assertIn(expected, lines[0])
+
+    def test_dp_must_divide_tp(self):
+        raw = inference_config()
+        raw["server_params"]["dp"] = 4
+        self.assertEqual(problems(raw), [])
+        raw["server_params"]["dp"] = 3
+        lines = problems(raw)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("tp must be a multiple of dp, got tp=8 dp=3", lines[0])
 
     def test_rejected_sweep_key_not_printed(self):
         raw = inference_config()
@@ -435,6 +469,19 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("accuracy.quant_parity.reference_config_stem:"))
 
+    def test_niah_enable_thinking_takes_a_bool(self):
+        for value in (None, True, False):
+            with self.subTest(value=value):
+                niah = {"type": "niah", "id": "niah_8k", "isl": 8192}
+                if value is not None:
+                    niah["enable_thinking"] = value
+                config = InferenceVariantConfig.model_validate(inference_config(accuracy={"custom_eval": [niah]}))
+                self.assertIs(config.accuracy.custom_eval[0].enable_thinking, value)
+        niah = {"type": "niah", "id": "niah_8k", "isl": 8192, "enable_thinking": "false"}
+        lines = problems(inference_config(accuracy={"custom_eval": [niah]}))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("enable_thinking", lines[0])
+
 
 class TestValidateConfigFileErrors(unittest.TestCase):
     def test_validate_config_file_errors_without_values(self):
@@ -567,6 +614,16 @@ class TestFillInfoSpecs(unittest.TestCase):
         self.assertEqual(thresholds[CELL], {})
 
 
+CLIENT_FIELDS = (
+    "benchmark_params.seed",
+    "benchmark_params.request_rate",
+    "benchmark_params.burstiness",
+    "benchmark_params.random_prefix_len",
+    "benchmark_params.tokenizer_mode",
+    "benchmark_params.client_args",
+)
+
+
 class TestNotImplemented(unittest.TestCase):
     def test_not_implemented_check_names_each_field_and_metric(self):
         raw = inference_config(
@@ -632,6 +689,31 @@ class TestNotImplemented(unittest.TestCase):
             "server_params.engine_args.speculative_config",
         )
         self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:5]))
+
+    def test_client_fields_off_default_named(self):
+        raw = inference_config()
+        raw["benchmark_params"].update(
+            {
+                "seed": 7,
+                "request_rate": 4.0,
+                "burstiness": 0.5,
+                "random_prefix_len": 16,
+                "tokenizer_mode": "slow",
+                "client_args": {"temperature": 0.0},
+            }
+        )
+        config = InferenceVariantConfig.model_validate(raw)
+        self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), list(CLIENT_FIELDS))
+
+    def test_client_fields_at_default_not_named(self):
+        config = InferenceVariantConfig.model_validate(inference_config())
+        self.assertEqual(not_implemented_names(config, fields=CLIENT_FIELDS), [])
+        for rate in (float("inf"), "INF"):
+            with self.subTest(request_rate=rate):
+                raw = inference_config()
+                raw["benchmark_params"]["request_rate"] = rate
+                config = InferenceVariantConfig.model_validate(raw)
+                self.assertEqual(not_implemented_names(config, fields=("benchmark_params.request_rate",)), [])
 
     def test_threshold_accuracy_sections(self):
         accuracy = {"custom_eval": {"niah": {"pass_rate": {"kind": "min", "value": 0.8}}}}

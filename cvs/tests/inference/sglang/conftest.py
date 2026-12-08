@@ -54,6 +54,7 @@ from cvs.lib.report.benchmark_metric_registry import (
     stamp_benchmark_metric_rows_on_report,
 )
 from cvs.lib.report.render.perf_metric_table import render_benchmark_metrics_html
+from cvs.lib.report.registry import bind_runtime_provenance
 from cvs.lib.report.subtest_reports import is_subtest_report
 from cvs.lib.utils_lib import (
     get_model_from_rocm_smi_output,
@@ -359,6 +360,7 @@ def orch(request, cluster_dict, variant_config, lifecycle):
             inf.get("decode_coordinator_addr") or hosts[1],
         )
     o = _create_container_orchestrator(cluster, variant_config)
+    bind_runtime_provenance(run_nodes=",".join(hosts))
 
     yield o
 

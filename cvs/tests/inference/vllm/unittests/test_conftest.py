@@ -35,6 +35,17 @@ class TestVllmMetricReportHook(unittest.TestCase):
         self.assertIsNone(lifecycle.model_load_s)
         self.assertIsNone(lifecycle.model_load_memory_mb)
 
+    def test_single_target_records_scoped_execution_host(self):
+        variant = SimpleNamespace(
+            server_params=SimpleNamespace(pp=1),
+            bind_effective_topology=mock.Mock(),
+        )
+        orch = SimpleNamespace(hosts=["node-a"])
+        with mock.patch.object(vllm_conftest, "bind_runtime_provenance") as bind:
+            targets = vllm_conftest.vllm_targets.__wrapped__(orch, variant, "single")
+        self.assertEqual(targets, (("node-a",),))
+        bind.assert_called_once_with(run_nodes="node-a")
+
     def test_collection_order_keeps_teardown_last(self):
         names = [
             "test_teardown",
@@ -55,6 +66,18 @@ class TestVllmMetricReportHook(unittest.TestCase):
                 "test_accuracy_eval",
                 "test_teardown",
             ],
+        )
+
+    def test_wide_ep_mori_runs_after_launch_and_before_teardown(self):
+        names = ["test_teardown", "test_wide_ep_mori", "test_discover_topology", "test_launch_container"]
+        items = [SimpleNamespace(originalname=name, name=name) for name in names]
+
+        with mock.patch.object(vllm_conftest, "validate_vllm_execution_mode"):
+            vllm_conftest.pytest_collection_modifyitems(SimpleNamespace(), items)
+
+        self.assertEqual(
+            [item.originalname for item in items],
+            ["test_launch_container", "test_wide_ep_mori", "test_discover_topology", "test_teardown"],
         )
 
     def test_makereport_attaches_and_stamps_metric_panel(self):

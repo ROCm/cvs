@@ -26,6 +26,7 @@ from cvs.lib.preflight.node_smoke import (
     _normalize_mode,
     get_nested_config,
     get_preflight_nested,
+    missing_socket_ifname_warning,
     resolve_rdma_gid_index,
     resolve_rdma_interfaces,
 )
@@ -357,6 +358,10 @@ class Tier3InfoCheck(PreflightCheck):
         preflight_flags = self._preflight_flags()
         hosts_set = set(hosts)
         host_ranks = {host: rank for rank, host in enumerate(hosts)}
+
+        cluster_env = self.orch.config.get("env_vars") or {}
+        if not self.nccl_socket_ifname and not cluster_env.get("NCCL_SOCKET_IFNAME"):
+            self.log_warning(missing_socket_ifname_warning(NODE_SMOKE_TIER3_SECTION, NODE_SMOKE_TIER3_LABEL))
 
         self.log_info(
             f"Launching {NODE_SMOKE_TIER3_LABEL} on {nnodes} node(s) "

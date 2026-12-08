@@ -8,7 +8,12 @@ from cvs.lib.report.rundeck.payload import build_rundeck_payload
 from cvs.lib.report.rundeck.render import render_rundeck_html
 
 MIB = 1 << 20
-VARIANT = {"hosts": ["host-a", "host-b"], "initiator": "host-a", "mori_device_list": "rdma0,rdma1,rdma2"}
+VARIANT = {
+    "hosts": ["host-a", "host-b"],
+    "initiator": "host-a",
+    "target": "host-b",
+    "mori_device_list": "rdma0,rdma1,rdma2",
+}
 READ = "MORI-IO READ · node01 → node00"
 WRITE = "MORI-IO WRITE · node00 → node01"
 IBGDA = "IBGDA WRITE · rdma0 → rdma1 inside each node"
@@ -83,11 +88,15 @@ class TestRecordIo(unittest.TestCase):
 
 class TestGroups(unittest.TestCase):
     def test_titles_name_the_direction_from_the_initiator(self):
-        for initiator, read, write in (("host-a", READ, WRITE), ("host-b", WRITE.replace("WRITE", "READ"), None)):
+        for initiator, target, read, write in (
+            ("host-a", "host-b", READ, WRITE),
+            ("host-b", "host-a", WRITE.replace("WRITE", "READ"), None),
+        ):
             with self.subTest(initiator=initiator):
                 store = {}
-                record_io_results(store, _case("io_read", {0: 40.0}), variant={**VARIANT, "initiator": initiator})
-                record_io_results(store, _case("io_write", {0: 40.0}), variant={**VARIANT, "initiator": initiator})
+                variant = {**VARIANT, "initiator": initiator, "target": target}
+                record_io_results(store, _case("io_read", {0: 40.0}), variant=variant)
+                record_io_results(store, _case("io_write", {0: 40.0}), variant=variant)
                 titles = list(store["groups"])
                 self.assertEqual(titles[0], read)
                 if write:
@@ -95,8 +104,24 @@ class TestGroups(unittest.TestCase):
                 else:
                     self.assertEqual(titles[1], "MORI-IO WRITE · node01 → node00")
 
+    def test_titles_follow_the_recorded_target(self):
+        # With master_addr on n1 the I/O runs n1 <-> n2, not n1 <-> n0, the first other host.
+        variant = {**VARIANT, "hosts": ["n0", "n1", "n2", "n3"], "initiator": "n1", "target": "n2"}
+        store = {}
+        record_io_results(store, _case("io_read", {0: 40.0}), variant=variant)
+        record_io_results(store, _case("io_write", {0: 40.0}), variant=variant)
+        self.assertEqual(
+            list(store["groups"])[:2], ["MORI-IO READ · node02 → node01", "MORI-IO WRITE · node01 → node02"]
+        )
+
     def test_titles_fall_back_without_run_facts(self):
-        for variant in (None, {"hosts": ["host-a"], "initiator": "host-a"}, {**VARIANT, "initiator": "other"}):
+        no_target = {k: v for k, v in VARIANT.items() if k != "target"}
+        for variant in (
+            None,
+            {"hosts": ["host-a"], "initiator": "host-a", "target": None},
+            {**VARIANT, "initiator": "other"},
+            no_target,
+        ):
             with self.subTest(variant=variant):
                 store = record_io_results({}, _case("io_write", {0: 40.0}), variant=variant)
                 self.assertEqual(list(store["groups"]), ["MORI-IO WRITE"])

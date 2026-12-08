@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from pydantic import ConfigDict, Field, create_model, model_validator
 
 from cvs.lib.utils.config_loader import BaseVariantConfig, substitute_config
+from cvs.lib.utils.placeholders import is_placeholder
 
 
 # Runtime field declarations keep these schemas compatible with the repository's
@@ -83,7 +84,7 @@ def _reject_placeholders(value, path=()):
     if isinstance(value, str):
         opaque = any(path[: len(prefix)] == prefix for prefix in _OPAQUE_FIELDS)
         unresolved = _CVS_PLACEHOLDER.search(value) or (not opaque and _UNKNOWN_PLACEHOLDER.search(value))
-        if "<changeme>" in value.lower() or unresolved:
+        if is_placeholder(value) or unresolved:
             raise ValueError(f"Unresolved configuration placeholder: {value!r}")
     elif isinstance(value, dict):
         for key, item in value.items():

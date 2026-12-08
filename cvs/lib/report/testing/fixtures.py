@@ -13,6 +13,7 @@ def generic_variant():
         enforce_thresholds=True,
         run_card=SimpleNamespace(upstream_run_url=""),
         params=SimpleNamespace(driver="6.2", tensor_parallelism=8, nnodes=1),
+        server_params=SimpleNamespace(model="org/example-model", tp=8, pp=1, dp=1, ep=False),
         thresholds={
             "ISL=1024,OSL=1024,TP=8,CONC=128": {
                 "client.output_throughput": {"kind": "min_tok_s", "value": 1000.0},

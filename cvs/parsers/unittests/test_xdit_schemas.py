@@ -133,6 +133,15 @@ class TestPytorchXditDistributedSchemas(unittest.TestCase):
         self.assertEqual(validated.config.example_nccl_socket_ifname, "eno0")
         self.assertEqual(validated.config.example_gloo_socket_ifname, "eno0")
 
+    def test_wan_paths_reject_every_placeholder_form(self):
+        for value in ("<changeme>", "<auto-detect>", "/home/<changeme-user>"):
+            raw = {
+                "config": {"hf_home": value, "output_base_dir": "/home/user/out", "nnodes": 2},
+                "benchmark_params": _wan_benchmark_params(),
+            }
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "hf_home contains a placeholder"):
+                PytorchXditWanConfigFile.model_validate(raw)
+
     def test_flux_config_accepts_example_nccl_hints(self):
         raw = {
             "config": {

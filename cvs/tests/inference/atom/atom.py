@@ -176,7 +176,7 @@ def _collection_raw(config_file, pytestconfig):
 def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
     if not config_file or not os.path.isfile(config_file):
-        raise pytest.UsageError(f"--config_file not found or not specified: {config_file!r}")
+        return
     raw = _collection_raw(config_file, metafunc.config)
     if "accuracy_task" in metafunc.fixturenames:
         task_ids = [t["id"] for t in raw.get("accuracy", {}).get("tasks", [])]

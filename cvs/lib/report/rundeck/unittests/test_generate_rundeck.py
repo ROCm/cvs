@@ -5,17 +5,20 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from _pytest.stash import Stash
 
 from cvs.lib.report.auto_register import try_auto_register_suite_report
 from cvs.lib.report.profile import load_json_profile
 from cvs.lib.report.profiles.hooks.rccl_session import variant_from_config
 from cvs.lib.report.rundeck.generate_rundeck import generate_rundeck, pytest_session_failed
 from cvs.lib.report.rundeck.unittests.test_rccl_payload import _graph
+from cvs.lib.report.run_record import mark_run_started
 from cvs.lib.report.testing.fixtures import generic_variant, two_cell_inf_res
 from cvs.lib.report_plugins import HtmlReportManager
 
@@ -121,6 +124,64 @@ class TestGenerateRundeck(unittest.TestCase):
                 payload = json.loads(artifacts["json"].read_text(encoding="utf-8"))
                 self.assertEqual(payload["overall_status"], expected)
                 self.assertNotIn("pytest_failed", store)
+
+    def test_runtime_nodes_override_cluster_file_at_publication(self):
+        cluster_file = self.root / "cluster.json"
+        cluster_file.write_text(json.dumps({"node_dict": {"node-a": {}, "node-b": {}, "node-c": {}}}), encoding="utf-8")
+        session, manager = self.make_session("rccl_perf")
+        store = {
+            "cvs_results_dict": _graph(),
+            "variant_config": variant_from_config({}, {}),
+            "runtime_provenance": {"run_nodes": "node-b"},
+        }
+        with (
+            patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store),
+            patch(
+                "cvs.lib.report.rundeck.generate_rundeck.build_inference_report_provenance",
+                return_value={"cluster_file": str(cluster_file)},
+            ),
+        ):
+            artifacts = generate_rundeck(session, manager)
+        provenance = json.loads(artifacts["json"].read_text(encoding="utf-8"))["provenance"]
+        self.assertEqual(provenance["run_nodes"], "node-b")
+        self.assertEqual(provenance["run_node_count"], "1")
+
+    def test_published_json_contains_marked_run_and_cluster_nodes(self):
+        cluster_file = self.root / "cluster.json"
+        cluster_file.write_text(json.dumps({"node_dict": {"node-b": {}, "node-a": {}}}), encoding="utf-8")
+        session, manager = self.make_session("rccl_perf")
+        session.config.stash = Stash()
+        mark_run_started(session.config, wall_clock=datetime(2026, 12, 2, 10, tzinfo=timezone.utc), monotonic=100.0)
+        store = {"cvs_results_dict": _graph(), "variant_config": variant_from_config({}, {})}
+        with (
+            patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store),
+            patch(
+                "cvs.lib.report.rundeck.generate_rundeck.build_inference_report_provenance",
+                return_value={"cluster_file": str(cluster_file)},
+            ),
+            patch("cvs.lib.report.run_record.datetime") as clock,
+            patch("cvs.lib.report.run_record.time.monotonic", return_value=165.0),
+        ):
+            clock.now.return_value = datetime(2026, 12, 2, 10, 1, 5, tzinfo=timezone.utc)
+            artifacts = generate_rundeck(session, manager)
+
+        payload = json.loads(artifacts["json"].read_text(encoding="utf-8"))
+        self.assertEqual(
+            {
+                key: payload["provenance"][key]
+                for key in ("run_started_at", "run_finished_at", "run_elapsed_s", "run_nodes", "run_node_count")
+            },
+            {
+                "run_started_at": "2026-12-02 10:00:00 UTC",
+                "run_finished_at": "2026-12-02 10:01:05 UTC",
+                "run_elapsed_s": "65",
+                "run_nodes": "node-a,node-b",
+                "run_node_count": "2",
+            },
+        )
+        rows = {label: value for label, value, _link in payload["run_card_display"]}
+        self.assertEqual(rows["Elapsed"], "1 min 05 s")
+        self.assertEqual(rows["Node set"], "2: node-a, node-b")
 
     def test_inference_profiles_keep_model_titles_viewers_and_ci_summaries(self):
         for suite in ("vllm", "sglang", "atom"):

@@ -24,6 +24,7 @@ import shlex
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from cvs.lib import globals
+from cvs.lib.utils.placeholders import is_placeholder
 from cvs.lib.inference.xdit.xdit_flux_job import (
     DEFAULT_BENCHMARK_TIMEOUT_S,
     DEFAULT_MASTER_PORT,
@@ -723,7 +724,7 @@ def resolve_host_path_for_container_mount(
 
 def _is_placeholder_mount_path(host_path: str) -> bool:
     normalized = str(host_path).strip().lower()
-    return normalized.startswith("/path/to/") or "<changeme>" in normalized
+    return normalized.startswith("/path/to/") or is_placeholder(normalized)
 
 
 def validate_wan_xfuser_mounts(

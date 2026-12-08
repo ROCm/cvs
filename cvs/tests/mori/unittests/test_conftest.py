@@ -153,6 +153,7 @@ class TestRunDeckFixtures(unittest.TestCase):
                 'container_image': 'img:1',
                 'hosts': ['n0', 'n1'],
                 'initiator': 'n0',
+                'target': 'n1',
                 'mori_commit': None,
             },
         )
@@ -161,6 +162,7 @@ class TestRunDeckFixtures(unittest.TestCase):
         variant = self._variant({'env': {}, 'master_addr': 'n1'}, 'container')
         self.assertEqual(variant['initiator'], 'n1')
         self.assertEqual(variant['hosts'], ['n0', 'n1'])
+        self.assertEqual(variant['target'], 'n0')
 
     def test_baremetal_variant_reports_no_image(self):
         # The merged container block may still carry an image, but nothing is launched under baremetal.

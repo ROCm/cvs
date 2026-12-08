@@ -25,6 +25,7 @@ from cvs.unittests.support import TMP
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
+    orch.config = {"env_vars": {}}
     return orch
 
 
@@ -182,6 +183,84 @@ class TestTier3InfoCheckRun(unittest.TestCase):
                 "venv_activate": "/home/testuser/envs/preflight/.venv/bin/activate",
             },
         }
+
+    def test_empty_ifname_warns_before_launch(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        order = []
+        phdl.exec_cmd_list.side_effect = lambda *a, **k: order.append("exec") or {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
+        }
+
+        with patch.object(Tier3InfoCheck, "log_warning", side_effect=lambda message: order.append(message)):
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        warnings = [item for item in order if "node_smoke_tier3.nccl_socket_ifname" in item]
+        self.assertEqual(order[-1], "exec")
+        self.assertEqual(len(warnings), 1)
+
+    def test_explicit_ifname_no_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
+        }
+        cfg = self._config()
+        cfg["tier3_info"]["nccl_socket_ifname"] = "if0"
+
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertFalse(any("nccl_socket_ifname" in call.args[0] for call in log_warning.call_args_list))
+        command = phdl.exec_cmd_list.call_args.args[0][0]
+        self.assertIn("export NCCL_SOCKET_IFNAME=if0", command)
+        self.assertIn("export GLOO_SOCKET_IFNAME=if0", command)
+
+    def test_cluster_ifname_suppresses_warning(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
+        }
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = "if0"
+
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            Tier3InfoCheck(orch, ["node0"], self._config()).run()
+
+        log_warning.assert_not_called()
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
+
+    def test_empty_cluster_ifname_still_warns(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
+        }
+        orch = _make_orch(phdl)
+        orch.config["env_vars"]["NCCL_SOCKET_IFNAME"] = ""
+
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            Tier3InfoCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier3.nccl_socket_ifname", log_warning.call_args.args[0])
+
+    def test_tier3_does_not_inherit_tier1_ifname(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
+        }
+        cfg = self._config()
+        cfg["node_smoke"]["nccl_socket_ifname"] = "if0"
+
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], cfg).run()
+
+        self.assertEqual(log_warning.call_count, 1)
+        self.assertIn("node_smoke_tier3.nccl_socket_ifname", log_warning.call_args.args[0])
+        self.assertNotIn("export NCCL_SOCKET_IFNAME=", phdl.exec_cmd_list.call_args.args[0][0])
 
     def test_parallel_ssh_launch(self):
         phdl = MagicMock()

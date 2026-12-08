@@ -26,6 +26,7 @@ from pydantic import field_validator
 
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Allow, _Forbid, substitute_config
 from cvs.lib.training.jaxmaxtext.utils.maxtext_parsing import GATED_METRICS
+from cvs.lib.utils.placeholders import is_placeholder
 
 
 class Tokenizer(_Forbid):
@@ -43,16 +44,16 @@ class NcclConfig(_Allow):
     @field_validator("ib_hca_list", "ib_hca", "socket_ifname", "gloo_socket_ifname", "ib_gid_index")
     @classmethod
     def _reject_changeme(cls, v, info):
-        """Hard-exit when a cluster-specific RDMA/NIC field is left as '<changeme>'.
+        """Hard-exit when a cluster-specific RDMA/NIC field is left as a placeholder.
 
         These device/interface names are cluster-specific and shipped as
         '<changeme>' placeholders (see the sibling _example_* values). Running a
         distributed job with them unresolved would silently use the wrong
         NIC/RDMA devices, so fail loudly at config load instead.
         """
-        if isinstance(v, str) and "<changeme>" in v.lower():
+        if is_placeholder(v):
             raise ValueError(
-                f"nccl.{info.field_name} is still '<changeme>'. Set your cluster's RDMA/NIC "
+                f"nccl.{info.field_name} is still a placeholder such as '<changeme>'. Set your cluster's RDMA/NIC "
                 "device/interface (see the sibling _example_* value) before running distributed training."
             )
         return v
@@ -426,9 +427,9 @@ def normalize_training_config(raw):
     # device selection shipped as <changeme>); running with these would silently
     # use the wrong NIC/RDMA devices.
     for k, v in env.items():
-        if isinstance(v, str) and "<changeme>" in v.lower():
+        if is_placeholder(v):
             raise ValueError(
-                f"container.env['{k}'] is still '<changeme>'. Set your cluster's "
+                f"container.env['{k}'] is still a placeholder such as '<changeme>'. Set your cluster's "
                 "value (RDMA/NIC device, interface, ...) before running."
             )
 

@@ -15,7 +15,7 @@ and the log-parsing/metric helpers.
 | `jaxmaxtext_training_lib.py` | `MaxTextTrainingJob` — one training run driven entirely through an injected `ContainerOrchestrator` (no direct SSH/Docker). |
 | `utils/training_config_loader.py` | Pydantic v2 config schema + loader (`load_training_variant`, `validate_thresholds_cover_training`). |
 | `utils/maxtext_parsing.py` | Pure log parsing: per-step metrics, aggregates, checkpoint I/O timings, convergence, loss-curve sampling. |
-| `utils/loss_curve.py` | Renders the per-sweep training-loss PNG and the decreasing-trend check. |
+| `cvs/lib/utils/loss_curve.py` | Renders the per-sweep training-loss PNG and the decreasing-trend check (shared with other training suites). |
 | `unittests/` | `unittest` tests for the above, using a mock orchestrator (no live cluster). |
 
 ## `jaxmaxtext_training_lib.py`

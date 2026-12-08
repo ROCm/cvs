@@ -13,7 +13,7 @@ MORI tests measure RDMA put, write, and I/O throughput using the MORI tree in ``
 Prerequisites
 =============
 
-- A cluster file that lists the nodes for this run. The ``no_of_nodes`` field in the MORI config is not read. Node count is the number of nodes in the cluster file.
+- A cluster file that lists at least two nodes for this run. The ``no_of_nodes`` field in the MORI config is not read. The single-node tests run on every node in the cluster file. The I/O tests run on two: ``master_addr`` and the node after it in the cluster file.
 - For the shipped ``orchestrator`` value ``container``: Docker on the hosts, a GPU image with ROCm (including ``hipcc``) and torch, and ``/dev/dri`` plus ``/dev/kfd``. This value overrides the cluster file for this suite. Set ``orchestrator`` to ``baremetal`` to run on the host instead.
 - Passwordless sudo on the hosts if you want the dmesg scan. The scan reads host ``dmesg`` on every node even when the benchmarks run in a container. ``test_verify_dmesg`` skips only when ``orch.sudo_prefix()`` is empty (which uses the head node's ``sudo -n true`` result).
 - ``prettytable`` where ``benchmark.py`` runs. In a container, ``test_install_container_packages`` runs ``pip3 install prettytable``. On bare metal, ``install_mori`` installs it into ``<mori_dir>/site``. If you skip ``install_mori`` on bare metal, the host needs ``prettytable``.
@@ -196,6 +196,10 @@ Search the pytest log for ``FAIL -``. The test then ends with ``Following FAILUR
      - The ``bw(GB)`` column was under ``expected_results.ibgda_write`` ``max_bw`` for that byte size. ``avg_lat`` in that block is not compared.
    * - ``master_addr <addr> is not one of the cluster hosts``
      - ``master_addr`` is not in the cluster file node list.
+   * - ``MORI IO needs 2 nodes; the cluster has 1``
+     - The cluster file lists one node. The I/O tests need two.
+   * - ``cannot resolve MORI-IO host`` or ``resolves to loopback``
+     - The host where CVS runs cannot turn that cluster host name into an address the other nodes can reach. List the host by IP address in the cluster file.
    * - ``MORI IO benchmark did not finish within 600s``
      - That host's log never gained ``MORI_IO_EXIT_CODE=``.
    * - ``MORI IO benchmark exited with code``
