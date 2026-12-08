@@ -165,6 +165,20 @@ class TestReuse(FactsCase):
         self.assertFalse(result.provenance['verified'])
         self.assertTrue(result.provenance['reused'])
 
+    def test_hand_written_file_is_refused_with_golden_node(self):
+        self.write_facts({'rocm_version': '6.4.1'})
+        with self.assertRaises(FactsError) as ctx:
+            self.prepare(golden_node='10.0.0.1')
+        self.assertIn(
+            'has no _provenance, so it cannot show it was read from --golden_node 10.0.0.1', str(ctx.exception)
+        )
+
+    def test_provenance_that_is_not_an_object_counts_as_missing(self):
+        self.write_facts({'_provenance': 'by hand', 'rocm_version': '6.4.1'})
+        result, out = self.prepare()
+        self.assertIn('has no _provenance', out)
+        self.assertFalse(result.provenance['verified'])
+
     def test_unverified_source_is_warned(self):
         self.write_facts(facts_document(self.cluster_sha, verified=False))
         _, out = self.prepare()

@@ -328,6 +328,13 @@ def _check_requirements(data, suites):
             problems.append(f'{where}: {req_id} has no guide_requirements entry')
             continue
         problems += _check_requirement(req_id, block, enabled is True, data['suite_inputs'], suites)
+    for req_id, block in blocks.items():
+        if req_id in seen or req_id.startswith('_'):
+            continue
+        if not isinstance(block, dict):
+            problems.append(f'guide_requirements.{req_id}: must be an object')
+            continue
+        problems += _check_requirement(req_id, block, False, data['suite_inputs'], suites)
     return problems
 
 
@@ -344,9 +351,11 @@ def _check_requirement(req_id, block, enabled, suite_inputs, suites):
         return problems + [f'{where}: tests must be a list of test names']
     if WHOLE_SUITE in tests and len(tests) > 1:
         problems.append(f'{where}: "{WHOLE_SUITE}" (the whole suite) must be the only entry in tests')
+    suite = block['test_suite_name']
+    if suite is not None and not (isinstance(suite, str) and suite):
+        return problems + [f'{where}: test_suite_name must be a suite name or null']
     if not enabled:
         return problems
-    suite = block['test_suite_name']
     if 'test_suites' in block:
         problems.append(f'{where}: test_suites (one requirement verified by several suites) is not supported yet')
     if suite is None:

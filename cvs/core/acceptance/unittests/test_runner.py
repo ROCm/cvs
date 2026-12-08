@@ -8,6 +8,7 @@ from unittest import mock
 
 from cvs.core.acceptance import runner
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY
+from cvs.core.acceptance.generate import config_location
 from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest, junit_xml
 from cvs.core.acceptance.unittests.test_generate import in_process_generator
 
@@ -144,6 +145,15 @@ class TestStops(RunnerCase):
         self.assert_stopped('--config_gen_dir', config_gen_dir='../out')
         self.assertEqual(self.attempts(), [])
 
+    def test_config_gen_dir_must_not_take_a_name_cvs_accept_uses(self):
+        for name in ('acceptance_manifest.json', 'junit', 'suites/x', '.', 'acceptance_compliance_summary.json'):
+            self.assert_stopped('is a name cvs accept uses', config_gen_dir=name)
+
+    def test_filesystem_error_before_any_suite(self):
+        with open(os.path.join(self.dir, 'blocked'), 'w', encoding='utf-8') as handle:
+            handle.write('a file, not a folder')
+        self.assert_stopped('ERROR:', workspace='blocked')
+
     def test_config_gen_dir_flag_overrides_the_manifest(self):
         self.run_accept(config_gen_dir='mine')
         [name] = self.attempts()
@@ -160,9 +170,10 @@ class TestStops(RunnerCase):
         self.assertIn('Generated 1 config(s)', out)
         [name] = self.attempts()
         gen_dir = os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'acceptance_configs')
-        with open(os.path.join(gen_dir, 'site', 'a_config.json'), encoding='utf-8') as handle:
+        location = config_location(os.path.join(self.dir, 'a_config.json'))
+        with open(os.path.join(gen_dir, location), encoding='utf-8') as handle:
             self.assertEqual(json.load(handle)['a']['path'], '/opt/a')
-        self.assertTrue(os.path.isfile(os.path.join(gen_dir, '_overrides', 'site', 'a_config.json')))
+        self.assertTrue(os.path.isfile(os.path.join(gen_dir, '_overrides', location)))
 
     def test_unanswered_field_stops_before_anything_runs(self):
         self.write_json('manifest.json', base_manifest())
@@ -248,6 +259,17 @@ class TestRun(RunnerCase):
         self.assertIn('interrupted', out)
         [name] = self.attempts()
         self.assertTrue(self.summary(name)['interrupted'])
+
+    def test_summary_that_cannot_be_written(self):
+        with mock.patch('cvs.core.acceptance.runner.write_summary', side_effect=OSError('disk full')):
+            code, _, err = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_FAILED)
+        self.assertIn('could not write', err)
+        self.assertIn('disk full', err)
+
+    def test_skip_install_runs_only_the_suites(self):
+        code, out, _ = self.run_accept(dry_run=False, skip_install=True)
+        self.assertEqual(code, runner.EXIT_PASSED)
 
     def test_interrupt_before_any_suite(self):
         with mock.patch('cvs.core.acceptance.runner.generate_configs', side_effect=KeyboardInterrupt):

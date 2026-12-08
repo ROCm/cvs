@@ -16,7 +16,7 @@ import sys
 from datetime import datetime
 
 from cvs.core.acceptance import PREVIEW_NOTICE
-from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, Attempt
+from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY, SUMMARY_NAME, Attempt
 from cvs.core.acceptance.evidence import collect_evidence
 from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
@@ -31,6 +31,8 @@ EXIT_PASSED = 0
 EXIT_FAILED = 1
 EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
+# Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites')
 
 
 class AcceptError(Exception):
@@ -64,10 +66,13 @@ def prepare(args):
         )
     cluster = load_cluster_file(args.cluster_file)
     manifest = load_manifest(args.manifest)
-    plan = build_plan(manifest)
+    plan = build_plan(manifest, args.skip_install)
     gen_dir = args.config_gen_dir or manifest.config_gen_dir
     if not is_inside_attempt(gen_dir):
         raise AcceptError(f'--config_gen_dir {gen_dir!r} must be a relative path inside the attempt folder')
+    first = os.path.normpath(gen_dir).replace('\\', '/').split('/')[0]
+    if first in RESERVED_NAMES or first == '.':
+        raise AcceptError(f'config_gen_dir {gen_dir!r} is a name cvs accept uses in the attempt folder; pick another')
 
     attempt = Attempt.create(args.workspace or DEFAULT_WORKSPACE, dry_run=args.dry_run)
     attempt.use_config_gen_dir(gen_dir)
@@ -95,7 +100,7 @@ def run_acceptance(args):
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
-    except (ManifestError, AcceptError, FactsError, GenerateError) as exc:
+    except (ManifestError, AcceptError, FactsError, GenerateError, OSError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
         print('No suite has run.', file=sys.stderr, flush=True)
         return EXIT_STOPPED
@@ -103,7 +108,7 @@ def run_acceptance(args):
         print('Interrupted before any suite ran.', file=sys.stderr, flush=True)
         return EXIT_INTERRUPTED
 
-    execution = execute_plan(plan, attempt, args.cluster_file, args.skip_install, args.fail_fast)
+    execution = execute_plan(plan, attempt, args.cluster_file, args.fail_fast)
     judgement = judge(plan, execution)
     say()
     say(execution.describe())
@@ -124,7 +129,11 @@ def run_acceptance(args):
         round((finished - started).total_seconds()),
     )
     summary = build_summary(plan, attempt, facts, generated, execution, judgement, evidence)
-    write_summary(attempt.summary_path, summary)
+    try:
+        write_summary(attempt.summary_path, summary)
+    except OSError as exc:
+        print(f'ERROR: could not write {attempt.summary_path}: {exc}', file=sys.stderr, flush=True)
+        return EXIT_INTERRUPTED if execution.interrupted else EXIT_FAILED
     say()
     say(PREVIEW_NOTICE)
     say(summary['display_verdict'])

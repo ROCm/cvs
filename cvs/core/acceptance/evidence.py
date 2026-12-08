@@ -15,13 +15,13 @@ and empty so the summary's shape stays the same when they are.
 import getpass
 import hashlib
 import os
-import re
 import socket
 import subprocess  # nosec B404 - runs git with an argument list to describe the CVS checkout
 import sys
 
 import cvs
 from cvs.core.acceptance.manifest import is_pending
+from cvs.lib.support_matrix.support_matrix_lib import parse_version
 from cvs.main import get_version
 
 GIT_TIMEOUT_SECONDS = 10
@@ -87,15 +87,14 @@ def describe_environment(manifest, cluster_file, cluster, facts, started_at, fin
     }
 
 
-def _version(text):
-    return tuple(int(part) for part in re.findall(r'\d+', str(text))[:3])
-
-
 def _compare(field, expected, measured):
     if measured is None:
         return BKC_NOT_EVALUATED
     if field == 'rocm_min_version':
-        return BKC_MATCH if _version(measured) >= _version(expected) else BKC_MISMATCH
+        measured_version, minimum = parse_version(measured), parse_version(expected)
+        if measured_version is None or minimum is None:
+            return BKC_NOT_EVALUATED
+        return BKC_MATCH if measured_version >= minimum else BKC_MISMATCH
     return BKC_MATCH if str(measured).strip() == str(expected).strip() else BKC_MISMATCH
 
 

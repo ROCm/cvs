@@ -15,6 +15,7 @@ generator runs, so the exact input of every call can be inspected afterwards.
 '''
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -125,6 +126,8 @@ def global_entries(config, global_overrides, owned):
     """
     entries, skipped = {}, []
     for key, value in global_overrides.items():
+        if is_pending(value):
+            continue
         try:
             planned = match_overrides(config, {key: value})
         except GenerationError:
@@ -144,13 +147,15 @@ def config_location(base):
     """Where a base config's generated copy goes, relative to the config folder.
 
     A shipped config keeps its path under cvs/input/config_file, so two configs of the same
-    name in different categories never collide; a site's own config goes under ``site/``.
+    name in different categories never collide. A site's own config goes under ``site/``, in a
+    folder named after its full path for the same reason.
     """
     shipped_root = resolve_config_file('cvs/input/config_file', '.')
     real, root = os.path.realpath(base), os.path.realpath(shipped_root)
     if os.path.commonpath([real, root]) == root:
         return os.path.relpath(real, root)
-    return os.path.join('site', os.path.basename(base))
+    folder = hashlib.sha256(real.encode('utf-8')).hexdigest()[:8]
+    return os.path.join('site', folder, os.path.basename(base))
 
 
 def _load(path):
@@ -207,10 +212,11 @@ def build_overrides(config, runs, tokens, bkc):
         for key, value in run.inputs.config_overrides.items():
             if key.startswith('_'):
                 continue
+            value = expand_tokens(value, tokens)
             if is_pending(value):
                 pending.append((run.suite, key, value))
                 continue
-            suite_overrides[key] = expand_tokens(value, tokens)
+            suite_overrides[key] = value
         entries, run_notes = bkc_overrides(bkc, run.suite, config)
         bkc_entries.update(entries)
         notes.extend(run_notes)
@@ -253,6 +259,8 @@ def apply_threshold_overrides(result, runs):
             raise GenerateError(f'{result.config_file}: the threshold file {name} was not copied beside the config')
         return
     thresholds = _load(path)
+    if not isinstance(thresholds, dict):
+        raise GenerateError(f'{os.path.basename(path)} does not hold a JSON object')
     unknown = sorted(cell for cell in merged if cell not in thresholds)
     if unknown:
         known = ', '.join(sorted(c for c in thresholds if not c.startswith('_')))
@@ -261,6 +269,8 @@ def apply_threshold_overrides(result, runs):
             f'its cells are: {known}'
         )
     for cell, metrics in merged.items():
+        if not isinstance(thresholds[cell], dict):
+            raise GenerateError(f'{os.path.basename(path)} cell {cell} is not an object of metrics')
         thresholds[cell].update(metrics)
     _write_json(path, thresholds)
 
@@ -269,7 +279,7 @@ def generate_configs(plan, attempt, facts):
     """Generate one config per distinct base config of ``plan`` and point each run at its config."""
     tokens = resolve_globals(plan.manifest.global_overrides)
     groups = {}
-    for run in plan.runs:
+    for run in plan.active_runs:
         groups.setdefault(os.path.realpath(run.inputs.config_path), []).append(run)
 
     generated = []
@@ -331,23 +341,25 @@ def unresolved_fields(generated):
 
 def format_unresolved(fields, generated, attempt):
     """The message the run stops with: every unanswered field, by file, and how to answer it."""
-    users = {}
+    users, thresholds = {}, set()
     for config in generated:
         users[config.output] = config.suites
         if config.threshold:
             users[config.threshold] = config.suites
+            thresholds.add(config.threshold)
     files = {}
     for path, key, markers in fields:
         files.setdefault(path, []).append((key, markers))
     width = max(len(key) for _, key, _ in fields)
     lines = [f'{len(fields)} unresolved field(s) across {len(files)} generated file(s). No suite has run.', '']
     for path, entries in files.items():
-        lines.append(f'  {attempt.relative(path)}  (suite_inputs: {", ".join(users.get(path, []))})')
+        kind = 'threshold_overrides' if path in thresholds else 'config_overrides'
+        lines.append(f'  {attempt.relative(path)}  ({kind} of {", ".join(users.get(path, []))})')
         lines.extend(f'    {key.ljust(width)}  {markers}' for key, markers in entries)
     lines += [
         '',
-        'Answer each one with a config_overrides entry of that suite in the acceptance manifest',
-        '(or a global_config_overrides entry). Generated configs are rebuilt on every run, so',
-        'editing them is not a fix.',
+        'Answer each one in the acceptance manifest, in the suite_inputs field named beside its file',
+        '(config fields can also take a global_config_overrides entry; threshold fields are keyed by',
+        'cell, then metric). Generated configs are rebuilt on every run, so editing them is not a fix.',
     ]
     return '\n'.join(lines)

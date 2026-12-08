@@ -151,6 +151,16 @@ class TestBkcComparison(unittest.TestCase):
             self.results({'rocm_min_version': '6.3.2'}, {'rocm_version': '7.0.0-12'}), [('rocm_min_version', 'match')]
         )
 
+    def test_unparsable_minimum_is_not_evaluated(self):
+        self.assertEqual(
+            self.results({'rocm_min_version': 'garbage'}, {'rocm_version': '6.4.1'}),
+            [('rocm_min_version', 'not_evaluated')],
+        )
+        self.assertEqual(
+            self.results({'rocm_min_version': '6.3'}, {'rocm_version': 'unknown'}),
+            [('rocm_min_version', 'not_evaluated')],
+        )
+
     def test_no_reading(self):
         self.assertEqual(
             self.results({'rocm_version': '6.4.1', 'gpu_firmware': {'PM': '1'}}, {}),

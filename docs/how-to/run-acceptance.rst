@@ -76,7 +76,7 @@ Run the acceptance
 
 Run the same command without ``--dry_run``. The run can take many hours, so start it in ``tmux`` or ``screen``.
 
-- The installers the plan needs run first, once each. A failed installer marks the suites that need it as not run; the others still run. ``--skip_install`` skips the installers when the tools are already in place.
+- The installers the plan needs run first, once each. A failed installer marks the suites that need it as not run; the others still run. ``--skip_install`` skips the installers when the tools are already in place; their config fields then need no answers.
 - Each suite runs once, in the order of the guide. A failed suite does not stop the run. ``--fail_fast`` stops after the first failed suite instead, and the rest are reported as not run.
 - Ctrl-C lets the running suite stop, marks the rest as not run and still writes the summary.
 
