@@ -22,11 +22,35 @@ from cvs.lib import verify_lib
 
 log = logging.getLogger(__name__)
 _COMMAND_OK = "CVS_AORTA_COMMAND_OK"
+_GPU_VISIBILITY_VARS = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+_GPU_PROBE_MARKER = "CVS_AORTA_GPU_PROBE="
 
 
 def _text(result):
     """Normalize orchestrator text and detailed results."""
     return result if isinstance(result, str) else (result or {}).get("output", "")
+
+
+def _device_entries(value):
+    """Split a visibility list on commas, dropping blank entries."""
+    return [entry.strip() for entry in str(value).split(",") if entry.strip()]
+
+
+def visible_gpu_counts(env):
+    """Count devices left by each set visibility variable, in runtime filter order.
+
+    ROCR filters physical devices first. Numeric HIP and CUDA indices then select
+    from that list. Empty and whitespace-only values are treated as unset.
+    """
+    lists = {name: entries for name in _GPU_VISIBILITY_VARS if name in env and (entries := _device_entries(env[name]))}
+    rocr = lists.get("ROCR_VISIBLE_DEVICES")
+    counts = {}
+    for name, entries in lists.items():
+        if name == "ROCR_VISIBLE_DEVICES" or rocr is None:
+            counts[name] = len(entries)
+        else:
+            counts[name] = sum(1 for entry in entries if not (entry.isdigit() and int(entry) >= len(rocr)))
+    return counts
 
 
 def _expand_aliases(value, ancestors=frozenset()):
@@ -144,6 +168,7 @@ class AortaJob:
         self.render_gids = set()
         self.status = "pending"
         self.error_message = ""
+        self._check_visible_devices()
 
     @property
     def succeeded(self):
@@ -159,6 +184,30 @@ class AortaJob:
     def ranks_per_node(self):
         """Ranks per node: nproc_per_node=0 selects gpus_per_node."""
         return self.config.multi_node.nproc_per_node or self.config.gpus_per_node
+
+    def _workload_env(self):
+        """Merge runtime, container and extra environment in workload precedence order."""
+        return {
+            **self.config.container.runtime.args.get("env", {}),
+            **self.config.container.env,
+            **self.config.multi_node.extra_env,
+        }
+
+    def _check_visible_devices(self):
+        """Fail before remote work if configured visibility cannot support the ranks."""
+        env = self._workload_env()
+        counts = visible_gpu_counts(env)
+        if not counts:
+            return
+        limit = min(counts.values())
+        if limit >= self.ranks_per_node:
+            return
+        limiting = [name for name, count in counts.items() if count == limit]
+        summary = ", ".join(f"{name}={str(env[name])!r} ({count})" for name, count in counts.items())
+        raise ValueError(
+            f"Aorta GPU visibility leaves {limit} GPU(s) per node, fewer than the {self.ranks_per_node} "
+            f"configured ranks per node; limited by {', '.join(limiting)}. Set: {summary}"
+        )
 
     def get_artifact(self, name):
         """Return a local parser artifact."""
@@ -328,19 +377,69 @@ class AortaJob:
         return self.master_port
 
     def _launch_env(self):
-        """Validate script GPU visibility and export its torchrun rank count as NPROC."""
-        if self.mode != "script":
-            return {}
-        env = {**self.config.container.env, **self.config.multi_node.extra_env}
-        visible = env.get("HIP_VISIBLE_DEVICES")
-        if visible:
-            devices = [device for device in str(visible).split(",") if device.strip()]
-            if len(devices) < self.ranks_per_node:
-                raise ValueError(
-                    f"Aorta HIP_VISIBLE_DEVICES has fewer entries ({len(devices)}) than "
-                    f"configured ranks per node ({self.ranks_per_node})"
-                )
-        return {"NPROC": str(self.ranks_per_node)}
+        """Export script rank count as NPROC; torchrun receives --nproc_per_node."""
+        return {"NPROC": str(self.ranks_per_node)} if self.mode == "script" else {}
+
+    def verify_gpu_visibility(self):
+        """Count GPUs PyTorch sees in each container, warning when a probe cannot run."""
+        script_env = {**self.config.container.env, **self.config.multi_node.extra_env}
+        exports = [
+            f"export {key}={shlex.quote(str(script_env[key]))}" for key in _GPU_VISIBILITY_VARS if key in script_env
+        ]
+        snippet = (
+            "import json, os, torch; "
+            f"print({_GPU_PROBE_MARKER!r} + json.dumps({{'count': torch.cuda.device_count(), "
+            f"'env': {{key: os.environ.get(key) for key in {_GPU_VISIBILITY_VARS!r}}}}}))"
+        )
+        command = " && ".join([*exports, f"python3 -c {shlex.quote(snippet)}"])
+        results = self.orch.exec(command, hosts=self.hosts, timeout=300, detailed=True, print_console=False) or {}
+        counts = {}
+        envs = {}
+        unverified = {}
+        for host in self.hosts:
+            result = results.get(host)
+            output = _text(result)
+            marker_lines = [
+                line[len(_GPU_PROBE_MARKER) :] for line in output.splitlines() if line.startswith(_GPU_PROBE_MARKER)
+            ]
+            if result is None or (result or {}).get("exit_code") != 0 or not marker_lines:
+                unverified[host] = output.strip()[-500:]
+                continue
+            try:
+                data = json.loads(marker_lines[-1])
+            except (json.JSONDecodeError, ValueError):
+                unverified[host] = output.strip()[-500:]
+                continue
+            if (
+                not isinstance(data, dict)
+                or not isinstance(data.get("count"), int)
+                or isinstance(data["count"], bool)
+                or not isinstance(data.get("env"), dict)
+            ):
+                unverified[host] = output.strip()[-500:]
+                continue
+            counts[host] = data["count"]
+            envs[host] = {key: value for key, value in data["env"].items() if value is not None}
+        if unverified:
+            log.warning(
+                "Could not verify GPU visibility inside the Aorta container on %s (needs python3 with torch); continuing: %s",
+                sorted(unverified),
+                unverified,
+            )
+        short = {host: count for host, count in counts.items() if count < self.ranks_per_node}
+        if short:
+            detail = "; ".join(
+                f"{host}: {count} GPU(s), visibility {envs[host] or 'unset'}" for host, count in short.items()
+            )
+            raise RuntimeError(
+                f"Aorta containers expose fewer GPUs than the {self.ranks_per_node} configured ranks per node: "
+                f"{detail}. Check the image environment, container.env, multi_node.extra_env and container device flags"
+            )
+        if counts:
+            log.info(
+                "Aorta containers expose %s GPU(s) per node; %s ranks per node configured", counts, self.ranks_per_node
+            )
+        return counts
 
     def build_launch_cmd(self):
         """Resolve rendezvous on the first cluster node for either mode and build every rank's command."""

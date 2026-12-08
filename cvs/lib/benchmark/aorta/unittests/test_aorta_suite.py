@@ -336,6 +336,31 @@ class TestAortaStages(unittest.TestCase):
         with self.assertRaises(pytest.skip.Exception):
             _common.clone_aorta(self.job, self.lifecycle)
 
+    def test_launch_failure_on_gpu_probe_fails_stage(self):
+        with (
+            patch.object(self.job, "prepare_hosts"),
+            patch.object(self.job.orch, "setup_containers", return_value=True),
+            patch.object(self.job.orch, "verify_containers_running", return_value=True),
+            patch.object(self.job.orch, "get_container_name", return_value="aorta_test"),
+            patch.object(self.job, "verify_gpu_visibility", side_effect=RuntimeError("fewer GPUs")),
+        ):
+            with self.assertRaisesRegex(pytest.fail.Exception, "fewer GPUs"):
+                _common.launch_container(self.job, self.lifecycle)
+        self.assertTrue(self.lifecycle.failed)
+        self.assertTrue(self.lifecycle.container_started)
+
+    def test_launch_container_runs_gpu_probe(self):
+        with (
+            patch.object(self.job, "prepare_hosts"),
+            patch.object(self.job.orch, "setup_containers", return_value=True),
+            patch.object(self.job.orch, "verify_containers_running", return_value=True),
+            patch.object(self.job.orch, "get_container_name", return_value="aorta_test"),
+            patch.object(self.job, "verify_gpu_visibility") as probe,
+        ):
+            _common.launch_container(self.job, self.lifecycle)
+        probe.assert_called_once()
+        self.assertFalse(self.lifecycle.failed)
+
     def test_failed_benchmark_still_stops_and_scans_kernel(self):
         with (
             patch.object(self.job, "build_launch_cmd"),
