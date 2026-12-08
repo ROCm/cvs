@@ -1,0 +1,119 @@
+import argparse
+import contextlib
+import io
+import json
+import os
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+import cvs.main as main
+from cvs.cli_plugins.k8s_job_plugin import K8sJobPlugin
+
+
+class TestK8sJobStatus(unittest.TestCase):
+    def _shown(self, env):
+        with mock.patch.dict(os.environ, env):
+            return "k8s-job" in [plugin.get_name() for plugin in main.discover_plugins()]
+
+    def test_k8s_job_is_a_preview_command(self):
+        self.assertEqual(K8sJobPlugin().get_cli_status(), "preview")
+        self.assertTrue(self._shown({"CVS_BETA": "", "CVS_PREVIEW": "1"}))
+        self.assertFalse(self._shown({"CVS_BETA": "1", "CVS_PREVIEW": ""}))
+
+
+class TestK8sJobGenerate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = os.path.join(self.tmp.name, "rvs.json")
+        self.output = os.path.join(self.tmp.name, "cvs-rvs.yaml")
+        self._write_config({"rvs": {"path": "/opt/rocm/bin"}})
+        self.plugin = K8sJobPlugin()
+        parser = argparse.ArgumentParser()
+        self.plugin.get_parser(parser.add_subparsers(dest="command"))
+        self.parser = parser
+        version = mock.patch("cvs.cli_plugins.k8s_job_plugin._cli_version", return_value="0.4.0")
+        version.start()
+        self.addCleanup(version.stop)
+
+    def _write_config(self, config):
+        with open(self.config, "w") as handle:
+            json.dump(config, handle)
+
+    def _run(self, *extra, suite="rvs_cvs", image="registry.example.com/cvs:0.4.0"):
+        argv = ["k8s-job", "generate", suite, "--config_file", self.config, "--nodes", "2"]
+        argv += ["--workspace", "pvc=cvs-shared", "--image", image, "--namespace", "cvs", "-o", self.output]
+        args, unknown = self.parser.parse_known_args(argv + list(extra))
+        args.extra_pytest_args = unknown
+        self.out, self.err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.err):
+            args._plugin.run(args)
+        return self.out.getvalue(), self.err.getvalue()
+
+    def _manifest(self):
+        with open(self.output) as handle:
+            return list(yaml.safe_load_all(handle))
+
+    def test_writes_manifest_owner_only(self):
+        out, err = self._run(
+            "--node-selector", "example.com/role=gpu", "--toleration", "amd.com/gpu=present:NoSchedule"
+        )
+        self.assertEqual([o["kind"] for o in self._manifest()], ["ConfigMap", "Service", "Job"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.output).st_mode), 0o600)
+        pod = self._manifest()[2]["spec"]["template"]["spec"]
+        self.assertEqual(pod["nodeSelector"], {"example.com/role": "gpu"})
+        self.assertEqual(pod["tolerations"][0]["key"], "amd.com/gpu")
+        self.assertIn("Run ID: ", out)
+        self.assertIn("gpus_per_node: 8 (default)", out)
+        self.assertIn(f"kubectl apply -f {self.output}", out)
+        self.assertEqual(err, "")
+
+    def test_warns_when_image_tag_differs(self):
+        _, err = self._run(image="registry.example.com/cvs:0.3.0")
+        self.assertIn("image tag 0.3.0 differs from this CVS CLI (0.4.0)", err)
+
+    def test_unresolved_placeholder_refused_before_writing(self):
+        self._write_config({"rvs": {"path": "<changeme>"}})
+        with self.assertRaises(SystemExit) as cm, self.assertLogs(level="ERROR"):
+            self._run()
+        self.assertEqual(cm.exception.code, 1)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_errors_exit_2_with_message(self):
+        cases = {
+            ("--ttl", "soon"): "--ttl",
+            ("--toleration", "bad"): "--toleration",
+            ("--agent-port", "99999"): "--agent-port",
+            ("--unknown-flag",): "unrecognized arguments",
+        }
+        for extra, message in cases.items():
+            with self.subTest(extra=extra), self.assertRaises(SystemExit) as cm:
+                self._run(*extra)
+            self.assertEqual(cm.exception.code, 2)
+        with self.assertRaises(SystemExit) as cm:
+            self._run(suite="install_rvs")
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_error_message_names_the_problem(self):
+        with self.assertRaises(SystemExit):
+            self._run(suite="rccl_perf")
+        self.assertIn("Error: suite 'rccl_perf'", self.err.getvalue())
+
+    def test_missing_config_file(self):
+        os.remove(self.config)
+        with self.assertRaises(SystemExit) as cm:
+            self._run()
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_required_flags(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parser.parse_args(["k8s-job", "generate", "rvs_cvs"])
+
+
+if __name__ == "__main__":
+    unittest.main()
