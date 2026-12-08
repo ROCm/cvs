@@ -40,6 +40,14 @@ def _thresholds(expected):
     return "; ".join(parts) or "none configured"
 
 
+def _path_bars(path_bars):
+    parts = []
+    for path, by_speed in (path_bars or {}).items():
+        for speed, bar in sorted(by_speed.items()):
+            parts.append(f"{path} on {int(speed) // 1000}G NICs: {float(bar):g} Gbit/s")
+    return "; ".join(parts) or "none configured"
+
+
 def ibperf_run_card_display(variant, provenance):
     config = variant if isinstance(variant, dict) else {}
     duration = config.get("duration")
@@ -61,6 +69,10 @@ def ibperf_run_card_display(variant, provenance):
         ("verify_bw", _display(config.get("verify_bw")), False),
         ("Outlier rule", OUTLIER_RULE, False),
     ]
+    if config.get("path_type_list") is not None:
+        rows.insert(5, ("Path types", _display(config.get("path_type_list")), False))
+        rows.insert(6, ("Sweep mode", _display(config.get("sweep_mode")), False))
+        rows.insert(len(rows) - 2, ("Path bars (ib_write_bw)", _path_bars(config.get("path_bars")), False))
     rows.extend(provenance_link_rows(provenance))
     return rows
 
