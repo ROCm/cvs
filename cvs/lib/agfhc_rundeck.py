@@ -22,7 +22,7 @@ Shape (consumed by cvs/lib/report/rundeck/dataset_builders/status_matrix.py)::
 
 import re
 
-from cvs.lib.agfhc_results import classify_results_json
+from cvs.lib.agfhc_results import classify_results_json, is_timed_out
 
 _STATUSES = ("pass", "fail", "na")
 _RANK = {"na": 0, "pass": 1, "fail": 2}
@@ -142,10 +142,14 @@ def classify_output(output):
     Return (status, items, summary) for one node's AGFHC output.
 
     A node fails when ``code AGFHC_SUCCESS`` is absent or a scan line matches,
-    which is the same gate ``scan_agfc_results`` uses to call fail_test.
+    which is the same gate ``scan_agfc_results`` uses to call fail_test. A node whose
+    run was abandoned at the timeout fails with the summary ``TIMEOUT``.
     '''
     text = _text(output)
     items = _test_rows(text)
+    if is_timed_out(text):
+        items.append({"name": "timeout", "status": "fail", "message": "TIMEOUT: recipe did not finish in time"})
+        return "fail", items, "TIMEOUT"
     if not _SUCCESS_RE.search(text):
         items.append(
             {

@@ -2,7 +2,14 @@
 
 import unittest
 
-from cvs.lib.agfhc_results import classify_results_json, describe_read, results_text
+from cvs.lib.agfhc_results import (
+    REMOTE_TIMEOUT_MARKER,
+    classify_results_json,
+    describe_read,
+    is_timed_out,
+    results_text,
+    timed_out_nodes,
+)
 
 
 class TestClassifyResultsJson(unittest.TestCase):
@@ -58,6 +65,26 @@ class TestResultsText(unittest.TestCase):
         self.assertEqual(results_text({'output': None}), '')
         self.assertEqual(results_text(None), '')
         self.assertEqual(results_text(3), '3')
+
+
+class TestTimedOut(unittest.TestCase):
+    def test_marker_from_the_transport_is_a_timeout(self):
+        self.assertTrue(is_timed_out('partial\nABORT: Timeout Error in Host: n1\n'))
+        self.assertTrue(is_timed_out({'output': 'ABORT: Timeout Error in Host: n1'}))
+
+    def test_marker_from_the_remote_bound_is_a_timeout(self):
+        self.assertTrue(is_timed_out(f'partial\n{REMOTE_TIMEOUT_MARKER}3570s rc=124\n'))
+        self.assertTrue(is_timed_out({'output': f'{REMOTE_TIMEOUT_MARKER}3570s rc=137'}))
+
+    def test_ordinary_output_is_not_a_timeout(self):
+        self.assertFalse(is_timed_out('return code AGFHC_SUCCESS\n'))
+        self.assertFalse(is_timed_out(''))
+        self.assertFalse(is_timed_out(None))
+
+    def test_timed_out_nodes_lists_only_the_marked_nodes(self):
+        out = {'n1': 'ABORT: Timeout Error in Host: n1', 'n2': 'return code AGFHC_SUCCESS'}
+        self.assertEqual(timed_out_nodes(out), ['n1'])
+        self.assertEqual(timed_out_nodes({}), [])
 
 
 if __name__ == '__main__':

@@ -11,6 +11,21 @@ import re
 TOTAL_FAILED_ZERO_RE = re.compile(r'"total_failed":\s+0,', re.I)
 TOTAL_FAILED_RE = re.compile(r'"total_failed"\s*:\s*\d+', re.I)
 _DETAIL_LIMIT = 200
+# Every transport appends this when it gives up waiting on a host (see ParallelHandle._process_output).
+TIMEOUT_MARKER_RE = re.compile(r'ABORT: Timeout Error in Host', re.I)
+# Printed by the remote timeout wrapper (see agfhc_cmd.bounded_command) when it kills a recipe itself.
+REMOTE_TIMEOUT_MARKER = 'AGFHC_REMOTE_TIMEOUT after '
+
+
+def is_timed_out(output):
+    """True when the recipe hit its timeout: the transport gave up or the remote bound killed it."""
+    text = results_text(output)
+    return bool(TIMEOUT_MARKER_RE.search(text)) or REMOTE_TIMEOUT_MARKER in text
+
+
+def timed_out_nodes(out_dict):
+    """Nodes whose recipe run was abandoned at the timeout."""
+    return [node for node, output in out_dict.items() if is_timed_out(output)]
 
 
 def results_text(output):
