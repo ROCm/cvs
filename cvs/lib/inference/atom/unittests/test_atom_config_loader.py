@@ -221,6 +221,40 @@ class TestOldKeys(unittest.TestCase):
         loaded, _ = _load(config)
         self.assertEqual(loaded.server_params.max_model_length, 4096)
 
+    def test_a_context_flag_that_disagrees_is_named_by_the_flag_in_the_conflict(self):
+        config = _old_config(backend="atom", atom_args=["-tp", "8", "--max-model-len", "4096"])
+        config["benchmark_params"]["max_model_length"] = "8192"
+        with self.assertRaisesRegex(
+            ValueError, "server_params.atom_args --max-model-len and benchmark_params.max_model_length"
+        ):
+            _load(config)
+        config["benchmark_params"]["max_model_length"] = "4096"
+        loaded, _ = _load(config)
+        self.assertEqual(loaded.server_params.max_model_length, 4096)
+        self.assertNotIn("max_model_len", loaded.server_params.engine_args)
+
+    def test_a_context_length_field_that_disagrees_is_named_by_its_old_key(self):
+        config = _old_config(backend="sglang")
+        config["server_params"]["context_length"] = "4096"
+        config["benchmark_params"]["max_model_length"] = "8192"
+        with self.assertRaisesRegex(ValueError, "benchmark_params.max_model_length and server_params.context_length"):
+            _load(config)
+
+    def test_dmesg_scan_drops_at_either_value_and_an_empty_block_drops(self):
+        for value in (True, False):
+            with self.subTest(dmesg_scan=value):
+                config = _old_config()
+                config["platform"] = {"dmesg_scan": value}
+                loaded, caught = _load(config)
+                self.assertIn("platform.dmesg_scan (dropped)", caught[0])
+                self.assertFalse(hasattr(loaded, "platform"))
+        for block in ("platform", "functional"):
+            with self.subTest(block=block):
+                config = _old_config()
+                config[block] = {}
+                _, caught = _load(config)
+                self.assertIn(f"{block} (dropped)", caught[0])
+
     def test_the_default_dataset_drops_and_another_becomes_a_client_flag(self):
         loaded, _ = _load(_old_config())
         self.assertEqual(loaded.benchmark_params.client_args, {})
@@ -755,6 +789,14 @@ class TestLegacyLayout(unittest.TestCase):
             with self.subTest(default=default):
                 with self.assertRaisesRegex(ValueError, r"not one of the profiles \(mtp3, perf\)"):
                     _load(self._profiles_config(default=default))
+
+    def test_a_legacy_file_without_enforce_thresholds_keeps_the_gating_default(self):
+        legacy = _legacy_config()
+        del legacy["enforce_thresholds"]
+        converted, _ = resolve_old_atom_keys(legacy)
+        self.assertNotIn("enforce_thresholds", converted)
+        serving, _ = resolve_old_atom_keys(_old_config())
+        self.assertIs(serving["enforce_thresholds"], False)
 
     def test_a_threshold_profile_file_selects_perf_for_a_flat_legacy_config(self):
         thresholds = {"profiles": {"perf": {CELL: {"failed": {"kind": "max", "value": 3}}}}}

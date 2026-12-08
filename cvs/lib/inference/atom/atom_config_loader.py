@@ -965,6 +965,7 @@ def _flags_rule(config):
     if not present:
         return {}
     rows = {}
+    context_given = False
     driver = _old_driver(config)
     for name in present:
         where = f"server_params.{name}"
@@ -986,11 +987,14 @@ def _flags_rule(config):
             tp = str(server.get("tensor_parallelism", "8")).strip()
             if str(flags.pop("tp")) != tp:
                 raise ValueError(f"{where}: -tp must equal server_params.tensor_parallelism")
-        context = [flags.pop(key) for key in _CONTEXT_FLAGS if key in flags]
+        context = [key for key in _CONTEXT_FLAGS if key in flags]
         if context:
-            if "server_params.max_model_length" in rows or len(context) > 1:
+            if context_given or len(context) > 1:
                 raise ValueError(f"{where}: give the context length once, as server_params.max_model_length")
-            rows["server_params.max_model_length"] = OldKey("server_params.max_model_length", value=context[0])
+            context_given = True
+            flag = context[0]
+            old_flag = ("server_params", f"{name} --{flag.replace('_', '-')}")
+            rows[old_flag] = OldKey("server_params.max_model_length", value=flags.pop(flag))
         rows[where] = OldKey("server_params.engine_args", value=flags)
     return rows
 
@@ -1130,45 +1134,60 @@ def _sets_context_length(server):
     return "context_length" in server or bool(re.search(r"context.length|max.model.len", flags))
 
 
-def _serving_defaults_rule(config):
+def _serving_defaults_rule(legacy):
     """The values main's serving converter wrote for keys an old serving file leaves out.
 
     A file that already sets ``tp`` is in the new shape and takes the shared
-    defaults; the legacy layout carries its own values, so it is left alone too.
+    defaults. A ``legacy``-layout file carries its own values and gates as main
+    did, so it gets only its empty ``runs`` filled.
     """
-    server, bench = _section(config, "server_params"), _section(config, "benchmark_params")
-    if "tp" in server:
-        return {}
-    rows = {}
-    if "tensor_parallelism" not in server:
-        rows["server_params.tp"] = OldKey("server_params.tp", value=8)
-    if not any(name in server for name in ("port_no", "proxy_router_serv_port")):
-        rows["server_params.port"] = OldKey("server_params.port", value=8000)
-    if "max_model_length" not in bench and not _sets_context_length(server):
-        rows["server_params.max_model_length"] = OldKey("server_params.max_model_length", value=8192)
-    if "num_prompts" not in bench:
-        rows["benchmark_params.num_prompts"] = OldKey("benchmark_params.num_prompts", value=1000)
-    if "random_range_ratio" not in bench:
-        rows["benchmark_params.random_range_ratio"] = OldKey("benchmark_params.random_range_ratio", value=0.8)
-    if "enforce_thresholds" not in config:
-        rows["enforce_thresholds"] = OldKey("enforce_thresholds", value=False)
-    if not config.get("runs") and isinstance(config.get("sweeps"), dict):
-        rows["runs"] = OldKey("runs", value=list(config["sweeps"]), conflict="replace")
-    return rows
+
+    def rule(config):
+        server, bench = _section(config, "server_params"), _section(config, "benchmark_params")
+        if "tp" in server:
+            return {}
+        rows = {}
+        if not config.get("runs") and isinstance(config.get("sweeps"), dict):
+            rows["runs"] = OldKey("runs", value=list(config["sweeps"]), conflict="replace")
+        if legacy:
+            return rows
+        if "tensor_parallelism" not in server:
+            rows["server_params.tp"] = OldKey("server_params.tp", value=8)
+        if not any(name in server for name in ("port_no", "proxy_router_serv_port")):
+            rows["server_params.port"] = OldKey("server_params.port", value=8000)
+        if "max_model_length" not in bench and not _sets_context_length(server):
+            rows["server_params.max_model_length"] = OldKey("server_params.max_model_length", value=8192)
+        if "num_prompts" not in bench:
+            rows["benchmark_params.num_prompts"] = OldKey("benchmark_params.num_prompts", value=1000)
+        if "random_range_ratio" not in bench:
+            rows["benchmark_params.random_range_ratio"] = OldKey("benchmark_params.random_range_ratio", value=0.8)
+        if "enforce_thresholds" not in config:
+            rows["enforce_thresholds"] = OldKey("enforce_thresholds", value=False)
+        return rows
+
+    return rule
 
 
 def _always_on_rule(config):
-    """Platform and functional checks main ran as switches; the job now always runs them, so only the value that always ran drops."""
+    """Platform and functional checks main ran as switches; the job now always runs them.
+
+    ``dmesg_scan`` drops at either value, since the job always scans the kernel
+    log. The other switches drop only at the value that always ran, and an empty
+    ``platform`` or ``functional`` block drops with them.
+    """
     rows = {}
     platform = _section(config, "platform")
     if "gpu_metrics_poll" in platform:
         rows["platform.gpu_metrics_poll"] = _fixed_value_row(platform["gpu_metrics_poll"], True)
     if "dmesg_scan" in platform:
-        rows["platform.dmesg_scan"] = _fixed_value_row(platform["dmesg_scan"], False)
+        rows["platform.dmesg_scan"] = OLD_KEY_DROPPED
     functional = _section(config, "functional")
     for name in ("api_smoke", "health_check"):
         if name in functional:
             rows[f"functional.{name}"] = _fixed_value_row(functional[name], True)
+    for block in ("platform", "functional"):
+        if config.get(block) == {}:
+            rows[block] = OLD_KEY_DROPPED
     if "run_card" in config:
         rows["run_card"] = _fixed_value_row(config["run_card"], {})
     return rows
@@ -1369,7 +1388,7 @@ def resolve_old_atom_keys(raw, file_gpu_arch=None):
             _flags_rule,
             _env_rule(file_gpu_arch),
             _client_rule,
-            _serving_defaults_rule,
+            _serving_defaults_rule(layout is not None),
             _always_on_rule,
             _reuse_rule,
             _server_timeout_rule,

@@ -164,6 +164,10 @@ class TestResolveOldKeys(unittest.TestCase):
         converted, _ = resolve_old_keys({"a": 1, "b": 1}, {"a": "b"})
         self.assertEqual(converted, {"b": 1})
 
+    def test_two_old_keys_that_disagree_are_both_named_by_their_old_names(self):
+        with self.assertRaisesRegex(ValueError, "Conflicting x options: p.b and p.a must have"):
+            resolve_old_keys({"a": 1, "b": 2}, {"a": "c", "b": "c"}, label="x", prefix="p.")
+
     def test_a_replace_copy_overwrites_the_new_path_and_keeps_the_old_key(self):
         converted, _ = resolve_old_keys(
             {"a": {"k": 1}, "b": {"k": None}}, {"a": OldKey("b", keep_old=True, conflict="replace")}

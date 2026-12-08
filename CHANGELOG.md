@@ -83,7 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - SGLang no longer loads configs older than 0.3.0 (a top-level `config` or `container_image`, or a 0.2.x `server_params` without `tensor_parallelism`); rewrite them from a shipped sample. A 0.3.0 SGLang config that sets a disaggregated role port, `backend`, `data_set_name`, a NIAH timeout or an lm-eval `tolerance_frac` to anything but its default fails at load, naming the key; remove the key.
-- An ATOM config that sets `benchmark_params.reuse_server_across_sweep` to `false`, `platform.dmesg_scan` to `true`, `platform.gpu_metrics_poll` to `false`, or `functional.api_smoke` or `functional.health_check` to `false` fails at load and names the key. The job now always reuses the server across the sweep and always runs these checks, so delete the key or set it to the value it always ran with.
+- An ATOM config that sets `benchmark_params.reuse_server_across_sweep` to `false`, `platform.gpu_metrics_poll` to `false`, or `functional.api_smoke` or `functional.health_check` to `false` fails at load and names the key. The job now always reuses the server across the sweep and always runs these checks, including the kernel-log scan, so delete the key or set it to the value it always ran with. `platform.dmesg_scan` is dropped at either value.
 
 
 ## [0.3.0] - 2026-11-02
