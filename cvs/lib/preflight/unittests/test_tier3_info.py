@@ -2,7 +2,6 @@
 
 import os
 import re
-import subprocess
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -13,17 +12,15 @@ from cvs.lib.preflight.primus_setup import PrimusSetup
 from cvs.lib.preflight.tier3_info import (
     _REPORT_BEGIN,
     _REPORT_END,
-    _CLEANUP_PATTERN,
-    _REMOTE_EXIT_TRAP,
     NODE_SMOKE_TIER3_SECTION,
     Tier3InfoCheck,
     _resolve_dump_path,
     build_preflight_info_flags,
     build_remote_preflight_info_command,
-    build_tier3_cleanup_command,
     parse_preflight_info_output,
     resolve_tier3_setting,
 )
+from cvs.lib.preflight.remote_run import REMOTE_EXIT_TRAP, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
 from cvs.unittests.support import TMP
 
 
@@ -58,6 +55,8 @@ class TestBuildPreflightInfoFlags(unittest.TestCase):
             dump_path=f"{TMP}/preflight/tier3_info",
             preflight_flags="--host --gpu --network",
             report_file_name="tier3_info",
+            run_id="run123",
+            ssh_timeout=600,
         )
         self.assertIn("preflight --host", cmd)
         self.assertNotIn("--single", cmd)
@@ -75,37 +74,24 @@ class TestBuildPreflightInfoFlags(unittest.TestCase):
             dump_path=f"{TMP}/preflight/tier3_info",
             preflight_flags="--host --gpu --network",
             report_file_name="tier3_info",
+            run_id="run123",
+            ssh_timeout=600,
         )
+
+    def test_remote_command_exports_run_tag_for_every_rank(self):
+        for rank in (0, 1):
+            self.assertIn(f"export {RUN_TAG_ENV}=run123 &&", self._remote_cmd(rank))
 
     def test_remote_command_installs_exit_trap_for_every_rank(self):
         for rank in (0, 1):
             cmd = self._remote_cmd(rank)
-            self.assertTrue(cmd.startswith(_REMOTE_EXIT_TRAP + ";"))
+            self.assertTrue(cmd.startswith(REMOTE_EXIT_TRAP + ";"))
 
-    def test_exit_trap_keeps_exit_status_and_kills_process_group(self):
-        script = f"{_REMOTE_EXIT_TRAP}; sleep 30 & exit 7"
-        proc = subprocess.run(
-            ["bash", "-c", script], capture_output=True, timeout=20, check=False, start_new_session=True
-        )
-        self.assertEqual(proc.returncode, 7)
-
-    def test_exit_trap_lets_children_die_on_term(self):
-        script = f"{_REMOTE_EXIT_TRAP}; sleep 30 & pid=$!; kill -TERM $pid; wait $pid; echo $?"
-        proc = subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, timeout=20, check=False, start_new_session=True
-        )
-        self.assertEqual(proc.stdout.strip(), "143")
-
-    def test_cleanup_command_is_scoped_and_does_not_match_itself(self):
-        cmd = build_tier3_cleanup_command()
-        self.assertIn("pkill -TERM", cmd)
-        self.assertIn("pkill -KILL", cmd)
-        self.assertIn('-u "$(id -u)"', cmd)
-        pattern = re.compile(_CLEANUP_PATTERN)
-        self.assertIsNone(pattern.search(cmd))
-        self.assertTrue(pattern.search("torchrun --nproc_per_node 8 primus/cli/main.py preflight --host"))
-        self.assertTrue(pattern.search("python -m torch.distributed.run --nnodes 2 main.py preflight"))
-        self.assertIsNone(pattern.search("torchrun --nproc_per_node 8 train.py --model llama"))
+    def test_remote_command_bounds_primus_below_the_ssh_timeout(self):
+        for rank in (0, 1):
+            self.assertIn(
+                "timeout -k 5 590 /home/testuser/Primus/runner/primus-cli direct -- preflight", self._remote_cmd(rank)
+            )
 
 
 class TestParsePreflightInfoOutput(unittest.TestCase):
@@ -129,6 +115,12 @@ class TestParsePreflightInfoOutput(unittest.TestCase):
             "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"
             "WARNING Timeout()\nABORT: Timeout Error in Host: node0"
         )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
+
+    def test_parse_remote_timeout_fails_even_after_ok_status(self):
+        output = f"[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n{REMOTE_TIMEOUT_MARKER}\n"
         parsed = parse_preflight_info_output(output)
         self.assertEqual(parsed["status"], "FAIL")
         self.assertTrue(any("timed out" in reason for reason in parsed["fail_reasons"]))
@@ -363,13 +355,57 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n",
             "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=PASS\n",
         }
-        orch.exec.side_effect = lambda *a, **k: order.append("cleanup")
+        orch.exec_on_host.side_effect = lambda *a, **k: order.append("cleanup")
 
         Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
 
         self.assertEqual(order, ["launch", "cleanup"])
-        self.assertEqual(orch.exec.call_args.kwargs["hosts"], ["node0", "node1"])
-        self.assertIn("pkill", orch.exec.call_args.args[0])
+        self.assertEqual(orch.exec_on_host.call_args.kwargs["hosts"], ["node0", "node1"])
+
+    def _launched_run_id(self, phdl):
+        commands = phdl.exec_cmd_list.call_args.args[0]
+        ids = {re.search(rf"export {RUN_TAG_ENV}=(\w+)", command).group(1) for command in commands}
+        self.assertEqual(len(ids), 1)
+        return ids.pop()
+
+    def test_cleanup_targets_the_tag_the_launch_exported(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
+        }
+        orch = _make_orch(phdl)
+
+        Tier3InfoCheck(orch, ["node0", "node1"], self._config()).run()
+
+        run_id = self._launched_run_id(phdl)
+        self.assertIn(f"{RUN_TAG_ENV}={run_id}", orch.exec_on_host.call_args.args[0])
+
+    def test_each_run_gets_its_own_tag(self):
+        run_ids = []
+        for _ in range(2):
+            phdl = MagicMock()
+            phdl.reachable_hosts = ["node0"]
+            phdl.exec_cmd_list.return_value = {
+                "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"
+            }
+            Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+            run_ids.append(self._launched_run_id(phdl))
+        self.assertNotEqual(run_ids[0], run_ids[1])
+
+    def test_cleanup_runs_on_host_not_inside_container(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {"node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"}
+        orch = _make_orch(phdl)
+        orch.exec.side_effect = RuntimeError("No containers running. Call setup_containers() first.")
+
+        results = Tier3InfoCheck(orch, ["node0"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        orch.exec.assert_not_called()
+        orch.exec_on_host.assert_called_once()
 
     def test_cleanup_runs_when_launch_raises(self):
         phdl = MagicMock()
@@ -380,7 +416,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Tier3InfoCheck(orch, ["node0"], self._config()).run()
 
-        orch.exec.assert_called_once()
+        orch.exec_on_host.assert_called_once()
 
     def test_cleanup_failure_does_not_fail_results(self):
         phdl = MagicMock()
@@ -389,7 +425,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
             "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=PASS\n"
         }
         orch = _make_orch(phdl)
-        orch.exec.side_effect = RuntimeError("unreachable")
+        orch.exec_on_host.side_effect = RuntimeError("unreachable")
 
         with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
             results = Tier3InfoCheck(orch, ["node0"], self._config()).run()
@@ -406,7 +442,7 @@ class TestTier3InfoCheckRun(unittest.TestCase):
 
         Tier3InfoCheck(orch, ["node0"], cfg).run()
 
-        orch.exec.assert_not_called()
+        orch.exec_on_host.assert_not_called()
 
     def test_auto_setup_passes_orchestrator_not_handle(self):
         phdl = MagicMock()
