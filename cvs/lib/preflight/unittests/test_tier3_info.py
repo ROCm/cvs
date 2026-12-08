@@ -562,6 +562,17 @@ class TestComposedTier3Command(unittest.TestCase):
             if rank == 0:
                 self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
 
+    def test_launcher_that_prints_ok_then_fails_writing_the_report_is_a_fail(self):
+        # @REPORT@ is a file path that does not exist yet, so writing beneath it fails.
+        body = _STATUS_OK + "printf 'partial' > @REPORT@/report.md || exit 1\n"
+        proc = self._launch(body, 0)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("%s=1" % EXIT_MARKER, proc.stdout)
+        parsed = parse_preflight_info_output(proc.stdout)
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("Primus launcher exited with status 1", parsed["fail_reasons"])
+        self.assertIsNone(parsed["report_markdown"])
+
     def test_hanging_launcher_is_stopped_before_the_ssh_timeout_and_fails_as_a_timeout(self):
         for rank in (0, 1):
             proc = self._launch("echo partial-output\n" + _WRITE_REPORT + "sleep 60\n", rank, ssh_timeout=2)
