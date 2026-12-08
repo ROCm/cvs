@@ -29,6 +29,7 @@ class RunnerCase(AcceptanceCase):
         for target, value in (
             ('cvs.core.acceptance.manifest.known_suites', SUITES),
             ('cvs.core.acceptance.runner.is_managed_compute', False),
+            ('cvs.core.acceptance.evidence.cvs_source', None),
         ):
             patcher = mock.patch(target, return_value=value)
             patcher.start()
@@ -222,6 +223,10 @@ class TestRun(RunnerCase):
         self.assertEqual(summary['display_verdict'], 'Unlabeled — PASSED (1 of 1 requirements)')
         self.assertIn('Unlabeled — PASSED (1 of 1 requirements)', out)
         self.assertEqual(out.count('PREVIEW: cvs accept is a preview feature'), 2)
+        environment = summary['evidence']['test_environment']
+        self.assertEqual(environment['manifest_sha256'], summary['manifest']['sha256'])
+        self.assertEqual(environment['install'], 'installed package')
+        self.assertEqual(summary['evidence']['bkc_comparison'], [])
 
     def test_failed_suite_exits_one(self):
         self.exit_code = 1

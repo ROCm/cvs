@@ -13,9 +13,11 @@ because no result would be valid; such a stop exits 2.
 import json
 import os
 import sys
+from datetime import datetime
 
 from cvs.core.acceptance import PREVIEW_NOTICE
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, Attempt
+from cvs.core.acceptance.evidence import collect_evidence
 from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
@@ -60,7 +62,7 @@ def prepare(args):
             'cvs accept is running inside a scheduler job step. It starts every suite itself '
             'over SSH; run it on the runner node, outside srun or spur run'
         )
-    load_cluster_file(args.cluster_file)
+    cluster = load_cluster_file(args.cluster_file)
     manifest = load_manifest(args.manifest)
     plan = build_plan(manifest)
     gen_dir = args.config_gen_dir or manifest.config_gen_dir
@@ -70,14 +72,15 @@ def prepare(args):
     attempt = Attempt.create(args.workspace or DEFAULT_WORKSPACE, dry_run=args.dry_run)
     attempt.use_config_gen_dir(gen_dir)
     attempt.save_manifest(manifest)
-    return manifest, plan, attempt
+    return cluster, manifest, plan, attempt
 
 
 def run_acceptance(args):
     """Run every step for ``args`` and return the exit code."""
     say(PREVIEW_NOTICE)
+    started = datetime.now()
     try:
-        manifest, plan, attempt = prepare(args)
+        cluster, manifest, plan, attempt = prepare(args)
         say(f'Manifest: {os.path.abspath(manifest.path)} ({manifest.guide_version})')
         say(f'Attempt folder: {attempt.path}')
         say(plan.describe())
@@ -110,7 +113,17 @@ def run_acceptance(args):
         detail = f'  ({result.reason})' if result.reason and result.status != REQ_DISABLED else ''
         say(f'  {result.status:<9} {req.req_id}  {req.suite or ""}{detail}')
 
-    summary = build_summary(plan, attempt, facts, generated, execution, judgement)
+    finished = datetime.now()
+    evidence = collect_evidence(
+        manifest,
+        args.cluster_file,
+        cluster,
+        facts,
+        started.isoformat(timespec='seconds'),
+        finished.isoformat(timespec='seconds'),
+        round((finished - started).total_seconds()),
+    )
+    summary = build_summary(plan, attempt, facts, generated, execution, judgement, evidence)
     write_summary(attempt.summary_path, summary)
     say()
     say(PREVIEW_NOTICE)
