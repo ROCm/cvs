@@ -236,5 +236,115 @@ class TestShippedManifest(AcceptanceCase):
             self.assertIn(site_answer, keys)
 
 
+class FakeInputs:
+    def __init__(self, config_overrides=None, threshold_overrides=None, config_file='x.json'):
+        self.config_overrides = config_overrides or {}
+        self.threshold_overrides = threshold_overrides or {}
+        self.config_file = config_file
+
+
+class FakeRun:
+    def __init__(self, suite, **inputs):
+        self.suite = suite
+        self.inputs = FakeInputs(**inputs)
+
+
+HOST = {'host': {'rocm_version': '<changeme>', 'bios_version': '<changeme>', 'fw_dict': {'PM': '<changeme>'}}}
+PREFLIGHT = {'preflight': {'node_check': {'expected_rocm_version': '<changeme>'}}}
+
+
+class TestBkc(unittest.TestCase):
+    def test_pending_fields(self):
+        bkc = {'rocm_version': '<amd-pending: x>', 'sbios': '1.2', 'release': '<amd-pending: y>'}
+        self.assertEqual(gen.bkc_pending(bkc), ['release', 'rocm_version'])
+
+    def test_concrete_values_become_expected_values(self):
+        bkc = {'rocm_version': '6.4.1', 'sbios': '<amd-pending: s>', 'gpu_firmware': {'PM': '85.1'}}
+        entries, notes = gen.bkc_overrides(bkc, 'host_configs_cvs', HOST)
+        self.assertEqual(entries, {'host.rocm_version': '6.4.1', 'host.fw_dict.PM': '85.1'})
+        self.assertEqual(notes, [])
+        entries, _ = gen.bkc_overrides(bkc, 'preflight_checks', PREFLIGHT)
+        self.assertEqual(entries, {'preflight.node_check.expected_rocm_version': '6.4.1'})
+        self.assertEqual(gen.bkc_overrides(bkc, 'rvs_cvs', HOST), ({}, []))
+
+    def test_field_missing_from_this_cvs_is_noted(self):
+        entries, notes = gen.bkc_overrides({'kernel_parameters': ['iommu=pt']}, 'host_configs_cvs', HOST)
+        self.assertEqual(entries, {})
+        self.assertIn('has no field host.host_readiness.kernel_params.required', notes[0])
+
+    def test_gpu_firmware_must_be_a_mapping(self):
+        entries, notes = gen.bkc_overrides({'gpu_firmware': '85.1'}, 'host_configs_cvs', HOST)
+        self.assertEqual(entries, {})
+        self.assertIn('must map firmware ids', notes[0])
+
+    def test_bkc_wins_over_globals_and_rejects_a_suite_override(self):
+        runs = [FakeRun('host_configs_cvs')]
+        overrides, _, _, _ = gen.build_overrides(HOST, runs, {'rocm_version': '9.9'}, {'rocm_version': '6.4.1'})
+        self.assertEqual(overrides, {'host.rocm_version': '6.4.1'})
+        runs = [FakeRun('host_configs_cvs', config_overrides={'host.rocm_version': '6.0'})]
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.build_overrides(HOST, runs, {}, {'rocm_version': '6.4.1'})
+        self.assertIn('host.rocm_version, which the bkc block sets', str(ctx.exception))
+
+    def test_suite_may_answer_a_field_while_its_bkc_value_is_pending(self):
+        runs = [FakeRun('host_configs_cvs', config_overrides={'host.rocm_version': '6.0'})]
+        overrides, _, _, _ = gen.build_overrides(HOST, runs, {}, {'rocm_version': '<amd-pending: v>'})
+        self.assertEqual(overrides, {'host.rocm_version': '6.0'})
+
+
+class TestThresholdOverrides(AcceptanceCase):
+    def result(self, threshold=True, threshold_json='mine_threshold.json'):
+        output = self.write_json('mine.json', {'threshold_json': threshold_json})
+        if threshold:
+            self.write_json('mine_threshold.json', {'_comment': 'c', 'CELL=1': {'m': {'kind': 'min', 'value': 1}}})
+        return gen.GeneratedConfig('mine.json', output, output, None, ['suite_a'])
+
+    def read_threshold(self):
+        with open(os.path.join(self.dir, 'mine_threshold.json'), encoding='utf-8') as handle:
+            return json.load(handle)
+
+    def test_merged_into_the_copy(self):
+        result = self.result()
+        runs = [
+            FakeRun('suite_a', threshold_overrides={'CELL=1': {'m': {'kind': 'min', 'value': 5}, 'n': {'value': 2}}})
+        ]
+        gen.apply_threshold_overrides(result, runs)
+        self.assertEqual(self.read_threshold()['CELL=1'], {'m': {'kind': 'min', 'value': 5}, 'n': {'value': 2}})
+
+    def test_nothing_to_apply_leaves_the_file(self):
+        result = self.result()
+        gen.apply_threshold_overrides(result, [FakeRun('suite_a')])
+        self.assertEqual(self.read_threshold()['CELL=1']['m']['value'], 1)
+
+    def test_unknown_cell(self):
+        runs = [FakeRun('suite_a', threshold_overrides={'CELL=2': {'m': {'value': 5}}})]
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.apply_threshold_overrides(self.result(), runs)
+        self.assertIn('cells not in mine_threshold.json: CELL=2; its cells are: CELL=1', str(ctx.exception))
+
+    def test_metrics_must_be_a_mapping(self):
+        with self.assertRaises(gen.GenerateError):
+            gen.apply_threshold_overrides(self.result(), [FakeRun('suite_a', threshold_overrides={'CELL=1': 5})])
+
+    def test_two_suites_disagree(self):
+        runs = [
+            FakeRun('suite_a', threshold_overrides={'CELL=1': {'m': {'value': 5}}}),
+            FakeRun('suite_b', threshold_overrides={'CELL=1': {'m': {'value': 6}}}),
+        ]
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.apply_threshold_overrides(self.result(), runs)
+        self.assertIn('suite_a and suite_b share mine.json but set threshold CELL=1 m', str(ctx.exception))
+
+    def test_unanswered_threshold_file_is_left_to_the_gate(self):
+        runs = [FakeRun('suite_a', threshold_overrides={'CELL=1': {'m': {'value': 5}}})]
+        gen.apply_threshold_overrides(self.result(threshold=False, threshold_json='<changeme>'), runs)
+
+    def test_missing_copy_of_a_named_threshold_file(self):
+        runs = [FakeRun('suite_a', threshold_overrides={'CELL=1': {'m': {'value': 5}}})]
+        with self.assertRaises(gen.GenerateError) as ctx:
+            gen.apply_threshold_overrides(self.result(threshold=False), runs)
+        self.assertIn('was not copied beside the config', str(ctx.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

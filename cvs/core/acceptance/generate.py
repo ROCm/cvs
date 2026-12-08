@@ -4,7 +4,8 @@ All rights reserved. This notice is intended as a precaution against inadvertent
 The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 
-Steps 3 and 5: generate every suite config the plan needs, then stop if anything is unanswered.
+Steps 3 to 5: generate every suite config the plan needs, apply the BKC and threshold
+overrides, then stop if anything is unanswered.
 
 One config file is generated per distinct base config, not per suite, because several suites
 read the same shipped config (health_config.json serves RVS, AGFHC, TransferBench and their
@@ -21,18 +22,31 @@ import re
 from cvs.core.acceptance.launcher import run_cvs
 from cvs.core.acceptance.manifest import is_pending, resolve_config_file
 from cvs.input.generate.suite_config_json import (
+    THRESHOLD_KEY,
     THRESHOLD_SUFFIX,
     GenerationError,
     _parent,
     match_overrides,
     override_key,
+    parse_key,
+    resolve_path,
     unresolved,
 )
-from cvs.lib.utils.placeholders import format_path, iter_placeholders
+from cvs.lib.utils.placeholders import format_path, is_placeholder, iter_placeholders
 
 TOKEN_RE = re.compile(r'\{([A-Za-z_][\w-]*)\}')
 OVERRIDES_DIR = '_overrides'
 GENERATOR_OK = (0, 2)
+
+# Where each BKC value is the expected value: (bkc field, suite, config key). The tests then
+# hold every node to the BKC, not only to the reference node.
+BKC_FIELDS = (
+    ('rocm_version', 'host_configs_cvs', 'host.rocm_version'),
+    ('rocm_version', 'preflight_checks', 'preflight.node_check.expected_rocm_version'),
+    ('sbios', 'host_configs_cvs', 'host.bios_version'),
+    ('gpu_firmware', 'host_configs_cvs', 'host.fw_dict'),
+    ('kernel_parameters', 'host_configs_cvs', 'host.host_readiness.kernel_params.required'),
+)
 
 
 class GenerateError(Exception):
@@ -50,6 +64,7 @@ class GeneratedConfig:
         self.suites = suites
         self.skipped_globals = []
         self.pending = []
+        self.bkc_notes = []
         self.exit_code = None
 
     @property
@@ -150,9 +165,44 @@ def _write_json(path, data):
         handle.write('\n')
 
 
-def build_overrides(config, runs, tokens):
-    """The override file content for one base config, the skipped globals and the pending values."""
-    suite_overrides, pending = {}, []
+def bkc_pending(bkc):
+    """The BKC fields AMD has not supplied yet; nothing is compared with them."""
+    return sorted(field for field, value in bkc.items() if is_pending(value))
+
+
+def bkc_overrides(bkc, suite, config):
+    """``({key: value}, [note])``: the BKC values written into ``suite``'s config as expected values.
+
+    A pending value writes nothing, so the test keeps comparing nodes with the reference
+    node. A field this CVS's config does not have yet is noted and the value only recorded.
+    """
+    entries, notes = {}, []
+    for field, target, key in BKC_FIELDS:
+        if target != suite or field not in bkc or is_pending(bkc[field]):
+            continue
+        value = bkc[field]
+        if field == 'gpu_firmware':
+            if not isinstance(value, dict):
+                notes.append(f'bkc.{field} must map firmware ids to versions; not written')
+                continue
+            items = {f'{key}.{fw_id}': version for fw_id, version in value.items()}
+        else:
+            items = {key: value}
+        for item_key, item_value in items.items():
+            if resolve_path(config, parse_key(item_key)) is None:
+                notes.append(f'bkc.{field}: {suite} has no field {item_key} in this CVS; recorded only')
+            else:
+                entries[item_key] = item_value
+    return entries, notes
+
+
+def _owned(config, overrides):
+    return [parts for _, matches, _ in match_overrides(config, overrides) for parts in matches]
+
+
+def build_overrides(config, runs, tokens, bkc):
+    """The override file for one base config: ``(overrides, skipped globals, pending values, BKC notes)``."""
+    suite_overrides, pending, bkc_entries, notes = {}, [], {}, []
     for run in runs:
         for key, value in run.inputs.config_overrides.items():
             if key.startswith('_'):
@@ -161,9 +211,58 @@ def build_overrides(config, runs, tokens):
                 pending.append((run.suite, key, value))
                 continue
             suite_overrides[key] = expand_tokens(value, tokens)
-    owned = [parts for _, matches, _ in match_overrides(config, suite_overrides) for parts in matches]
-    globals_applied, skipped = global_entries(config, tokens, owned)
-    return {**globals_applied, **suite_overrides}, skipped, pending
+        entries, run_notes = bkc_overrides(bkc, run.suite, config)
+        bkc_entries.update(entries)
+        notes.extend(run_notes)
+    owned = _owned(config, suite_overrides)
+    bkc_owned = _owned(config, bkc_entries)
+    clashes = sorted(format_path(parts) for parts in bkc_owned if _within(parts, owned))
+    if clashes:
+        raise GenerateError(
+            f'config_overrides set {", ".join(clashes)}, which the bkc block sets; a BKC value is policy, '
+            'so change it in bkc (a deviation) or drop the override'
+        )
+    globals_applied, skipped = global_entries(config, tokens, owned + bkc_owned)
+    return {**globals_applied, **suite_overrides, **bkc_entries}, skipped, pending, notes
+
+
+def apply_threshold_overrides(result, runs):
+    """Merge the planned suites' threshold_overrides into the threshold copy beside ``result``'s config."""
+    merged, owner = {}, {}
+    for run in runs:
+        for cell, metrics in run.inputs.threshold_overrides.items():
+            if cell.startswith('_'):
+                continue
+            if not isinstance(metrics, dict):
+                raise GenerateError(f'suite_inputs.{run.suite}.threshold_overrides.{cell} must map metrics to specs')
+            for metric, spec in metrics.items():
+                other = owner.get((cell, metric))
+                if other and merged[cell][metric] != spec:
+                    raise GenerateError(
+                        f'{other} and {run.suite} share {result.config_file} but set threshold {cell} {metric} '
+                        f'to {json.dumps(merged[cell][metric])} and {json.dumps(spec)}'
+                    )
+                owner[(cell, metric)] = run.suite
+                merged.setdefault(cell, {})[metric] = spec
+    if not merged:
+        return
+    path = result.threshold
+    if path is None:
+        name = _load(result.output).get(THRESHOLD_KEY)
+        if isinstance(name, str) and name.strip() and not is_placeholder(name):
+            raise GenerateError(f'{result.config_file}: the threshold file {name} was not copied beside the config')
+        return
+    thresholds = _load(path)
+    unknown = sorted(cell for cell in merged if cell not in thresholds)
+    if unknown:
+        known = ', '.join(sorted(c for c in thresholds if not c.startswith('_')))
+        raise GenerateError(
+            f'threshold_overrides name cells not in {os.path.basename(path)}: {", ".join(unknown)}; '
+            f'its cells are: {known}'
+        )
+    for cell, metrics in merged.items():
+        thresholds[cell].update(metrics)
+    _write_json(path, thresholds)
 
 
 def generate_configs(plan, attempt, facts):
@@ -184,7 +283,9 @@ def generate_configs(plan, attempt, facts):
             [run.suite for run in runs],
         )
         try:
-            overrides, result.skipped_globals, result.pending = build_overrides(_load(base), runs, tokens)
+            overrides, result.skipped_globals, result.pending, result.bkc_notes = build_overrides(
+                _load(base), runs, tokens, plan.manifest.bkc
+            )
         except GenerationError as exc:
             raise GenerateError(f'overrides for {result.config_file} ({", ".join(result.suites)}): {exc}') from exc
         _write_json(result.override_file, overrides)
@@ -211,6 +312,7 @@ def generate_configs(plan, attempt, facts):
                 f'cvs generate suite_config_json failed for {result.config_file} (exit {result.exit_code}); '
                 'see its output above'
             )
+        apply_threshold_overrides(result, runs)
         for run in runs:
             run.config = result
         generated.append(result)
