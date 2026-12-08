@@ -22,6 +22,7 @@ from cvs.core.acceptance.collect import CollectError, check_selections
 from cvs.core.acceptance.execute import execute_plan
 from cvs.core.acceptance.facts import FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
+from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
 from cvs.core.acceptance.outcome import REQ_DISABLED, judge
 from cvs.core.acceptance.plan import build_plan
@@ -90,6 +91,8 @@ def run_acceptance(args):
         say(f'Manifest: {os.path.abspath(manifest.path)} ({manifest.guide_version})')
         say(f'Attempt folder: {attempt.path}')
         say(plan.describe())
+        labeling = label_plan(plan)
+        say(f'Label: {labeling.describe()}')
         facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect)
         say(f'Facts for this attempt: {facts.path}')
         generated = generate_configs(plan, attempt, facts)
@@ -136,7 +139,7 @@ def run_acceptance(args):
         finished.isoformat(timespec='seconds'),
         round((finished - started).total_seconds()),
     )
-    summary = build_summary(plan, attempt, facts, generated, execution, judgement, evidence, collected=collected)
+    summary = build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence, collected)
     try:
         write_summary(attempt.summary_path, summary)
     except OSError as exc:

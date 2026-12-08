@@ -92,6 +92,7 @@ class TestDryRun(RunnerCase):
         self.assertTrue(out.startswith('PREVIEW: cvs accept is a preview feature'))
         self.assertIn('Execution plan: 0 installer(s), 1 suite run(s)', out)
         self.assertIn('Dry run: nothing has been installed or run.', out)
+        self.assertIn('Label: Customer Acceptance', out)
         [name] = self.attempts()
         self.assertTrue(name.endswith('-dry_run'))
         copy = os.path.join(self.dir, DEFAULT_WORKSPACE, name, MANIFEST_COPY)
@@ -252,8 +253,8 @@ class TestRun(RunnerCase):
         summary = self.summary(name)
         self.assertTrue(summary['preview'])
         self.assertTrue(summary['gate'])
-        self.assertEqual(summary['display_verdict'], 'Unlabeled — PASSED (1 of 1 requirements)')
-        self.assertIn('Unlabeled — PASSED (1 of 1 requirements)', out)
+        self.assertEqual(summary['display_verdict'], 'Customer Acceptance — PASSED (1 of 1 requirements)')
+        self.assertIn('Customer Acceptance — PASSED (1 of 1 requirements)', out)
         self.assertEqual(out.count('PREVIEW: cvs accept is a preview feature'), 2)
         environment = summary['evidence']['test_environment']
         self.assertEqual(environment['manifest_sha256'], summary['manifest']['sha256'])

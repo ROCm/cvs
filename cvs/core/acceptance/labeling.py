@@ -1,0 +1,217 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+Label a run by comparing its manifest with the canonical manifest of the same guide.
+
+The label says what ran, not whether it passed. It is derived mechanically, with no allowlist:
+a value the canonical manifest sets is the bar, so differing from it or dropping it changes the
+bar; any other override is judged by what it replaces in the shipped config, and filling a
+placeholder is an answer a site must give, never a change.
+'''
+
+import json
+
+from cvs.core.acceptance.generate import _fillable
+from cvs.core.acceptance.manifest import is_pending, strip_comments
+from cvs.input.generate.suite_config_json import GenerationError, _parent, match_overrides
+from cvs.lib.utils.placeholders import format_path, is_placeholder
+
+AMD_ACCEPTANCE = 'AMD Acceptance'
+MODIFIED_ACCEPTANCE = 'Modified Acceptance'
+CUSTOMER_ACCEPTANCE = 'Customer Acceptance'
+# Signals that change the bar make a run Customer Acceptance; signals that only leave part of
+# the guide out make it Modified Acceptance.
+BAR_CHANGING = ('changed_mappings', 'bar_changing_overrides', 'threshold_overrides', 'bkc_changes')
+NARROWING = ('disabled_requirements', 'swapped_configs')
+_MISSING = object()
+
+
+class Labeling:
+    """The label and every difference from the canonical manifest behind it."""
+
+    def __init__(self, label, deviations):
+        self.label = label
+        self.deviations = deviations
+
+    def describe(self):
+        counts = [f'{len(v)} {k.replace("_", " ")}' for k, v in self.deviations.items() if isinstance(v, list) and v]
+        return f'{self.label}' + (f' ({", ".join(counts)})' if counts else '')
+
+
+def _enabled(data):
+    return {e['REQ_ID']: e['enabled'] for e in data.get('acceptance_check_list', []) if isinstance(e, dict)}
+
+
+def _mapping(block):
+    return {
+        'test_suite_name': block.get('test_suite_name'),
+        'tests': sorted(block.get('tests') or []),
+        'config_file': block.get('config_file'),
+    }
+
+
+def _requirements(manifest, canonical):
+    supplied, expected = _enabled(manifest.data), _enabled(canonical)
+    blocks = strip_comments(canonical.get('guide_requirements', {}))
+    disabled, added, changed = [], [], []
+    reasons = {req.req_id: req.reason for req in manifest.requirements}
+    for req_id, enabled in expected.items():
+        if enabled and not supplied.get(req_id, False):
+            reason = reasons.get(req_id) or 'removed from the manifest'
+            disabled.append({'REQ_ID': req_id, 'reason': reason})
+    for req in manifest.enabled_requirements:
+        if not expected.get(req.req_id, False):
+            added.append({'REQ_ID': req.req_id, 'title': req.block.get('title')})
+            continue
+        canonical_map, supplied_map = _mapping(blocks.get(req.req_id, {})), _mapping(strip_comments(req.block))
+        for field, value in canonical_map.items():
+            if supplied_map[field] != value:
+                changed.append(
+                    {'REQ_ID': req.req_id, 'field': field, 'canonical': value, 'supplied': supplied_map[field]}
+                )
+    return disabled, added, changed
+
+
+def _fields(config, overrides):
+    """``{field path: (key, value)}`` for ``overrides`` matched against ``config``; None when a key matches nothing."""
+    fields = {}
+    for key, value in overrides.items():
+        try:
+            planned = match_overrides(config, {key: value})
+        except GenerationError:
+            return None
+        for _, matches, entry_value in planned:
+            for parts in matches:
+                fields[parts] = (key, entry_value)
+    return fields
+
+
+def _keys_as_fields(overrides):
+    return {(key,): (key, value) for key, value in overrides.items()}
+
+
+def _shipped(config, parts):
+    try:
+        return _parent(config, parts)[parts[-1]]
+    except (KeyError, IndexError, TypeError):
+        return _MISSING
+
+
+def classify_override(canonical_value, supplied, shipped):
+    """True when an override changes the bar; False for no change or an answer.
+
+    ``canonical_value`` and ``supplied`` are the canonical and supplied override values, or
+    ``_MISSING``; ``shipped`` is what the shipped config holds at that field, or ``_MISSING``.
+    """
+    canonical_sets = canonical_value is not _MISSING and not is_pending(canonical_value)
+    if canonical_sets and is_placeholder(canonical_value):
+        return False
+    if canonical_sets:
+        return supplied is _MISSING or supplied != canonical_value
+    if supplied is _MISSING or (shipped is not _MISSING and supplied == shipped):
+        return False
+    if shipped is _MISSING:
+        return True
+    return not _fillable(shipped)
+
+
+def _overrides(plan, canonical):
+    canonical_inputs = strip_comments(canonical.get('suite_inputs', {}))
+    swapped, changing, thresholds = [], [], []
+    seen = set()
+    for run in plan.active_runs:
+        if run.suite in seen or run.suite not in canonical_inputs:
+            continue
+        seen.add(run.suite)
+        expected = canonical_inputs[run.suite]
+        inputs = plan.manifest.suite_inputs[run.suite]
+        if expected.get('config_file') != inputs.config_file:
+            swapped.append(
+                {'suite': run.suite, 'canonical': expected.get('config_file'), 'supplied': inputs.config_file}
+            )
+        with open(inputs.config_path, encoding='utf-8') as handle:
+            config = json.load(handle)
+        canonical_overrides = expected.get('config_overrides') or {}
+        supplied_overrides = strip_comments(inputs.config_overrides)
+        canonical_fields, supplied_fields = _fields(config, canonical_overrides), _fields(config, supplied_overrides)
+        if canonical_fields is None or supplied_fields is None:
+            canonical_fields, supplied_fields = (
+                _keys_as_fields(canonical_overrides),
+                _keys_as_fields(supplied_overrides),
+            )
+        for parts in list(canonical_fields) + [p for p in supplied_fields if p not in canonical_fields]:
+            canonical_key, canonical_value = canonical_fields.get(parts, (None, _MISSING))
+            supplied_key, supplied = supplied_fields.get(parts, (None, _MISSING))
+            shipped = _shipped(config, parts)
+            if classify_override(canonical_value, supplied, shipped):
+                changing.append(
+                    {
+                        'suite': run.suite,
+                        'key': supplied_key or canonical_key or format_path(parts),
+                        'canonical': None if canonical_value is _MISSING else canonical_value,
+                        'supplied': None if supplied is _MISSING else supplied,
+                        'shipped': None if shipped is _MISSING else shipped,
+                    }
+                )
+        thresholds.extend(
+            _threshold_changes(run.suite, expected.get('threshold_overrides') or {}, inputs.threshold_overrides)
+        )
+    return swapped, changing, thresholds
+
+
+def _threshold_changes(suite, canonical, supplied):
+    canonical, supplied = strip_comments(canonical), strip_comments(supplied)
+    changes = []
+    for cell in list(canonical) + [c for c in supplied if c not in canonical]:
+        expected, given = canonical.get(cell) or {}, supplied.get(cell) or {}
+        for metric in list(expected) + [m for m in given if m not in expected]:
+            if expected.get(metric) != given.get(metric):
+                changes.append(
+                    {
+                        'suite': suite,
+                        'cell': cell,
+                        'metric': metric,
+                        'canonical': expected.get(metric),
+                        'supplied': given.get(metric),
+                    }
+                )
+    return changes
+
+
+def _bkc_changes(manifest, canonical):
+    expected = strip_comments(canonical.get('bkc') or {})
+    supplied = manifest.bkc
+    return [
+        {'field': field, 'canonical': expected.get(field), 'supplied': supplied.get(field)}
+        for field in list(expected) + [f for f in supplied if f not in expected]
+        if expected.get(field) != supplied.get(field)
+    ]
+
+
+def label_plan(plan):
+    """The Labeling of ``plan``'s manifest against its canonical manifest."""
+    manifest = plan.manifest
+    if manifest.is_custom or manifest.canonical is None:
+        return Labeling(CUSTOMER_ACCEPTANCE, {'no_canonical_baseline': True})
+    canonical = manifest.canonical.data
+    disabled, added, changed = _requirements(manifest, canonical)
+    swapped, changing, thresholds = _overrides(plan, canonical)
+    deviations = {
+        'disabled_requirements': disabled,
+        'changed_mappings': changed,
+        'swapped_configs': swapped,
+        'bar_changing_overrides': changing,
+        'threshold_overrides': thresholds,
+        'bkc_changes': _bkc_changes(manifest, canonical),
+        'additional_requirements': added,
+    }
+    if any(deviations[key] for key in BAR_CHANGING):
+        label = CUSTOMER_ACCEPTANCE
+    elif any(deviations[key] for key in NARROWING):
+        label = MODIFIED_ACCEPTANCE
+    else:
+        label = AMD_ACCEPTANCE
+    return Labeling(label, deviations)
