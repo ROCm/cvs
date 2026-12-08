@@ -605,7 +605,7 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(node['successful_requests'], '100')
         self.assertEqual(node['benchmark_duration'], '120.5')
         self.assertEqual(node['median_tpot_ms'], '12.9')
-        self.assertEqual(node['goodput'], '1.000000')
+        self.assertEqual(node['success_rate'], '1.000000')
 
     def test_parse_inference_bench_results_reads_padded_bench_serving_output(self):
         log = "\n".join(
@@ -628,8 +628,8 @@ class TestSglangCommonHelpers(unittest.TestCase):
         node = sglang_common.parse_inference_bench_results({'n1': log}, include_itl=True)['n1']
         self.assertEqual(node['successful_requests'], '100')
         self.assertEqual(node['total_generated_tokens'], '51200')
-        self.assertEqual(node['output_throughput_per_sec'], '426.67')
-        self.assertEqual(node['mean_e2e_latency_ms'], '250.00')
+        self.assertEqual(node['output_throughput'], '426.67')
+        self.assertEqual(node['mean_e2el_ms'], '250.00')
         self.assertEqual(node['mean_itl_ms'], '11.00')
 
     def test_parse_inference_bench_results_disagg_extras(self):
@@ -641,8 +641,8 @@ class TestSglangCommonHelpers(unittest.TestCase):
         )
         node = parsed['node1']
         self.assertEqual(node['mean_itl_ms'], '11.0')
-        self.assertEqual(node['p90_e2e_latency_ms'], '300.0')
-        self.assertEqual(node['output_throughput_per_gpu_per_sec'], '26.666667')
+        self.assertEqual(node['p90_e2el_ms'], '300.0')
+        self.assertEqual(node['output_throughput_per_gpu'], '26.666667')
 
     def test_finalize_inference_verification(self):
         host_exec = mock.Mock(return_value={'head': 'Mon Aug 12 18:00'})

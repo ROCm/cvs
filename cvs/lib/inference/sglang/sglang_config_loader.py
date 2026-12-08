@@ -30,6 +30,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     DEFAULT_SGLANG_PREFILL_COORD_PORT,
     DEFAULT_SGLANG_PREFILL_SERV_PORT,
     DEFAULT_SGLANG_SERVE_PORT,
+    LM_EVAL_SPECS,
     WIDE_EP_FLAG,
     WIDE_EP_ONLY_KEYS,
     long_context_requested,
@@ -38,16 +39,19 @@ from cvs.lib.inference.sglang.sglang_common import (
     validate_wide_ep_layout,
     wide_ep_enabled,
 )
+from cvs.lib.inference.sglang.sglang_parsing import reported_metrics
 from cvs.lib.inference.utils.serving_flags import merged_container, refuse_false
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
     OLD_KEY_DROPPED,
     OLD_KEY_UNMAPPED,
+    UNIFIED_GATED_METRICS,
     InferenceVariantConfig,
     OldKey,
     _Forbid,
     check_kv_transfer_backend,
     check_not_implemented,
+    fill_info_specs,
     not_implemented_names,
     old_timeout_rule,
     parse_cell_key,
@@ -96,6 +100,9 @@ _LM_EVAL_FIELDS = frozenset(
         "exec_timeout_sec",
     }
 )
+# SGLang clients before v0.5.8 print no P90 or P99 E2E line and before v0.5.14 no P95
+# one, so filling them would fail every cell on those images; a written spec still gates.
+_CLIENT_VERSION_METRICS = frozenset({"p90_e2el_ms", "p95_e2el_ms", "p99_e2el_ms"})
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
 # The prefill flags SGLang's disaggregated controller reads; any other role flag is not run yet.
 _LONG_CONTEXT_FLAGS = ("chunked_prefill_size", "max_prefill_tokens")
@@ -124,7 +131,7 @@ def _gated_kinds(config):
     wrong = []
     for cell_key, cell in config.thresholds.cells.items():
         for metric, spec in cell.items():
-            if spec.kind != ("max" if _is_sglang_latency_metric(metric) else "min"):
+            if spec.kind not in ("info", "max" if _is_sglang_latency_metric(metric) else "min"):
                 wrong.append(f"thresholds {cell_key}.{metric}")
     for section in ("lm_eval", "custom_eval"):
         for entry_id, cell in getattr(config.thresholds.accuracy, section).items():
@@ -141,9 +148,17 @@ def _check_sglang(self):
     wrong = _gated_kinds(self)
     if wrong:
         raise ValueError(
-            f"SGLang gates latency metrics as max and every other metric as min; these specs set another kind: "
+            f"SGLang gates latency metrics as max and every other metric as min, or records them as info; "
+            f"these specs set another kind: "
             f"{', '.join(wrong)}"
         )
+    unscored = [
+        f"accuracy.lm_eval.{task_id}.{LM_EVAL_SPECS[task_id]['default_metric_key']}"
+        for task_id, cell in self.thresholds.accuracy.lm_eval.items()
+        if cell and task_id in LM_EVAL_SPECS and LM_EVAL_SPECS[task_id]["default_metric_key"] not in cell
+    ]
+    if unscored:
+        raise ValueError(f"SGLang scores each lm-eval task by one key; set {', '.join(unscored)}")
     for key, overrides in self.sweeps.items():
         for name, home in _CONFIG_WIDE_SETTINGS.items():
             if name in overrides:
@@ -161,6 +176,8 @@ def _not_implemented(config, mode):
     names = not_implemented_names(
         config,
         fields=[name for name, modes in _NOT_IMPLEMENTED_FIELDS if mode not in modes],
+        metrics={metric for key in config.runs for metric in config.thresholds.cells.get(key, {})}
+        - reported_metrics(mode),
         threshold_sections=[name for name, modes in _NOT_IMPLEMENTED_THRESHOLD_SECTIONS if mode not in modes],
     )
     for index, task in enumerate(config.accuracy.lm_eval.tasks):
@@ -346,6 +363,13 @@ _OLD_CLIENT_WAITS = (
 _HF_TOKEN_NAMES = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
 _OLD_THRESHOLD_KINDS = {"max_ms": "max", "min_tok_s": "min"}
 _OLD_UNSUPPORTED_KINDS = frozenset({"within", "min_ratio"})
+_OLD_METRIC_NAMES = {
+    "output_throughput_per_sec": "output_throughput",
+    "request_throughput_per_sec": "request_throughput",
+    "output_throughput_per_gpu_per_sec": "output_throughput_per_gpu",
+    "goodput": "success_rate",
+    **{f"{stat}_e2e_latency_ms": f"{stat}_e2el_ms" for stat in ("mean", "median", "p90", "p95", "p99")},
+}
 _OLD_NIAH_DEFAULTS = {"request_timeout_sec": 7200, "exec_timeout_sec": 21600}
 _OLD_TOLERANCE = 0.05
 _OLD_NIAH_PROMPTS = 16
@@ -695,7 +719,28 @@ def _lm_eval_tasks_rule(config):
     return {"accuracy.tasks": OldKey("accuracy.lm_eval.tasks", value=converted)}
 
 
-def _converted_specs(cell, fold=None):
+def _perf_metric_name(metric):
+    return _OLD_METRIC_NAMES.get(metric, metric)
+
+
+def _lm_eval_metric_name(task_id):
+    """Old lm-eval keys, ``<metric>,<filter>``, to ``<task>.<metric>__<filter>`` for the task ``task_id`` runs."""
+    task = task_id.removeprefix("lm_eval_")
+
+    def name(metric):
+        return f"{task}.{metric}".replace(",", "__") if "," in metric else metric
+
+    return name
+
+
+def _new_metric_name(cell_key, cell, metric, rename):
+    new = rename(metric)
+    if new != metric and new in cell:
+        raise ValueError(f"thresholds {cell_key} sets both {metric} and {new}; keep {new}")
+    return new
+
+
+def _converted_specs(cell, fold=None, rename=None, cell_key=""):
     specs = {}
     for metric, spec in cell.items():
         if not isinstance(spec, dict):
@@ -708,7 +753,7 @@ def _converted_specs(cell, fold=None):
             spec["value"] = _old_number(spec["value"], float, f"threshold {metric} value")
         if fold is not None and metric == "pass_rate" and isinstance(spec.get("value"), (int, float)):
             spec["value"] = fold(spec["value"])
-        specs[metric] = spec
+        specs[metric if rename is None else _new_metric_name(cell_key, cell, metric, rename)] = spec
     return specs
 
 
@@ -792,8 +837,9 @@ def _threshold_rule(config):
     cells = _threshold_cells(config)
     for key, cell in cells.items():
         if key.startswith(_BENCH_PREFIX):
-            new = ("thresholds", "accuracy", "lm_eval", key[len(_BENCH_PREFIX) :])
-            rows[("thresholds", key)] = OldKey(new, value=_converted_specs(cell))
+            task_id = key[len(_BENCH_PREFIX) :]
+            specs = _converted_specs(cell, rename=_lm_eval_metric_name(task_id), cell_key=key)
+            rows[("thresholds", key)] = OldKey(("thresholds", "accuracy", "lm_eval", task_id), value=specs)
     if isinstance(config.get("runs"), list):
         pairs = [(run, run) for run in config["runs"]]
     else:
@@ -918,8 +964,8 @@ def resolve_old_sglang_keys(raw, mode):
     """Map an old SGLang config, with its attached ``thresholds``, to the shared names for ``mode``.
 
     Returns the converted config and one warning message, or the input and
-    ``None`` when it holds no old key. Old threshold kinds are named by kind,
-    such as ``min_tok_s -> min``, rather than once per spec.
+    ``None`` when it holds no old key. Old threshold kinds and metric names are
+    named once each, such as ``min_tok_s -> min``, rather than once per spec.
     """
     specs = [spec for cell in _threshold_cells(raw).values() for spec in cell.values() if isinstance(spec, dict)]
     unsupported = sorted({str(spec["kind"]) for spec in specs if spec.get("kind") in _OLD_UNSUPPORTED_KINDS})
@@ -931,6 +977,14 @@ def resolve_old_sglang_keys(raw, mode):
         spec["kind"]: _OLD_THRESHOLD_KINDS[spec["kind"]] for spec in specs if spec.get("kind") in _OLD_THRESHOLD_KINDS
     }
     quoted = any(isinstance(spec.get("value"), str) for spec in specs)
+    names = {}
+    scores = {}
+    for key, cell in _threshold_cells(raw).items():
+        if key.startswith(_BENCH_PREFIX):
+            rename = _lm_eval_metric_name(key[len(_BENCH_PREFIX) :])
+            scores.update({metric: rename(metric) for metric in cell if "," in metric})
+        elif not ACC_CELL_RE.fullmatch(key):
+            names.update({metric: _OLD_METRIC_NAMES[metric] for metric in cell if metric in _OLD_METRIC_NAMES})
     enforce = raw.get("enforce_thresholds")
     converted, keys = resolve_old_keys(
         raw,
@@ -958,11 +1012,15 @@ def resolve_old_sglang_keys(raw, mode):
         named = "add_flags" in _server(raw) and _BACKEND_FLAG in _parse_add_flags(_server(raw)["add_flags"])
         source = "disaggregation transfer backend" if named else "no disaggregation transfer backend (SGLang's default)"
         changes.append(f"{source} -> server_params.kv_transfer_backend {backend}")
-    if kinds or quoted or isinstance(enforce, str):
+    if kinds or quoted or names or isinstance(enforce, str):
         if converted is raw:
             converted = deepcopy(raw)
         for key, cell in _threshold_cells(converted).items():
-            converted["thresholds"][key] = _converted_specs(cell)
+            converted["thresholds"][key] = _converted_specs(cell, rename=_perf_metric_name, cell_key=key)
+    if names:
+        changes.append("threshold metrics " + ", ".join(f"{old} -> {new}" for old, new in sorted(names.items())))
+    if scores:
+        changes.append("lm-eval scores " + ", ".join(f"{old} -> {new}" for old, new in sorted(scores.items())))
     if kinds:
         changes.append("threshold kinds " + ", ".join(f"{old} -> {new}" for old, new in sorted(kinds.items())))
     if quoted:
@@ -1063,7 +1121,9 @@ def perf_specs_for_cell(thresholds, isl, osl, conc):
     target = (int(isl), int(osl), int(conc))
     for key in thresholds.cells:
         if _shape(key) == target:
-            return flat_expected_from_specs(thresholds.get(key))
+            return flat_expected_from_specs(
+                {metric: spec for metric, spec in thresholds.get(key).items() if spec["kind"] != "info"}
+            )
     return {}
 
 
@@ -1071,6 +1131,22 @@ def orchestrator_container(cluster_dict, config):
     """The cluster's container block with the config's merged over it, env as the controllers set it."""
     container = config.container.model_copy(update={"env": _server_env(config.container.env)})
     return merged_container(cluster_dict, config.model_copy(update={"container": container}))
+
+
+def _resolve_and_fill(raw, mode):
+    """SGLang's old keys, then an ``info`` spec for each gated metric a cell lacks.
+
+    A cell with no spec stays empty, so with ``enforce_thresholds`` true it fails.
+    """
+    converted, message = resolve_old_sglang_keys(raw, mode)
+    thresholds = converted["thresholds"]
+    written = {
+        key: cell
+        for key, cell in thresholds.items()
+        if not isinstance(cell, dict) or any(not metric.startswith("_") for metric in cell)
+    }
+    filled = fill_info_specs(written, (UNIFIED_GATED_METRICS & reported_metrics(mode)) - _CLIENT_VERSION_METRICS)
+    return {**converted, "thresholds": {**thresholds, **filled}}, message
 
 
 def load_variant(config_path, cluster_dict, mode, warn=True):
@@ -1088,7 +1164,7 @@ def load_variant(config_path, cluster_dict, mode, warn=True):
 
     def resolve_old(raw):
         _refuse_pre_030(raw, config_path)
-        return resolve_old_sglang_keys(raw, mode)
+        return _resolve_and_fill(raw, mode)
 
     config = load_inference_variant(
         config_path, cluster_dict, _MODE_MODELS[mode], "SGLang", resolve_old=resolve_old, warn=warn

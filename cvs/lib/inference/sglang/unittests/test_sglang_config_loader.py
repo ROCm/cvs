@@ -13,6 +13,7 @@ and lm-eval verdicts.
 
 import copy
 import json
+import re
 import shlex
 import tempfile
 import unittest
@@ -25,7 +26,7 @@ from cvs.lib.inference.sglang import sglang_config_loader as loader
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
 from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
-from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
+from cvs.lib.utils.model_query_lib import LmEvalBenchmark, LongContextNiahBenchmark
 from cvs.unittests.support import write_filled_config
 
 CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64"
@@ -187,6 +188,9 @@ def _new_config():
     }
 
 
+GSM8K_SCORE = "gsm8k.exact_match__flexible-extract"
+
+
 def _disagg_config(**server):
     """The new-shape config for a disaggregated run, with ``server`` overriding its server_params."""
     config = _new_config()
@@ -196,12 +200,12 @@ def _disagg_config(**server):
 
 NEW_THRESHOLDS = {
     CELL: {
-        "output_throughput_per_sec": {"kind": "min", "value": 900},
+        "output_throughput": {"kind": "min", "value": 900},
         "mean_ttft_ms": {"kind": "max", "value": 60000},
         "mfu": {"kind": "min", "value": 0.02},
     },
-    CELL_8K: {"output_throughput_per_sec": {"kind": "min", "value": 450}},
-    "accuracy": {"lm_eval": {"lm_eval_gsm8k": {"exact_match,flexible-extract": {"kind": "min", "value": 0.95}}}},
+    CELL_8K: {"output_throughput": {"kind": "min", "value": 450}},
+    "accuracy": {"lm_eval": {"lm_eval_gsm8k": {GSM8K_SCORE: {"kind": "min", "value": 0.95}}}},
 }
 
 
@@ -301,13 +305,12 @@ class TestOldKeys(_Case):
     def test_old_kinds_alone_warn_by_kind(self):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            loaded = self.load(
-                _new_config(), thresholds={**NEW_THRESHOLDS, CELL_8K: OLD_THRESHOLDS[CELL_8K]}, warn=True
-            )
+            old_kind = {"output_throughput": {"kind": "min_tok_s", "value": 450}}
+            loaded = self.load(_new_config(), thresholds={**NEW_THRESHOLDS, CELL_8K: old_kind}, warn=True)
         future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
         self.assertEqual(len(future), 1)
         self.assertIn("Deprecated SGLang config keys: threshold kinds min_tok_s -> min.", future[0])
-        self.assertEqual(loaded.thresholds.get(CELL_8K)["output_throughput_per_sec"]["kind"], "min")
+        self.assertEqual(loaded.thresholds.get(CELL_8K)["output_throughput"]["kind"], "min")
 
     def test_old_key_rows(self):
         config = self.load(self.old(server={"serve_port": "8010", "dist_init_port": "41000"}))
@@ -919,12 +922,12 @@ class TestCellsAndTiming(_Case):
         thresholds = {**OLD_THRESHOLDS, other: {"output_throughput_per_sec": {"kind": "min_tok_s", "value": 1}}}
         loaded = self.load(self.old(sweep={"runs": [{"combo": other}]}), thresholds=thresholds)
         self.assertEqual(loaded.runs, [CELL])
-        self.assertEqual(loaded.thresholds.get(CELL)["output_throughput_per_sec"]["value"], 900)
+        self.assertEqual(loaded.thresholds.get(CELL)["output_throughput"]["value"], 900)
         pp2 = self.load(
             self.old(server={"pipeline_parallelism": "2"}, sweeps={CELL_PP2: {}}, sweep={"runs": [{"combo": other}]}),
             thresholds=thresholds,
         )
-        self.assertEqual(pp2.thresholds.get(CELL_PP2), {"output_throughput_per_sec": {"kind": "min", "value": 1}})
+        self.assertEqual(pp2.thresholds.get(CELL_PP2)["output_throughput"], {"kind": "min", "value": 1})
 
     def test_runs_that_collapse_onto_one_key_fail(self):
         config = self.old(server={"pipeline_parallelism": "2"}, sweep={"runs": [{"combo": CELL}, {"combo": CELL_PP2}]})
@@ -1211,7 +1214,7 @@ class TestChecksAndModes(_Case):
     def test_lm_eval_bar_reaches_the_controller(self):
         loaded = self.load(_new_config(), thresholds=NEW_THRESHOLDS)
         bench = loaded.lm_eval_settings("lm_eval_gsm8k")
-        self.assertEqual(bench["expected_results"], {"gsm8k": {"exact_match,flexible-extract": 0.95}})
+        self.assertEqual(bench["expected_results"], {"gsm8k": {GSM8K_SCORE: 0.95}})
         self.assertEqual(repr(bench["limit"]), "100")
         no_task = _new_config()
         no_task["accuracy"] = {}
@@ -1223,9 +1226,9 @@ class TestChecksAndModes(_Case):
     def test_kinds_sglang_cannot_gate_fail_at_load(self):
         cases = (
             ((CELL, "mean_ttft_ms"), "min"),
-            ((CELL, "output_throughput_per_sec"), "max"),
-            ((CELL, "mfu"), "info"),
-            (("accuracy", "lm_eval", "lm_eval_gsm8k", "exact_match,flexible-extract"), "max"),
+            ((CELL, "output_throughput"), "max"),
+            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "max"),
+            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "info"),
         )
         for path, kind in cases:
             with self.subTest(path=path, kind=kind):
@@ -1252,6 +1255,194 @@ class TestChecksAndModes(_Case):
         loaded.bind_gpu_type("mi325")
         rows = {label: value for label, value, _link in sglang_run_card_display(loaded, {})}
         self.assertEqual((rows["Model"], rows["GPU"], rows["TP"]), ("meta-llama/Llama-3.1-70B-Instruct", "mi325", "8"))
+
+
+def _mode_config(mode):
+    config = _disagg_config() if mode == "disaggregated" else _new_config()
+    config["server_params"]["nnodes"] = 1 if mode == "single" else 2
+    return config
+
+
+SINGLE_FILL = {
+    "mean_tpot_ms",
+    "median_ttft_ms",
+    "p99_ttft_ms",
+    "median_tpot_ms",
+    "p99_tpot_ms",
+    "mean_e2el_ms",
+    "median_e2el_ms",
+    "success_rate",
+}
+DISAGG_ONLY_FILL = {"mean_itl_ms", "median_itl_ms", "p99_itl_ms"}
+
+
+class TestMetricNames(_Case):
+    def test_old_metric_names(self):
+        old_names = {
+            "output_throughput_per_sec": ("output_throughput", "min_tok_s", "min"),
+            "request_throughput_per_sec": ("request_throughput", "min_tok_s", "min"),
+            "output_throughput_per_gpu_per_sec": ("output_throughput_per_gpu", "min_tok_s", "min"),
+            "goodput": ("success_rate", "min", "min"),
+            **{
+                f"{stat}_e2e_latency_ms": (f"{stat}_e2el_ms", "max_ms", "max")
+                for stat in ("mean", "median", "p90", "p95", "p99")
+            },
+        }
+        cell = {old: {"kind": kind, "value": index + 1} for index, (old, (_, kind, _)) in enumerate(old_names.items())}
+        thresholds = {
+            CELL: cell,
+            "BENCH=lm_eval_gsm8k": {"exact_match,flexible-extract": {"kind": "min", "value": 0.95}},
+            "BENCH=lm_eval_hellaswag": {"acc_norm,none": {"kind": "min", "value": 0.8}},
+        }
+        config = self.old()
+        config["accuracy"]["tasks"].append({"id": "lm_eval_hellaswag", "tasks": "hellaswag"})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(config, mode="disaggregated", thresholds=thresholds, warn=True)
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertEqual(len(future), 1)
+        self.assertEqual(future[0].count("threshold metrics "), 1)
+        self.assertIn(
+            "lm-eval scores acc_norm,none -> hellaswag.acc_norm__none, exact_match,flexible-extract -> "
+            f"{GSM8K_SCORE}, ",
+            future[0],
+        )
+        specs = loaded.thresholds.get(CELL)
+        for index, (old, (new, _, kind)) in enumerate(old_names.items()):
+            with self.subTest(old=old):
+                self.assertNotIn(old, specs)
+                self.assertEqual(specs[new], {"kind": kind, "value": index + 1})
+                self.assertIn(f"{old} -> {new}", future[0])
+        self.assertEqual(
+            {task: list(cell) for task, cell in loaded.thresholds.accuracy.lm_eval.items()},
+            {"lm_eval_gsm8k": [GSM8K_SCORE], "lm_eval_hellaswag": ["hellaswag.acc_norm__none"]},
+        )
+        for bench_key, task, bar in (("lm_eval_gsm8k", "gsm8k", 0.95), ("lm_eval_hellaswag", "hellaswag", 0.8)):
+            spec = sglang_common.LM_EVAL_SPECS[bench_key]
+            _cmd, scoring = LmEvalBenchmark.prepare(
+                loaded.lm_eval_settings(bench_key),
+                port=8000,
+                model_id="m",
+                task_name=task,
+                default_tasks=task,
+                default_metric=spec["default_metric"],
+                default_metric_key=spec["default_metric_key"],
+                log_dir="/l",
+                log_basename="b.log",
+            )
+            self.assertEqual(scoring["expected"], bar)
+
+    def test_old_names_in_the_new_layout_and_copied_cells(self):
+        thresholds = copy.deepcopy(NEW_THRESHOLDS)
+        thresholds[CELL]["goodput"] = {"kind": "min", "value": 0.99}
+        loaded = self.load(_new_config(), thresholds=thresholds)
+        self.assertEqual(loaded.thresholds.get(CELL)["success_rate"], {"kind": "min", "value": 0.99})
+        pp2 = self.old(
+            server={"pipeline_parallelism": "2"}, sweeps={CELL_PP2: {}}, sweep={"runs": [{"combo": CELL_PP2}]}
+        )
+        copied = self.load(pp2).thresholds.get(CELL_PP2)
+        self.assertEqual(copied["output_throughput"], {"kind": "min", "value": 900})
+        self.assertNotIn("output_throughput_per_sec", copied)
+
+    def test_cell_with_old_and_new_name_fails(self):
+        thresholds = copy.deepcopy(NEW_THRESHOLDS)
+        thresholds[CELL]["output_throughput_per_sec"] = {"kind": "min", "value": 1}
+        with self.assertRaisesRegex(ValueError, "sets both output_throughput_per_sec and output_throughput"):
+            self.load(_new_config(), thresholds=thresholds)
+        bench = {**OLD_THRESHOLDS["BENCH=lm_eval_gsm8k"], GSM8K_SCORE: {"kind": "min", "value": 1}}
+        with self.assertRaisesRegex(ValueError, f"sets both exact_match,flexible-extract and {GSM8K_SCORE}"):
+            self.load(self.old(), thresholds={**OLD_THRESHOLDS, "BENCH=lm_eval_gsm8k": bench})
+
+    def test_fill_by_mode(self):
+        thresholds = {**NEW_THRESHOLDS, CELL_8K: {}}
+        for mode, fill in (
+            ("single", SINGLE_FILL),
+            ("distributed", SINGLE_FILL),
+            ("disaggregated", SINGLE_FILL | DISAGG_ONLY_FILL),
+        ):
+            with self.subTest(mode=mode):
+                loaded = self.load(_mode_config(mode), mode=mode, thresholds=thresholds)
+                specs = loaded.thresholds.get(CELL)
+                self.assertEqual({metric for metric, spec in specs.items() if spec["kind"] == "info"}, fill)
+                self.assertEqual(specs["mean_ttft_ms"], {"kind": "max", "value": 60000})
+                self.assertEqual(specs["mfu"], {"kind": "min", "value": 0.02})
+                self.assertEqual(loaded.thresholds.get(CELL_8K), {})
+        written = copy.deepcopy(NEW_THRESHOLDS)
+        written[CELL]["median_ttft_ms"] = {"kind": "info", "value": 5}
+        loaded = self.load(_new_config(), thresholds=written)
+        self.assertEqual(loaded.thresholds.get(CELL)["median_ttft_ms"], {"kind": "info", "value": 5})
+        self.assertEqual(
+            loader.perf_specs_for_cell(loaded.thresholds, 1024, 1024, 64),
+            {"output_throughput": 900.0, "mean_ttft_ms": 60000.0, "mfu": 0.02},
+        )
+        commented = {**NEW_THRESHOLDS, CELL: {"mfu": {"kind": "min", "value": 0.02}, "_comment": "note"}}
+        specs = self.load(_new_config(), thresholds=commented).thresholds.get(CELL)
+        self.assertEqual(
+            {metric for metric, spec in specs.items() if spec["kind"] == "info"},
+            SINGLE_FILL | {"output_throughput", "mean_ttft_ms"},
+        )
+
+    def test_lm_eval_bar_without_its_scoring_key_fails_at_load(self):
+        thresholds = copy.deepcopy(NEW_THRESHOLDS)
+        thresholds["accuracy"]["lm_eval"]["lm_eval_gsm8k"] = {
+            "exact_match,flexible-extract": {"kind": "min", "value": 0.95}
+        }
+        with self.assertRaisesRegex(
+            ConfigError, f"scores each lm-eval task by one key; set accuracy.lm_eval.lm_eval_gsm8k.{GSM8K_SCORE}"
+        ):
+            self.load(_new_config(), thresholds=thresholds)
+        thresholds["accuracy"]["lm_eval"]["lm_eval_gsm8k"][GSM8K_SCORE] = {"kind": "min", "value": 0.95}
+        loaded = self.load(_new_config(), thresholds=thresholds)
+        self.assertEqual(loaded.lm_eval_settings("lm_eval_gsm8k")["expected_results"]["gsm8k"][GSM8K_SCORE], 0.95)
+
+    def test_empty_cell_still_fails_when_enforced(self):
+        config = _new_config() | {"enforce_thresholds": True}
+        loaded = self.load(config, thresholds={**NEW_THRESHOLDS, CELL: {}})
+        specs = loader.perf_cells_for_variant(loaded)[0]["specs"]
+        self.assertEqual(specs, {})
+        subtests = mock.Mock()
+        with mock.patch.object(sglang_common.time, "sleep"):
+            passed, _end = sglang_common.verify_inference_results_subtests(
+                {"n0": {"output_throughput": "900"}}, specs, mock.Mock(), subtests, "bench_serv"
+            )
+        self.assertFalse(passed)
+
+    def test_unreported_spec_fails(self):
+        cases = (
+            ("single", "total_token_throughput", "info"),
+            ("distributed", "failed", "info"),
+            ("single", "p90_ttft_ms", "max"),
+            ("single", "p95_tpot_ms", "max"),
+            ("disaggregated", "p95_itl_ms", "max"),
+            ("disaggregated", "gpu_compute_util_pct", "info"),
+            ("disaggregated", "p50_queue_time_ms", "max"),
+            ("single", "output_throughput_per_gpu", "min"),
+            ("distributed", "mean_itl_ms", "max"),
+            ("distributed", "p90_e2el_ms", "info"),
+            ("single", "output_throughput_typo", "min"),
+        )
+        for mode, metric, kind in cases:
+            with self.subTest(mode=mode, metric=metric):
+                thresholds = copy.deepcopy(NEW_THRESHOLDS)
+                thresholds[CELL][metric] = {"kind": kind, "value": 1}
+                with self.assertRaisesRegex(
+                    ConfigError, rf"not implemented for SGLang: thresholds {re.escape(CELL)}\.{metric};"
+                ):
+                    self.load(_mode_config(mode), mode=mode, thresholds=thresholds)
+        thresholds = copy.deepcopy(NEW_THRESHOLDS)
+        thresholds[CELL].update(
+            {metric: {"kind": "max", "value": 1} for metric in ("mean_itl_ms", "p95_e2el_ms")}
+            | {"output_throughput_per_gpu": {"kind": "min", "value": 1}}
+        )
+        self.load(_mode_config("disaggregated"), mode="disaggregated", thresholds=thresholds)
+        unrun = copy.deepcopy(NEW_THRESHOLDS)
+        unrun[CELL_8K]["output_throughput_per_gpu"] = {"kind": "min", "value": 1}
+        unrun[CELL]["p99_e2el_ms"] = {"kind": "max", "value": 1}
+        self.load(_new_config(), mode="distributed", thresholds=unrun)
+        counts = copy.deepcopy(NEW_THRESHOLDS)
+        counts[CELL]["successful_requests"] = {"kind": "min", "value": 100}
+        loaded = self.load(_mode_config("single"), mode="single", thresholds=counts)
+        self.assertEqual(loaded.thresholds.get(CELL)["successful_requests"], {"kind": "min", "value": 100})
 
 
 if __name__ == "__main__":
