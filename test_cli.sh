@@ -1,6 +1,6 @@
 #!/bin/bash
 # Test script for CVS package
-# This script tests the cvs list, generate, copy-config, monitor, and exec commands
+# This script tests the cvs list, generate, copy-config, monitor, exec and k8s-job commands
 
 # Use the CVS environment variable if set, otherwise default to 'cvs'
 CVS="${CVS:-cvs}"
@@ -97,6 +97,11 @@ done
 
 # Test: cvs exec --help
 run_test "cvs exec --help" "$CVS exec --help"
+
+# Test: cvs k8s-job help for each subcommand (a preview command, shown only with CVS_PREVIEW=1)
+run_test "cvs k8s-job --help" "CVS_PREVIEW=1 $CVS k8s-job --help"
+run_test "cvs k8s-job generate --help" "CVS_PREVIEW=1 $CVS k8s-job generate --help"
+run_test "cvs k8s-job apply --help" "CVS_PREVIEW=1 $CVS k8s-job apply --help"
 
 # Wait for all tests to complete and collect results
 echo "Waiting for all tests to complete..."

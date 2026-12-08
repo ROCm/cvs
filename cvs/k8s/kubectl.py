@@ -56,10 +56,11 @@ class Kubectl:
             raise KubectlError(args, result.stderr.strip() or f"exit code {result.returncode}")
         return result.stdout
 
-    def get(self, kind, name=None, namespace=None, all_namespaces=False, field_selector=None):
+    def get(self, kind, name=None, namespace=None, all_namespaces=False, field_selector=None, selector=None):
         """`kubectl get` as parsed JSON: one object for a name, else the list's items."""
         args = ["get", kind] + ([name] if name else []) + (["-n", namespace] if namespace else [])
         args += (["-A"] if all_namespaces else []) + ([f"--field-selector={field_selector}"] if field_selector else [])
+        args += [f"--selector={selector}"] if selector else []
         data = json.loads(self.run(args + ["-o", "json"]))
         return data if name else data.get("items", [])
 

@@ -219,7 +219,7 @@ def check_run(kubectl, spec, facts, objects):
     for flag, volume in (("--workspace", spec.workspace), ("--data", spec.data)):
         if volume and volume.kind == "pvc":
             _check_claim(kubectl, spec, flag, volume.value)
-    _dry_run_pod(kubectl, objects[-1])
+    dry_run_pod(kubectl, objects[-1])
     return _capacity_warnings(kubectl, spec, suite, facts)
 
 
@@ -238,7 +238,7 @@ def _check_claim(kubectl, spec, flag, claim):
         )
 
 
-def _dry_run_pod(kubectl, job):
+def dry_run_pod(kubectl, job):
     """A Job dry run admits pods that pod admission later refuses, so the template is tried as a Pod."""
     template = job["spec"]["template"]
     metadata = dict(template["metadata"], name=f"{job['metadata']['name']}-0", namespace=job["metadata"]["namespace"])
