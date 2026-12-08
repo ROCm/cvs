@@ -13,13 +13,11 @@ dicts, which the loader rebuilds from the validated config in the key names
 the controllers read.
 '''
 
-import json
 import math
 import re
 import shlex
 from copy import deepcopy
 from collections import namedtuple
-from pathlib import Path
 
 from pydantic import Field, PositiveFloat, PrivateAttr, create_model, model_validator
 from typing import Optional
@@ -306,13 +304,7 @@ def _is_old_config(config):
     return "tensor_parallelism" in _server(config)
 
 
-def _refuse_pre_030(config_path):
-    path = Path(config_path)
-    if not path.is_file():
-        return
-    raw = json.loads(path.read_text())
-    if not isinstance(raw, dict):
-        return
+def _refuse_pre_030(raw, config_path):
     marker = None
     if "benchmark_params" in raw:
         marker = next((key for key in ("config", "container_image") if key in raw), None)
@@ -327,7 +319,7 @@ def _refuse_pre_030(config_path):
         )
     if marker is not None:
         raise ValueError(
-            f"{path} is an SGLang config older than 0.3.0 (it sets {marker}), which is no longer supported; "
+            f"{config_path} is an SGLang config older than 0.3.0 (it sets {marker}), which is no longer supported; "
             "rewrite it from a shipped sample config"
         )
 
@@ -1178,14 +1170,13 @@ def load_variant(config_path, cluster_dict, mode, warn=True):
     """
     if mode not in _MODE_MODELS:
         raise ValueError(f"unknown SGLang mode {mode!r}; expected one of {list(MODES)}")
-    _refuse_pre_030(config_path)
+
+    def resolve_old(raw):
+        _refuse_pre_030(raw, config_path)
+        return resolve_old_sglang_keys(raw, mode)
+
     config = load_inference_variant(
-        config_path,
-        cluster_dict,
-        _MODE_MODELS[mode],
-        "SGLang",
-        resolve_old=lambda raw: resolve_old_sglang_keys(raw, mode),
-        warn=warn,
+        config_path, cluster_dict, _MODE_MODELS[mode], "SGLang", resolve_old=resolve_old, warn=warn
     )
     config._views = controller_views(config, cluster_dict, mode)
     return config
