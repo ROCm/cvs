@@ -74,7 +74,7 @@
     "max_model_length": 2056,
     "engine_args": {
       "trust_remote_code": true,
-      "gpu_memory_utilization": 0.85
+      "gpu_memory_utilization": 0.70
     },
     "kv_connector": "NixlConnector",
     "kv_connector_extra_config": {},
@@ -134,7 +134,7 @@
           "id": "gsm8k_flex",
           "task": "gsm8k",
           "num_fewshot": 5,
-          "num_concurrent": 4
+          "num_concurrent": 40
         }
       ]
     }
