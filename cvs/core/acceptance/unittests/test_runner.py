@@ -1,5 +1,6 @@
 import argparse
 import io
+import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -25,6 +26,17 @@ class RunnerCase(AcceptanceCase):
             patcher = mock.patch(target, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.cvs_calls = []
+        patcher = mock.patch('cvs.core.acceptance.facts.run_cvs', side_effect=self.fake_cvs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_cvs(self, *args):
+        self.cvs_calls.append(args)
+        if args[:2] == ('generate', 'detected_config_json'):
+            with open(args[args.index('-o') + 1], 'w', encoding='utf-8') as handle:
+                json.dump({'rocm_version': '6.4'}, handle)
+        return 0
 
     def args(self, **changes):
         values = dict(
@@ -49,7 +61,7 @@ class RunnerCase(AcceptanceCase):
 
     def attempts(self, workspace=None):
         folder = os.path.join(self.dir, workspace or DEFAULT_WORKSPACE)
-        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        return sorted(n for n in os.listdir(folder) if n.startswith('accept-')) if os.path.isdir(folder) else []
 
 
 class TestDryRun(RunnerCase):
@@ -64,6 +76,16 @@ class TestDryRun(RunnerCase):
         copy = os.path.join(self.dir, DEFAULT_WORKSPACE, name, MANIFEST_COPY)
         with open(copy, 'rb') as handle, open(self.manifest, 'rb') as original:
             self.assertEqual(handle.read(), original.read())
+
+    def test_facts_detected_once_then_reused(self):
+        self.run_accept()
+        code, out, err = self.run_accept()
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        self.assertEqual(len(self.cvs_calls), 1)
+        self.assertIn('has no _provenance', out)
+        for name in self.attempts():
+            copy = os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'acceptance_configs', 'detected_config_inputs.json')
+            self.assertTrue(os.path.isfile(copy))
 
     def test_default_workspace_ignores_cvs_workspace(self):
         elsewhere = os.path.join(self.dir, 'elsewhere')
@@ -110,13 +132,18 @@ class TestStops(RunnerCase):
         self.assertEqual(self.attempts(), [])
 
     def test_config_gen_dir_flag_overrides_the_manifest(self):
-        with mock.patch.object(runner.Attempt, 'use_config_gen_dir', autospec=True) as use:
-            self.run_accept(config_gen_dir='mine')
-        self.assertEqual(use.call_args[0][1], 'mine')
+        self.run_accept(config_gen_dir='mine')
+        [name] = self.attempts()
+        facts = os.path.join(self.dir, DEFAULT_WORKSPACE, name, 'mine', 'detected_config_inputs.json')
+        self.assertTrue(os.path.isfile(facts))
 
     def test_inside_a_job_step(self):
         with mock.patch('cvs.core.acceptance.runner.is_managed_compute', return_value=True):
             self.assert_stopped('inside a scheduler job step')
+
+    def test_fact_detection_failure(self):
+        with mock.patch('cvs.core.acceptance.facts.run_cvs', return_value=1):
+            self.assert_stopped('fact detection failed (exit 1)')
 
     def test_run_without_dry_run_is_not_available_yet(self):
         self.assert_stopped('pass --dry_run', dry_run=False)
