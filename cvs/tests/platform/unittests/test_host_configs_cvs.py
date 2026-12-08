@@ -27,7 +27,22 @@ def _orch(outputs):
 
 
 SESSION_START_EPOCHS = {'n1': '1790000000\n', 'n2': '1790000000\n'}
-JOURNAL_FATAL_LINE = '2026-09-30T16:38:51+0000 n1 kernel: amdgpu: Fatal error during GPU init'
+
+
+def _journal_entry(message, priority='3', facility='0'):
+    return json.dumps(
+        {
+            'MESSAGE': message,
+            'PRIORITY': priority,
+            'SYSLOG_FACILITY': facility,
+            '__REALTIME_TIMESTAMP': '1790000001000000',
+        }
+    )
+
+
+RING_GFX_TIMEOUT = _journal_entry('amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout')
+FATAL_GPU_INIT = _journal_entry('amdgpu: Fatal error during GPU init', priority='4', facility='1')
+NO_JOURNAL_ACCESS = 'No journal files were opened due to insufficient permissions.'
 
 
 class TestCheckDmesgDriverErrors(unittest.TestCase):
@@ -40,18 +55,30 @@ class TestCheckDmesgDriverErrors(unittest.TestCase):
         suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None, start_epochs)
         return orch
 
-    def test_journal_read_is_bounded_by_session_start(self):
+    def test_journal_read_is_bounded_by_session_start_without_sudo(self):
         orch = self._run({'n1': '\n', 'n2': '\n'})
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
         command = orch.all.exec.call_args.args[0]
-        self.assertIn('journalctl -k -o short-iso --since @1790000000', command)
+        self.assertIn('journalctl -k -o json --all --no-pager --since @1790000000', command)
+        self.assertNotIn('sudo', command)
         self.assertNotIn('dmesg', command)
+
+    def test_kernel_ring_timeout_in_journal_fails(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': RING_GFX_TIMEOUT + '\n', 'n2': '\n'})
+        self.assertTrue(any('n1' in message for message in globals.error_list))
 
     def test_journal_fatal_error_after_session_start_fails(self):
         with self.assertRaises(Failed):
-            self._run({'n1': JOURNAL_FATAL_LINE + '\n', 'n2': '\n'})
+            self._run({'n1': FATAL_GPU_INIT + '\n', 'n2': '\n'})
         self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_node_without_journal_access_is_reported_as_denied(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': NO_JOURNAL_ACCESS + '\n', 'n2': '\n'})
+        self.assertTrue(any('could not run on node n1' in message for message in globals.error_list))
+        self.assertFalse(any('n2' in message for message in globals.error_list))
 
     def test_missing_start_time_fails_without_reading_the_log(self):
         orch = _orch({'n1': '\n', 'n2': '\n'})

@@ -1,4 +1,5 @@
 import datetime
+import json
 import re
 import shlex
 import unittest
@@ -624,11 +625,82 @@ class TestDmesgMigrations(unittest.TestCase):
         self.assertIsNone(verify_lib.node_start_epoch({"node1": "garbage\n"}))
         self.assertIsNone(verify_lib.node_start_epoch({}))
 
-    def test_kernel_journal_since_cmd_bounds_by_epoch(self):
+    def test_kernel_journal_since_cmd_bounds_by_epoch_without_sudo(self):
         self.assertEqual(
             verify_lib.kernel_journal_since_cmd(1790000000),
-            "sudo -n /usr/bin/journalctl -k -o short-iso --since @1790000000",
+            "journalctl -k -o json --all --no-pager --since @1790000000",
         )
+
+    def test_journal_read_denied(self):
+        self.assertTrue(verify_lib.journal_read_denied("CVS_CMD_DENIED boom"))
+        no_access = "No journal files were opened due to insufficient permissions."
+        self.assertTrue(verify_lib.journal_read_denied(no_access))
+        self.assertFalse(verify_lib.journal_read_denied("-- No entries --"))
+        self.assertFalse(verify_lib.journal_read_denied(None))
+
+    @staticmethod
+    def _journal_entry(message, priority="3", facility="0", micros="86400000001"):
+        entry = {"MESSAGE": message, "PRIORITY": priority, "SYSLOG_FACILITY": facility}
+        if micros is not None:
+            entry["__REALTIME_TIMESTAMP"] = micros
+        return json.dumps(entry)
+
+    def test_journal_json_to_dmesg_renders_level_facility_and_utc_stamp(self):
+        text = self._journal_entry("amdgpu: ring gfx timeout") + "\n"
+
+        self.assertEqual(
+            verify_lib.journal_json_to_dmesg(text),
+            "kern  :err   : 1970-01-02T00:00:00,000001+00:00 amdgpu: ring gfx timeout\n",
+        )
+
+    def test_journal_json_to_dmesg_keeps_user_facility_from_kmsg_writes(self):
+        text = self._journal_entry("injected", priority="4", facility="1")
+
+        self.assertEqual(
+            verify_lib.journal_json_to_dmesg(text),
+            "user  :warn  : 1970-01-02T00:00:00,000001+00:00 injected\n",
+        )
+
+    def test_journal_json_to_dmesg_skips_lines_that_are_not_entries(self):
+        text = "Hint: you are not in a journal group\n-- No entries --\n[1, 2]\n" + self._journal_entry("kept")
+
+        self.assertEqual(
+            verify_lib.journal_json_to_dmesg(text),
+            "kern  :err   : 1970-01-02T00:00:00,000001+00:00 kept\n",
+        )
+        self.assertEqual(verify_lib.journal_json_to_dmesg(""), "")
+        self.assertEqual(verify_lib.journal_json_to_dmesg(None), "")
+
+    def test_journal_json_to_dmesg_decodes_byte_array_messages(self):
+        entry = {"MESSAGE": list(b"caf\xc3\xa9 reset"), "PRIORITY": "6", "SYSLOG_FACILITY": "0"}
+
+        self.assertEqual(verify_lib.journal_json_to_dmesg(json.dumps(entry)), "kern  :info  : caf\u00e9 reset\n")
+
+    def test_journal_json_to_dmesg_treats_missing_priority_as_err(self):
+        entry = {"MESSAGE": "no level", "__REALTIME_TIMESTAMP": "86400000001"}
+
+        self.assertEqual(
+            verify_lib.journal_json_to_dmesg(json.dumps(entry)),
+            "kern  :err   : 1970-01-02T00:00:00,000001+00:00 no level\n",
+        )
+        entry["PRIORITY"] = "-1"
+        self.assertIn(":err   :", verify_lib.journal_json_to_dmesg(json.dumps(entry)))
+
+    def test_journal_json_to_dmesg_omits_stamp_without_timestamp(self):
+        text = self._journal_entry("no stamp", micros=None)
+
+        self.assertEqual(verify_lib.journal_json_to_dmesg(text), "kern  :err   : no stamp\n")
+
+    def test_kernel_ring_timeout_is_reported_after_journal_conversion(self):
+        text = self._journal_entry("amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout")
+
+        events = verify_lib.node_scraper_adapter.parse_dmesg(
+            verify_lib.journal_json_to_dmesg(text),
+            node_name="node1",
+            analysis_args=verify_lib.cvs_dmesg_analysis_args(),
+        )
+
+        self.assertEqual(len(events), 1)
 
     @patch("cvs.lib.verify_lib.fail_test")
     @patch.object(verify_lib.node_scraper_adapter, "parse_dmesg")

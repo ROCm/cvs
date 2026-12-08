@@ -737,9 +737,10 @@ def test_check_pci_acs(orch, config_dict, host_res_dict, cluster_dict, lifecycle
 
 def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dict, lifecycle, session_start_time):
     """
-    Check dmesg for AMDGPU driver errors and reset/hang lines on each node.
+    Check the kernel log for AMDGPU driver errors and reset/hang lines on each node.
 
-    dmesg is parsed with node-scraper. Healthy zero-valued status fields
+    The kernel journal is rendered as dmesg text and parsed with node-scraper.
+    Healthy zero-valued status fields
     (WALKER_ERROR: 0x0, MAPPING_ERROR: 0x0) and hypervisor ``[Firmware Bug]:``
     warnings are not failures.
 
@@ -753,7 +754,8 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
       - Reads the kernel journal from the first node's start time, so stale boot-time
         events in the kernel ring buffer do not fail a healthy node. Each node's
         clock is assumed NTP-synced, as in verify_dmesg_for_errors.
-      - Needs passwordless sudo for journalctl -k.
+      - The user must be able to read the system journal (member of the
+        systemd-journal or adm group); a node that refuses the read is reported as denied.
     """
 
     globals.error_list = []
@@ -772,8 +774,8 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
         ),
         print_console=False,
     )
-    denied_nodes = [node for node, output in out_dict.items() if 'CVS_CMD_DENIED' in str(output)]
-    readable = {node: output for node, output in out_dict.items() if node not in denied_nodes}
+    denied_nodes = [node for node, output in out_dict.items() if journal_read_denied(output)]
+    readable = {node: journal_json_to_dmesg(output) for node, output in out_dict.items() if node not in denied_nodes}
     events_by_node = parse_dmesg_nodes(readable, cvs_dmesg_analysis_args())
     driver_records, driver_messages, reset_records, reset_messages = host_configs_rundeck.eval_dmesg_node_events(
         events_by_node, denied_nodes=denied_nodes

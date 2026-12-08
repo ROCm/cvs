@@ -6,6 +6,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import datetime
+import json
 import re
 import shlex
 
@@ -491,8 +492,77 @@ def node_start_epoch(start_epoch_dict):
 
 
 def kernel_journal_since_cmd(start_epoch):
-    """Kernel journal entries logged at or after start_epoch (Unix seconds)."""
-    return f'sudo -n /usr/bin/journalctl -k -o short-iso --since @{int(start_epoch)}'
+    """Kernel journal entries logged at or after start_epoch (Unix seconds), as JSON.
+
+    Runs without sudo: the user reads the system journal through the
+    systemd-journal or adm group.
+    """
+    return f'journalctl -k -o json --all --no-pager --since @{int(start_epoch)}'
+
+
+def journal_read_denied(output):
+    """True when a node's journal read was refused: sudo-style denial or no access to the system journal."""
+    text = str(output or '')
+    return 'CVS_CMD_DENIED' in text or 'No journal files were opened' in text
+
+
+_DMESG_FACILITIES = ('kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news')
+_DMESG_LEVELS = ('emerg', 'alert', 'crit', 'err', 'warn', 'notice', 'info', 'debug')
+
+
+def _journal_text(value):
+    """Return a journal field as text; journalctl emits non-UTF-8 fields as a list of byte values."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return bytes(byte for byte in value if isinstance(byte, int) and 0 <= byte < 256).decode('utf-8', 'replace')
+    return str(value)
+
+
+def _journal_index(entry, field, names, default):
+    try:
+        index = int(entry.get(field))
+    except (TypeError, ValueError):
+        return default
+    return names[index] if 0 <= index < len(names) else default
+
+
+def _journal_iso_stamp(entry):
+    """Render __REALTIME_TIMESTAMP (microseconds since the epoch) as a dmesg ISO stamp in UTC, or ''."""
+    try:
+        seconds, micros = divmod(int(entry.get('__REALTIME_TIMESTAMP')), 1_000_000)
+        moment = datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ''
+    return f'{moment:%Y-%m-%dT%H:%M:%S},{micros:06d}+00:00'
+
+
+def journal_json_to_dmesg(text):
+    """Render `journalctl -o json` kernel entries as `dmesg --time-format iso -x` text.
+
+    node-scraper takes the error level and facility from the dmesg prefix
+    (`kern  :err   :`). journalctl's short formats drop both, so a kernel
+    ring-timeout line would no longer be reported as an error. Lines that are
+    not JSON journal entries (journalctl hints, "-- No entries --") are skipped.
+    A missing or invalid PRIORITY is rendered as err so that nothing is hidden.
+    """
+    lines = []
+    for raw in (text or '').splitlines():
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        message = _journal_text(entry.get('MESSAGE'))
+        if message is None:
+            continue
+        facility = _journal_index(entry, 'SYSLOG_FACILITY', _DMESG_FACILITIES, 'kern')
+        level = _journal_index(entry, 'PRIORITY', _DMESG_LEVELS, 'err')
+        stamp = _journal_iso_stamp(entry)
+        body = f'{stamp} {message}' if stamp else message
+        lines.append(f'{facility:<6}:{level:<6}: {body}')
+    return '\n'.join(lines) + '\n' if lines else ''
 
 
 def dmesg_during_test_enabled(config_dict):
