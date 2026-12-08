@@ -31,6 +31,7 @@ class RunnerCase(AcceptanceCase):
             ('cvs.core.acceptance.manifest.known_suites', SUITES),
             ('cvs.core.acceptance.runner.is_managed_compute', False),
             ('cvs.core.acceptance.evidence.cvs_source', None),
+            ('cvs.core.acceptance.runner.report_available', False),
         ):
             patcher = mock.patch(target, return_value=value)
             patcher.start()
@@ -155,7 +156,14 @@ class TestStops(RunnerCase):
         self.assertEqual(self.attempts(), [])
 
     def test_config_gen_dir_must_not_take_a_name_cvs_accept_uses(self):
-        for name in ('acceptance_manifest.json', 'junit', 'suites/x', '.', 'acceptance_compliance_summary.json'):
+        for name in (
+            'acceptance_manifest.json',
+            'junit',
+            'suites/x',
+            '.',
+            'acceptance_compliance_summary.json',
+            'report',
+        ):
             self.assert_stopped('is a name cvs accept uses', config_gen_dir=name)
 
     def test_filesystem_error_before_any_suite(self):
@@ -292,6 +300,47 @@ class TestRun(RunnerCase):
     def test_skip_install_runs_only_the_suites(self):
         code, out, _ = self.run_accept(dry_run=False, skip_install=True)
         self.assertEqual(code, runner.EXIT_PASSED)
+
+    def test_no_report_command_is_noted_and_skipped(self):
+        with mock.patch('cvs.core.acceptance.runner.build_report') as build:
+            code, out, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED)
+        self.assertIn('no cvs consolidate-report, so no consolidated report will be built', out)
+        build.assert_not_called()
+
+    def test_report_is_built_after_the_summary(self):
+        def build(attempt):
+            self.assertTrue(os.path.isfile(attempt.summary_path))
+            return os.path.join(attempt.path, 'report'), 0
+
+        with (
+            mock.patch('cvs.core.acceptance.runner.report_available', return_value=True),
+            mock.patch('cvs.core.acceptance.runner.build_report', side_effect=build) as built,
+        ):
+            code, out, _ = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED)
+        built.assert_called_once()
+        self.assertIn('Consolidated report: ', out)
+
+    def test_a_failed_report_keeps_the_result(self):
+        for effect in ((os.path.join(self.dir, 'r'), 3), OSError('no cvs'), KeyboardInterrupt()):
+            side = (lambda attempt, effect=effect: effect) if isinstance(effect, tuple) else effect
+            with (
+                mock.patch('cvs.core.acceptance.runner.report_available', return_value=True),
+                mock.patch('cvs.core.acceptance.runner.build_report', side_effect=side),
+            ):
+                code, _, err = self.run_accept(dry_run=False)
+            self.assertEqual(code, runner.EXIT_PASSED)
+            self.assertIn('the summary is complete', err)
+
+    def test_dry_run_builds_no_report(self):
+        with (
+            mock.patch('cvs.core.acceptance.runner.report_available', return_value=True),
+            mock.patch('cvs.core.acceptance.runner.build_report') as build,
+        ):
+            code, _, _ = self.run_accept(dry_run=True)
+        self.assertEqual(code, runner.EXIT_PASSED)
+        build.assert_not_called()
 
     def test_interrupt_before_any_suite(self):
         with mock.patch('cvs.core.acceptance.runner.generate_configs', side_effect=KeyboardInterrupt):

@@ -26,6 +26,7 @@ from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
 from cvs.core.acceptance.outcome import REQ_DISABLED, judge
 from cvs.core.acceptance.plan import build_plan
+from cvs.core.acceptance.report import REPORT_DIR, build_report, report_available
 from cvs.core.acceptance.summary import build_summary, write_summary
 from cvs.core.scheduler import is_managed_compute
 
@@ -34,7 +35,7 @@ EXIT_FAILED = 1
 EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
 # Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
-RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect')
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', REPORT_DIR)
 
 
 class AcceptError(Exception):
@@ -82,6 +83,27 @@ def prepare(args):
     return cluster, manifest, plan, attempt
 
 
+def report(attempt):
+    """Build the consolidated report; a report that fails is a warning, since the summary is already written."""
+    try:
+        folder, code = build_report(attempt)
+    except (OSError, KeyboardInterrupt) as exc:
+        print(
+            f'WARNING: the consolidated report was not built ({exc!r}); the summary is complete',
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if code == 0:
+        say(f'Consolidated report: {folder}')
+    else:
+        print(
+            f'WARNING: cvs consolidate-report failed (exit {code}); the summary is complete',
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def run_acceptance(args):
     """Run every step for ``args`` and return the exit code."""
     say(PREVIEW_NOTICE)
@@ -93,6 +115,9 @@ def run_acceptance(args):
         say(plan.describe())
         labeling = label_plan(plan)
         say(f'Label: {labeling.describe()}')
+        with_report = report_available()
+        if not with_report:
+            say('Note: this CVS has no cvs consolidate-report, so no consolidated report will be built.')
         facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect)
         say(f'Facts for this attempt: {facts.path}')
         generated = generate_configs(plan, attempt, facts)
@@ -145,6 +170,8 @@ def run_acceptance(args):
     except OSError as exc:
         print(f'ERROR: could not write {attempt.summary_path}: {exc}', file=sys.stderr, flush=True)
         return EXIT_INTERRUPTED if execution.interrupted else EXIT_FAILED
+    if with_report:
+        report(attempt)
     say()
     say(PREVIEW_NOTICE)
     say(summary['display_verdict'])
