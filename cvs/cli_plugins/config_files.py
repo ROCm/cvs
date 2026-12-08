@@ -4,7 +4,7 @@ import shutil
 from cvs.extension import ExtensionConfig
 
 CONFIG_EXTENSIONS = (".json", ".yaml", ".sh")
-KNOWN_ROOT_NAMES = ("config_file", "cluster_file", "env_file")
+KNOWN_ROOT_NAMES = ("config_file", "cluster_file", "env_file", "acceptance_manifest")
 
 
 def is_config_file(filename):
