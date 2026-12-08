@@ -38,6 +38,7 @@ EXIT_ERROR = 1
 EXIT_UNRESOLVED = 2
 THRESHOLD_KEY = 'threshold_json'
 THRESHOLD_SUFFIX = '_threshold.json'
+ROOT = '.'
 
 _SEGMENT_RE = re.compile(r'([^\[\]]+)((?:\[\d+\])*)')
 _INDEX_RE = re.compile(r'\[(\d+)\]')
@@ -130,11 +131,12 @@ def load_object(path, what):
 def parse_key(spec):
     """Split a dotted override key into names and list indices: ``a.b[1]`` gives ``['a', 'b', 1]``.
 
-    Names stay separate even where a config key itself holds a dot; ``resolve_path`` joins
-    them back when the config has such a key.
+    A leading ``.`` anchors the key at the top of the config and is dropped (``.model`` is
+    the top-level ``model``). Names stay separate even where a config key itself holds a
+    dot; ``resolve_path`` joins them back when the config has such a key.
     """
     tokens = []
-    for segment in spec.split('.'):
+    for segment in spec[len(ROOT) :].split('.') if spec.startswith(ROOT) else spec.split('.'):
         match = _SEGMENT_RE.fullmatch(segment)
         if not match:
             raise GenerationError(f'override key {spec!r} is not a valid path')
@@ -213,16 +215,21 @@ def override_entries(overrides, prefix=''):
 def match_overrides(config, overrides):
     """Return ``[(key, [parts, ...], value)]`` for every override, in the order they are applied.
 
-    A key without dots or ``[n]`` is flat and sets every field with that name; any other key
-    sets exactly one field. Every key must match something: the file is written for this
-    config, so a key that matches nothing is a typo that would leave the real field unset.
-    A field named by both a flat and a dotted key takes the dotted key's value, the more
-    specific one. A field set by two dotted keys, or a field inside another field an override
-    sets, is an error, because the result would depend on the order of the file.
+    A key without dots or ``[n]`` is flat and sets every field with that name; any other key,
+    including a top-level name written as ``.name``, sets exactly one field. Every key must
+    match something: the file is written for this config, so a key that matches nothing is a
+    typo that would leave the real field unset. A field named by both a flat and a dotted key
+    takes the dotted key's value, the more specific one. A field set by two dotted keys, or a
+    field inside another field an override sets, is an error, because the result would depend
+    on the order of the file.
+
+    A flat key that matches an object in one place and a value in another is an error too.
+    Such a name means different things in the two places (ATOM's top-level ``model`` block and
+    ``server_params.model``), so one answer would overwrite the other.
     """
     flat, exact, owner = [], [], {}
     for spec, value in override_entries(overrides):
-        if '.' in spec or '[' in spec:
+        if spec.startswith(ROOT) or '.' in spec or '[' in spec:
             parts = resolve_path(config, parse_key(spec))
             if parts is None:
                 raise GenerationError(f'override {spec!r} matches no field in the base config')
@@ -234,6 +241,12 @@ def match_overrides(config, overrides):
             matches = find_key(config, spec)
             if not matches:
                 raise GenerationError(f'override {spec!r} matches no field in the base config')
+            if len({isinstance(_parent(config, parts)[parts[-1]], dict) for parts in matches}) > 1:
+                raise GenerationError(
+                    f'override {spec!r} matches both an object and a value '
+                    f'({", ".join(format_path(parts) for parts in matches)}); use a dotted key '
+                    f"(or '{ROOT}{spec}' for the top-level one) to set only the field you mean"
+                )
             flat.append((spec, matches, value))
     flat = [(spec, [parts for parts in matches if parts not in owner], value) for spec, matches, value in flat]
     planned = [entry for entry in flat if entry[1]] + exact
@@ -387,10 +400,23 @@ def carry_threshold(config, base_json, output):
     return source, destination
 
 
+def override_key(document, parts):
+    """The path of ``parts`` written as an override key that sets exactly that field.
+
+    That is the run-time guard's path, except for a top-level field whose name also occurs
+    deeper in the document: as a bare name it would be a flat key matching every one, so it
+    is anchored with a leading ``.``.
+    """
+    path = format_path(parts)
+    if len(parts) == 1 and isinstance(parts[0], str) and len(find_key(document, parts[0])) > 1:
+        return ROOT + path
+    return path
+
+
 def unresolved(path, document):
-    """``[(file, field path, markers)]`` for every placeholder left in ``document``."""
+    """``[(file, override key, markers)]`` for every placeholder left in ``document``."""
     return [
-        (path, format_path(parts), ' '.join(match.group(0) for match in PLACEHOLDER_RE.finditer(text)))
+        (path, override_key(document, parts), ' '.join(match.group(0) for match in PLACEHOLDER_RE.finditer(text)))
         for parts, text in iter_placeholders(document)
     ]
 
@@ -420,7 +446,6 @@ def write_outputs(files):
             raise GenerationError(f'cannot write {path}: it is a folder')
     default = 0o666 & ~_umask()
     staged, published = [], []
-    path = files[0][0]
     try:
         for path, data in files:
             directory = os.path.dirname(os.path.abspath(path))
@@ -564,9 +589,10 @@ class SuiteConfigJsonGenerator(GeneratorPlugin):
         parser.add_argument(
             '--override_config',
             help='Your values, applied before the detected facts. A key without dots sets every field of '
-            'that name; a dotted key (container.image, volumes[1]) or a nested object sets one field. '
-            'An override may replace a value that is already set, null deletes a key, a list replaces '
-            'the whole list, and a key that matches no field is an error',
+            'that name; a dotted key (container.image, volumes[1]), a nested object, or a top-level name '
+            'with a leading dot (.model) sets one field. An override may replace a value that is already '
+            'set, null deletes a key, a list replaces the whole list, and a key that matches no field is '
+            'an error',
         )
         parser.add_argument(
             '-o',

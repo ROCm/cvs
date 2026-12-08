@@ -107,7 +107,7 @@ An override file is a JSON object. Keys starting with ``_`` are comments:
     "host": { "fw_dict": { "PLDM_BUNDLE": "01.26.01.03" } }
   }
 
-- A key without dots, such as ``backend_nic_count``, sets every field with that name. The output lists each field it set.
+- A key without dots, such as ``backend_nic_count``, sets every field with that name. The output lists each field it set. If the name is a block in one place and a value in another, as ``model`` is in the ATOM configs, the key is refused; use a dotted key instead. Put a ``.`` in front of a name to set only the top-level field, as in ``.model``.
 - A dotted key, such as ``host.pci_realloc`` or ``container.runtime.args.volumes[1]``, sets exactly one field. A nested object means the same as its dotted path. Use one of these forms for a name such as ``image`` that means different things in different places: ``container.image`` is an image, while elsewhere in an inference config ``image`` can be a count.
 - ``null`` deletes the field. A list replaces the whole list. A key that matches no field stops the run, because it is usually a typo.
 
@@ -115,7 +115,7 @@ A placeholder separated from the rest of its value by a space, as in ``"eno0 <ch
 
 When the config names a ``threshold_json``, the file is copied beside the output as ``<output name>_threshold.json`` and the new config points at the copy. Keep the shipped file name for ``--output``. The ATOM suite reads the GPU type from it.
 
-The exit status is ``0`` when nothing is left to fill. It is ``2`` when the config was written but fields remain. Each one is listed with its path, and that path is also a valid override key. The status is ``1`` when nothing was written, for example after a bad key or a missing file. Without ``--output`` the base config is rewritten in place. CVS refuses this for the shipped configs under ``cvs/input``.
+The exit status is ``0`` when nothing is left to fill. It is ``2`` when the config was written but fields remain. Each one is listed with its path. The path is also an override key that sets only that field; a top-level field whose name occurs again deeper in the config is listed with a leading ``.``. The status is ``1`` when nothing was written, for example after a bad key or a missing file. Without ``--output`` the base config is rewritten in place. CVS refuses this for the shipped configs under ``cvs/input``.
 
 .. list-table::
    :header-rows: 1

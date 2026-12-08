@@ -57,12 +57,16 @@ class TestParseKey(unittest.TestCase):
         self.assertEqual(scj.parse_key('grid[0][2].name'), ['grid', 0, 2, 'name'])
 
     def test_malformed_keys(self):
-        for spec in ('a..b', '.a', 'a.', '[0].a', 'a[x]', 'a]', 'a[1]b'):
+        for spec in ('a..b', '.', '..a', 'a.', '[0].a', '.[0]', 'a[x]', 'a]', 'a[1]b'):
             with self.subTest(spec=spec), self.assertRaisesRegex(scj.GenerationError, 'not a valid path'):
                 scj.parse_key(spec)
 
     def test_list_positions_are_marked(self):
         self.assertIsInstance(scj.parse_key('v[1]')[1], ListIndex)
+
+    def test_a_leading_dot_anchors_at_the_top(self):
+        self.assertEqual(scj.parse_key('.model'), ['model'])
+        self.assertEqual(scj.parse_key('.host.fw_dict'), ['host', 'fw_dict'])
 
     def test_an_index_too_long_for_an_int(self):
         with self.assertRaisesRegex(scj.GenerationError, 'list index that is too long'):
@@ -242,6 +246,25 @@ class TestOverrides(unittest.TestCase):
     def test_overlapping_fields_are_an_error(self):
         with self.assertRaisesRegex(scj.GenerationError, r'overlap: host\.fw_dict\.PM is inside host\.fw_dict'):
             self.apply(self.config(), {'host.fw_dict': ['x'], 'host.fw_dict.PM': '1'})
+
+    def test_flat_key_matching_an_object_and_a_value_is_an_error(self):
+        config = {'model': {'id': 'x', 'remote': 0}, 'server_params': {'model': '<changeme>'}}
+        with self.assertRaisesRegex(
+            scj.GenerationError,
+            r"'model' matches both an object and a value \(model, server_params\.model\).*'\.model'",
+        ):
+            self.apply(config, {'model': 'llama'})
+        self.assertEqual(config['model'], {'id': 'x', 'remote': 0})
+
+    def test_a_leading_dot_sets_only_the_top_level_field(self):
+        config = {'model': '<changeme>', 'server_params': {'model': 'kept'}}
+        self.apply(config, {'.model': 'llama'})
+        self.assertEqual(config, {'model': 'llama', 'server_params': {'model': 'kept'}})
+
+    def test_the_dotted_form_of_a_shadowed_field_sets_only_that_field(self):
+        config = {'model': {'id': 'x'}, 'server_params': {'model': '<changeme>'}}
+        self.apply(config, {'server_params.model': 'llama'})
+        self.assertEqual(config, {'model': {'id': 'x'}, 'server_params': {'model': 'llama'}})
 
     def test_overlap_under_an_empty_key(self):
         with self.assertRaisesRegex(scj.GenerationError, 'overlap'):
@@ -547,6 +570,31 @@ class TestGeneratorCli(GeneratorTestCase):
             with self.subTest(path=path):
                 self.assertIsNotNone(scj.resolve_path(config, scj.parse_key(path)))
 
+    def test_each_reported_path_pasted_back_sets_exactly_that_field(self):
+        base = self.write(
+            'shipped/shadowed.json',
+            {
+                'model': '<changeme>',
+                'server_params': {'model': 'kept'},
+                'image': '<changeme>',
+                'container': {'env': {'X': '<changeme>'}},
+            },
+        )
+        first = scj.generate_suite_config(base, self.detected, output=self.output)
+        keys = [path for _, path, _ in first.unresolved]
+        self.assertEqual(keys, ['.model', 'image', 'container.env.X'])
+        second = scj.generate_suite_config(base, None, self.overrides({key: 'answer' for key in keys}), self.output)
+        self.assertEqual(second.unresolved, [])
+        self.assertEqual(
+            self.read(self.output),
+            {
+                'model': 'answer',
+                'server_params': {'model': 'kept'},
+                'image': 'answer',
+                'container': {'env': {'X': 'answer'}},
+            },
+        )
+
     def test_flat_key_with_several_matches_is_listed(self):
         overrides = self.overrides({'image': 'x', 'model': 'm', 'backend_nic_count': '8', 'NCCL_IB_GID_INDEX': '3'})
         _, out, _ = self.run_cli(
@@ -671,6 +719,9 @@ class TestGeneratorCli(GeneratorTestCase):
         self.assertEqual(
             sorted(os.listdir(os.path.join(self.dir, 'out'))), ['generated.json', 'generated_threshold.json']
         )
+
+    def test_writing_no_files_does_nothing(self):
+        self.assertIsNone(scj.write_outputs([]))
 
     def test_an_output_that_is_a_folder_changes_nothing(self):
         os.makedirs(self.output)
