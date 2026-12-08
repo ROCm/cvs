@@ -113,10 +113,16 @@ def run_acceptance(args):
     say()
     say(execution.describe())
     say('Requirements:')
+    disabled = 0
     for req in manifest.requirements:
         result = judgement.results[req.req_id]
-        detail = f'  ({result.reason})' if result.reason and result.status != REQ_DISABLED else ''
+        if result.status == REQ_DISABLED:
+            disabled += 1
+            continue
+        detail = f'  ({result.reason})' if result.reason else ''
         say(f'  {result.status:<9} {req.req_id}  {req.suite or ""}{detail}')
+    if disabled:
+        say(f'  disabled: {disabled} (listed with their reasons in the summary)')
 
     finished = datetime.now()
     evidence = collect_evidence(

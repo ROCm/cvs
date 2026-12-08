@@ -215,6 +215,15 @@ class TestWriteSummary(AcceptanceCase):
             self.assertEqual(json.load(handle), {'a': 'é'})
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith('.tmp')], [])
 
+    def test_summary_mode_follows_the_umask(self):
+        path = os.path.join(self.dir, 'summary.json')
+        previous = os.umask(0o022)
+        try:
+            sm.write_summary(path, {})
+        finally:
+            os.umask(previous)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
+
     def test_failed_write_leaves_nothing(self):
         path = os.path.join(self.dir, 'summary.json')
         with self.assertRaises(TypeError):
