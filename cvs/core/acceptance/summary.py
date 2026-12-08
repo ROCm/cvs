@@ -26,6 +26,7 @@ from cvs.core.acceptance.outcome import (
     gate,
     readiness,
 )
+from cvs.input.generate.suite_config_json import _umask
 
 SCHEMA_VERSION = 1
 UNLABELED = 'Unlabeled'
@@ -181,13 +182,18 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, evidenc
 
 
 def write_summary(path, summary):
-    """Write ``summary`` to ``path`` atomically, so a reader never sees half a file."""
+    """Write ``summary`` to ``path`` atomically, so a reader never sees half a file.
+
+    The temporary file is private, so it is given the mode a new file gets from the umask
+    before it takes the summary's name; others sharing the workspace can then read it.
+    """
     folder = os.path.dirname(path)
     handle = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, suffix='.tmp', delete=False)
     try:
         with handle:
             json.dump(summary, handle, indent=2, ensure_ascii=False)
             handle.write('\n')
+        os.chmod(handle.name, 0o666 & ~_umask())
         os.replace(handle.name, path)
     finally:
         if os.path.exists(handle.name):
