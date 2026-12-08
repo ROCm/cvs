@@ -75,7 +75,7 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
             "nfs_install": "True",
             "_comment_rocm_path": "ROCm installation path.Set to placeholder changeme auto-detect from /opt/rocm or /opt/rocm/core-*",
             "rocm_path": "<changeme>",
-            "config_path_mi300x": "/opt/rocm/share/rocm-validation-suite/conf/MI300X",
+            "_comment_config_path": "RVS config folder. Set config_path_default only. The run suite auto-detects each node's GPU type with amd-smi and uses the matching subfolder (for example conf/MI355X or conf/MI300X) when one exists, so no per-GPU key is needed.",
             "config_path_default": "/opt/rocm/share/rocm-validation-suite/conf",
             "_comment_rvs_test_level": "RVS test level configuration (0-5). 0: Run individual tests (skip level test), 1-5: Run LEVEL config test if RVS >= 1.3.0, else run individual tests. Default is 4.",
             "rvs_test_level": 4,
@@ -295,12 +295,9 @@ RVS configuration parameters and their defaults are listed below.
    * - ``rocm_path``
      - ``<changeme>``
      - Set the path of rocm
-   * - ``config_path_mi300x``
-     - ``/opt/rocm/share/`` |br| ``rocm-validation-suite`` |br| ``/conf/MI300X``
-     - Path for Instinct MI300X configuration
    * - ``config_path_default``
      - ``/opt/rocm/share/`` |br| ``rocm-validation`` |br| ``-suite/conf``
-     -  Default path for RVS
+     - Base folder for the RVS config files. The run suite detects each node's GPU type with ``amd-smi`` and uses the matching subfolder, such as ``MI355X``, when it exists. There is no per-GPU key to set.
    * - ``rvs_test_level``
      - 4
      - Test level
