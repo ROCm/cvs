@@ -4,8 +4,14 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 
-from cvs.tests.preflight.conftest import preflight_hosts_per_shard, preflight_parallel_handle_overrides
+from cvs.lib.preflight.primus_cleanup import build_primus_cleanup_command
+from cvs.tests.preflight.conftest import (
+    preflight_hosts_per_shard,
+    preflight_parallel_handle_overrides,
+    preflight_teardown,
+)
 
 
 class TestPreflightHostsPerShard(unittest.TestCase):
@@ -53,3 +59,60 @@ class TestPreflightHostsPerShard(unittest.TestCase):
                 }
             },
         )
+
+
+class TestPreflightTeardown(unittest.TestCase):
+    def test_baremetal_node_smoke_run_sweeps_primus_processes_then_closes(self):
+        orch = MagicMock()
+
+        preflight_teardown(orch, "baremetal", {"test_node_smoke_tier1", "test_gpu_check"})
+
+        orch.all.exec.assert_called_once_with(build_primus_cleanup_command(), timeout=60, detailed=True)
+        orch.close.assert_called_once()
+        orch.teardown_containers.assert_not_called()
+
+    def test_baremetal_run_without_node_smoke_leaves_processes_alone(self):
+        orch = MagicMock()
+
+        preflight_teardown(orch, "baremetal", {"test_gpu_check"})
+
+        orch.all.exec.assert_not_called()
+        orch.close.assert_called_once()
+
+    def test_container_run_sweeps_host_processes_then_tears_down_containers(self):
+        orch = MagicMock()
+
+        preflight_teardown(orch, "container", {"test_node_smoke_tier1"})
+
+        self.assertEqual(
+            [call[0] for call in orch.method_calls if call[0] in ("all.exec", "teardown_containers", "close")],
+            ["all.exec", "teardown_containers", "close"],
+        )
+        orch.all.exec.assert_called_once_with(build_primus_cleanup_command(), timeout=60, detailed=True)
+
+    def test_container_run_without_node_smoke_only_tears_down_containers(self):
+        orch = MagicMock()
+
+        preflight_teardown(orch, "container", {"test_gpu_check"})
+
+        orch.teardown_containers.assert_called_once()
+        orch.all.exec.assert_not_called()
+        orch.close.assert_called_once()
+
+    def test_orchestrator_closes_when_sweep_fails(self):
+        orch = MagicMock()
+        orch.all.exec.side_effect = RuntimeError("ssh down")
+
+        preflight_teardown(orch, "baremetal", {"test_node_smoke_tier1"})
+
+        orch.close.assert_called_once()
+
+    def test_orchestrator_closes_when_container_teardown_raises(self):
+        orch = MagicMock()
+        orch.teardown_containers.side_effect = RuntimeError("docker down")
+
+        with self.assertRaises(RuntimeError):
+            preflight_teardown(orch, "container", {"test_node_smoke_tier1"})
+
+        orch.all.exec.assert_called_once()
+        orch.close.assert_called_once()

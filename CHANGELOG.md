@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Config file validation errors, including preflight's cluster file check, and the unresolved `<changeme>` error for cluster and config files name the failing field without printing its value, which can be a credential.
 - `cvs list <suite>` exits 1 with an error when `--cluster_file` or `--config_file` is not an existing file, and when the suite's test collection fails, such as a config that cannot be loaded. It previously exited 0 in both cases. Plain `cvs list` warns on stderr that these flags are ignored.
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
+- Preflight Node Smoke Tier 3 stops its Primus run on every node before `node_smoke_tier3.ssh_timeout` expires and fails the tier when that happens. Preflight also kills the Primus and `torchrun` processes that run started and left on the nodes, after Tier 3 and when the suite exits, so the next GPU run no longer inherits them. Processes from other runs are left alone. Set `node_smoke_tier3.nccl_socket_ifname` to avoid the socket-interface mismatch warning.
 
 ### Deprecated
 

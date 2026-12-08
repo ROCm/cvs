@@ -172,6 +172,7 @@ Node Smoke Tier 3 (``node_smoke_tier3``)
 - ``connectivity_mode`` — ``"run"`` (default) or ``"skip"`` (independent of Tier 1)
 - ``primus_dir`` / ``venv_activate`` — Optional; empty inherits from Tier 1
 - ``dist_timeout_sec`` — ``torch.distributed`` init timeout
+- ``ssh_timeout`` — Seconds allowed for the cluster-wide Tier 3 run (default ``600``). Each node stops its own Primus run 20 seconds earlier, the tier fails for that node, and leftover ``torchrun``/Primus processes are cleaned up on every node. Values below 30 disable the node-side limit.
 - ``report_file_name`` — Base name for Primus markdown report (default ``node_smoke_tier3``)
 - ``nccl_socket_ifname`` — Set this or cluster file ``env_vars.NCCL_SOCKET_IFNAME`` on nodes with more than one IP interface; not inherited from Tier 1. CVS warns before launch when neither is set.
 

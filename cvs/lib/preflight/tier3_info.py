@@ -31,14 +31,23 @@ from cvs.lib.preflight.node_smoke import (
     resolve_rdma_interfaces,
 )
 from cvs.lib.preflight.node_smoke_counts import aggregate_tier3_test_counts
+from cvs.lib.preflight.primus_cleanup import cleanup_primus_processes, primus_run_env_export
 
 NODE_SMOKE_TIER3_SECTION = "node_smoke_tier3"
 LEGACY_TIER3_INFO_SECTION = "tier3_info"
 
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
+
+# A CVS-side SSH timeout only stops waiting; the remote command keeps running.  The
+# remote bound must therefore expire, and its SIGKILL land, before ssh_timeout does.
+_REMOTE_TIMEOUT_MARKER = "CVS_TIER3_REMOTE_TIMEOUT:"
+_REMOTE_TIMEOUT_MARGIN_SEC = 20
+_REMOTE_KILL_AFTER_SEC = 5
+_MIN_REMOTE_TIMEOUT_SEC = 10
+_REMOTE_TIMEOUT_RE = re.compile(re.escape(_REMOTE_TIMEOUT_MARKER) + r"(?P<seconds>\d+)")
 _STATUS_RE = re.compile(
-    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>PASS|FAIL|WARN)",
+    r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>PASS|OK|FAIL|WARN)",
     re.IGNORECASE,
 )
 _FINDINGS_RE = re.compile(
@@ -106,6 +115,16 @@ def build_preflight_info_flags(
     return " ".join(flags)
 
 
+def tier3_remote_timeout(ssh_timeout):
+    """Return the remote time limit in seconds for a given ``ssh_timeout``, or None.
+
+    None means ``ssh_timeout`` is too short to leave a meaningful bound that still
+    expires before the SSH call does, so the command runs unbounded on the node.
+    """
+    remote = int(ssh_timeout) - _REMOTE_TIMEOUT_MARGIN_SEC
+    return remote if remote >= _MIN_REMOTE_TIMEOUT_SEC else None
+
+
 def build_remote_preflight_info_command(
     *,
     primus_dir: str,
@@ -122,8 +141,17 @@ def build_remote_preflight_info_command(
     gloo_socket_ifname: Optional[str] = None,
     nccl_ib_hca: Optional[str] = None,
     nccl_ib_gid_index: Optional[int] = None,
+    remote_timeout_sec=None,
 ) -> str:
-    """Build the remote shell command for one node's Tier 3 preflight run."""
+    """Build the remote shell command for one node's Tier 3 preflight run.
+
+    With ``remote_timeout_sec`` the Primus launch runs under coreutils ``timeout``
+    and ``_REMOTE_TIMEOUT_MARKER`` is printed on expiry so the cause shows up in the
+    output.  ``--foreground`` keeps the launch in this shell's process group:
+    ``timeout`` would otherwise start a group of its own, which the exit trap below
+    could not reach.  On expiry only the launcher is signalled, and the trap then
+    signals the workers it left behind.
+    """
     primus_q = shlex.quote(primus_dir)
     venv_q = shlex.quote(venv_activate)
     effective_dump = str(dump_path or "").strip() or "output/preflight"
@@ -136,6 +164,7 @@ def build_remote_preflight_info_command(
         f"export MASTER_ADDR={shlex.quote(master_addr)}",
         f"export MASTER_PORT={master_port}",
         f"export GPUS_PER_NODE={gpus_per_node}",
+        primus_run_env_export(),
     ]
     if nccl_socket_ifname:
         env_lines.append(f"export NCCL_SOCKET_IFNAME={shlex.quote(nccl_socket_ifname)}")
@@ -151,10 +180,22 @@ def build_remote_preflight_info_command(
 
     report_cat = f"echo '{_REPORT_BEGIN}'; if [ -f {report_md_q} ]; then cat {report_md_q}; fi; echo '{_REPORT_END}'"
 
-    if node_rank == 0:
-        return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?; {report_cat}; exit $rc"
+    # Ignoring TERM in this shell lets it signal its own process group without
+    # being killed itself, so the original exit status is preserved.
+    reap_children = "trap 'rc=$?; trap \"\" TERM; kill -TERM 0 2>/dev/null; exit $rc' EXIT"
 
-    return f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}"
+    steps = []
+    if remote_timeout_sec:
+        run_cmd = f"timeout --foreground -k {_REMOTE_KILL_AFTER_SEC} {int(remote_timeout_sec)} {run_cmd}"
+        steps.append(
+            f"if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then echo '{_REMOTE_TIMEOUT_MARKER}{int(remote_timeout_sec)}'; fi"
+        )
+    if node_rank == 0:
+        steps.append(report_cat)
+    steps.append("exit $rc")
+
+    launch = f"cd {primus_q} && {' && '.join(env_lines)} && {run_cmd}; rc=$?"
+    return f"{reap_children}; {launch}; {'; '.join(steps)}"
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -193,6 +234,9 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     for match in _STATUS_RE.finditer(text):
         host = match.group("host")
         status = match.group("status").upper()
+        # Primus prints OK, not PASS, for a host with no findings.
+        if status == "OK":
+            status = "PASS"
         checks = match.group("checks")
         if checks and checks not in checks_seen:
             checks_seen.append(checks)
@@ -207,6 +251,22 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
     if "ABORT: Host Unreachable Error" in text:
         result["status"] = "FAIL"
         result["fail_reasons"].append("SSH unreachable")
+        return result
+
+    remote_timeout = _REMOTE_TIMEOUT_RE.search(text)
+    if remote_timeout:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append(
+            f"Tier 3 preflight exceeded its remote time limit of {remote_timeout.group('seconds')}s "
+            "and was stopped (see ssh_timeout)"
+        )
+        return result
+
+    # Primus prints per-host status lines before the report is aggregated, so a
+    # run cut off by ssh_timeout can still carry a WARN/PASS line.
+    if "ABORT: Timeout Error" in text:
+        result["status"] = "FAIL"
+        result["fail_reasons"].append("Tier 3 preflight timed out before completing (see ssh_timeout)")
         return result
 
     if "[Primus:Preflight] ERROR: distributed init failed" in text:
@@ -255,6 +315,7 @@ class Tier3InfoCheck(PreflightCheck):
         self.gpus_per_node = int(resolve_tier3_setting(cfg, "gpus_per_node", 8))
         self.master_port = int(resolve_tier3_setting(cfg, "master_port", 1234))
         self.ssh_timeout = int(resolve_tier3_setting(cfg, "ssh_timeout", 600))
+        self.remote_timeout = tier3_remote_timeout(self.ssh_timeout)
         self.dist_timeout_sec = int(resolve_tier3_setting(cfg, "dist_timeout_sec", 120))
         self.report_file_name = str(
             resolve_tier3_setting(cfg, "report_file_name", "node_smoke_tier3") or "node_smoke_tier3"
@@ -390,10 +451,14 @@ class Tier3InfoCheck(PreflightCheck):
                         gloo_socket_ifname=self.gloo_socket_ifname,
                         nccl_ib_hca=self.nccl_ib_hca,
                         nccl_ib_gid_index=self.nccl_ib_gid_index,
+                        remote_timeout_sec=self.remote_timeout,
                     )
                 )
 
-        out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        try:
+            out_dict = self.orch.all.exec_cmd_list(commands, timeout=self.ssh_timeout)
+        finally:
+            cleanup_primus_processes(self.orch.all, self.log_warning)
 
         node_results: Dict[str, Any] = {}
         cluster_report = None
