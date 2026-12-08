@@ -495,13 +495,18 @@ def kernel_journal_since_cmd(start_epoch):
     """Kernel journal entries logged at or after start_epoch (Unix seconds), as JSON.
 
     Runs without sudo: the user reads the system journal through the
-    systemd-journal or adm group.
+    systemd-journal or adm group. Without that access journalctl exits 0 with no
+    output, which looks like a clean window, so the command first checks that any
+    kernel entry is readable (a booted system always has some) and fails otherwise.
+    Meant to run through linux_utils._sudo_n_or_denied, which reports the failure
+    as CVS_CMD_DENIED.
     """
-    return f'journalctl -k -o json --all --no-pager --since @{int(start_epoch)}'
+    journal = 'journalctl -k -o json --no-pager'
+    return f'{{ {journal} -n 1 | grep -q . && {journal} --all --since @{int(start_epoch)}; }}'
 
 
 def journal_read_denied(output):
-    """True when a node's journal read was refused: sudo-style denial or no access to the system journal."""
+    """True when a node's journal read was refused: denial marker or no access to the system journal."""
     text = str(output or '')
     return 'CVS_CMD_DENIED' in text or 'No journal files were opened' in text
 

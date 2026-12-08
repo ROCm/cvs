@@ -628,8 +628,17 @@ class TestDmesgMigrations(unittest.TestCase):
     def test_kernel_journal_since_cmd_bounds_by_epoch_without_sudo(self):
         self.assertEqual(
             verify_lib.kernel_journal_since_cmd(1790000000),
-            "journalctl -k -o json --all --no-pager --since @1790000000",
+            "{ journalctl -k -o json --no-pager -n 1 | grep -q . "
+            "&& journalctl -k -o json --no-pager --all --since @1790000000; }",
         )
+
+    def test_kernel_journal_since_cmd_fails_when_no_kernel_entry_is_readable(self):
+        cmd = verify_lib.kernel_journal_since_cmd(1790000000)
+
+        probe, _, read = cmd.partition("&&")
+        self.assertIn("-n 1", probe)
+        self.assertNotIn("--since", probe)
+        self.assertIn("--since @1790000000", read)
 
     def test_journal_read_denied(self):
         self.assertTrue(verify_lib.journal_read_denied("CVS_CMD_DENIED boom"))

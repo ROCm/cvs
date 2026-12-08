@@ -60,7 +60,8 @@ class TestCheckDmesgDriverErrors(unittest.TestCase):
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
         command = orch.all.exec.call_args.args[0]
-        self.assertIn('journalctl -k -o json --all --no-pager --since @1790000000', command)
+        self.assertIn('journalctl -k -o json --no-pager --all --since @1790000000', command)
+        self.assertIn('journalctl -k -o json --no-pager -n 1 | grep -q .', command)
         self.assertNotIn('sudo', command)
         self.assertNotIn('dmesg', command)
 
