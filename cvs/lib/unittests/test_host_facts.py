@@ -174,7 +174,6 @@ class TestHostProbes(unittest.TestCase):
             'gpu_count': ['2'],
             'gpu_pcie_speed': ['32'],
             'gpu_pcie_width': ['16'],
-            'pci_realloc': ['off'],
             'rocm_dir': ['/opt/rocm'],
             'rvs.path': ['/opt/rocm'],
             'ifoe_fw_version': [],
@@ -194,7 +193,6 @@ class TestHostProbes(unittest.TestCase):
             'gpu_name': ('static --asic', ''),
             'gpu_count': ('accelerators', ''),
             'gpu_pcie_speed': ('--showbus', '[]'),
-            'pci_realloc': ('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro pci=noaer,realloc=off pci=realloc iommu=pt\n'),
             'rocm_dir': ('/opt/rocm/bin ]', ''),
         }
         for key, (needle, output) in failures.items():
@@ -442,12 +440,6 @@ class TestNetworkProbes(unittest.TestCase):
 
 
 class TestParsers(unittest.TestCase):
-    def test_parse_pci_realloc_only_reads_the_form_the_check_matches(self):
-        self.assertEqual(host_facts.parse_pci_realloc('ro pci=realloc=off iommu=pt'), ['off'])
-        self.assertEqual(host_facts.parse_pci_realloc('ro pci=realloc=on pci=realloc=off'), ['on', 'off'])
-        self.assertEqual(host_facts.parse_pci_realloc('ro pci=noaer,realloc=off pci=realloc quiet'), [])
-        self.assertEqual(host_facts.parse_pci_realloc('ro quiet'), [])
-
     def test_parse_pcie_links(self):
         output = 'a|32.0 GT/s PCIe|16\nb|2.5 GT/s PCIe|8\nc||\ngarbage\n'
         self.assertEqual(host_facts.parse_pcie_links(output), [('32', '16'), ('2.5', '8'), (None, None)])

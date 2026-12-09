@@ -58,7 +58,6 @@
 
   "nic_link_interfaces":   "<detect-ambiguous>",
   "preflight.connectivity_check.rdma.interfaces": "<detect-ambiguous>",
-  "pci_realloc":           "<detect-ambiguous>",
 
   "NCCL_IB_HCA":           "<detect-ambiguous>",
   "MORI_RDMA_DEVICES":     "<detect-ambiguous>",

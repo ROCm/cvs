@@ -44,7 +44,6 @@ _BIOS_CMD = 'cat /sys/class/dmi/id/bios_version 2>/dev/null'
 _MEMORY_CMD = 'lsmem'
 _ACCELERATORS_CMD = 'lspci | grep "accelerators" --color=never'
 _GPU_ASIC_CMD = f'{_AMD_SMI} static --asic'
-_CMDLINE_CMD = 'cat /proc/cmdline'
 _IPV4_ADDR_CMD = f'{linux_utils.IP_BIN} -o -4 addr show'
 # /opt/rocm is the symlink every CVS config defaults to; versioned trees are the fallback.
 _ROCM_DIR_CMD = (
@@ -356,21 +355,6 @@ def socket_ifname(reader):
     )
 
 
-def parse_pci_realloc(cmdline):
-    """Return the values of ``pci=realloc=<value>`` tokens on a kernel command line.
-
-    Only that exact form counts, because the platform check matches the literal
-    ``pci=realloc=<value>``; ``pci=noaer,realloc=off`` or a bare ``pci=realloc``
-    would make the check fail on the node the value came from.
-    """
-    prefix = 'pci=realloc='
-    return _unique(token[len(prefix) :] for token in str(cmdline).split() if token.startswith(prefix))
-
-
-def pci_realloc(reader):
-    return parse_pci_realloc(reader.run(_CMDLINE_CMD))
-
-
 def rocm_dir(reader):
     return _unique([_single_token(reader.run(_ROCM_DIR_CMD))])
 
@@ -435,7 +419,6 @@ PROBES = {
     'GLOO_SOCKET_IFNAME': socket_ifname,
     'GLOO_TCP_IFNAME': socket_ifname,
     'TP_SOCKET_IFNAME': socket_ifname,
-    'pci_realloc': pci_realloc,
     'rocm_dir': rocm_dir,
     'rocm_path': rocm_dir,
     'rvs.path': rocm_dir,
