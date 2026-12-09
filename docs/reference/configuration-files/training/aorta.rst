@@ -84,7 +84,7 @@ Workload and launch
        crosses a non-mapping value fails the benchmark stage. The applied YAML is saved as
        ``effective_config.yaml`` in the run output directory.
    * - ``gpus_per_node``
-     - Required positive GPU count used per node. Sets the ranks launched per node unless ``multi_node.nproc_per_node`` is set: exported as ``NPROC`` to ``experiment_script`` (read by Aorta's ``launch_rocm.sh``) and passed as torchrun ``--nproc_per_node``. Also used to aggregate metrics. A configured ``NPROC`` is replaced, with a warning. Script mode fails before launch when a non-empty ``HIP_VISIBLE_DEVICES`` list has fewer devices than ranks.
+     - Required positive GPU count used per node. Sets the ranks launched per node unless ``multi_node.nproc_per_node`` is set: exported as ``NPROC`` to ``experiment_script`` (read by Aorta's ``launch_rocm.sh``) and passed as torchrun ``--nproc_per_node``. Also used to aggregate metrics. A configured ``NPROC`` is replaced, with a warning. Both launch modes fail before the container starts when ``ROCR_VISIBLE_DEVICES``, ``HIP_VISIBLE_DEVICES`` or ``CUDA_VISIBLE_DEVICES`` in ``container.runtime.args.env``, ``container.env`` or ``multi_node.extra_env`` leave fewer GPUs than ranks per node. After the containers start, the launch stage counts the GPUs PyTorch sees in each container with those variables and fails when a node sees fewer than ranks per node. If the container has no ``python3`` with ``torch``, CVS logs that it could not verify visibility and continues.
    * - ``timeout_seconds``
      - Positive bound for each build, benchmark or analysis phase; default 3600 seconds.
    * - ``multi_node.master_launch_mode``

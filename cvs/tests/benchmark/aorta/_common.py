@@ -117,6 +117,10 @@ def launch_container(aorta_job, lifecycle):
         name = orch.get_container_name(orch.container_config, orch.container_config["image"])
         if not orch.verify_containers_running(name):
             pytest.fail(f"Aorta container {name} is not running on every node")
+        try:
+            aorta_job.verify_gpu_visibility()
+        except RuntimeError as exc:
+            pytest.fail(str(exc))
 
 
 def clone_aorta(aorta_job, lifecycle):
