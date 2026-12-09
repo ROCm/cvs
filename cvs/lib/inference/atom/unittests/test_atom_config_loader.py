@@ -501,6 +501,96 @@ class TestRequiredMetrics(unittest.TestCase):
         self.assertTrue(REQUIRED_METRICS <= set(loaded.thresholds.get(CELL)))
 
 
+class TestMetricNames(unittest.TestCase):
+    MTP_OLD = {
+        "mtp.acceptance_rate": {"kind": "min", "value": 0.5},
+        "mtp.empty_or_repeat_ratio": {"kind": "max", "value": 0},
+        "accuracy.chat_template_ok": {"kind": "min", "value": 1},
+    }
+    MTP_NEW = {
+        "spec_acceptance_rate": {"kind": "min", "value": 0.5},
+        "mtp_quality.empty_or_repeat_ratio": {"kind": "max", "value": 0},
+        "mtp_quality.chat_template_match": {"kind": "min", "value": 1},
+    }
+
+    def _mtp_config(self):
+        return _new_config(enforce_thresholds=False, accuracy={"mtp_quality": {"enabled": True}})
+
+    def _niah_config(self):
+        return _new_config(
+            enforce_thresholds=False, accuracy={"custom_eval": [{"type": "niah", "id": "n", "isl": 128}]}
+        )
+
+    def test_old_atom_metric_names_convert_to_the_shared_names(self):
+        thresholds = {
+            CELL: {
+                "output_tput_per_gpu": {"kind": "min_tok_s", "value": 10},
+                "scaling.efficiency_pct": {"kind": "min", "value": 50},
+            }
+        }
+        loaded, caught = _load(_new_config(enforce_thresholds=False), thresholds)
+        cell = loaded.thresholds.get(CELL)
+        self.assertEqual(
+            (cell["output_throughput_per_gpu"]["kind"], cell["output_throughput_per_gpu"]["value"]), ("min", 10)
+        )
+        self.assertEqual(cell["scaling_efficiency_pct"]["value"], 50)
+        self.assertNotIn("output_tput_per_gpu", cell)
+        self.assertEqual(len(caught), 1)
+        self.assertIn("output_tput_per_gpu -> thresholds", caught[0])
+        self.assertIn("scaling.efficiency_pct -> thresholds", caught[0])
+
+    def test_a_cell_with_the_old_and_the_new_name_fails_naming_both(self):
+        spec = {"kind": "min", "value": 10}
+        thresholds = {CELL: {"output_tput_per_gpu": spec, "output_throughput_per_gpu": spec}}
+        with self.assertRaisesRegex(ValueError, "both output_tput_per_gpu and output_throughput_per_gpu"):
+            _load(_new_config(enforce_thresholds=False), thresholds)
+
+    def test_old_mtp_names_convert_in_either_threshold_layout(self):
+        for thresholds in (
+            {CELL: {}, "mtp_quality": dict(self.MTP_OLD)},
+            {CELL: {}, "accuracy": {"mtp_quality": dict(self.MTP_OLD)}},
+        ):
+            with self.subTest(layout=sorted(thresholds)):
+                loaded, caught = _load(self._mtp_config(), thresholds)
+                self.assertEqual(_spec_view(loaded.thresholds.accuracy.mtp_quality), self.MTP_NEW)
+                self.assertEqual(len(caught), 1)
+
+    def test_old_niah_name_converts_in_either_threshold_layout(self):
+        spec = {"kind": "min", "value": 0.8}
+        for thresholds in (
+            {CELL: {}, "long_context_accuracy": {"n": {"accuracy.niah_pass_rate__n": spec}}},
+            {CELL: {}, "accuracy": {"custom_eval": {"n": {"accuracy.niah_pass_rate__n": spec}}}},
+        ):
+            with self.subTest(layout=sorted(thresholds)):
+                loaded, caught = _load(self._niah_config(), thresholds)
+                self.assertEqual(_spec_view(loaded.thresholds.accuracy.custom_eval["n"]), {"pass_rate": spec})
+                self.assertEqual(len(caught), 1)
+
+    def test_a_section_with_the_old_and_the_new_name_fails_naming_both(self):
+        spec = {"kind": "min", "value": 0.5}
+        cases = (
+            (
+                self._mtp_config(),
+                {CELL: {}, "mtp_quality": {"mtp.acceptance_rate": spec, "spec_acceptance_rate": spec}},
+            ),
+            (
+                self._niah_config(),
+                {CELL: {}, "accuracy": {"custom_eval": {"n": {"accuracy.niah_pass_rate__n": spec, "pass_rate": spec}}}},
+            ),
+        )
+        for config, thresholds in cases:
+            with self.subTest(thresholds=sorted(thresholds)):
+                with self.assertRaisesRegex(ValueError, "sets both"):
+                    _load(config, thresholds)
+
+
+def _spec_view(section):
+    return {
+        name: (spec.model_dump(exclude_unset=True) if hasattr(spec, "model_dump") else spec)
+        for name, spec in section.items()
+    }
+
+
 class TestDriverRules(unittest.TestCase):
     def test_atom_driver_cannot_run_pipeline_parallel_across_nodes(self):
         config = _new_config(
@@ -532,11 +622,11 @@ class TestDriverRules(unittest.TestCase):
             "sweeps": {CELL_PP2: {}},
             "runs": [CELL_PP2],
         }
-        with self.assertRaisesRegex(ConfigError, "scaling.efficiency_pct"):
+        with self.assertRaisesRegex(ConfigError, "scaling_efficiency_pct"):
             _load(_new_config(enforce_thresholds=True, **base), {CELL_PP2: _required_cell()})
         _, caught = _load(_new_config(enforce_thresholds=False, **base), category=UserWarning)
-        self.assertTrue(any("scaling.efficiency_pct" in message for message in caught))
-        scaled = {CELL_PP2: {**_required_cell(), "scaling.efficiency_pct": {"kind": "min", "value": 0.5}}}
+        self.assertTrue(any("scaling_efficiency_pct" in message for message in caught))
+        scaled = {CELL_PP2: {**_required_cell(), "scaling_efficiency_pct": {"kind": "min", "value": 0.5}}}
         loaded, _ = _load(_new_config(enforce_thresholds=True, **base), scaled)
         self.assertEqual(loaded.runs, [CELL_PP2])
 
@@ -683,7 +773,7 @@ class TestAccuracyMoves(unittest.TestCase):
         self.assertEqual(
             (loaded.accuracy.mtp_quality.enabled, loaded.accuracy.mtp_quality.chat_template_prompt), (True, "hi")
         )
-        self.assertIn("mtp.acceptance_rate", loaded.thresholds.accuracy.mtp_quality)
+        self.assertIn("spec_acceptance_rate", loaded.thresholds.accuracy.mtp_quality)
         self.assertIn("mtp_quality -> accuracy.mtp_quality", caught[0])
         self.assertIn("thresholds.mtp_quality -> thresholds.accuracy.mtp_quality", caught[0])
 

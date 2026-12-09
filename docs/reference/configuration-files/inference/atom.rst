@@ -330,7 +330,7 @@ The job keeps the server across cells that share model, shape, and server argume
    * - ``random_range_ratio``, ``seed``, ``request_rate``, ``burstiness``, ``random_prefix_len``, ``tokenizer_mode``
      - Client workload.
    * - ``scaling_baseline_output_throughput``
-     - Single-node output tok/s used to compute ``scaling.efficiency_pct`` on multinode runs.
+     - Single-node output tok/s used to compute ``scaling_efficiency_pct`` on multinode runs.
    * - ``client_args``
      - Every other client flag, in snake case, written like ``engine_args``. ``dataset_name`` (default ``random``) selects the dataset and is not written as a flag.
 
@@ -429,7 +429,7 @@ Native ``atom`` with ``nnodes`` greater than 1 is data parallel. ``pp`` greater 
 Threshold files
 ===============
 
-A threshold file maps cell keys at the top level, and holds one run shape. Each cell maps a bare metric name to ``{kind, value}``. A 0.3.0 file with ``profiles.<name>`` loads the profile its config selects.
+A threshold file maps cell keys at the top level, and holds one run shape. Each cell maps a metric name, the same name the results use, to ``{kind, value}``. The 0.3.0 names ``output_tput_per_gpu`` and ``scaling.efficiency_pct`` are renamed on load with a deprecation warning. A 0.3.0 file with ``profiles.<name>`` loads the profile its config selects.
 
 With ``enforce_thresholds`` true, every gated metric in a cell needs a spec. Metrics absent from the benchmark artifact are skipped. A tier whose gated metrics are all absent fails that ``test_cell_metrics`` row. The ``scaling`` tier skips when ``nnodes`` is 1.
 
@@ -440,9 +440,9 @@ Gated tiers:
    :header-rows: 1
 
    * - Tier
-     - Bare metric names
+     - Metric names
    * - ``throughput``
-     - ``total_token_throughput``, ``output_throughput``, ``per_gpu_throughput``, ``output_tput_per_gpu``
+     - ``total_token_throughput``, ``output_throughput``, ``per_gpu_throughput``, ``output_throughput_per_gpu``
    * - ``ttft``
      - ``mean_ttft_ms``, ``p99_ttft_ms``
    * - ``tpot``
@@ -450,7 +450,7 @@ Gated tiers:
    * - ``health``
      - ``success_rate``, ``failed``
    * - ``scaling``
-     - ``scaling.efficiency_pct`` (multinode)
+     - ``scaling_efficiency_pct`` (multinode)
    * - ``record``
      - Remaining client metrics. Logged, and not gated.
 
@@ -494,10 +494,12 @@ Example multinode cell:
 
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
     "output_throughput": {"kind": "min_tok_s", "value": 2500},
-    "scaling.efficiency_pct": {"kind": "min", "value": 80}
+    "scaling_efficiency_pct": {"kind": "min", "value": 80}
   }
 
 The ``accuracy`` key in the same file holds ``lm_eval``, ``custom_eval``, ``quant_parity`` and ``mtp_quality`` specs. They are consulted only when ``enforce_thresholds`` is true and that stage is enabled.
+
+``mtp_quality`` specs name ``spec_acceptance_rate``, ``mtp_quality.empty_or_repeat_ratio`` and ``mtp_quality.chat_template_match``. Each ``custom_eval`` entry holds a ``pass_rate`` spec. The 0.3.0 names ``mtp.acceptance_rate``, ``mtp.empty_or_repeat_ratio``, ``accuracy.chat_template_ok`` and ``accuracy.niah_pass_rate__<id>`` are renamed on load with a deprecation warning, and a section that sets both an old name and its new name fails.
 
 Errors
 ======

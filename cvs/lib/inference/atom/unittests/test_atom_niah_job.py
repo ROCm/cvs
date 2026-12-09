@@ -68,7 +68,7 @@ class TestAtomNiahJob(unittest.TestCase):
             local_files_only=True,
         )
         self.assertIn("local_files_only=True", probe_src)
-        self.assertAlmostEqual(actuals["accuracy.niah_pass_rate__niah_8k"], 0.5)
+        self.assertAlmostEqual(actuals["pass_rate"], 0.5)
 
     def test_run_niah_cell_record_only_accepts_low_pass_rate(self):
         orch = MagicMock()
@@ -83,7 +83,7 @@ class TestAtomNiahJob(unittest.TestCase):
             output_dir=f"{TMP}/logs/long_context_accuracy",
         )
 
-        self.assertAlmostEqual(actuals["accuracy.niah_pass_rate__niah_8k"], 0.25)
+        self.assertAlmostEqual(actuals["pass_rate"], 0.25)
 
     def test_run_niah_cell_gated_mode_fails_below_floor(self):
         orch = MagicMock()

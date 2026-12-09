@@ -3,6 +3,7 @@
   "profile_id": "atom_rundeck",
   "suite_id": "atom",
   "area": "Inference",
+  "metric_contract": {"id": "atom-bare", "version": 1},
   "report_basename": "atom_run_deck",
   "title": "ATOM Run Deck",
   "subtitle": "ATOM · lab performance summary",
@@ -22,11 +23,11 @@
     "run_card_display": "cvs.lib.report.profiles.hooks.atom_run_card:atom_run_card_display"
   },
   "sweep": {
-    "metric_prefix": "client.",
+    "metric_prefix": "",
     "tier_order": ["throughput", "ttft", "tpot", "health", "record"],
-    "throughput_metric": "client.output_throughput",
-    "ttft_metric": "client.mean_ttft_ms",
-    "headline_metric": "client.output_throughput",
+    "throughput_metric": "output_throughput",
+    "ttft_metric": "mean_ttft_ms",
+    "headline_metric": "output_throughput",
     "results_table_columns": [
       ["Model", null],
       ["GPU", null],
@@ -35,12 +36,12 @@
       ["Policy", null],
       ["Conc", null],
       ["Host", null],
-      ["Output tok/s", "client.output_throughput"],
-      ["Total tok/s", "client.total_token_throughput"],
-      ["Mean TTFT (ms)", "client.mean_ttft_ms"],
-      ["Mean TPOT (ms)", "client.mean_tpot_ms"],
-      ["P99 ITL (ms)", "client.p99_itl_ms"],
-      ["Scaling eff. (%)", "scaling.efficiency_pct"]
+      ["Output tok/s", "output_throughput"],
+      ["Total tok/s", "total_token_throughput"],
+      ["Mean TTFT (ms)", "mean_ttft_ms"],
+      ["Mean TPOT (ms)", "mean_tpot_ms"],
+      ["P99 ITL (ms)", "p99_itl_ms"],
+      ["Scaling eff. (%)", "scaling_efficiency_pct"]
     ],
     "cell_highlights": [
       ["output_throughput", "Output tok/s"],
@@ -48,7 +49,7 @@
       ["mean_tpot_ms", "Mean TPOT (ms)"],
       ["p99_ttft_ms", "P99 TTFT (ms)"],
       ["p95_tpot_ms", "P95 TPOT (ms)"],
-      ["scaling.efficiency_pct", "Scaling eff. (%)"]
+      ["scaling_efficiency_pct", "Scaling eff. (%)"]
     ],
     "chart_series": [
       {"metric_suffix": "output_throughput", "title": "Output tok/s", "unit": "tok/s", "invert": false},
@@ -58,7 +59,7 @@
       {"metric_suffix": "p99_ttft_ms", "title": "P99 TTFT", "unit": "ms", "invert": true},
       {"metric_suffix": "p99_tpot_ms", "title": "P99 TPOT", "unit": "ms", "invert": true},
       {"metric_suffix": "p99_itl_ms", "title": "P99 ITL", "unit": "ms", "invert": true},
-      {"metric_suffix": "scaling.efficiency_pct", "title": "Scaling efficiency", "unit": "%", "invert": false}
+      {"metric_suffix": "scaling_efficiency_pct", "title": "Scaling efficiency", "unit": "%", "invert": false}
     ]
   },
   "lifecycle": {
@@ -89,9 +90,9 @@
   "viewer": {
     "interactivity": {
       "enabled": true,
-      "tpot_metric": "client.mean_tpot_ms",
-      "output_throughput_metric": "client.output_throughput",
-      "total_throughput_metric": "client.total_token_throughput"
+      "tpot_metric": "mean_tpot_ms",
+      "output_throughput_metric": "output_throughput",
+      "total_throughput_metric": "total_token_throughput"
     }
   },
   "cards": [
