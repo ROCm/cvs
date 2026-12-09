@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cvs list <suite>` exits 1 with an error when `--cluster_file` or `--config_file` is not an existing file, and when the suite's test collection fails, such as a config that cannot be loaded. It previously exited 0 in both cases. Plain `cvs list` warns on stderr that these flags are ignored.
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
 - Platform `test_check_dmesg_driver_errors` reads kernel journal entries logged since the platform run started with `journalctl -k`, so stale amdgpu events from before the run no longer fail healthy nodes. The user that runs CVS must be in the `systemd-journal` or `adm` group or have passwordless sudo for `journalctl -k`; a node where neither works fails the check as denied, so a sudo rule that allows only `dmesg` must add `journalctl -k` ([AIMVT-883](https://amd.atlassian.net/browse/AIMVT-883)).
+- `mpirun` uses the cluster file's `priv_key_file` on port 22 as well as other ports. RCCL and other MPI runs on port 22 no longer fail with `Permission denied (publickey)` ([AIMVT-596](https://amd.atlassian.net/browse/AIMVT-596)).
 
 ### Deprecated
 

@@ -333,6 +333,29 @@ class TestUnresolvedPlaceholderError(unittest.TestCase):
         self.assertEqual(resolved["path"], "/home/jdoe")
 
 
+class TestResolveClusterKeyPath(unittest.TestCase):
+    def test_tilde_in_priv_key_file_expands_after_user_id(self):
+        raw = {"username": "{user-id}", "priv_key_file": "~/.ssh/{user-id}_key", "note": "~/leave-this"}
+        with (
+            patch.dict(os.environ, {"USER": "alice", "LOGNAME": "", "USERNAME": ""}, clear=False),
+            patch(
+                'cvs.lib.utils_lib.os.path.expanduser',
+                side_effect=lambda path: path.replace('~', '/home/alice', 1),
+            ),
+        ):
+            resolved = utils_lib.resolve_cluster_config_placeholders(raw)
+        self.assertEqual(resolved['username'], 'alice')
+        self.assertEqual(resolved['priv_key_file'], '/home/alice/.ssh/alice_key')
+        self.assertEqual(resolved['note'], '~/leave-this')
+
+    def test_absolute_priv_key_file_is_unchanged(self):
+        raw = {"username": "jdoe", "priv_key_file": "/home/jdoe/.ssh/id_rsa"}
+        with patch('cvs.lib.utils_lib.os.path.expanduser', side_effect=lambda path: path) as expanduser:
+            resolved = utils_lib.resolve_cluster_config_placeholders(raw)
+        expanduser.assert_called_once_with('/home/jdoe/.ssh/id_rsa')
+        self.assertEqual(resolved['priv_key_file'], '/home/jdoe/.ssh/id_rsa')
+
+
 class TestConfigPlaceholderMap(unittest.TestCase):
     def test_cluster_without_user_keys_falls_back_to_user_env_then_root(self):
         with (

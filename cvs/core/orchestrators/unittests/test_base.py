@@ -6,10 +6,11 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import inspect
+import shlex
 import unittest
 from unittest.mock import MagicMock
 
-from cvs.core.orchestrators.base import Orchestrator
+from cvs.core.orchestrators.base import Orchestrator, mpi_rsh_args
 from cvs.core.orchestrators.baremetal import BaremetalOrchestrator
 from cvs.core.orchestrators.container import ContainerOrchestrator
 
@@ -92,6 +93,18 @@ class TestOrchestratorExecOnHostIsolatedContract(unittest.TestCase):
 
     def test_container_backend_runs_it_on_the_host_not_in_the_container(self):
         self.assertIs(ContainerOrchestrator.exec_on_host_isolated, BaremetalOrchestrator.exec_on_host_isolated)
+
+
+class TestMpiRshArgs(unittest.TestCase):
+    def test_identity_file_is_passed_on_port_22(self):
+        self.assertEqual(
+            mpi_rsh_args(22, '/home/u/.ssh/id_cvs'),
+            '-i /home/u/.ssh/id_cvs -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null',
+        )
+
+    def test_identity_file_with_spaces_stays_one_ssh_argument(self):
+        args = shlex.split(mpi_rsh_args(22, '/home/u/my keys/id_cvs'))
+        self.assertEqual(args[args.index('-i') + 1], '/home/u/my keys/id_cvs')
 
 
 if __name__ == '__main__':
