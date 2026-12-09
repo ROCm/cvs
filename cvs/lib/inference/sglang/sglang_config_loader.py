@@ -302,7 +302,9 @@ class _SglangVariant(InferenceVariantConfig):
             settings["tasks"] = ",".join(task.task_names())
         specs = self.lm_eval_thresholds(task_id)
         if specs:
-            settings["expected_results"] = {task_id.removeprefix("lm_eval_"): flat_expected_from_specs(specs)}
+            task_name = task_id.removeprefix("lm_eval_")
+            settings["expected_results"] = {task_name: flat_expected_from_specs(specs)}
+            settings["expected_kinds"] = {task_name: expected_kinds_from_specs(specs)}
         return settings
 
     @property
@@ -1107,6 +1109,16 @@ def flat_expected_from_specs(specs):
         else:
             out[metric] = float(spec)
     return out
+
+
+def expected_kinds_from_specs(specs):
+    """The kind beside each accuracy value, so a min floor is not scored as a tolerance band.
+
+    A spec dict carries its kind (defaulting to ``min`` when ``kind`` is omitted, without
+    coalescing an explicit empty or invalid value); a bare number stays ``target`` for direct
+    callers matching ``flat_expected_from_specs``.
+    """
+    return {metric: spec.get("kind", "min") if isinstance(spec, dict) else "target" for metric, spec in specs.items()}
 
 
 def perf_cells_for_variant(config):

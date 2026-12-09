@@ -1341,12 +1341,27 @@ class TestChecksAndModes(_Case):
         loaded = self.load(_new_config(), thresholds=NEW_THRESHOLDS)
         bench = loaded.lm_eval_settings("lm_eval_gsm8k")
         self.assertEqual(bench["expected_results"], {"gsm8k": {GSM8K_SCORE: 0.95}})
+        self.assertEqual(bench["expected_kinds"], {"gsm8k": {GSM8K_SCORE: "min"}})
         self.assertEqual(repr(bench["limit"]), "100")
         no_task = _new_config()
         no_task["accuracy"] = {}
         self.assertEqual(
             self.load(no_task, thresholds=NEW_THRESHOLDS).lm_eval_settings("lm_eval_gsm8k"),
-            {"expected_results": bench["expected_results"]},
+            {"expected_results": bench["expected_results"], "expected_kinds": bench["expected_kinds"]},
+        )
+
+    def test_expected_kinds_from_specs(self):
+        self.assertEqual(
+            loader.expected_kinds_from_specs(
+                {
+                    "a": {"kind": "min", "value": 0.9},
+                    "b": {"value": 0.8},
+                    "c": {"kind": "", "value": 0.7},
+                    "d": {"kind": None, "value": 0.6},
+                    "e": 0.5,
+                }
+            ),
+            {"a": "min", "b": "min", "c": "", "d": None, "e": "target"},
         )
 
     def test_kinds_sglang_cannot_gate_fail_at_load(self):
@@ -1468,6 +1483,7 @@ class TestMetricNames(_Case):
                 log_basename="b.log",
             )
             self.assertEqual(scoring["expected"], bar)
+            self.assertEqual(scoring["expected_kind"], "min")
 
     def test_old_names_in_the_new_layout_and_copied_cells(self):
         thresholds = copy.deepcopy(NEW_THRESHOLDS)

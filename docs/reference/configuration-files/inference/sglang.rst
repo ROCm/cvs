@@ -432,8 +432,10 @@ Accuracy tests
 
 ``accuracy.lm_eval.tasks`` (``lm_eval_hellaswag``, ``lm_eval_gsm8k``)
   Accuracy tasks using lm-eval. Each task's threshold lives in the threshold file under
-  ``accuracy.lm_eval.<id>``, with metric names of the form ``<task>.<metric>__<filter>``. Accuracy
-  thresholds are always enforced when configured.
+  ``accuracy.lm_eval.<id>``, with metric names of the form ``<task>.<metric>__<filter>``.
+  Accuracy thresholds take ``kind: "min"`` and are scored as a strict floor without a tolerance
+  band (``tolerance_frac`` is ignored for ``min``: scores above ``value`` pass and scores below
+  ``value`` fail). Accuracy thresholds are always enforced when configured.
 
 ``accuracy.custom_eval`` (disaggregated only)
   Needle-in-a-haystack entries, each ``{"type": "niah", "id": ..., "isl": ...}`` with optional ``osl``
