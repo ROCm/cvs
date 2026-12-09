@@ -202,8 +202,10 @@ def _check_disaggregated(config):
         raise ValueError(f"engine_args cannot set {_BACKEND_FLAG}; set server_params.kv_transfer_backend")
     check_not_implemented("SGLang", _role_flags_not_implemented(server))
     for name in _LONG_CONTEXT_FLAGS:
-        value = server.prefill_engine_args.get(name)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        if name not in server.prefill_engine_args:
+            continue
+        value = server.prefill_engine_args[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"server_params.prefill_engine_args.{name} must be a positive integer")
     if _long_context_on(config) and "chunked_prefill_size" not in server.prefill_engine_args:
         # The disaggregated controller defaults the context length to 131072.
@@ -362,6 +364,14 @@ def _old_number(value, kind, where):
         raise ValueError(f"{where} must be a number") from None
 
 
+def _old_count(value, where):
+    """An old positive whole-number value, written as a number or as its text."""
+    number = None if isinstance(value, bool) else _old_number(value, float, where)
+    if number is None or not number.is_integer() or number < 1:
+        raise ValueError(f"{where} must be a positive whole number")
+    return int(number)
+
+
 def _same_value(value, expected):
     return str(value).strip() == str(expected)
 
@@ -462,10 +472,6 @@ def _parse_add_flags(raw):
     }
 
 
-def _old_backend(server):
-    return _parse_add_flags(server["add_flags"]).get(_BACKEND_FLAG) if "add_flags" in server else None
-
-
 def _engine_args_rule(mode):
     """Move ``add_flags`` and the old server flag keys into one ``engine_args`` map.
 
@@ -539,12 +545,12 @@ def _backend_rule(mode):
 
     def rule(config):
         server = _server(config)
-        if mode != "disaggregated" or not any(key in server for key in ("tensor_parallelism", "add_flags")):
+        if mode != "disaggregated" or not (_is_old_config(config) or "add_flags" in server):
             return {}
-        backend = _old_backend(server)
+        backend = _parse_add_flags(server["add_flags"]).get(_BACKEND_FLAG) if "add_flags" in server else None
         if backend is None and "kv_transfer_backend" in server:
             return {}
-        row = OldKey("server_params.kv_transfer_backend", value=backend or _OLD_DEFAULT_BACKEND)
+        row = OldKey("server_params.kv_transfer_backend", value=_OLD_DEFAULT_BACKEND if backend is None else backend)
         return {f"server_params.add_flags.{_BACKEND_FLAG}": row}
 
     return rule
@@ -563,14 +569,16 @@ def _long_context_rule(mode):
         rows = {"server_params.lng_ctx_activate": OLD_KEY_DROPPED} if "lng_ctx_activate" in server else {}
         if "context_length" in server:
             rows["server_params.context_length"] = "server_params.max_model_length" if active else OLD_KEY_DROPPED
-        for key in _LONG_CONTEXT_FLAGS:
-            if key not in server:
-                continue
-            if not active:
-                rows[f"server_params.{key}"] = OLD_KEY_DROPPED
-                continue
-            value = _old_number(server[key], int, f"server_params.{key}")
-            rows[f"server_params.{key}"] = OldKey(f"{flags}.{key}", value=value)
+        moved = [key for key in _LONG_CONTEXT_FLAGS if key in server]
+        for key in moved:
+            rows[f"server_params.{key}"] = (
+                OldKey(f"{flags}.{key}", value=_old_count(server[key], f"server_params.{key}"), conflict="replace")
+                if active
+                else OLD_KEY_DROPPED
+            )
+        if active and moved and mode != "disaggregated" and "context_length" not in server:
+            # Only the disaggregated controller has a default context length.
+            raise ValueError("SGLang long-context runs and NIAH need server_params.max_model_length")
         return rows
 
     return rule
@@ -896,6 +904,9 @@ def resolve_old_sglang_keys(raw, mode):
         label="SGLang config",
     )
     changes = [keys] if keys else []
+    backend = _server(converted).get("kv_transfer_backend")
+    if backend is not None and "kv_transfer_backend" not in _server(raw):
+        changes.append(f"disaggregation transfer backend -> server_params.kv_transfer_backend {backend}")
     if kinds or quoted or isinstance(enforce, str):
         if converted is raw:
             converted = deepcopy(raw)

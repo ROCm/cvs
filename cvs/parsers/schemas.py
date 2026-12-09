@@ -1627,7 +1627,7 @@ ServingServerParams = create_model(
     max_model_length=(Optional[PositiveInt], None),
     # Native server flags in snake_case; true writes a bare flag.
     engine_args=(FlagMap, Field(default_factory=dict)),
-    # Disaggregated only: flags for one role, merged over engine_args, the role's value winning.
+    # Disaggregated only: native flags for one role.
     prefill_engine_args=(FlagMap, Field(default_factory=dict)),
     decode_engine_args=(FlagMap, Field(default_factory=dict)),
     # Disaggregated only, and required there.

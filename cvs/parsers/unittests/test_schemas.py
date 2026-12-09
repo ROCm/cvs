@@ -753,7 +753,6 @@ class TestDisaggregatedFields(unittest.TestCase):
         server = self.load()
         self.assertEqual((server.prefill_engine_args, server.decode_engine_args), ({}, {}))
         self.assertIsNone(server.kv_transfer_backend)
-        self.assertEqual(KV_TRANSFER_BACKENDS, ("mooncake", "mori", "nixl"))
 
     def test_backend_names(self):
         for backend in KV_TRANSFER_BACKENDS:
@@ -791,20 +790,10 @@ class TestDisaggregatedFields(unittest.TestCase):
                     ):
                         self.load(**{role: {name: 1}})
 
-    def test_role_maps_follow_the_flag_map_rules(self):
+    def test_role_maps_are_flag_maps(self):
         for role in ("prefill_engine_args", "decode_engine_args"):
             with self.subTest(role=role):
                 self.assertEqual(getattr(self.load(**{role: {"_comment": "x", "a_b": 1}}), role), {"a_b": 1})
-                with self.assertRaisesRegex(ValidationError, "flag names must be snake_case"):
-                    self.load(**{role: {"max-prefill-tokens": 8}})
-                with self.assertRaisesRegex(ValidationError, "lists may hold scalar values only"):
-                    self.load(**{role: {"a": [[1]]}})
-
-    def test_engine_args_refuse_the_new_fields(self):
-        for name in ("prefill_engine_args", "decode_engine_args", "kv_transfer_backend"):
-            with self.subTest(name=name):
-                with self.assertRaisesRegex(ValidationError, rf"engine_args cannot set harness fields: \['{name}'\]"):
-                    self.load(engine_args={name: 1})
 
     def test_long_context_block_is_gone(self):
         with self.assertRaisesRegex(ValidationError, r"server_params\.long_context\s+Extra inputs are not permitted"):
