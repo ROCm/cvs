@@ -1,7 +1,5 @@
 """Container-side ResNet training benchmark launched with torchrun."""
 
-from __future__ import annotations
-
 import argparse
 import contextlib
 import datetime
