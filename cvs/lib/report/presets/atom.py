@@ -53,18 +53,15 @@ _ATOM_CHART_SERIES = (
 
 
 def _atom_run_card_display(variant: Any, provenance: dict) -> List[Tuple[str, str, bool]]:
-    rc = variant.run_card
     image = resolved_atom_image_pin(variant) or "\u2014"
     rows: List[Tuple[str, str, bool]] = [
-        ("Model", variant.model.id, False),
+        ("Model", variant.model_id, False),
         ("GPU", variant.gpu_arch, False),
-        ("Driver", variant.params.driver, False),
+        ("Driver", variant.atom.driver, False),
         ("Image pin", image, False),
-        ("TP", str(variant.params.tensor_parallelism), False),
+        ("TP", str(variant.server_params.tp), False),
         thresholds_run_card_row(variant),
     ]
-    if rc.upstream_run_url:
-        rows.append(("Upstream", rc.upstream_run_url, True))
     rows.extend(provenance_link_rows(provenance))
     return rows
 

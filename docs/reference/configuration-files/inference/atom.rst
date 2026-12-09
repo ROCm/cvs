@@ -6,7 +6,7 @@
 ATOM inference benchmark configuration file for Cluster Validation Suite (CVS)
 ******************************************************************************
 
-The ATOM suite validates LLM serving on AMD Instinct GPUs. One suite name, ``atom``, covers native ATOM, vLLM-ATOM, and SGLang. Native single-node files set ``params.driver`` to ``atom``. Shipped multinode pipeline-parallel files set ``server_params.backend`` to ``vllm_atom`` or ``sglang``.
+The ATOM suite validates LLM serving on AMD Instinct GPUs. One suite name, ``atom``, covers native ATOM, vLLM-ATOM, and SGLang. ``atom.driver`` selects the stack: ``atom``, ``vllm_atom``, or ``sglang``. The config uses the shared inference names, as the vLLM configuration does; see :ref:`atom-old-keys` for the 0.3.0 names.
 
 Run the suite with:
 
@@ -39,13 +39,13 @@ Each stage is an independent test, so every stage is its own row in the HTML rep
      - Resolve InfiniBand HCAs and the socket interface. No-op when ``nnodes`` is 1.
    * - 4
      - ``test_model_fetch``
-     - Check that ``paths.models_dir`` contains bytes when ``model.remote`` is ``0``.
+     - Check that ``paths.models_dir`` contains bytes.
    * - 5
      - ``test_openai_compatible_smoke``
-     - OpenAI-compatible API probe when ``functional.api_smoke`` is true.
+     - OpenAI-compatible API probe.
    * - 6
      - ``test_server_health``
-     - ``/health``, ``/v1/models``, and a one-token completion when ``functional.health_check`` is true.
+     - ``/health``, ``/v1/models``, and a one-token completion.
    * - 7
      - ``test_atom_inference``
      - One benchmark cell. The row id looks like ``isl1024_osl1024-conc128``.
@@ -54,19 +54,19 @@ Each stage is an independent test, so every stage is its own row in the HTML rep
      - One metric tier per cell (``throughput``, ``ttft``, ``tpot``, ``health``, ``scaling``, ``record``).
    * - 9
      - ``test_accuracy_eval``
-     - One lm-eval task, when ``accuracy.tasks`` is set.
+     - One lm-eval task, when ``accuracy.lm_eval.tasks`` is set.
    * - 10
      - ``test_atom_long_context_accuracy``
-     - One long-context cell, when ``long_context_accuracy.cells`` is set.
+     - One long-context cell, for each ``niah`` entry in ``accuracy.custom_eval``.
    * - 11
      - ``test_atom_mtp_quality``
-     - MTP acceptance checks when ``mtp_quality.enabled`` is true.
+     - MTP acceptance checks when ``accuracy.mtp_quality.enabled`` is true, or ``server_params.engine_args.method`` is ``mtp``.
    * - 12
      - ``test_atom_quant_parity``
-     - Short completion probe when ``quant_parity.enabled`` is true.
+     - Short completion probe when ``accuracy.quant_parity.enabled`` is true.
    * - 13
      - ``test_verify_dmesg``
-     - Kernel-log scan for the run window when ``platform.dmesg_scan`` is true.
+     - Kernel-log scan for the run window.
    * - 14
      - ``test_print_results_table``
      - Console summary.
@@ -81,12 +81,9 @@ File layout
 
 Shipped files live under |cvs-input-config-file-inference-atom|_:
 
-Config stems use ``mi3xx_*`` (gfx942) or ``mi355x_*`` (gfx950). ``mi3xx_*`` configs name an ``mi325x_*`` threshold file. ``mi355x_*`` configs name an ``mi355x_*`` threshold file. ``threshold_json`` is that filename, resolved next to the config. It is not passed through placeholder substitution. A missing sibling falls back to the packaged file of the same name, with a warning. A config that omits ``threshold_json`` requires exactly one ``*threshold.json`` in the same directory.
+Config stems use ``mi3xx_*`` (gfx942) or ``mi355x_*`` (gfx950). ``mi3xx_*`` configs name an ``mi325x_*`` threshold file. ``mi355x_*`` configs name an ``mi355x_*`` threshold file. ``threshold_json`` is that filename, resolved next to the config. It is not passed through placeholder substitution. A missing sibling falls back to the packaged file of the same name, with a warning. A config with an empty ``threshold_json`` records every metric without gating and logs a warning.
 
-Two JSON shapes ship:
-
-- **Native profiles.** ``schema_version`` is ``2``. Job shapes live under ``profiles``. ``default_profile`` selects the shape when ``--config_profile`` (or ``CVS_CONFIG_PROFILE``) is omitted. The packaged DeepSeek-R1 and Qwen FP8 single-node stems use ``perf`` and ``mtp3``.
-- **Serving schema.** Top-level ``server_params``, ``benchmark_params``, ``sweeps``, and ``runs``. Used by ``*_atom_vllm_*`` and ``*_atom_sglang_*`` stems. ``--config_profile`` is rejected.
+Each config file is one run shape, with one threshold file. The 0.3.0 ``profiles`` layout is not read as profiles: CVS runs its ``default_profile``, warns, and expects each profile to move into its own file named ``<stem>_<profile>.json`` with its own threshold file.
 
 Top-level keys that start with ``_`` (for example ``_comment``) are ignored.
 
@@ -163,28 +160,14 @@ List the directory with ``cvs config list inference/atom``. Each config's ``thre
      - ``_single``, ``_distributed``
      - ``sglang``
 
+A file listed with ``perf`` and ``mtp3`` still holds both profiles, and ``cvs run atom`` runs its ``default_profile`` (``perf``) until each profile has its own file.
+
 Native Qwen threshold files omit ``_single`` in the filename: ``mi325x_atom_qwen3.5-397b-a17b_fp8_threshold.json`` and ``mi355x_atom_qwen3.5-397b-a17b_fp8_threshold.json``.
 
-Config profiles
-===============
+No profile option
+=================
 
-On a ``schema_version`` ``2`` file, ``--config_profile NAME`` (or ``CVS_CONFIG_PROFILE``) selects one profile. The DeepSeek-R1 FP8 and Qwen FP8 single-node stems use the same names:
-
-.. list-table::
-   :widths: 2 2 4
-   :header-rows: 1
-
-   * - ``--config_profile``
-     - Driver
-     - Use when
-   * - ``perf`` (default)
-     - ``atom``
-     - Serving sweep plus the accuracy tasks in that profile
-   * - ``mtp3``
-     - ``atom``
-     - Speculative decode (``--method mtp``, ``--num-speculative-tokens 3``) plus MTP quality checks
-
-Serving-schema files raise ``serving-schema atom configs do not support --config_profile``. An unknown name raises ``unknown config profile``, and the message lists the names in the file.
+``cvs run atom`` has no ``--config_profile`` option. Give each run shape its own config file and point ``--config_file`` at it. A leftover ``CVS_CONFIG_PROFILE`` variable stops the run with ``CVS_CONFIG_PROFILE is no longer read``, so unset it. A 0.3.0 file with ``profiles`` loads its ``default_profile`` with a deprecation warning that says so.
 
 Fields you must customize
 =========================
@@ -203,8 +186,8 @@ Replace these before a run. The first-run walkthrough for the DeepSeek single-no
      - Host directory of weights, mounted read-only at ``/models``.
    * - Cluster file
      - SSH user, private key, and node addresses. Host count matches ``nnodes``.
-   * - ``master_addr``
-     - Address reachable from every node on a multinode file. Shipped distributed files use ``{head-node-ip}``, which you replace by hand.
+   * - Cluster file
+     - The first host is the multinode master address, so it must be reachable from every node.
    * - Threshold values
      - Measured limits for your hardware, before you set ``enforce_thresholds`` to ``true``.
 
@@ -218,14 +201,12 @@ Placeholder substitution
 - ``{head-node-ip}`` is not substituted. Replace it in copied multinode configs.
 - ``threshold_json`` is a literal filename.
 
-``model.remote`` must stay ``0``. ``model.remote=1`` is rejected. Stage the weights on the host mount.
+Stage the weights on the host mount; the suite does not download them.
 
 Configuration schema
 ====================
 
-Native profile files put the workload keys inside each profile. Serving-schema files put the same settings at the top level, in ``server_params`` and ``benchmark_params``. After load, both shapes use one driver, one node count, and one sweep.
-
-Fields:
+An ATOM config is the shared inference config plus an ``atom`` block, so every block below has the meaning it has for vLLM. The vLLM reference describes the shared ones: :ref:`container <vllm-container>`, :ref:`paths <vllm-paths>`, :ref:`timeouts <vllm-timeouts>`, :ref:`thresholds <vllm-thresholds>` and :ref:`accuracy <vllm-accuracy>`. Every block forbids unknown keys, and keys that start with ``_`` are comments.
 
 .. list-table::
    :widths: 3 2 5
@@ -234,77 +215,109 @@ Fields:
    * - Field
      - Required
      - Meaning
-   * - ``schema_version``
-     - on profile files
-     - ``2`` for multi-profile files. Serving-schema files omit it.
-   * - ``framework``
-     - no
-     - ``atom`` when set.
-   * - ``default_profile``
-     - on profile files
-     - Profile used when ``--config_profile`` is omitted. Packaged stems use ``perf``.
-   * - ``profiles``
-     - on profile files
-     - Map of profile name to a workload body.
    * - ``enforce_thresholds``
      - no (default ``true``)
-     - Inside the profile on a ``schema_version`` ``2`` file, and at the top level on a serving-schema file. ``false`` records metrics and asserts no threshold spec. Packaged files set ``false``.
+     - ``false`` records metrics and asserts no threshold spec. Packaged files set ``false``.
    * - ``threshold_json``
-     - yes
-     - Sibling threshold filename.
-   * - ``gpu_arch``
      - no
-     - Taken from the ``{gpu}_atom_`` filename prefix when omitted.
+     - Sibling threshold filename. Empty records without gating.
    * - ``paths``
      - yes
      - ``shared_fs``, ``models_dir``, ``log_dir``, ``hf_token_file``.
-   * - ``model``
-     - yes
-     - ``id`` and ``remote`` (``0``).
    * - ``container``
      - yes
-     - Image, lifetime, and Docker runtime. ``runtime.name`` is ``docker``.
+     - Image, lifetime, Docker runtime, and ``env``, which is the server environment. ``runtime.args.env`` is rejected.
    * - ``server_params``
-     - serving schema
-     - Server driver, parallelism, ``master_addr``, ``serve_args`` or ``sglang_args``, and server env.
+     - yes
+     - Model, parallelism, port, node count, and the server's own flags in ``engine_args``. See :ref:`atom-server-params`.
    * - ``benchmark_params``
-     - serving schema
-     - Client workload: prompts, length, percentiles, poll waits.
-   * - ``roles.server``
-     - native ``atom``
-     - ``atom_args`` (required for ``driver`` ``atom``), ``env``, and optional ``ib_hca_devices`` / ``ib_netdev``.
-   * - ``params``
-     - native profiles
-     - Driver and client workload. See below.
+     - yes
+     - Client workload and the client's own flags in ``client_args``. See :ref:`atom-benchmark-params`.
+   * - ``atom``
+     - no
+     - ``driver``. See :ref:`atom-block`.
+   * - ``timeouts``
+     - no
+     - ``server_ready_s`` and ``client_s`` totals in seconds. Null keeps the 0.3.0 waits.
    * - ``sweeps``
      - yes
-     - Map of cell keys to benchmark overrides.
+     - Map of cell keys to client options for that cell.
    * - ``runs``
-     - no
-     - Cell keys to execute. Empty runs every ``ISL=`` key in ``sweeps``.
-   * - ``functional``
-     - no
-     - ``api_smoke`` and ``health_check``. The packaged ``perf`` profile sets both to ``true``.
+     - yes
+     - Cell keys to execute, in order.
    * - ``accuracy``
      - no
-     - ``tasks[]`` of lm-eval tasks. Each task becomes one ``test_accuracy_eval`` row.
-   * - ``mtp_quality``
+     - ``lm_eval.tasks``, ``custom_eval`` (``niah`` long-context cells), ``quant_parity`` and ``mtp_quality``.
+   * - ``ib_hca_devices``, ``ib_netdev``
      - no
-     - MTP checks. The packaged ``mtp3`` profile sets ``enabled`` to ``true``.
-   * - ``quant_parity``
-     - no
-     - Short completion probe. The packaged DeepSeek ``perf`` profile sets ``enabled`` to ``true``.
-   * - ``long_context_accuracy``
-     - no
-     - ``cells[]`` for needle-in-a-haystack checks.
-   * - ``platform``
-     - no
-     - ``dmesg_scan`` (default ``false``) and ``gpu_metrics_poll``.
+     - ``auto`` (default) or an explicit list, resolved by ``test_discover_topology``. A value that looks like ``mlx5_*`` in ``ib_netdev`` is treated as ``auto``.
 
-``params`` and ``server_params``
---------------------------------
+The GPU architecture is not a field. The Run Deck takes it from the ``{gpu}_atom_*`` prefix of the config file name.
 
-Native profiles use ``params``. Serving-schema files use ``server_params`` for the server and ``benchmark_params`` for the client. The loader maps ``server_params.backend`` to the driver: ``atom`` stays ``atom``, ``vllm`` and ``vllm_atom`` become ``vllm_atom``, and ``sglang`` stays ``sglang``.
+.. _atom-block:
+
+``atom``
+--------
+
+.. list-table::
+   :widths: 3 2 5
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Meaning
+   * - ``driver``
+     - ``atom``
+     - ``atom``, ``vllm_atom``, or ``sglang``. See `Drivers`_.
+
+The job keeps the server across cells that share model, shape, and server arguments. On a multinode run, the coordinator is the first host in the cluster file.
+
+.. _atom-server-params:
+
+``server_params``
+-----------------
+
+.. list-table::
+   :widths: 3 2 5
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Meaning
+   * - ``model``
+     - none
+     - Model name the server loads, and the name the client requests.
+   * - ``tp``
+     - none
+     - Tensor-parallel size. Appears as ``TP=`` in cell keys.
+   * - ``pp``
+     - ``1``
+     - Pipeline-parallel size. Appears as ``PP=``. ``2`` on shipped distributed stems.
+   * - ``nnodes``
+     - null (one node)
+     - Node count. Must match the number of hosts in the cluster file. It is not part of the cell key.
+   * - ``port``
+     - ``8000``
+     - Server port.
+   * - ``master_port``
+     - ``29501``
+     - Coordinator port on a multinode run.
+   * - ``max_model_length``
+     - ``8192``
+     - The bound on the client's length ratio, and on ``atom`` and ``vllm_atom`` the server's context length. The ``sglang`` server takes its context length only from ``context_length`` in ``engine_args``.
+   * - ``engine_args``
+     - ``{}``
+     - Every other server flag of the selected driver, in snake case. See below.
+   * - ``dp``, ``ep``, ``prefill_nnodes``, ``long_context``
+     - defaults
+     - Shared fields ATOM does not run yet. Any other value fails at load with a not-implemented error naming ATOM and the field.
+
+``engine_args`` is written as command-line flags: a scalar writes ``--flag value``, ``true`` writes a bare flag, a list writes the flag and its values, and a mapping writes compact JSON. A name is written with dashes on every driver, so ``kv_cache_dtype`` becomes ``--kv-cache-dtype``; the ATOM server accepts that spelling for the flags it defines with underscores. ``engine_args`` cannot name a flag the job writes itself, such as ``max_model_len``, ``tensor_parallel_size``, ``master_addr`` or ``node_rank``; the load refuses them. On the ``atom`` driver, ``-tp`` comes from ``tp``, and vLLM's distributed flags in ``engine_args`` are not passed. On ``vllm_atom``, ``block-size`` ``64`` and ``no-enable-prefix-caching`` are the defaults unless ``engine_args`` sets them.
+
+.. _atom-benchmark-params:
+
+``benchmark_params``
+--------------------
 
 .. list-table::
    :widths: 3 5
@@ -312,32 +325,62 @@ Native profiles use ``params``. Serving-schema files use ``server_params`` for t
 
    * - Field
      - Meaning
-   * - ``driver`` / ``server_params.backend``
-     - ``atom``, ``vllm_atom``, or ``sglang``. ``vllm`` is accepted on ``backend`` and runs as ``vllm_atom``.
-   * - ``tensor_parallelism``
-     - Tensor-parallel size. Appears as ``TP=`` in threshold keys. The packaged DeepSeek file uses ``8``.
-   * - ``pipeline_parallel_size`` / ``pipeline_parallelism``
-     - Pipeline-parallel size. Appears as ``PP=``. ``1`` on single-node stems. ``2`` on shipped distributed stems.
-   * - ``nnodes``
-     - Node count. Must match the number of hosts in the cluster file. It is not part of the threshold cell key.
-   * - ``master_addr`` / ``master_port``
-     - Coordinator address and port on multinode runs.
-   * - ``atom_args``
-     - Extra CLI tokens for native ATOM. Required when ``driver`` is ``atom``.
-   * - ``serve_args``
-     - Server flags for ``vllm_atom``, including ``distributed-executor-backend`` (``mp`` or ``ray``).
-   * - ``ib_hca_devices`` / ``ib_netdev``
-     - ``auto`` or an explicit list. ``auto`` is resolved by ``test_discover_topology`` on the host. A value that looks like ``mlx5_*`` is treated as ``auto``.
-   * - ``num_prompts``, ``max_model_length``, ``metric_percentiles``
-     - Benchmark client workload.
-   * - ``reuse_server_across_sweep``
-     - ``true`` keeps the server across cells that share model, shape, and server arguments.
+   * - ``num_prompts``
+     - Prompts per cell.
+   * - ``random_range_ratio``, ``seed``, ``request_rate``, ``burstiness``, ``random_prefix_len``, ``tokenizer_mode``
+     - Client workload.
    * - ``scaling_baseline_output_throughput``
      - Single-node output tok/s used to compute ``scaling.efficiency_pct`` on multinode runs.
-   * - ``server_precheck_wait_s``, ``server_warmup_wait_s``, ``server_poll_count``, ``server_poll_wait_time``
-     - How long the suite waits for the server log and for ready.
-   * - ``client_initial_wait_s``, ``client_poll_count``, ``client_poll_wait_time``
-     - How long the suite waits for the benchmark client.
+   * - ``client_args``
+     - Every other client flag, in snake case, written like ``engine_args``. ``dataset_name`` (default ``random``) selects the dataset and is not written as a flag.
+
+The client always uses the ``vllm`` backend at ``http://0.0.0.0``, with ttft, tpot, itl and e2el percentiles at 95 and 99. No field sets these.
+
+.. _atom-old-keys:
+
+0.3.0 config names
+------------------
+
+A 0.3.0 ATOM config and its threshold file still load. CVS converts each old key and logs one deprecation warning that names it. Old keys will be removed in a future release.
+
+.. list-table::
+   :widths: 5 5
+   :header-rows: 1
+
+   * - 0.3.0
+     - Now
+   * - ``params.driver``, ``server_params.backend``
+     - ``atom.driver``
+   * - ``model.id``
+     - ``server_params.model``
+   * - ``tensor_parallelism``, ``pipeline_parallel_size`` or ``pipeline_parallelism``
+     - ``server_params.tp``, ``server_params.pp``
+   * - ``nnodes``, ``master_port``, ``port_no``
+     - ``server_params.nnodes``, ``server_params.master_port``, ``server_params.port``
+   * - ``master_addr``, ``reuse_server_across_sweep``
+     - Dropped. Delete them; the job uses the first cluster host and always reuses the server. ``reuse_server_across_sweep`` set to ``false`` fails at load.
+   * - ``atom_args``, ``serve_args``, ``add_flags`` or ``sglang_args``
+     - ``server_params.engine_args``, in snake case. ``-tp`` must equal ``server_params.tp`` and moves out. A context-length flag in ``atom_args`` or ``serve_args`` moves to ``server_params.max_model_length``; one in ``add_flags`` stays in ``engine_args``.
+   * - ``roles.server.env``, ``server_params.env``, ``runtime.args.env``
+     - ``container.env``
+   * - ``roles.server.ib_hca_devices``, ``roles.server.ib_netdev``
+     - ``ib_hca_devices``, ``ib_netdev``
+   * - ``bench_extra_args``, ``data_set_name``
+     - ``benchmark_params.client_args``
+   * - ``max_model_length``, ``context_length``
+     - ``server_params.max_model_length``
+   * - Wait and poll settings
+     - ``timeouts.server_ready_s`` and ``timeouts.client_s``
+   * - ``accuracy.tasks``, ``long_context_accuracy.cells``
+     - ``accuracy.lm_eval.tasks``, ``accuracy.custom_eval``
+   * - ``quant_parity``, ``mtp_quality``
+     - ``accuracy.quant_parity``, ``accuracy.mtp_quality``
+   * - ``functional.api_smoke``, ``functional.health_check``, ``platform.dmesg_scan``, ``platform.gpu_metrics_poll``
+     - Dropped. The job always runs the API smoke, the health check, the kernel-log scan and the GPU metrics poll. ``api_smoke``, ``health_check`` and ``gpu_metrics_poll`` set to ``false`` fail at load.
+   * - ``profiles``
+     - One config file per profile.
+   * - ``gpu_arch``, ``model.remote``, ``model.precision``
+     - Dropped. The GPU comes from the file name, and weights are always local. For ``mxfp4`` on a gfx942 file name, the Triton variables that ``model.precision`` added move into ``container.env``.
 
 Sweep cells
 -----------
@@ -346,9 +389,9 @@ A cell key is:
 
 .. code:: text
 
-  ISL=<isl>,OSL=<osl>,TP=<tensor_parallelism>,PP=<pipeline_parallel_size>,CONC=<concurrency>
+  ISL=<isl>,OSL=<osl>,TP=<tp>,PP=<pp>,CONC=<concurrency>
 
-``PP=1`` on single-node cells. ``runs`` lists the keys to execute. An empty ``runs`` list executes every ``ISL=`` key in ``sweeps``. The pytest row id shortens the key to ``isl<isl>_osl<osl>-conc<concurrency>``.
+``PP=1`` on single-node cells. ``runs`` lists the keys to execute. ``TP`` and ``PP`` must equal ``server_params.tp`` and ``server_params.pp``. The pytest row id shortens the key to ``isl<isl>_osl<osl>-conc<concurrency>``.
 
 Per-cell logs:
 
@@ -372,7 +415,7 @@ Drivers
      - When
      - Server
    * - ``atom``
-     - Native single-node, including ``perf`` and ``mtp3``
+     - Native single-node
      - Native ATOM OpenAI server
    * - ``vllm_atom``
      - Shipped vLLM stems, including 2-node pipeline parallel
@@ -381,12 +424,12 @@ Drivers
      - Shipped SGLang stems, including 2-node pipeline parallel
      - SGLang launch server
 
-Native ``atom`` with ``nnodes`` greater than 1 is data parallel. ``pipeline_parallel_size`` greater than 1 on that driver is rejected. ``vllm_atom`` and ``sglang`` require ``pipeline_parallel_size`` greater than 1 when ``nnodes`` is greater than 1, unless ``serve_args`` sets ``distributed-executor-backend`` to ``ray``. ``pipeline_parallel_size`` greater than 1 also requires ``nnodes`` greater than 1.
+Native ``atom`` with ``nnodes`` greater than 1 is data parallel. ``pp`` greater than 1 on that driver is rejected. ``vllm_atom`` and ``sglang`` require ``pp`` greater than 1 when ``nnodes`` is greater than 1, unless ``engine_args`` sets ``distributed_executor_backend`` to ``ray``. ``pp`` greater than 1 also requires ``nnodes`` greater than 1.
 
 Threshold files
 ===============
 
-A native threshold file maps ``profiles.<name>`` to cell keys. A serving-schema threshold file maps cell keys at the top level. Each cell maps a bare metric name to ``{kind, value}``.
+A threshold file maps cell keys at the top level, and holds one run shape. Each cell maps a bare metric name to ``{kind, value}``. A 0.3.0 file with ``profiles.<name>`` loads the profile its config selects.
 
 With ``enforce_thresholds`` true, every gated metric in a cell needs a spec. Metrics absent from the benchmark artifact are skipped. A tier whose gated metrics are all absent fails that ``test_cell_metrics`` row. The ``scaling`` tier skips when ``nnodes`` is 1.
 
@@ -454,7 +497,7 @@ Example multinode cell:
     "scaling.efficiency_pct": {"kind": "min", "value": 80}
   }
 
-Non-sweep keys in the same file are ``accuracy``, ``mtp_quality``, ``quant_parity``, and ``long_context_accuracy``. They are consulted only when ``enforce_thresholds`` is true and that stage is enabled.
+The ``accuracy`` key in the same file holds ``lm_eval``, ``custom_eval``, ``quant_parity`` and ``mtp_quality`` specs. They are consulted only when ``enforce_thresholds`` is true and that stage is enabled.
 
 Errors
 ======
@@ -465,28 +508,24 @@ Errors
 
    * - Message
      - What to change
-   * - ``serving-schema atom configs do not support --config_profile``
-     - Omit ``--config_profile`` on a vLLM or SGLang stem.
-   * - ``unknown config profile``
-     - Use a name listed in the error. Packaged profile stems define ``perf`` and ``mtp3``.
+   * - ``CVS_CONFIG_PROFILE is no longer read``
+     - Unset the variable, and give each profile its own config file.
+   * - ``default_profile … is not one of the profiles``
+     - A 0.3.0 file with ``profiles`` needs a ``default_profile`` that names one. Split each profile into its own file.
    * - ``threshold_json not found``
      - Copy the named sibling next to the config.
-   * - ``multiple *threshold.json files next to config (ambiguous)``
-     - Set ``threshold_json``, or leave one threshold file in the directory.
-   * - ``params.driver='atom' requires roles.server.atom_args``
-     - Add the native server CLI tokens, or switch to a serving-schema file.
-   * - ``params.driver='atom' with nnodes>1 uses ATOM SPMD data parallel``
+   * - ``atom.driver='atom' with nnodes>1 uses ATOM SPMD data parallel``
      - Pipeline parallel needs ``vllm_atom`` or ``sglang``.
-   * - ``requires pipeline_parallel_size>1``
-     - Raise pipeline parallel size, or set ``distributed-executor-backend`` to ``ray``.
-   * - ``pipeline_parallel_size=… > 1 requires nnodes > 1``
+   * - ``requires server_params.pp>1``
+     - Raise ``server_params.pp``, or set ``distributed_executor_backend`` to ``ray`` in ``engine_args``.
+   * - ``server_params.pp=… > 1 requires nnodes > 1``
      - Add hosts until ``nnodes`` matches the pipeline width.
-   * - ``model.remote=1``
-     - Keep ``remote`` at ``0`` and stage weights on the host mount.
+   * - ``not implemented`` naming ATOM and a field
+     - The config sets a shared field ATOM does not run yet. Remove it.
    * - ``server did not become ready before timeout``
      - Read ``atom_server.log``, ``vllm_serve_server.log``, or ``sglang_server.log`` under ``paths.log_dir``.
    * - ``atom server warmup did not complete before timeout``
-     - Same server log. Raise ``server_warmup_wait_s`` or ``server_poll_count`` if the model is still loading.
+     - Same server log. Raise ``timeouts.server_ready_s`` if the model is still loading.
    * - ``client did not complete before poll cap``
      - Read ``client.log`` in the same per-cell directory.
    * - ``client failed:``
@@ -502,7 +541,7 @@ Related resources
 - :doc:`/how-to/test-suites/inference/atom` — first run of the packaged DeepSeek-R1 FP8 single-node files
 - :doc:`/reference/cluster/cluster-file` — cluster file schema
 - :doc:`/how-to/run-with-containers` — container backend
-- :mod:`cvs.lib.inference.atom.atom_config_loader` — loader and ``cell_key``
+- :mod:`cvs.lib.inference.atom.atom_config_loader` — config model and loader
 - :mod:`cvs.lib.inference.atom.atom_parsing` — metric tiers and parsing
 
 

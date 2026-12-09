@@ -2,20 +2,21 @@
 
 import json
 import unittest
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from cvs.lib.inference.atom.atom_niah_job import run_niah_cell
-from cvs.lib.inference.utils.long_context_accuracy_config import LongContextAccCell
+from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
+from cvs.parsers.schemas import NiahEval
 from cvs.unittests.support import TMP
 
 
 def _variant():
-    params = SimpleNamespace(port_no="8000", base_url="http://0.0.0.0")
-    model = SimpleNamespace(id="moonshotai/Kimi-K2.7-Code")
-    paths = SimpleNamespace(log_dir=f"{TMP}/logs")
-    return SimpleNamespace(params=params, model=model, paths=paths)
+    return make_variant(port=8000, model="moonshotai/Kimi-K2.7-Code", log_dir=f"{TMP}/logs")
+
+
+def _cell():
+    return NiahEval(type="niah", id="niah_8k", isl=8192, osl=32, num_prompts=4, seed=42)
 
 
 def _niah_payload(*, pass_rate: float) -> str:
@@ -45,7 +46,7 @@ class TestAtomNiahJob(unittest.TestCase):
             return {"head": _niah_payload(pass_rate=0.5)}
 
         orch.exec_on_head.side_effect = _exec
-        cell = LongContextAccCell(id="niah_8k", isl=8192, osl=32, num_prompts=4, seed=42)
+        cell = _cell()
 
         actuals = run_niah_cell(
             orch=orch,
@@ -72,7 +73,7 @@ class TestAtomNiahJob(unittest.TestCase):
     def test_run_niah_cell_record_only_accepts_low_pass_rate(self):
         orch = MagicMock()
         orch.exec_on_head.return_value = {"head": _niah_payload(pass_rate=0.25)}
-        cell = LongContextAccCell(id="niah_8k", isl=8192, osl=32, num_prompts=4, seed=42)
+        cell = _cell()
 
         actuals = run_niah_cell(
             orch=orch,
@@ -87,7 +88,7 @@ class TestAtomNiahJob(unittest.TestCase):
     def test_run_niah_cell_gated_mode_fails_below_floor(self):
         orch = MagicMock()
         orch.exec_on_head.return_value = {"head": _niah_payload(pass_rate=0.25)}
-        cell = LongContextAccCell(id="niah_8k", isl=8192, osl=32, num_prompts=4, seed=42)
+        cell = _cell()
 
         with self.assertRaises(RuntimeError):
             run_niah_cell(

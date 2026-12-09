@@ -13,9 +13,19 @@ from cvs.lib.inference.atom.atom_config_loader import (
     load_variant,
     resolve_old_atom_keys,
     wait_schedule,
+    CONTAINER_HF_TOKEN_PATH,
+    atom_container_block,
+    bind_hf_token_volume,
+    expand_sweep_parametrize,
+    gpu_arch_from_config_path,
+    merge_mxfp4_triton_env,
+    resolved_atom_image_pin,
+    run_cells,
+    server_session_key,
 )
-from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS
+from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS, METRIC_TIER_ORDER
 from cvs.lib.inference.atom.unittests.shipped_configs import load_shipped, shipped_config_paths
+from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS
 
 CELL = "ISL=128,OSL=32,TP=8,PP=1,CONC=1"
@@ -892,6 +902,182 @@ class TestShippedConfigs(unittest.TestCase):
         loaded = load_shipped("mi3xx_atom_vllm_gpt-oss-120b_mxfp4_single.json")
         self.assertEqual(loaded.container.env["ATOM_USE_TRITON_MOE"], "1")
         self.assertEqual(loaded.container.env["ATOM_USE_TRITON_GEMM"], "1")
+
+
+TOKEN_FILE = "/home/x/.hf"
+
+
+class TestMxfp4TritonEnv(unittest.TestCase):
+    def test_gfx942_gets_the_triton_defaults_and_mi355x_does_not(self):
+        gfx942 = merge_mxfp4_triton_env("mxfp4", {}, gpu_arch="mi3xx")
+        self.assertEqual(gfx942["ATOM_USE_TRITON_MOE"], "1")
+        self.assertEqual(gfx942["ATOM_USE_TRITON_GEMM"], "1")
+        gfx950 = merge_mxfp4_triton_env("mxfp4", {}, gpu_arch="mi355x")
+        self.assertNotIn("ATOM_USE_TRITON_MOE", gfx950)
+        self.assertNotIn("ATOM_USE_TRITON_GEMM", gfx950)
+
+    def test_a_true_value_reads_as_one_and_other_precisions_are_untouched(self):
+        opted_in = merge_mxfp4_triton_env(
+            "mxfp4", {"ATOM_USE_TRITON_MOE": "true", "ATOM_USE_TRITON_GEMM": "true"}, gpu_arch="mi355x"
+        )
+        self.assertEqual(opted_in["ATOM_USE_TRITON_MOE"], "1")
+        self.assertEqual(opted_in["ATOM_USE_TRITON_GEMM"], "1")
+        self.assertEqual(merge_mxfp4_triton_env("fp8", {"A": "b"}, gpu_arch="mi3xx"), {"A": "b"})
+
+
+class TestGpuArchFromConfigPath(unittest.TestCase):
+    def test_reads_the_family_from_the_file_name(self):
+        self.assertEqual(gpu_arch_from_config_path("mi3xx_atom_example.json"), "mi3xx")
+        self.assertEqual(gpu_arch_from_config_path("/a/b/mi355x_atom_example.json"), "mi355x")
+
+    def test_a_name_without_the_atom_marker_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"\{gpu\}_atom_\*\.json"):
+            gpu_arch_from_config_path("example.json")
+
+
+class TestResolvedImagePin(unittest.TestCase):
+    def test_the_container_image_is_the_pin(self):
+        self.assertEqual(resolved_atom_image_pin(make_variant()), "rocm/atom:latest")
+
+
+class TestRunCells(unittest.TestCase):
+    def test_one_case_per_run_in_run_order(self):
+        variant = make_variant()
+        variant.runs = [
+            "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256",
+            "ISL=8192,OSL=1024,TP=8,PP=1,CONC=32",
+        ]
+        cases, ids = run_cells(variant)
+        self.assertEqual(ids, ["isl1024_osl1024-conc256", "isl8192_osl1024-conc32"])
+        self.assertEqual(cases[0], ({"name": "isl1024_osl1024", "isl": "1024", "osl": "1024"}, 256))
+        self.assertEqual(cases[1][1], 32)
+
+
+class TestServerSessionKey(unittest.TestCase):
+    def test_differs_for_model_and_shape(self):
+        base = server_session_key(make_variant(model="model-a"), "1024", "1024")
+        self.assertNotEqual(base, server_session_key(make_variant(model="model-b"), "1024", "1024"))
+        self.assertNotEqual(base, server_session_key(make_variant(model="model-a"), "2048", "2048"))
+
+    def test_differs_for_driver_engine_args_and_topology(self):
+        base = server_session_key(make_variant(), "1024", "1024")
+        for other in (
+            make_variant(driver="vllm_atom"),
+            make_variant(engine_args={"kv_cache_dtype": "fp8"}),
+            make_variant(tp=4),
+            make_variant(nnodes=2, pp=2),
+            make_variant(master_port=29502),
+        ):
+            self.assertNotEqual(base, server_session_key(other, "1024", "1024"))
+
+    def test_the_same_server_settings_share_a_key(self):
+        self.assertEqual(
+            server_session_key(make_variant(engine_args={"a": 1, "b": 2}), "1024", "1024"),
+            server_session_key(make_variant(engine_args={"b": 2, "a": 1}), "1024", "1024"),
+        )
+
+    def test_a_null_nnodes_keys_as_one_node(self):
+        single = make_variant()
+        single.server_params.nnodes = None
+        self.assertEqual(
+            server_session_key(single, "1024", "1024"), server_session_key(make_variant(nnodes=1), "1024", "1024")
+        )
+
+
+class TestExpandSweepParametrize(unittest.TestCase):
+    def test_metric_tier_expansion_multiplies_each_run_by_the_tiers(self):
+        argnames, argvalues, ids = expand_sweep_parametrize(make_variant(), ("metric_tier",))
+        self.assertEqual(argnames, "seq_combo,concurrency,metric_tier")
+        self.assertEqual(len(argvalues), len(METRIC_TIER_ORDER))
+        self.assertEqual(ids[0], f"isl1024_osl1024-conc128-{METRIC_TIER_ORDER[0]}")
+
+    def test_inference_collection_has_one_case_per_run(self):
+        variant = make_variant()
+        variant.runs = ["ISL=1024,OSL=1024,TP=8,PP=1,CONC=128", "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256"]
+        argnames, argvalues, ids = expand_sweep_parametrize(variant, ("seq_combo", "concurrency"))
+        self.assertEqual(argnames, "seq_combo,concurrency")
+        self.assertEqual(ids, ["isl1024_osl1024-conc128", "isl1024_osl1024-conc256"])
+        self.assertEqual(len(argvalues), 2)
+
+    def test_a_test_without_the_sweep_fixtures_is_not_parametrized(self):
+        self.assertIsNone(expand_sweep_parametrize(make_variant(), ("orch",)))
+
+
+class TestContainerBlock(unittest.TestCase):
+    def test_the_variant_env_and_volumes_reach_the_block(self):
+        variant = make_variant(
+            env={"VLLM_ROCM_USE_AITER": "1"},
+            runtime={"name": "docker", "args": {"volumes": ["/home/x:/home/x"]}},
+        )
+        block = atom_container_block({}, variant)
+        self.assertEqual(block["env"], {"VLLM_ROCM_USE_AITER": "1"})
+        self.assertEqual(
+            block["runtime"]["args"]["volumes"], ["/home/x:/home/x", f"{TOKEN_FILE}:{CONTAINER_HF_TOKEN_PATH}:ro"]
+        )
+
+    def test_secret_env_is_dropped_from_the_variant_env(self):
+        variant = make_variant(
+            env={"HF_TOKEN": "hf_secret_value", "HUGGINGFACE_HUB_TOKEN": "hf_alias_secret", "KEEP": "1"}
+        )
+        block = atom_container_block({}, variant)
+        self.assertEqual(block["env"], {"KEEP": "1"})
+        self.assertNotIn("hf_secret_value", str(block))
+        self.assertNotIn("hf_alias_secret", str(block))
+
+    def test_secret_env_is_dropped_from_the_cluster_env(self):
+        cluster = {"container": {"env": {"HF_TOKEN": "from-cluster", "KEEP_ME": "1"}}}
+        block = atom_container_block(cluster, make_variant())
+        self.assertEqual(block["env"], {"KEEP_ME": "1"})
+        self.assertNotIn("from-cluster", str(block))
+
+    def test_secret_env_is_dropped_from_the_cluster_runtime_args_env(self):
+        cluster = {
+            "container": {
+                "runtime": {
+                    "name": "docker",
+                    "args": {
+                        "env": {"HF_TOKEN": "from-runtime-args", "HUGGINGFACE_HUB_TOKEN": "alias", "KEEP_FLAG": "1"}
+                    },
+                }
+            }
+        }
+        block = atom_container_block(cluster, make_variant())
+        self.assertEqual(block["runtime"]["args"]["env"], {"KEEP_FLAG": "1"})
+        self.assertNotIn("from-runtime-args", str(block))
+
+    def test_the_variant_volumes_replace_the_cluster_volumes_and_the_token_mount_follows(self):
+        cluster = {"container": {"runtime": {"name": "docker", "args": {"volumes": ["/cluster:/cluster"]}}}}
+        variant = make_variant(runtime={"name": "docker", "args": {"volumes": ["/variant:/variant"]}})
+        block = atom_container_block(cluster, variant)
+        self.assertEqual(
+            block["runtime"]["args"]["volumes"], ["/variant:/variant", f"{TOKEN_FILE}:{CONTAINER_HF_TOKEN_PATH}:ro"]
+        )
+
+    def test_a_writable_token_mount_is_rewritten_read_only(self):
+        block = {
+            "runtime": {
+                "args": {
+                    "volumes": [
+                        "/cluster/data:/data",
+                        f"/host/token:{CONTAINER_HF_TOKEN_PATH}",
+                        f"/host/token-ro:{CONTAINER_HF_TOKEN_PATH}:ro",
+                    ]
+                }
+            }
+        }
+        bind_hf_token_volume(block, TOKEN_FILE)
+        self.assertEqual(
+            block["runtime"]["args"]["volumes"],
+            [
+                "/cluster/data:/data",
+                f"/host/token:{CONTAINER_HF_TOKEN_PATH}:ro",
+                f"/host/token-ro:{CONTAINER_HF_TOKEN_PATH}:ro",
+            ],
+        )
+
+    def test_no_token_file_adds_no_mount(self):
+        block = {"runtime": {"args": {"volumes": ["/a:/a"]}}}
+        self.assertEqual(bind_hf_token_volume(block, ""), {"runtime": {"args": {"volumes": ["/a:/a"]}}})
 
 
 if __name__ == "__main__":

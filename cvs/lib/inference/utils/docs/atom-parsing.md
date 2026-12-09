@@ -7,14 +7,14 @@ bench artifacts share the same keys.
 
 ## Drivers and artifacts
 
-| `params.driver` | Result artifact | Parser entry |
+| `atom.driver` | Result artifact | Parser entry |
 | --- | --- | --- |
 | `atom` | `{result_stem}.json` from `benchmark_serving` | `to_client_metrics` |
-| `vllm`, `vllm_atom` | vLLM bench `{result_stem}` (no `.json` suffix) | `to_client_metrics` |
+| `vllm_atom` | vLLM bench `{result_stem}` (no `.json` suffix) | `to_client_metrics` |
 | `sglang` | SGLang bench log / artifact (client poll on log today) | `to_client_metrics` when JSON present |
 
 Multinode **scaling** adds `scaling.efficiency_pct` when
-`params.scaling_baseline_output_throughput` is set (multinode PP configs).
+`benchmark_params.scaling_baseline_output_throughput` is set (multinode PP configs).
 
 ## Why not `vllm_parsing` alone?
 
@@ -33,5 +33,5 @@ Multinode **scaling** adds `scaling.efficiency_pct` when
 ## Consumers
 
 - `atom_orch.AtomJob.parse_results`
-- `atom_config_loader` threshold coverage (`gated_metrics=GATED_METRICS`)
+- `atom_inference_config` threshold coverage (`gated_metrics=GATED_METRICS`)
 - `cvs.tests.inference.atom.atom` — `test_cell_metrics` tiers (throughput, ttft, tpot, health, record)
