@@ -252,6 +252,9 @@ class TestGeneratorCli(unittest.TestCase):
         args = self.generator.get_parser().parse_args(['--template', 't.json'])
         self.assertEqual((args.cluster_file, args.golden_node, args.output), (None, None, dcj.DEFAULT_OUTPUT))
 
+    def test_is_a_beta_generator(self):
+        self.assertEqual(self.generator.get_cli_status(), 'beta')
+
     def test_template_is_mandatory(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_info:
             self.generator.get_parser().parse_args(['--cluster_file', 'c.json'])
