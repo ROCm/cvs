@@ -47,6 +47,7 @@ class TestMissingSocketIfnameWarning(unittest.TestCase):
         self.assertIn("node_smoke_tier1.nccl_socket_ifname", warning)
         self.assertIn("Node Smoke Tier 2", warning)
         self.assertIn("more than one IP interface", warning)
+        self.assertIn("timeout or low RCCL bandwidth", warning)
 
 
 class TestBuildNodeSmokeFlags(unittest.TestCase):

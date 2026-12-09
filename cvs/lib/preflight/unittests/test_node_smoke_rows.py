@@ -288,6 +288,25 @@ class TestCheckWarningsOnRows(unittest.TestCase):
         self.assertEqual(row["status"], "pass")
         self.assertNotIn("W", row["reason"])
 
+    def test_measured_failed_rccl_row_carries_warning(self):
+        for gbs in (80, 0):
+            with self.subTest(gbs=gbs):
+                results = self._tier2_results(tier2={"rccl": {"status": "FAIL", "gbs": gbs}})
+                results["warnings"] = ["W"]
+                row = self._rccl_row(results)
+                self.assertEqual(row["status"], "fail")
+                self.assertEqual(row["actual"], gbs)
+                self.assertEqual(row["reason"], f"measured {gbs} GB/s; Possible cause: W")
+
+    def test_measured_failed_rccl_row_keeps_primus_reason_with_warning(self):
+        reason = "rccl: 80 GB/s below threshold"
+        results = self._tier2_results(tier2={"rccl": {"status": "FAIL", "gbs": 80}}, fail_reasons=[reason])
+        results["warnings"] = ["W"]
+        row = self._rccl_row(results)
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["actual"], 80)
+        self.assertEqual(row["reason"], f"{reason}; Possible cause: W")
+
     def test_gemm_hbm_rows_never_carry_warning(self):
         results = self._tier2_results(tier2={"per_gpu": [{"large_gemm": {"status": "FAIL"}}]})
         results["warnings"] = ["W"]
@@ -303,18 +322,45 @@ class TestCheckWarningsOnRows(unittest.TestCase):
         results["warnings"] = []
         self.assertEqual(build_tier2_metric_rows(results), without_key)
 
-    def test_tier3_non_pass_rows_carry_warning(self):
+    def test_tier3_skipped_rows_carry_warning_but_unrelated_failures_do_not(self):
+        for group, reason in (("host", "host: CPU mismatch"), ("gpu", "gpu: ECC error")):
+            with self.subTest(group=group):
+                results = {
+                    "warnings": ["W"],
+                    "failed_nodes": ["node0"],
+                    "node_results": {
+                        "node0": {"status": "FAIL", "fail_reasons": [reason], "checks": ["host,gpu,network"]}
+                    },
+                }
+                rows = {row["metric"]: row for row in build_tier3_metric_rows(results)}
+                self.assertEqual(rows[f"cluster/{group}"]["status"], "fail")
+                self.assertEqual(rows[f"cluster/{group}"]["reason"], reason)
+                skipped = [row for row in rows.values() if row["status"] == "skip"]
+                self.assertEqual(len(skipped), 2)
+                self.assertTrue(all(row["reason"].endswith("Warning: W") for row in skipped))
+
+    def test_tier3_init_failure_warns_on_skipped_groups(self):
         results = {
             "warnings": ["W"],
             "failed_nodes": ["node0"],
             "node_results": {
-                "node0": {"status": "FAIL", "fail_reasons": ["host: CPU mismatch"], "checks": ["host,gpu,network"]}
+                "node0": {"status": "FAIL", "fail_reasons": ["distributed init failed during Tier 3 preflight"]}
             },
         }
         rows = build_tier3_metric_rows(results)
-        self.assertTrue(any(row["status"] == "fail" for row in rows))
-        self.assertTrue(any(row["status"] == "skip" for row in rows))
-        self.assertTrue(all(row["reason"].endswith("Warning: W") for row in rows if row["status"] != "pass"))
+        self.assertEqual(len(rows), len(TIER3_TOP_LEVEL_GROUPS))
+        self.assertTrue(all(row["status"] == "skip" for row in rows))
+        self.assertTrue(all(row["reason"].endswith("Warning: W") for row in rows))
+
+    def test_tier3_failed_network_row_carries_warning(self):
+        results = {
+            "warnings": ["W"],
+            "failed_nodes": ["node0"],
+            "node_results": {"node0": {"status": "FAIL", "fail_reasons": ["network: RDMA failed"]}},
+        }
+        rows = {row["metric"]: row for row in build_tier3_metric_rows(results)}
+        self.assertEqual(rows["cluster/network"]["status"], "fail")
+        self.assertEqual(rows["cluster/network"]["reason"], "network: RDMA failed; Warning: W")
 
     def test_tier3_pass_rows_have_no_warning(self):
         results = {

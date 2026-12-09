@@ -28,6 +28,8 @@ from cvs.lib.preflight.node_smoke_counts import (
 
 _NOT_REPORTED = "Primus did not report this check"
 _WARNING_PREFIX = "Warning: "
+# A row that measured bandwidth got past bootstrap: the warning is a likely cause, not the failure.
+_POSSIBLE_CAUSE_PREFIX = "Possible cause: "
 
 # Primus prefixes a collector's node fail reason with these names (``nic:`` for ``nics``).
 _TIER1_REASON_KEYS = {"nics": ("nics", "nic")}
@@ -102,10 +104,10 @@ def check_warnings(results):
     return [str(warning) for warning in warnings if str(warning).strip()]
 
 
-def _with_warnings(reason, warnings):
+def _with_warnings(reason, warnings, prefix=_WARNING_PREFIX):
     """Append check warnings to a failed or skipped row's note."""
     parts = [reason] if reason else []
-    parts.extend(f"{_WARNING_PREFIX}{warning}" for warning in warnings)
+    parts.extend(f"{prefix}{warning}" for warning in warnings)
     return "; ".join(parts)
 
 
@@ -482,15 +484,22 @@ def build_tier2_metric_rows(node_smoke_results):
             else:
                 status = "skip"
                 reason = _NOT_REPORTED
+            rccl_gbs = _numeric_field(rccl_value if isinstance(rccl_value, dict) else {}, "rccl_gbs", "gbs")
             if status != "pass" and warnings:
-                reason = _with_warnings(reason, warnings)
+                if rccl_measured:
+                    # Name what was measured so the socket hint is not the whole note.
+                    if not reason and rccl_gbs is not None:
+                        reason = f"measured {rccl_gbs:g} GB/s"
+                    reason = _with_warnings(reason, warnings, prefix=_POSSIBLE_CAUSE_PREFIX)
+                else:
+                    reason = _with_warnings(reason, warnings)
             rows.append(
                 _row(
                     host,
                     f"{host}/{TIER2_RCCL_METRIC}",
                     TIER2_CHECK_LABELS[TIER2_RCCL_METRIC],
                     status,
-                    actual=_numeric_field(rccl_value if isinstance(rccl_value, dict) else {}, "rccl_gbs", "gbs"),
+                    actual=rccl_gbs,
                     unit="GB/s",
                     spec=rccl_spec,
                     reason=reason,
@@ -518,7 +527,7 @@ def build_tier3_metric_rows(tier3_results):
     A group passes only when Primus named it in ``checks=`` and the node status
     is pass. A finding fails the group it names. Every other group is skipped,
     including when the cluster failed without naming a group.
-    A non-passing group row includes pre-launch warnings in its note.
+    Skipped groups and a failing network group include pre-launch warnings in their notes.
     """
     if not tier3_results or tier3_results.get("skipped"):
         return []
@@ -559,7 +568,7 @@ def build_tier3_metric_rows(tier3_results):
         else:
             status = "skip"
             reason = _NOT_REPORTED
-        if status != "pass" and warnings:
+        if warnings and (status == "skip" or (status == "fail" and group == "network")):
             reason = _with_warnings(reason, warnings)
         rows.append(
             _row(

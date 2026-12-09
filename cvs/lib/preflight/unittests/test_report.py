@@ -53,6 +53,14 @@ class TestNodeSmokeCheckWarningsReport(unittest.TestCase):
         html_out = self.generator._generate_node_smoke_tier2_html(self._tier2_results(passing=True))
         self.assertEqual(html_out.count("node_smoke_tier1.nccl_socket_ifname is empty &lt;x&gt;"), 1)
 
+    def test_tier2_measured_failed_rccl_rows_show_notice_and_row_warnings(self):
+        results = self._tier2_results()
+        for node in results["node_results"].values():
+            node["fail_reasons"] = []
+            node["node_payload"]["tier2"] = {"rccl": {"status": "FAIL", "gbs": 80}}
+        html_out = self.generator._generate_node_smoke_tier2_html(results)
+        self.assertEqual(html_out.count("node_smoke_tier1.nccl_socket_ifname is empty &lt;x&gt;"), 3)
+
     def test_tier3_section_shows_warning(self):
         results = {
             "warnings": ["W3"],
@@ -62,6 +70,7 @@ class TestNodeSmokeCheckWarningsReport(unittest.TestCase):
         html_out = self.generator._generate_node_smoke_tier3_html(results)
         self.assertIn("cvs-check-warnings", html_out)
         self.assertIn("W3", html_out)
+        self.assertEqual(html_out.count("Warning: W3"), 2)
 
     def test_tier1_section_does_not_show_warning(self):
         html_out = self.generator._generate_node_smoke_tier1_html(self._tier2_results())

@@ -148,13 +148,13 @@ def _resolve_dump_path(cfg: dict) -> str:
 def missing_socket_ifname_warning(section, tier_label):
     """Return the pre-launch warning for an empty ``<section>.nccl_socket_ifname``.
 
-    RCCL and Gloo pick the bootstrap interface themselves when it is unset, and on
-    multi-homed nodes they can pick one that does not work, so the run times out.
+    RCCL and Gloo pick the bootstrap interface themselves when it is unset. On
+    multi-homed nodes an unsuitable choice can cause a timeout or low bandwidth.
     """
     return (
         f"{section}.nccl_socket_ifname is empty, so {tier_label} lets RCCL and Gloo choose the "
-        "socket interface. On nodes with more than one IP interface they can choose one that does "
-        "not work and the run times out. Set "
+        "socket interface. On nodes with more than one IP interface they can choose an "
+        "unsuitable one, causing a timeout or low RCCL bandwidth. Set "
         f"{section}.nccl_socket_ifname to the interface that carries the node's cluster-file address."
     )
 
