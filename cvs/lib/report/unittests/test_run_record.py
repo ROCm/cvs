@@ -176,7 +176,7 @@ class TestRunRecordRows(unittest.TestCase):
 
     def test_role_nodes_are_capped_like_the_node_set(self):
         nodes = [f"node-{index:02d}" for index in range(10)]
-        rows = dict((label, value) for label, value, _link in run_record_rows({"decode_nodes": ",".join(nodes)}))
+        rows = {label: value for label, value, _link in run_record_rows({"decode_nodes": ",".join(nodes)})}
         self.assertEqual(rows, {"Decode nodes": f"{', '.join(nodes[:8])}, … +2 more"})
 
     def test_no_role_rows_without_role_nodes(self):
