@@ -5,8 +5,6 @@ All rights reserved.
 Adapt PyTorch Training per-sweep results into the shared training Run Deck.
 '''
 
-from __future__ import annotations
-
 import math
 
 from cvs.lib.training.pytorch_training.utils.metrics import METRIC_PREFIX, METRICS

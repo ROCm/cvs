@@ -7,6 +7,7 @@ from pathlib import Path
 from cvs.lib.training.pytorch_training.utils.config_loader import (
     TrainingSweep,
     TrainingVariantConfig,
+    load_training_variant,
     resolve_node_thresholds,
 )
 from cvs.lib.training.pytorch_training.utils.metrics import GATED_METRICS
@@ -197,6 +198,12 @@ class TestSampleConfigs(unittest.TestCase):
                 raw = json.loads(text.replace("{user-id}", "u").replace("{shared_fs}", "/home/u"))
                 raw["thresholds"] = copy.deepcopy(json.loads(threshold_path.read_text()))
                 TrainingVariantConfig(**raw)
+
+    def test_an_unfilled_sample_is_rejected_by_path_without_echoing_the_marker(self):
+        config = sorted(SAMPLES.glob("*_config.json"))[0]
+        with self.assertRaisesRegex(ValueError, r"config has unfilled placeholders in: \S") as caught:
+            load_training_variant(str(config), {"username": "u"})
+        self.assertNotIn("<changeme", str(caught.exception))
 
 
 if __name__ == "__main__":

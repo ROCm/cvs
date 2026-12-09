@@ -1,7 +1,5 @@
 """Typed configuration for the PyTorch Training (LLM) suite."""
 
-from __future__ import annotations
-
 import re
 import warnings
 from collections import Counter
@@ -12,6 +10,7 @@ from typing_extensions import Literal
 
 from cvs.lib.training.pytorch_training.utils.metrics import BENCHMARK_TASKS, GATED_METRICS
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Forbid, substitute_config
+from cvs.lib.utils.placeholders import reject_placeholders
 
 
 _ALLOWED_GPU_NAMES = ("MI300X", "MI325X", "MI355X")
@@ -408,21 +407,6 @@ class TrainingVariantConfig(BaseVariantConfig):
         return self
 
 
-def _check_no_changeme(node, path="", offenders=None):
-    if offenders is None:
-        offenders = []
-    if isinstance(node, dict):
-        for key, value in node.items():
-            _check_no_changeme(value, f"{path}.{key}" if path else key, offenders)
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            _check_no_changeme(value, f"{path}[{index}]", offenders)
-    elif isinstance(node, str) and "<changeme" in node:
-        offenders.append(path)
-    if not path and offenders:
-        raise ValueError(f"config has unfilled '<changeme...>' placeholders in: {', '.join(offenders)}")
-
-
 def resolve_node_thresholds(thresholds, num_nodes):
     """Select each spec's ``by_nodes`` entry for this cluster's node count.
 
@@ -457,7 +441,7 @@ def resolve_node_thresholds(thresholds, num_nodes):
 def load_training_variant(config_path, cluster_dict):
     """Load, substitute, and validate a PyTorch Training config/threshold pair."""
     raw, thresholds = substitute_config(config_path, cluster_dict)
-    _check_no_changeme(raw)
+    reject_placeholders(raw)
     num_nodes = len((cluster_dict or {}).get("node_dict") or {}) or 1
     raw["thresholds"] = resolve_node_thresholds(thresholds, num_nodes)
     return TrainingVariantConfig(**raw)

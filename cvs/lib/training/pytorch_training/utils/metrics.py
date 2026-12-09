@@ -1,7 +1,5 @@
 """Metric contract for PyTorch Training (LLM) artifacts."""
 
-from __future__ import annotations
-
 import math
 
 
