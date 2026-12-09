@@ -10,7 +10,7 @@ from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
 from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
-from cvs.lib.inference.sglang.unittests._sglang_configs import perf_cell, sglang_config
+from cvs.lib.inference.sglang.unittests._fixtures import perf_cell, sglang_config
 from cvs.parsers.schemas import ServingServerParams
 from cvs.unittests.support import TMP
 

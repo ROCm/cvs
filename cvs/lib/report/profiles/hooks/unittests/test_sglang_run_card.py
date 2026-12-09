@@ -2,7 +2,7 @@
 
 import unittest
 
-from cvs.lib.inference.sglang.unittests._sglang_configs import sglang_config
+from cvs.lib.inference.sglang.unittests._fixtures import sglang_config
 from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
 
 

@@ -102,7 +102,7 @@ _LONG_CONTEXT_FLAGS = ("chunked_prefill_size", "max_prefill_tokens")
 _BACKEND_FLAG = "disaggregation_transfer_backend"
 # SGLang's own backend when a 0.3.x config names none.
 _OLD_DEFAULT_BACKEND = "mooncake"
-# Settings one run applies to every cell, which 0.3.x let a sweeps entry override, and where they go.
+# The controllers read these once per run, so a sweeps entry can't set them; where each one goes instead.
 _CONFIG_WIDE_SETTINGS = {
     "model_num_params": "sglang.model_num_params (benchmark_params.model_num_params in a 0.3.0 config)",
     "peak_gpu_tflops": "sglang.peak_gpu_tflops (benchmark_params.peak_gpu_tflops in a 0.3.0 config)",

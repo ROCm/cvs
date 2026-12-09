@@ -5,7 +5,7 @@ from unittest import mock
 
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
-from cvs.lib.inference.sglang.unittests._sglang_configs import sglang_config
+from cvs.lib.inference.sglang.unittests._fixtures import sglang_config
 from cvs.lib.inference.sglang.sglang_wide_ep_lib import SglangWideEP, distributed_controller_class
 
 _STAGE = 'cvs.lib.inference.sglang.sglang_distributed_lib.stage_and_start_launch_script'

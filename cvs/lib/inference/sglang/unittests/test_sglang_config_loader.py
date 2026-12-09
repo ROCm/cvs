@@ -23,7 +23,6 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang import sglang_config_loader as loader
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
-from cvs.lib.inference.sglang.sglang_wide_ep_lib import SglangWideEP
 from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
 from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
@@ -549,10 +548,8 @@ class TestOldKeys(_Case):
                     self.load(config, thresholds=NEW_THRESHOLDS)
         shared_shape = _new_config()
         shared_shape["server_params"].update({"ep": True, "dp": 8})
-        orch = mock.Mock(hosts=["n0", "n1"])
-        orch.exec_on_host.return_value = {"n0": "Mon Nov  9 12:00"}
-        env = SglangWideEP(self.load(shared_shape, thresholds=NEW_THRESHOLDS), orch=orch)._server_env_body()
-        self.assertIn("export EP=8\nexport ATTN_DP=8\n", env)
+        loaded = self.load(shared_shape, thresholds=NEW_THRESHOLDS)
+        self.assertEqual((loaded.server_params.ep, loaded.server_params.dp), (True, 8))
 
     def test_long_context_moves_only_when_activated(self):
         keys = {"context_length": "163840", "chunked_prefill_size": "8192", "max_prefill_tokens": "8192"}

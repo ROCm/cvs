@@ -6,7 +6,14 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_distributed_lib
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
-from cvs.lib.inference.sglang.unittests._sglang_configs import CELL, perf_cell, sglang_config
+from cvs.lib.inference.sglang.unittests._fixtures import CELL, perf_cell, sglang_config
+
+
+class TestHosts(unittest.TestCase):
+    def test_config_without_hosts_fails(self):
+        orch = mock.Mock(hosts=[])
+        with self.assertRaisesRegex(ValueError, 'requires a config loaded with a cluster.json node_dict'):
+            SglangDistributed(sglang_config('distributed', hosts=[]), orch=orch)
 
 
 class TestCommands(unittest.TestCase):

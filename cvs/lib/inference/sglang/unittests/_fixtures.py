@@ -46,7 +46,9 @@ def sglang_config(mode, server=None, env=None, hosts=None, **top):
     }
     config.update(copy.deepcopy(top))
     hosts = ["n0", "n1"] if hosts is None else hosts
-    cluster = {"username": "u", "node_dict": {host: {} for host in hosts}, "head_node_dict": {"mgmt_ip": hosts[0]}}
+    cluster = {"username": "u", "node_dict": {host: {} for host in hosts}}
+    if hosts:
+        cluster["head_node_dict"] = {"mgmt_ip": hosts[0]}
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "config.json"
         path.write_text(json.dumps(config))

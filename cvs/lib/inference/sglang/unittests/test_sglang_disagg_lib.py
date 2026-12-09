@@ -6,7 +6,7 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_disagg_lib
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
-from cvs.lib.inference.sglang.unittests._sglang_configs import CELL, perf_cell, sglang_config
+from cvs.lib.inference.sglang.unittests._fixtures import CELL, perf_cell, sglang_config
 
 
 def _orch():
