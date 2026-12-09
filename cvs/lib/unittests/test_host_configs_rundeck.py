@@ -169,6 +169,17 @@ class TestHostFlags(unittest.TestCase):
         self.assertEqual(records['n1']['items_summary'], '512G')
         self.assertEqual(messages, ['Total online memory 512G not matching expected online mem 1.3T on node n1'])
 
+    def test_online_memory_that_cannot_be_read_fails_the_node(self):
+        records, messages = host_configs_rundeck.eval_online_memory({'n1': 'lsmem: command not found\n'}, '1.3T')
+        self.assertEqual(records['n1']['status'], 'fail')
+        self.assertEqual(records['n1']['items_summary'], 'unavailable')
+        self.assertEqual(messages, ['online_memory could not be read on node n1'])
+
+    def test_online_memory_passes_on_the_expected_value(self):
+        records, messages = host_configs_rundeck.eval_online_memory({'n1': 'Total online memory: 1.3T\n'}, '1.3T')
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual(messages, [])
+
     def test_pci_accelerators_counts_advanced_lines(self):
         text = '01:00.0 Processing accelerators: Advanced Micro Devices\n03:00.0 Processing accelerators: Advanced\n'
         records, messages = host_configs_rundeck.eval_pci_accelerators({'n1': text}, '8')
@@ -888,6 +899,77 @@ class TestIfoeKmod(unittest.TestCase):
         records, messages = host_configs_rundeck.eval_ifoe_kmod({'n1': 'srcversion: ABCDEF\n'}, '')
         self.assertEqual(records['n1']['status'], 'fail')
         self.assertEqual(messages, ['IFoE kmod version could not be read on node n1'])
+
+
+class TestHostReadinessRecords(unittest.TestCase):
+    def _result(self, status='PASS', errors=(), warnings=()):
+        return {'status': status, 'errors': list(errors), 'warnings': list(warnings), 'details': {}}
+
+    def test_the_checks_follow_the_documented_column_order(self):
+        self.assertEqual(
+            host_configs_rundeck.CHECK_IDS[-1:],
+            ('host_kernel_params',),
+        )
+
+    def test_clean_pass(self):
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': self._result()})
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual((records['n1']['items_summary'], records['n1']['items']), ('', []))
+
+    def test_a_warning_keeps_the_pass_status_and_is_the_line(self):
+        result = self._result(warnings=['first', 'second'])
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': result})
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual(records['n1']['items_summary'], 'warning: first (+1 more)')
+
+    def test_a_failed_node_lists_one_item_per_error(self):
+        result = self._result('FAIL', errors=['e1', 'e2'], warnings=['w'])
+        record = host_configs_rundeck.eval_host_readiness('host_kernel_params', {'n1': result})['n1']
+        self.assertEqual(record['status'], 'fail')
+        self.assertEqual(record['items_summary'], 'e1 (+1 more)')
+        self.assertEqual(
+            record['items'],
+            [
+                {'name': 'host_kernel_params', 'status': 'fail', 'message': 'e1'},
+                {'name': 'host_kernel_params', 'status': 'fail', 'message': 'e2'},
+            ],
+        )
+
+    def test_skip_records_mark_every_node_not_applicable_with_the_reason(self):
+        records = host_configs_rundeck.skip_records(['n1', 'n2'], 'env is disabled')
+        self.assertEqual({node: record['status'] for node, record in records.items()}, {'n1': 'na', 'n2': 'na'})
+        self.assertEqual(records['n1']['items_summary'], 'env is disabled')
+
+    def test_records_merge_into_the_deck_results(self):
+        res = {}
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': self._result()})
+        host_configs_rundeck.record_group(res, 'host_os_tuning', records)
+        self.assertEqual(res['groups']['host_os_tuning']['nodes']['n1']['status'], 'pass')
+
+
+class TestHostFactParsers(unittest.TestCase):
+    def test_parse_rocm_version(self):
+        self.assertEqual(host_configs_rundeck.parse_rocm_version('AMDSMI Tool: 26 | ROCm version: 7.0.2 | x'), '7.0.2')
+        self.assertIsNone(host_configs_rundeck.parse_rocm_version('amd-smi: command not found'))
+
+    def test_parse_online_memory(self):
+        self.assertEqual(host_configs_rundeck.parse_online_memory('Total online memory:     1.5T\n'), '1.5T')
+        self.assertIsNone(host_configs_rundeck.parse_online_memory(''))
+
+    def test_count_accelerators(self):
+        line = '05:00.0 Processing accelerators: Advanced Micro Devices, Inc. [AMD/ATI] Device 74a5\n'
+        self.assertEqual(host_configs_rundeck.count_accelerators(line * 8), 8)
+        self.assertEqual(host_configs_rundeck.count_accelerators(None), 0)
+
+
+class TestIfoeCommands(unittest.TestCase):
+    def test_commands_gate_on_the_loaded_module(self):
+        for cmd in (host_configs_rundeck.IFOE_FW_CMD, host_configs_rundeck.IFOE_KMOD_CMD):
+            with self.subTest(cmd=cmd[:40]):
+                self.assertTrue(cmd.startswith('if [ -d /sys/module/ifoe ]; then '))
+                self.assertTrue(cmd.endswith(f'else echo {host_configs_rundeck.CVS_IFOE_ABSENT}; fi'))
+        self.assertIn('show device --json', host_configs_rundeck.IFOE_FW_CMD)
+        self.assertIn(host_configs_rundeck.CVS_IFOE_READER_MISSING, host_configs_rundeck.IFOE_KMOD_CMD)
 
 
 if __name__ == '__main__':

@@ -75,9 +75,9 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
             "nfs_install": "True",
             "_comment_rocm_path": "ROCm installation path.Set to placeholder changeme auto-detect from /opt/rocm or /opt/rocm/core-*",
             "rocm_path": "<changeme>",
-            "config_path_mi300x": "/opt/rocm/share/rocm-validation-suite/conf/MI300X",
+            "_comment_config_path": "RVS config folder. Set config_path_default only. The run suite auto-detects each node's GPU type with amd-smi and uses the matching subfolder (for example conf/MI355X or conf/MI300X) when one exists, so no per-GPU key is needed.",
             "config_path_default": "/opt/rocm/share/rocm-validation-suite/conf",
-            "_comment_rvs_test_level": "RVS test level configuration (0-5). 0: Run individual tests (skip level test), 1-5: Run LEVEL config test if RVS >= 1.3.0, else run individual tests. Default is 4.",
+            "_comment_rvs_test_level": "RVS test level (0-5). 0 runs the individual module tests (mem, gst, iet, pebb, pbqt, babel) and skips the LEVEL test. 1-5 run one combined LEVEL test (test_rvs_level_config) on RVS >= 1.3.0. The individual module tests are then reported as skipped by design, because the LEVEL test covers those modules. On RVS < 1.3.0 the individual tests run instead. Default is 4.",
             "rvs_test_level": 4,
             "tests": [
                 {
@@ -191,6 +191,9 @@ AGFHC configuration parameters and their defaults are listed below.
    * - ``hbm_test_duration``
      - 00:01:30
      - HBM test duration
+   * - ``recipe_timeouts``
+     - Not set
+     - Optional, ``csp_qual_agfhc`` only. Seconds each recipe may run before CVS stops waiting; each value must be more than 30. The run stops before the first recipe if a name is not one of the recipes below or a value is not valid. Keyed by ``all_lvl5``, ``hbm_lvl5``, ``minihpl``, ``xgmi_lvl1``, ``pcie_lvl2`` or ``all_perf``. A recipe you leave out keeps its built-in limit: 10830 ``all_lvl5``, 43260 ``hbm_lvl5``, 18060 ``minihpl``, 1230 ``xgmi_lvl1``, 3030 ``pcie_lvl2``, 7200 ``all_perf``. Each node stops ``agfhc`` and its tools itself about 30 seconds before the limit, so they do not run past the limit even if CVS is gone. At the limit CVS also sweeps any that remain, fails the recipe with ``TIMEOUT``, and shows ``TIMEOUT`` in the Run Deck. If you stop the run with Ctrl-C or SIGTERM, CVS stops ``agfhc`` on the nodes the same way; after a SIGKILL or a lost connection it keeps running until the limit.
 
 TransferBench
 -------------
@@ -295,15 +298,12 @@ RVS configuration parameters and their defaults are listed below.
    * - ``rocm_path``
      - ``<changeme>``
      - Set the path of rocm
-   * - ``config_path_mi300x``
-     - ``/opt/rocm/share/`` |br| ``rocm-validation-suite`` |br| ``/conf/MI300X``
-     - Path for Instinct MI300X configuration
    * - ``config_path_default``
      - ``/opt/rocm/share/`` |br| ``rocm-validation`` |br| ``-suite/conf``
-     -  Default path for RVS
+     - Base folder for the RVS config files. The run suite detects each node's GPU type with ``amd-smi`` and uses the matching subfolder, such as ``MI355X``, when it exists. There is no per-GPU key to set.
    * - ``rvs_test_level``
      - 4
-     - Test level
+     - Test level (0-5). ``0`` runs the individual module tests and skips the LEVEL test. ``1`` to ``5`` run one combined LEVEL test on RVS 1.3.0 or newer, and the individual module tests are reported as skipped because the LEVEL test covers them. On earlier RVS versions the individual tests run instead.
    * - ``name``
      - ``level_config``
      - Test name

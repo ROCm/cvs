@@ -1,10 +1,14 @@
 '''Unit tests for report provenance helpers.'''
 
+import dataclasses
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from cvs.lib.image_display import format_image_display
+from cvs.lib.report import platform_info
 from cvs.lib.report.inference import build_inference_report_payload
+from cvs.lib.report.inference_payload import build_run_card_display
 from cvs.lib.report.provenance import (
     build_inference_report_provenance,
     extend_run_card_display,
@@ -43,6 +47,30 @@ class TestProvenance(unittest.TestCase):
         self.assertEqual(prov["config_file"], "/variant.json")
         self.assertEqual(prov["pytest_html_path"], "/out/report.html")
         self.assertEqual(prov["log_file_path"], "/out/run.log")
+
+    def test_collect_adds_the_platform_read_in_the_session(self):
+        options = SimpleNamespace(cluster_file="", config_file="")
+        self.assertNotIn(
+            "gpu_model", build_inference_report_provenance(SimpleNamespace(option=options), cvs_version="1")
+        )
+        config = SimpleNamespace(option=options)
+        platform = {"gpu_model": "MI355X", "rocm_version": "7.0.0"}
+        with patch.object(platform_info, "collect_platform", return_value=platform):
+            with self.assertLogs(platform_info.log, level="INFO"):
+                platform_info.record_platform_once(SimpleNamespace(config=config, funcargs={"orch": MagicMock()}))
+        prov = build_inference_report_provenance(config, cvs_version="1")
+        self.assertEqual((prov["gpu_model"], prov["rocm_version"]), ("MI355X", "7.0.0"))
+
+    def test_run_card_shows_the_platform_unless_the_deck_already_does(self):
+        prov = {"gpu_model": "MI355X", "rocm_version": "7.0.0"}
+        rows, _, _ = build_run_card_display(generic_inference_report_config(), generic_variant(), prov)
+        self.assertIn(("GPU model", "MI355X", False), rows)
+        self.assertIn(("ROCm version", "7.0.0", False), rows)
+        own = dataclasses.replace(
+            generic_inference_report_config(), run_card_display_builder=lambda _v, _p: [("ROCm version", "6.4", False)]
+        )
+        rows, _, _ = build_run_card_display(own, generic_variant(), prov)
+        self.assertEqual([row for row in rows if row[0] == "ROCm version"], [("ROCm version", "6.4", False)])
 
     def test_collect_omits_worktree_diff(self):
         config = SimpleNamespace(

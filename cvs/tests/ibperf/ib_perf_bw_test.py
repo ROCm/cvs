@@ -9,6 +9,7 @@ import logging
 import re
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,7 +33,7 @@ rccl_res_dict = {}
 
 
 def pytest_generate_tests(metafunc):
-    """Parametrize bandwidth and latency test names from the ibperf config."""
+    """Parametrize bandwidth and latency test names, and path types when ``path_type_list`` is set."""
     wants_bw = 'bw_test' in metafunc.fixturenames
     wants_lat = 'lat_test' in metafunc.fixturenames
     if not (wants_bw or wants_lat):
@@ -48,6 +49,15 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize('bw_test', ibperf_lib.configured_bw_tests(ibperf_config))
     if wants_lat:
         metafunc.parametrize('lat_test', ibperf_lib.configured_lat_tests(ibperf_config))
+    # Without the key the tests keep their plain ids and run the default path only.
+    if 'path_type' in metafunc.fixturenames and 'path_type_list' in ibperf_config:
+        metafunc.parametrize('path_type', ibperf_lib.configured_path_types(ibperf_config))
+
+
+@pytest.fixture
+def path_type():
+    """The path under test; ``pytest_generate_tests`` replaces it when ``path_type_list`` is configured."""
+    return ibperf_lib.DEFAULT_PATH_TYPES[0]
 
 
 def _fail_unmapped_gpus(orch):
@@ -74,6 +84,8 @@ def node_pairing(cluster_dict, config_dict):
     """Resolve server/client pairs from the cluster and ibperf configuration."""
     node_list = list(cluster_dict['node_dict'])
     discovery_orchs = []
+    # A loopback-only run uses every node on its own, so it needs no pairs.
+    require_pairs = any(path != 'loopback' for path in ibperf_lib.configured_path_types(config_dict))
 
     def make_handle(nodes):
         discovery_orch = _create_orch(cluster_dict, nodes)
@@ -83,18 +95,26 @@ def node_pairing(cluster_dict, config_dict):
         return discovery_orch.all
 
     try:
-        return ibperf_lib.resolve_ibperf_node_pairing(node_list, config_dict, cluster_dict, phdl_factory=make_handle)
+        return ibperf_lib.resolve_ibperf_node_pairing(
+            node_list, config_dict, cluster_dict, phdl_factory=make_handle, require_pairs=require_pairs
+        )
     finally:
         for discovery_orch in discovery_orchs:
             discovery_orch.close()
 
 
 @pytest.fixture(scope="module")
-def orch(cluster_dict, node_pairing, lifecycle):
-    """Orchestrator over the paired nodes only; overrides the suite conftest's even-prefix ``orch``."""
-    node_list = [node for pair in node_pairing['pairs'] for node in pair]
-    log.info('Connecting to %d paired cluster nodes', len(node_list))
-    log.debug('Paired cluster nodes: %s', node_list)
+def orch(cluster_dict, node_pairing, lifecycle, config_dict):
+    """Orchestrator over the paired nodes, or over every cluster node when a loopback path is configured.
+
+    Overrides the suite conftest's even-prefix ``orch``.
+    """
+    if 'loopback' in ibperf_lib.configured_path_types(config_dict):
+        node_list = list(cluster_dict['node_dict'])
+    else:
+        node_list = [node for pair in node_pairing['pairs'] for node in pair]
+    log.info('Connecting to %d cluster nodes', len(node_list))
+    log.debug('Cluster nodes: %s', node_list)
     o = _create_orch(cluster_dict, node_list)
     yield o
     close_orch(o, lifecycle)
@@ -115,19 +135,26 @@ def _note_run_facts(variant, use_dmabuf, gpu_nic_dict):
     variant.update(dmabuf=use_dmabuf, nic_count=max((len(cards) for cards in gpu_nic_dict.values()), default=None))
 
 
-def test_ib_bw_perf(orch, bw_test, config_dict, request, cvs_results_dict, ibperf_variant_config, node_pairing):
-    globals.error_list = []
-    ib_bw_dict[bw_test] = {}
+def _path_nodes(bck_nic_dict, path_type, node_pairing):
+    """The nodes a path runs on: every node for loopback, only the paired nodes otherwise."""
+    if path_type == 'loopback':
+        return dict(bck_nic_dict)
+    paired = {node for pair in node_pairing['pairs'] for node in pair}
+    return {node: nics for node, nics in bck_nic_dict.items() if node in paired}
+
+
+def _perf_setup(orch, perf_test, config_dict, request, ibperf_variant_config):
+    """Probe the cluster once per test: dmesg access, ROCm, dmabuf, GPU/NIC maps and the GID index."""
     scan_dmesg = can_read_dmesg(orch)
     rocm_path = ibperf_lib.detect_rocm_path(orch, config_dict.get('rocm_dir', ''))
     app_path = f'{config_dict["install_dir"]}/perftest/bin'
     use_dmabuf = ibperf_lib.check_perftest_dmabuf(
         orch,
-        f'{app_path}/{bw_test}',
+        f'{app_path}/{perf_test}',
         rocm_path=rocm_path,
         require_dmabuf=ibperf_lib.is_dmabuf_required(config_dict),
     )
-    ib_dmabuf_dict[bw_test] = use_dmabuf
+    ib_dmabuf_dict[perf_test] = use_dmabuf
     request.node.user_properties.append(("dmabuf", "on" if use_dmabuf else "off"))
     update_test_result()
 
@@ -154,51 +181,118 @@ def test_ib_bw_perf(orch, bw_test, config_dict, request, cvs_results_dict, ibper
         config_dict.get('gid_type', DEFAULT_GID_TYPE),
     )
     update_test_result()
-    for msg_size in config_dict['msg_size_list']:
-        ib_bw_dict[bw_test][msg_size] = {}
-        for qp_count in config_dict['qp_count_list']:
+    return SimpleNamespace(
+        scan_dmesg=scan_dmesg,
+        rocm_path=rocm_path,
+        app_path=app_path,
+        use_dmabuf=use_dmabuf,
+        gpu_nic_dict=gpu_nic_dict,
+        gpu_numa_dict=gpu_numa_dict,
+        hip_dev_dict=hip_dev_dict,
+        bck_nic_dict=bck_nic_dict,
+        rdma_nic_dict=rdma_nic_dict,
+        gid_index=gid_index,
+    )
+
+
+def _gate_path_bars(orch, bw_test, path_type, config_dict, setup, results, cvs_results_dict, variant):
+    """Gate ib_write_bw on the guide's per-path bar, once per QP count, from the peak across the sweep."""
+    path_bars = ibperf_lib.resolve_path_bars(config_dict)
+    if not path_bars.get(path_type):
+        log.info('No path bar configured for %s; not gated', path_type)
+        return
+    speeds = ibperf_lib.get_instance_link_speeds(orch, setup.gpu_nic_dict, setup.rdma_nic_dict)
+    expected_speed = ibperf_lib.configured_nic_link_speed(config_dict)
+    for qp_count in config_dict['qp_count_list']:
+        by_size = {size: per_qp[qp_count] for size, per_qp in results.items() if qp_count in per_qp}
+        verdicts = ibperf_lib.verify_path_peak_bw(
+            bw_test, path_type, qp_count, by_size, speeds, path_bars, expected_speed
+        )
+        ibperf_reporting.record_path_gate(cvs_results_dict, bw_test, path_type, qp_count, verdicts, variant)
+
+
+def _verify_enabled(config_dict):
+    return re.search('True', config_dict.get('verify_bw', ''), re.I)
+
+
+def _run_perf_sweep(orch, perf_test, path_type, config_dict, setup, qp_counts, run, store, record, verify_size):
+    """Run the configured sweep of one perftest on one path and hand every result to the callbacks.
+
+    ``run(msg_size, qp_count, sweep_mode)`` returns one run's results, or ``{msg_size: results}`` in ``all``
+    mode, where ``msg_size`` is None because one run walks every size. ``store``, ``record`` and
+    ``verify_size`` take ``(msg_size, qp_count, results)``. Latency has no QP count, so it passes
+    ``qp_counts=[None]``.
+    """
+    sweep_mode = ibperf_lib.configured_sweep_mode(config_dict)
+    verify = _verify_enabled(config_dict)
+    for msg_size in [None] if sweep_mode == 'all' else config_dict['msg_size_list']:
+        label = 'all message sizes' if msg_size is None else msg_size
+        for qp_count in qp_counts:
+            qp_label = '' if qp_count is None else f' and QP count {qp_count}'
             start_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-            if scan_dmesg:
+            if setup.scan_dmesg:
                 orch.all.exec(
-                    f'echo "Starting Test {bw_test} for {msg_size} and QP count {qp_count}" | sudo -n tee /dev/kmsg',
+                    f'echo "Starting Test {perf_test} {path_type} for {label}{qp_label}" | sudo -n tee /dev/kmsg',
                     print_console=False,
                 )
-            ib_bw_dict[bw_test][msg_size][qp_count] = ibperf_lib.run_ib_perf_bw_test(
-                orch,
-                bw_test,
-                gpu_numa_dict,
-                gpu_nic_dict,
-                bck_nic_dict,
-                app_path,
-                msg_size,
-                gid_index,
-                qp_count,
-                int(config_dict['port_no']),
-                int(config_dict['duration']),
-                rocm_path=rocm_path,
-                use_dmabuf=use_dmabuf,
-                hip_dev_dict=hip_dev_dict,
-                node_pairs=node_pairing['pairs'],
-            )
-            ibperf_reporting.record_bw_results(
-                cvs_results_dict,
-                bw_test,
-                msg_size,
-                qp_count,
-                ib_bw_dict[bw_test][msg_size][qp_count],
-                ibperf_variant_config,
-            )
+            result = run(msg_size, qp_count, sweep_mode)
+            by_size = result if sweep_mode == 'all' else {msg_size: result}
+            for size, per_node in by_size.items():
+                store(size, qp_count, per_node)
+                record(size, qp_count, per_node)
             end_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-            if scan_dmesg:
+            if setup.scan_dmesg:
                 verify_dmesg_for_errors(orch.all, start_time, end_time, till_end_flag=True)
-            if re.search('True', config_dict.get('verify_bw', ''), re.I):
-                ibperf_lib.verify_expected_bw(
-                    bw_test,
-                    msg_size,
-                    qp_count,
-                    ib_bw_dict[bw_test][msg_size][qp_count],
-                    config_dict.get('expected_results', {}),
-                )
+            if verify:
+                for size, per_node in by_size.items():
+                    verify_size(size, qp_count, per_node)
+
+
+def test_ib_bw_perf(
+    orch, bw_test, config_dict, request, cvs_results_dict, ibperf_variant_config, node_pairing, path_type
+):
+    globals.error_list = []
+    results = ib_bw_dict.setdefault(bw_test, {})[path_type] = {}
+    setup = _perf_setup(orch, bw_test, config_dict, request, ibperf_variant_config)
+    path_nodes = _path_nodes(setup.bck_nic_dict, path_type, node_pairing)
+
+    def run(msg_size, qp_count, sweep_mode):
+        return ibperf_lib.run_ib_perf_bw_test(
+            orch,
+            bw_test,
+            setup.gpu_numa_dict,
+            setup.gpu_nic_dict,
+            path_nodes,
+            setup.app_path,
+            msg_size,
+            setup.gid_index,
+            qp_count,
+            int(config_dict['port_no']),
+            int(config_dict['duration']),
+            rocm_path=setup.rocm_path,
+            use_dmabuf=setup.use_dmabuf,
+            hip_dev_dict=setup.hip_dev_dict,
+            node_pairs=node_pairing['pairs'],
+            path_type=path_type,
+            sweep_mode=sweep_mode,
+        )
+
+    def store(size, qp_count, per_node):
+        results.setdefault(size, {})[qp_count] = per_node
+
+    def record(size, qp_count, per_node):
+        ibperf_reporting.record_bw_results(
+            cvs_results_dict, bw_test, size, qp_count, per_node, ibperf_variant_config, path_type
+        )
+
+    def verify_size(size, qp_count, per_node):
+        ibperf_lib.verify_expected_bw(bw_test, size, qp_count, per_node, config_dict.get('expected_results', {}))
+
+    _run_perf_sweep(
+        orch, bw_test, path_type, config_dict, setup, config_dict['qp_count_list'], run, store, record, verify_size
+    )
+    if _verify_enabled(config_dict) and bw_test == 'ib_write_bw':
+        _gate_path_bars(orch, bw_test, path_type, config_dict, setup, results, cvs_results_dict, ibperf_variant_config)
 
     log.debug('ib_bw_dict: %s', ib_bw_dict)
     for err in node_pairing['errors']:
@@ -206,78 +300,45 @@ def test_ib_bw_perf(orch, bw_test, config_dict, request, cvs_results_dict, ibper
     update_test_result()
 
 
-def test_ib_lat_perf(orch, lat_test, config_dict, request, cvs_results_dict, ibperf_variant_config, node_pairing):
+def test_ib_lat_perf(
+    orch, lat_test, config_dict, request, cvs_results_dict, ibperf_variant_config, node_pairing, path_type
+):
     globals.error_list = []
-    ib_lat_dict[lat_test] = {}
-    scan_dmesg = can_read_dmesg(orch)
-    rocm_path = ibperf_lib.detect_rocm_path(orch, config_dict.get('rocm_dir', ''))
-    app_path = f'{config_dict["install_dir"]}/perftest/bin'
-    use_dmabuf = ibperf_lib.check_perftest_dmabuf(
-        orch,
-        f'{app_path}/{lat_test}',
-        rocm_path=rocm_path,
-        require_dmabuf=ibperf_lib.is_dmabuf_required(config_dict),
-    )
-    ib_dmabuf_dict[lat_test] = use_dmabuf
-    request.node.user_properties.append(("dmabuf", "on" if use_dmabuf else "off"))
-    update_test_result()
+    results = ib_lat_dict.setdefault(lat_test, {})[path_type] = {}
+    setup = _perf_setup(orch, lat_test, config_dict, request, ibperf_variant_config)
+    path_nodes = _path_nodes(setup.bck_nic_dict, path_type, node_pairing)
 
-    gpu_nic_dict = _fail_unmapped_gpus(orch)
-    update_test_result()
-    gpu_numa_dict = linux_utils.get_gpu_numa_dict(orch, use_sudo=False)
-    hip_dev_dict = ibperf_lib.get_hip_device_dict(orch, gpu_nic_dict)
-    _note_run_facts(ibperf_variant_config, use_dmabuf, gpu_nic_dict)
-
-    bck_nic_dict_lshw = linux_utils.get_backend_nic_dict(orch, use_sudo=False)
-    rdma_nic_dict = linux_utils.get_active_rdma_nic_dict(orch)
-
-    bck_nic_dict = {}
-    for node in rdma_nic_dict.keys():
-        bck_nic_dict[node] = {}
-        for rdma_dev in rdma_nic_dict[node].keys():
-            if rdma_nic_dict[node][rdma_dev]['eth_device'] in bck_nic_dict_lshw[node]:
-                bck_nic_dict[node][rdma_dev] = rdma_nic_dict[node][rdma_dev]
-
-    gid_index = ibperf_lib.resolve_gid_index(
-        orch,
-        ibperf_lib.get_ibperf_rdma_devices(gpu_nic_dict, bck_nic_dict),
-        config_dict.get('gid_index'),
-        config_dict.get('gid_type', DEFAULT_GID_TYPE),
-    )
-    update_test_result()
-    for msg_size in config_dict['msg_size_list']:
-        ib_lat_dict[lat_test][msg_size] = {}
-        start_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-        if scan_dmesg:
-            orch.all.exec(
-                f'echo "Starting Test {lat_test} for {msg_size}" | sudo -n tee /dev/kmsg',
-                print_console=False,
-            )
-        ib_lat_dict[lat_test][msg_size] = ibperf_lib.run_ib_perf_lat_test(
+    def run(msg_size, _qp_count, sweep_mode):
+        return ibperf_lib.run_ib_perf_lat_test(
             orch,
             lat_test,
-            gpu_numa_dict,
-            gpu_nic_dict,
-            bck_nic_dict,
-            app_path,
+            setup.gpu_numa_dict,
+            setup.gpu_nic_dict,
+            path_nodes,
+            setup.app_path,
             msg_size,
-            gid_index,
+            setup.gid_index,
             int(config_dict['port_no']),
-            rocm_path=rocm_path,
-            use_dmabuf=use_dmabuf,
-            hip_dev_dict=hip_dev_dict,
+            rocm_path=setup.rocm_path,
+            use_dmabuf=setup.use_dmabuf,
+            hip_dev_dict=setup.hip_dev_dict,
             node_pairs=node_pairing['pairs'],
+            path_type=path_type,
+            sweep_mode=sweep_mode,
         )
+
+    def store(size, _qp_count, per_node):
+        results[size] = per_node
+
+    def record(size, _qp_count, per_node):
         ibperf_reporting.record_lat_results(
-            cvs_results_dict, lat_test, msg_size, ib_lat_dict[lat_test][msg_size], ibperf_variant_config
+            cvs_results_dict, lat_test, size, per_node, ibperf_variant_config, path_type
         )
-        end_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-        if scan_dmesg:
-            verify_dmesg_for_errors(orch.all, start_time, end_time, till_end_flag=True)
-        if re.search('True', config_dict.get('verify_bw', ''), re.I):
-            ibperf_lib.verify_expected_lat(
-                lat_test, msg_size, ib_lat_dict[lat_test][msg_size], config_dict.get('expected_results', {})
-            )
+
+    def verify_size(size, _qp_count, per_node):
+        ibperf_lib.verify_expected_lat(lat_test, size, per_node, config_dict.get('expected_results', {}))
+
+    _run_perf_sweep(orch, lat_test, path_type, config_dict, setup, [None], run, store, record, verify_size)
 
     log.debug('ib_lat_dict: %s', ib_lat_dict)
     for err in node_pairing['errors']:

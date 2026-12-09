@@ -17,7 +17,7 @@ from tabulate import tabulate
 from cvs.lib import globals
 from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
 from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate
-from cvs.lib.training.jaxmaxtext.utils.loss_curve import render_loss_curve_png
+from cvs.lib.utils.loss_curve import render_loss_curve_png
 from cvs.lib.training.pytorch_training.job import PyTorchTrainingJob
 from cvs.lib.training.pytorch_training.utils.metrics import (
     GATED_METRICS,

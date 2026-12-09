@@ -2,6 +2,7 @@
   "schema_version": 1,
   "profile_id": "ib_perf_bw_test_rundeck",
   "suite_id": "ib_perf_bw_test",
+  "area": "Communication",
   "report_basename": "ib_perf_bw_test_run_deck",
   "title": "ibperf Run Deck",
   "subtitle": "perftest bandwidth and latency per GPU/NIC instance against the fleet median",
@@ -23,6 +24,13 @@
       "id": "failed-tests",
       "title": "Failed tests",
       "bind": "datasets.status_matrix.meta.failed_tests",
+      "when_empty": "hide"
+    },
+    {
+      "type": "table",
+      "id": "path-gates",
+      "title": "Path bars",
+      "bind": "datasets.status_matrix.meta.path_gates",
       "when_empty": "hide"
     },
     {

@@ -40,8 +40,8 @@ Set up config
    - Replace ``rocm_dir``. The value ``<changeme>`` stops the run during placeholder resolution, before auto-detect. Set a real path such as ``/opt/rocm``, or ``""`` to auto-detect ``/opt/rocm/core-*`` and then ``/opt/rocm``.
    - Set ``install_dir`` if ``/home/{user-id}/`` is not the shared directory you want. ``{user-id}`` becomes the cluster file ``username`` (then ``$USER``, then ``root``).
    - Set ``ib_bw_test_list`` and ``ib_lat_test_list`` to the perftest binaries you want. These lists are the cases that run. See :doc:`/reference/configuration-files/network/ib`.
-   - Set ``gid_index`` for your NICs, or ``auto`` to select the lowest index usable on every NIC. The shipped ``3`` is checked against ``gid_type`` before perftest starts.
-   - Replace the ``expected_results`` numbers for your fabric before you treat a pass as a performance gate. The shipped numbers apply only to ``ib_write_bw`` at 8192 bytes.
+   - ``gid_index`` ships as ``auto``, which selects the lowest index usable on every NIC. To pin an index, set it, for example ``"1"``; it is checked against ``gid_type`` before perftest starts.
+   - The shipped ``path_bars`` gate ``ib_write_bw`` on each path against the acceptance guide's bars for 400G NICs. ``expected_results`` ships empty: add per-size thresholds for your fabric if you want them. To run the guide's three paths, set ``path_type_list``; see :ref:`ib-path-types`.
 
 3. No other shipped field contains ``<changeme>``. A remaining ``<changeme>`` exits at startup with ``Unresolved placeholder found in test config``.
 

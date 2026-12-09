@@ -13,6 +13,8 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
 
     {
       "_meta":  {"cluster": "...", "version": "...", "suite": "...", "generated_at": "..."},
+      "tables": {"<name>": {"headers": ["..."], "rows": [["..."]]}},
+      "heatmaps": [{"name": "...", "rows": ["..."], "cols": ["..."], "values": [[1]]}],
       "groups": {
         "<group>": {
           "nodes": {
@@ -37,6 +39,7 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
                 "row_label": "Src", "col_label": "Dst",
                 "rows": ["GPU0", "GPU1"], "cols": ["GPU0", "GPU1"],
                 "values": [[None, 48.2], [47.1, None]],
+                "hover": [["", "48.2 GB/s"], ["47.1 GB/s", ""]],
                 "threshold": 40.0, "direction": "higher"
               }]
             }, ...
@@ -45,6 +48,9 @@ Expected ``sources["results"]`` shape (the suite's results dict)::
       }
     }
 
+``tables`` is optional and passes valid headers and rows to profile table cards.
+Top-level ``heatmaps`` is optional, uses the per-node heatmap shape, and appears
+in ``metric_charts.heatmaps`` without a ``node`` key.
 ``metrics``, ``series``, and ``heatmaps`` are optional. Missing keys and
 malformed entries are dropped so verdict-only suites keep working.
 
@@ -55,7 +61,10 @@ are ``unit``, ``threshold``, ``direction`` (``higher`` or ``lower``), ``status``
 ``{"x": ..., "y": number}`` or ``[x, y]``. Optional keys are ``unit``, ``group``,
 ``x_label``, and ``y_label``. ``heatmaps`` objects: ``name``, ``rows``, ``cols``,
 and ``values`` are required and row/column lengths must match. Optional keys are
-``unit``, ``group``, ``threshold``, ``direction``, ``row_label``, and ``col_label``.
+``unit``, ``group``, ``threshold``, ``direction``, ``row_label``, ``col_label``,
+and ``hover``. ``hover`` carries a second value per cell, as strings shaped like
+``values``, shown when the reader hovers the cell; the colour still comes from
+``values``. A hover of the wrong shape is dropped and its heatmap still renders.
 
 The builder also emits ``overview`` and ``metric_charts``:
 
@@ -88,11 +97,15 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.panel_shell import artifact_link_records
 from cvs.lib.report.rundeck.dataset_builders.registry import register_dataset_builder
 
 _STATUSES = ("pass", "fail", "na")
 _DIRECTIONS = ("higher", "lower")
+
+# Opt-in colour ramps; absent means the existing pass/fail or range shading.
+_SCALES = ("graded",)
 _STATUS_RANK = {"fail": 0, "na": 1, "pass": 2}
 _RESULTS_HEADERS = [
     "Node",
@@ -148,6 +161,11 @@ def _as_float(value):
 def _direction(value):
     text = str(value or "").strip().lower()
     return text if text in _DIRECTIONS else ""
+
+
+def _scale(value):
+    text = str(value or "").strip().lower()
+    return text if text in _SCALES else ""
 
 
 def _metric_status(value):
@@ -256,7 +274,7 @@ def _normalize_heatmap(raw, parent_group):
         if not isinstance(row, list) or len(row) != len(cols):
             return None
         normalized.append([_as_float(item) for item in row])
-    return {
+    heatmap = {
         "name": name,
         "unit": _text(raw.get("unit")),
         "group": _group_name(raw, parent_group),
@@ -265,9 +283,16 @@ def _normalize_heatmap(raw, parent_group):
         "values": normalized,
         "threshold": _threshold(raw),
         "direction": _direction(raw.get("direction")),
+        "scale": _scale(raw.get("scale")),
         "row_label": _text(raw.get("row_label")),
         "col_label": _text(raw.get("col_label")),
     }
+    # Added only when supplied, so a heatmap without one is byte-identical to
+    # what every suite already publishes.
+    hover, _problem = normalize_hover(raw.get("hover"), len(rows), len(cols))
+    if hover is not None:
+        heatmap["hover"] = hover
+    return heatmap
 
 
 def _coerce_list(entry, key, normalize, parent_group):
@@ -472,6 +497,21 @@ def _results_table(grid, nodes, groups, count_columns=(), logs=False):
     return {"headers": headers, "rows": rows}
 
 
+def _tables(results):
+    raw = results.get("tables")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        name: {"headers": table["headers"], "rows": table["rows"]}
+        for name, table in raw.items()
+        if isinstance(table, dict) and isinstance(table.get("headers"), list) and isinstance(table.get("rows"), list)
+    }
+
+
+def _top_heatmaps(results):
+    return _coerce_list(results, "heatmaps", _normalize_heatmap, "")
+
+
 @register_dataset_builder("status_matrix")
 def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     results = _results(sources)
@@ -489,7 +529,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     metric_order = []
     metric_index = {}
     chart_series = []
-    chart_heatmaps = []
+    chart_heatmaps = _top_heatmaps(results)
 
     for node in node_labels:
         for group_name in group_names:
@@ -544,6 +584,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     pass_rate = (n_pass / evaluated) if evaluated else None
 
     return {
+        "tables": _tables(results),
         "nodes": node_labels,
         "groups": group_names,
         "grid": grid,

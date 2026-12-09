@@ -253,7 +253,10 @@ class TestProfile(unittest.TestCase):
             profile["hooks"]["metric_verdict"],
             "cvs.lib.inference.utils.vllm_metrics:metric_verdict",
         )
-        self.assertNotIn("run_card_display", profile.get("hooks", {}))
+        self.assertEqual(
+            profile["hooks"]["run_card_display"],
+            "cvs.lib.report.profiles.hooks.vllm_run_card:vllm_run_card_display",
+        )
 
     def test_vllm_profile_cell_highlights_include_output_throughput(self):
         from cvs.lib.report.rundeck.config_adapter import build_inference_config_from_profile

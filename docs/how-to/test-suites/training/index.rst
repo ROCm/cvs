@@ -1,6 +1,6 @@
 .. meta::
   :description: Run CVS distributed training test suites to benchmark multi-node GPU training throughput and scaling on AMD Instinct clusters before production jobs.
-  :keywords: CVS, training, distributed training, AMD Instinct, ROCm, AMD, GPU, JAX, Megatron, TorchTitan, Aorta, MaxText
+  :keywords: CVS, training, distributed training, AMD Instinct, ROCm, AMD, GPU, JAX, Megatron, TorchTitan, Aorta, MaxText, PyTorch Vision
 
 *****************************************************************
 Run Cluster Validation Suite (CVS) distributed training test suites
@@ -27,6 +27,9 @@ Distributed training benchmarks validate multi-node GPU training before producti
    * - PyTorch Training (LLM)
      - :doc:`/how-to/test-suites/training/pytorch_training`
      - :doc:`/reference/configuration-files/training/pytorch_training`
+   * - PyTorch Vision
+     - :doc:`/how-to/test-suites/training/pytorch_vision`
+     - :doc:`/reference/configuration-files/training/pytorch_vision`
    * - TorchTitan
      - :doc:`/how-to/test-suites/training/torchtitan`
      - :doc:`/reference/configuration-files/training/torchtitan`

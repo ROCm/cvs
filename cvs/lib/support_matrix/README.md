@@ -71,7 +71,7 @@ the runtime-detected values drive the decision.
 All support data lives in two shipped files in this folder, keyed
 `framework → model`:
 
-- `training_support_matrix.json` — training frameworks (jaxmaxtext, megatron, torchtitan, pytorch_training)
+- `training_support_matrix.json` — training frameworks (jaxmaxtext, megatron, torchtitan, pytorch_vision, pytorch_training)
 - `inference_support_matrix.json` — inference frameworks (vllm, sglang, atom, xdit)
 
 Top-level shape:

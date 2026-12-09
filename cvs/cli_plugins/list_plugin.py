@@ -102,8 +102,22 @@ class ListPlugin(SubcommandPlugin):
                 return tests[test_name]
         return None
 
+    @staticmethod
+    def _require_existing_files(cluster_file, config_file):
+        for flag, path in (("--cluster_file", cluster_file), ("--config_file", config_file)):
+            if path and not os.path.isfile(path):
+                print(f"Error: {flag} '{path}' does not exist.")
+                sys.exit(1)
+
+    @staticmethod
+    def _warn_files_ignored(cluster_file, config_file):
+        for flag, path in (("--cluster_file", cluster_file), ("--config_file", config_file)):
+            if path:
+                print(f"Warning: {flag} is ignored unless a suite is named; ignoring '{path}'.", file=sys.stderr)
+
     def list_tests(self, test_name=None, cluster_file=None, config_file=None):
         if test_name:
+            self._require_existing_files(cluster_file, config_file)
             # List specific tests within a test file
             module_path = self._find_test(test_name)
             if not module_path:
@@ -127,8 +141,12 @@ class ListPlugin(SubcommandPlugin):
             # Capture pytest output
             buf = StringIO()
             with contextlib.redirect_stdout(buf):
-                pytest.main(pytest_args)
+                exit_code = pytest.main(pytest_args)
             output = buf.getvalue()
+            if exit_code not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+                print(output)
+                print(f"Error: could not collect tests from '{test_name}' (pytest exit code {int(exit_code)}).")
+                sys.exit(1)
             # Parse output for test functions
             test_rows = []
             for line in output.splitlines():
@@ -147,6 +165,7 @@ class ListPlugin(SubcommandPlugin):
             else:
                 print(output)
         else:
+            self._warn_files_ignored(cluster_file, config_file)
             # List all test files, categorized by package and module path
             print("\nAvailable Tests")
             print("=" * 80)

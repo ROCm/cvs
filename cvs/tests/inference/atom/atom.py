@@ -11,18 +11,8 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.atom.atom_config_loader import (
-    expand_sweep_parametrize,
-    gpu_arch_from_config_path,
-    resolve_atom_profile,
-    reuse_server_flag,
-    server_session_key,
-)
-from cvs.lib.inference.atom.atom_serving_config import (
-    is_serving_config,
-    materialize_atom_sweep,
-    serving_to_atom_variant_raw,
-)
+from cvs.lib.inference.atom.atom_config_loader import expand_sweep_parametrize, server_session_key
+from cvs.lib.inference.atom.atom_config_loader import load_variant
 from cvs.lib.inference.atom.atom_dmesg import verify_dmesg_window
 from cvs.lib.inference.atom.atom_gpu_metrics import (
     capture_gpu_snap,
@@ -64,6 +54,7 @@ from cvs.lib.inference.utils.inference_suite_lifecycle import (
     test_teardown,  # noqa: F401
 )
 from cvs.lib.utils.verdict import evaluate_all
+from cvs.parsers.schemas import parse_cell_key
 from cvs.tests.inference.atom._shared import test_print_results_table  # noqa: F401
 
 log = globals.log
@@ -85,7 +76,7 @@ def test_discover_topology(orch, variant_config, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
 
-    nn = int(variant_config.params.nnodes)
+    nn = variant_config.server_params.nnodes or 1
     if nn == 1:
         lifecycle.ib_hcas = []
         lifecycle.ib_netdev = ""
@@ -94,12 +85,12 @@ def test_discover_topology(orch, variant_config, lifecycle, request):
     from cvs.lib.utils.ib_discovery import resolve_multinode_fabric
 
     t = time.monotonic()
-    master_addr = (variant_config.params.master_addr or "").strip() or orch.hosts[0]
+    master_addr = orch.hosts[0]
     try:
         resolved_hcas, resolved_netdev = resolve_multinode_fabric(
             orch,
-            ib_hca_devices=variant_config.roles.server.ib_hca_devices,
-            ib_netdev=variant_config.roles.server.ib_netdev,
+            ib_hca_devices=variant_config.ib_hca_devices,
+            ib_netdev=variant_config.ib_netdev,
             master_addr=master_addr,
         )
     except RuntimeError as e:
@@ -130,74 +121,43 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def _mtp_quality_requested(variant_config) -> bool:
-    if variant_config.mtp_quality.enabled:
+    if variant_config.accuracy.mtp_quality.enabled:
         return True
-    args = variant_config.roles.server.atom_args or []
-    joined = " ".join(str(a) for a in args).lower()
-    return "--method" in joined and "mtp" in joined
+    return "mtp" in str(variant_config.server_params.engine_args.get("method", "")).lower()
 
 
 def _quant_parity_requested(variant_config) -> bool:
-    return bool(variant_config.quant_parity.enabled)
+    return bool(variant_config.accuracy.quant_parity.enabled)
 
 
-def _collection_raw(config_file, pytestconfig):
-    """Flat config dict for collection-time parametrization (mirrors load_variant profile merge)."""
-    from pathlib import Path
-
-    with open(config_file) as fp:
-        raw = json.load(fp)
-    profile = pytestconfig.getoption("config_profile", default=None)
-    if not profile:
-        profile = os.environ.get("CVS_CONFIG_PROFILE")
-    profile = (profile or "").strip() or None
-
-    thresholds = {}
-    threshold_json = (raw.get("threshold_json") or "").strip()
-    if threshold_json:
-        threshold_path = Path(threshold_json)
-        if not threshold_path.is_absolute():
-            threshold_path = Path(config_file).parent / threshold_json
-        if threshold_path.is_file():
-            thresholds = json.loads(threshold_path.read_text())
-
-    if is_serving_config(raw):
-        if profile:
-            raise pytest.UsageError("serving-schema atom configs do not support --config_profile")
-        if not str(raw.get("gpu_arch") or "").strip():
-            raw["gpu_arch"] = gpu_arch_from_config_path(config_file)
-        raw = serving_to_atom_variant_raw(raw, thresholds)
-    else:
-        raw, _, _ = resolve_atom_profile(raw, thresholds, profile)
-        raw = materialize_atom_sweep(raw, thresholds)
-    return raw
+def _spec_dicts(cell):
+    """One threshold cell's specs as plain ``{kind, value}`` dicts."""
+    return {metric: spec.model_dump(exclude_unset=True) for metric, spec in (cell or {}).items()}
 
 
 def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
     if not config_file or not os.path.isfile(config_file):
-        raise pytest.UsageError(f"--config_file not found or not specified: {config_file!r}")
-    raw = _collection_raw(config_file, metafunc.config)
+        return
+    variant = load_variant(config_file, {}, warn=False)
     if "accuracy_task" in metafunc.fixturenames:
-        task_ids = [t["id"] for t in raw.get("accuracy", {}).get("tasks", [])]
+        task_ids = [t.id for t in variant.lm_eval_tasks()]
         metafunc.parametrize("accuracy_task", task_ids, ids=task_ids)
         return
     if "long_context_acc_cell" in metafunc.fixturenames:
-        cell_ids = [c["id"] for c in raw.get("long_context_accuracy", {}).get("cells", [])]
+        cell_ids = [c.id for c in variant.accuracy.custom_eval]
         metafunc.parametrize("long_context_acc_cell", cell_ids, ids=cell_ids)
         return
-    spec = expand_sweep_parametrize(raw.get("sweep", {}), metafunc.fixturenames)
+    spec = expand_sweep_parametrize(variant, metafunc.fixturenames)
     if spec:
         argnames, argvalues, ids = spec
         metafunc.parametrize(argnames, argvalues, ids=ids)
 
 
 def test_openai_compatible_smoke(orch, variant_config, hf_token, lifecycle, request):
-    """FUNC-1: OpenAI-compatible HTTP smoke when ``functional.api_smoke`` is enabled."""
+    """FUNC-1: OpenAI-compatible HTTP smoke."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if not variant_config.functional.api_smoke:
-        pytest.skip("functional.api_smoke not enabled for this variant")
 
     job = AtomJob.from_variant(
         orch=orch,
@@ -208,7 +168,7 @@ def test_openai_compatible_smoke(orch, variant_config, hf_token, lifecycle, requ
         concurrency=1,
         num_prompts=1,
     )
-    if variant_config.params.driver == "atom" and "--max-model-len" not in job.atom_server_args:
+    if variant_config.atom.driver == "atom" and "--max-model-len" not in job.atom_server_args:
         job.atom_server_args = list(job.atom_server_args) + [
             "--max-model-len",
             str(_SMOKE_MAX_MODEL_LEN),
@@ -231,11 +191,9 @@ def test_openai_compatible_smoke(orch, variant_config, hf_token, lifecycle, requ
 
 
 def test_server_health(orch, variant_config, hf_token, lifecycle, request):
-    """FUNC-2: /health, model list, and max_tokens=1 liveness when ``functional.health_check`` is enabled."""
+    """FUNC-2: /health, model list, and max_tokens=1 liveness."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if not variant_config.functional.health_check:
-        pytest.skip("functional.health_check not enabled for this variant")
 
     job = AtomJob.from_variant(
         orch=orch,
@@ -246,7 +204,7 @@ def test_server_health(orch, variant_config, hf_token, lifecycle, request):
         concurrency=1,
         num_prompts=1,
     )
-    if variant_config.params.driver == "atom" and "--max-model-len" not in job.atom_server_args:
+    if variant_config.atom.driver == "atom" and "--max-model-len" not in job.atom_server_args:
         job.atom_server_args = list(job.atom_server_args) + [
             "--max-model-len",
             str(_SMOKE_MAX_MODEL_LEN),
@@ -284,7 +242,6 @@ def test_atom_inference(
 
     isl = seq_combo["isl"]
     osl = seq_combo["osl"]
-    p = variant_config.params
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
@@ -297,8 +254,7 @@ def test_atom_inference(
     )
 
     session_key = server_session_key(variant_config, isl, osl)
-    reuse = reuse_server_flag(p) and server_session.get("key") == session_key
-    poll_gpu = variant_config.platform.gpu_metrics_poll
+    reuse = server_session.get("key") == session_key
     poll_readings = []
     load_s = None
     load_mb = None
@@ -307,56 +263,49 @@ def test_atom_inference(
         if not reuse:
             job.stop_server()
             job.build_server_cmd()
-            pre_snap = capture_gpu_snap(orch) if poll_gpu else {}
+            pre_snap = capture_gpu_snap(orch)
             t = time.monotonic()
             job.start_server()
             job.wait_ready()
             ready_s = time.monotonic() - t
             lifecycle.record(request.node.nodeid, "server_ready", ready_s)
             lifecycle.record(request.node.nodeid, "server.time_to_ready_s", ready_s, "s")
-            if poll_gpu:
-                load_s = ready_s
-                post_snap = capture_gpu_snap(orch)
-                load_mb = ((post_snap.get("gpu.used_vram") or 0) - (pre_snap.get("gpu.used_vram") or 0)) or None
-            if reuse_server_flag(p):
-                server_session["key"] = session_key
+            load_s = ready_s
+            post_snap = capture_gpu_snap(orch)
+            load_mb = ((post_snap.get("gpu.used_vram") or 0) - (pre_snap.get("gpu.used_vram") or 0)) or None
+            server_session["key"] = session_key
         else:
             log.info("reusing ATOM server across sweep cell (key=%s)", session_key)
             job.prepare_cell_out_dir()
-        poller = None
-        if poll_gpu:
-            from cvs.lib.utils.gpu import start_gpu_poller, stop_and_collect_gpu_poller
+        from cvs.lib.utils.gpu import start_gpu_poller, stop_and_collect_gpu_poller
 
-            poller = start_gpu_poller(
-                orch,
-                run_id=f"{request.node.nodeid}_{isl}_{osl}_{concurrency}",
-                nodes=None if int(p.nnodes) <= 1 else list(orch.hosts),
-            )
+        poller = start_gpu_poller(
+            orch,
+            run_id=f"{request.node.nodeid}_{isl}_{osl}_{concurrency}",
+            nodes=None if (variant_config.server_params.nnodes or 1) <= 1 else list(orch.hosts),
+        )
         t_client = time.monotonic()
         try:
             job.run_client()
             job.wait_client_complete()
             results = job.parse_results()
         finally:
-            if poller is not None:
-                from cvs.lib.utils.gpu import stop_and_collect_gpu_poller
-
-                poll_readings = stop_and_collect_gpu_poller(
-                    orch,
-                    poller,
-                    model_load_s=load_s,
-                    model_load_memory_mb=load_mb,
-                )
+            poll_readings = stop_and_collect_gpu_poller(
+                orch,
+                poller,
+                model_load_s=load_s,
+                model_load_memory_mb=load_mb,
+            )
     except Exception:
         lifecycle.failed = True
         raise
 
-    if poll_gpu and poll_readings:
+    if poll_readings:
         gpu_results = gpu_results_from_poll(poll_readings, load_s=load_s, load_mb=load_mb)
         merge_gpu_into_results(results, gpu_results)
-        peak = gpu_results.get("gpu.peak_gpu_memory_mb")
+        peak = gpu_results.get("peak_gpu_memory_mb")
         if peak is not None:
-            lifecycle.record(request.node.nodeid, "gpu.peak_gpu_memory_mb", peak, "MB")
+            lifecycle.record(request.node.nodeid, "peak_gpu_memory_mb", peak, "MB")
 
     inf_res_dict[sweep_cell_result_key(variant_config, seq_combo, isl, osl, concurrency)] = results
     client_s = time.monotonic() - t_client
@@ -395,24 +344,22 @@ def test_cell_metrics(
 
     display = _tier_display_metric(metric_tier)
     if metric_tier == "scaling":
-        full = f"scaling.{display}"
         unit = SCALING_METRIC_UNITS.get(display, "%")
     else:
-        full = f"client.{display}"
         unit = _METRIC_UNITS.get(display, metric_tier)
-    value = actuals.get(full)
+    value = actuals.get(display)
     request.node.user_properties.append(("metric_value", value))
     request.node.user_properties.append(("metric_unit", unit))
 
     if not variant_config.enforce_thresholds or metric_tier == "record":
         return
     if not specs:
-        if metric_tier == "scaling" and int(variant_config.params.nnodes) <= 1:
+        if metric_tier == "scaling" and (variant_config.server_params.nnodes or 1) <= 1:
             pytest.skip("scaling tier not configured for single-node runs")
         pytest.fail(f"no threshold specs for tier {metric_tier!r} in cell {cell!r}")
     # ATOM benchmark_serving may omit some tail percentiles even when
     # metric_percentiles requests them; only gate metrics present in actuals.
-    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals, metric_tier=metric_tier)
+    eval_actuals, eval_specs = evaluate_specs_for_actuals(specs, actuals)
     if not eval_specs:
         pytest.fail(
             f"no assertable threshold specs for tier {metric_tier!r} in cell {cell!r} "
@@ -426,22 +373,22 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
 
-    lca = variant_config.long_context_accuracy
-    cells_by_id = {c.id: c for c in (lca.cells if lca else [])}
+    cells_by_id = {c.id: c for c in variant_config.accuracy.custom_eval}
     cell = cells_by_id.get(long_context_acc_cell)
     if cell is None:
-        pytest.skip(f"long_context_accuracy cell {long_context_acc_cell!r} not configured")
+        pytest.skip(f"accuracy.custom_eval entry {long_context_acc_cell!r} not configured")
 
-    lc_thresholds = (variant_config.thresholds or {}).get("long_context_accuracy", {})
-    cell_specs = lc_thresholds.get(long_context_acc_cell, {})
-    metric_key = f"accuracy.niah_pass_rate__{cell.id}"
+    cell_specs = _spec_dicts(variant_config.thresholds.accuracy.custom_eval.get(long_context_acc_cell))
+    metric_key = "pass_rate"
     min_spec = cell_specs.get(metric_key)
     gate = variant_config.enforce_thresholds and isinstance(min_spec, dict) and min_spec.get("kind") == "min"
     expected = float(min_spec["value"]) if gate else 0.0
 
-    max_ctx = int(variant_config.params.max_model_length)
-    if cell.isl > max_ctx:
-        pytest.skip(f"long_context_accuracy cell {cell.id!r} isl={cell.isl} exceeds params.max_model_length={max_ctx}")
+    max_ctx = variant_config.server_params.max_model_length
+    if max_ctx is not None and cell.isl > max_ctx:
+        pytest.skip(
+            f"accuracy.custom_eval entry {cell.id!r} isl={cell.isl} exceeds server_params.max_model_length={max_ctx}"
+        )
 
     output_dir = f"{variant_config.paths.log_dir}/long_context_accuracy"
     t = time.monotonic()
@@ -458,7 +405,7 @@ def test_atom_long_context_accuracy(orch, variant_config, long_context_acc_cell,
         pytest.fail(str(e))
     lifecycle.record(request.node.nodeid, "long_context_accuracy", time.monotonic() - t)
     for key, value in actuals.items():
-        lifecycle.record(request.node.nodeid, key, value, "")
+        lifecycle.record(request.node.nodeid, f"{cell.id}.{key}", value, "")
 
     if not variant_config.enforce_thresholds or not cell_specs:
         return
@@ -478,20 +425,18 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     if not _mtp_quality_requested(variant_config):
         pytest.skip("mtp_quality not enabled for this variant")
 
-    p = variant_config.params
-    mq = variant_config.mtp_quality
-    combo = variant_config.sweep.sequence_combinations[0]
-    run = variant_config.sweep.runs[0]
+    mq = variant_config.accuracy.mtp_quality
+    first_run = parse_cell_key(variant_config.runs[0])
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
         hf_token="",
-        isl=combo.isl,
-        osl=combo.osl,
-        concurrency=run.concurrency,
+        isl=first_run["isl"],
+        osl=first_run["osl"],
+        concurrency=first_run["concurrency"],
     )
-    base = f"{p.base_url}:{p.port_no}".replace("0.0.0.0", "127.0.0.1")
-    model_id = variant_config.model.id
+    base = f"http://127.0.0.1:{variant_config.server_params.port}"
+    model_id = variant_config.model_id
 
     t = time.monotonic()
     log_out = orch.exec_on_head(f"tail -500 {shlex.quote(job.server_log)} 2>/dev/null || true", timeout=30)
@@ -500,7 +445,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     client_text = next(iter(client_out.values()), "") or ""
 
     actuals = parse_mtp_log_metrics(log_text + "\n" + client_text)
-    actuals["mtp.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
+    actuals["mtp_quality.empty_or_repeat_ratio"] = degenerate_decode_ratio(client_text)
 
     probe_body = json.dumps(
         {
@@ -519,7 +464,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     actuals["accuracy.chat_template_sha256"] = chat_template_sha256(completion)
     ok = chat_template_ok(completion, mq.chat_template_expected_sha256)
     if ok is not None:
-        actuals["accuracy.chat_template_ok"] = ok
+        actuals["mtp_quality.chat_template_match"] = ok
 
     lifecycle.record(request.node.nodeid, "mtp_quality", time.monotonic() - t)
     for metric_key, value in actuals.items():
@@ -527,7 +472,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
 
     if not variant_config.enforce_thresholds:
         return
-    mtp_thresholds = (variant_config.thresholds or {}).get("mtp_quality", {})
+    mtp_thresholds = _spec_dicts(variant_config.thresholds.accuracy.mtp_quality)
     if mtp_thresholds:
         specs = {k: v for k, v in mtp_thresholds.items() if k in actuals and actuals[k] is not None}
         if specs:
@@ -541,10 +486,9 @@ def test_atom_quant_parity(orch, variant_config, lifecycle, request):
     if not _quant_parity_requested(variant_config):
         pytest.skip("quant_parity not enabled for this variant")
 
-    p = variant_config.params
-    qp = variant_config.quant_parity
-    base = f"{p.base_url}:{p.port_no}".replace("0.0.0.0", "127.0.0.1")
-    model_id = variant_config.model.id
+    qp = variant_config.accuracy.quant_parity
+    base = f"http://127.0.0.1:{variant_config.server_params.port}"
+    model_id = variant_config.model_id
 
     t = time.monotonic()
     probe_body = json.dumps(
@@ -563,25 +507,21 @@ def test_atom_quant_parity(orch, variant_config, lifecycle, request):
     probe_text = next(iter(probe_out.values()), "") or ""
     completion = quant_extract_completion_text(probe_text)
     actuals = run_quant_parity_probe(probe_text=completion)
-    actuals["quant_parity.reference_config_stem"] = qp.reference_config_stem or ""
-
     lifecycle.record(request.node.nodeid, "quant_parity", time.monotonic() - t)
     for metric_key, value in actuals.items():
         lifecycle.record(request.node.nodeid, metric_key, value, "")
 
     if not variant_config.enforce_thresholds:
         return
-    qp_thresholds = (variant_config.thresholds or {}).get("quant_parity", {})
+    qp_thresholds = _spec_dicts(variant_config.thresholds.accuracy.quant_parity)
     if qp_thresholds:
         specs = {k: v for k, v in qp_thresholds.items() if k in actuals and actuals[k] is not None}
         if specs:
             evaluate_all(actuals, specs)
 
 
-def test_verify_dmesg(orch, variant_config, lifecycle, request):
-    """INF-6: time-bounded kernel log scan when ``platform.dmesg_scan`` is enabled."""
-    if not variant_config.platform.dmesg_scan:
-        pytest.skip("platform.dmesg_scan not enabled for this variant")
+def test_verify_dmesg(orch, lifecycle, request):
+    """INF-6: time-bounded kernel log scan."""
     start_time = getattr(lifecycle, "dmesg_start", None)
     if not start_time:
         pytest.skip("dmesg start timestamps were not captured")

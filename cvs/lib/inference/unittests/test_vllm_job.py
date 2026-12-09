@@ -70,8 +70,9 @@ class ServerScript:
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
 
-def _variant(log_dir, pp):
-    cell = f"ISL=1024,OSL=1024,TP=8,PP={pp},CONC=16"
+def _variant(log_dir, pp, wide_ep=None):
+    tp = (wide_ep or {}).get("tensor_parallel_size", 8)
+    cell = f"ISL=1024,OSL=1024,TP={tp},PP={pp},CONC=16"
     return old_vllm_config(
         enforce_thresholds=False,
         threshold_json="threshold.json",
@@ -82,23 +83,108 @@ def _variant(log_dir, pp):
             "tensor_parallel_size": 8,
             "pipeline_parallel_size": pp,
             "port": 8000,
+            **(wide_ep or {}),
         },
         sweeps={cell: {}},
         runs=[cell],
     )
 
 
-def _job(responder=None, hosts=(HEAD,), log_dir="/logs"):
+def _job(responder=None, hosts=(HEAD,), log_dir="/logs", wide_ep=None):
     orch = FakeOrch(hosts=list(hosts))
     orch.exec = responder or ServerScript()
     return VllmJob(
         orch=orch,
-        variant=_variant(log_dir, pp=len(hosts)),
+        variant=_variant(log_dir, pp=1 if wide_ep else len(hosts), wide_ep=wide_ep),
         isl="1024",
         osl="1024",
         concurrency="16",
         num_prompts="64",
     )
+
+
+WIDE_EP = {"tensor_parallel_size": 16, "ep": True, "dp": 8}
+
+
+class TestWideEpServerArgv(unittest.TestCase):
+    def test_multi_node_ranks_split_the_data_parallel_group(self):
+        job = _job(hosts=(HEAD, WORKER), wide_ep=WIDE_EP)
+        head, worker = job._server_argv(0), job._server_argv(1)
+        for argv in (head, worker):
+            self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "2")
+            self.assertIn("--enable-expert-parallel", argv)
+            self.assertEqual(argv[argv.index("--data-parallel-size") + 1], "8")
+            self.assertEqual(argv[argv.index("--data-parallel-size-local") + 1], "4")
+            self.assertEqual(argv[argv.index("--data-parallel-address") + 1], HEAD)
+            self.assertNotIn("--node-rank", argv)
+        self.assertNotIn("--headless", head)
+        self.assertNotIn("--data-parallel-start-rank", head)
+        self.assertIn("--headless", worker)
+        self.assertEqual(worker[worker.index("--data-parallel-start-rank") + 1], "4")
+
+    def test_one_gpu_per_rank_when_tp_equals_dp(self):
+        argv = _job(hosts=(HEAD, WORKER), wide_ep={"tensor_parallel_size": 16, "ep": True, "dp": 16})._server_argv(0)
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "1")
+        self.assertEqual(argv[argv.index("--data-parallel-size") + 1], "16")
+        self.assertEqual(argv[argv.index("--data-parallel-size-local") + 1], "8")
+
+    def test_expert_parallel_on_one_rank_keeps_the_full_tensor_parallel_size(self):
+        argv = _job(wide_ep={"ep": True})._server_argv(0)
+        self.assertIn("--enable-expert-parallel", argv)
+        self.assertNotIn("--data-parallel-size", argv)
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "8")
+
+    def test_single_node_has_no_rendezvous_flags(self):
+        argv = _job(wide_ep=WIDE_EP)._server_argv(0)
+        self.assertIn("--enable-expert-parallel", argv)
+        self.assertNotIn("--data-parallel-address", argv)
+
+    def test_all2all_backend_is_passed_through_once(self):
+        argv = _job(wide_ep={**WIDE_EP, "all2all_backend": "deepep_high_throughput"})._server_argv(0)
+        self.assertEqual(argv.count("--data-parallel-size"), 1)
+        self.assertEqual(argv.count("--all2all-backend"), 1)
+        self.assertEqual(argv[argv.index("--all2all-backend") + 1], "deepep_high_throughput")
+
+    def test_default_has_no_data_parallel_flags(self):
+        argv = _job(hosts=(HEAD,))._server_argv(0)
+        self.assertNotIn("--enable-expert-parallel", argv)
+        self.assertNotIn("--data-parallel-size", argv)
+        self.assertEqual(argv[argv.index("--tensor-parallel-size") + 1], "8")
+
+
+class TestDataParallelDivisibility(unittest.TestCase):
+    def _job_with(self, tp, dp):
+        variant = _variant("/logs", pp=1, wide_ep=WIDE_EP)
+        variant.server_params.tp = tp
+        variant.server_params.dp = dp
+        return VllmJob(
+            orch=FakeOrch(hosts=[HEAD]),
+            variant=variant,
+            isl="1024",
+            osl="1024",
+            concurrency="16",
+            num_prompts="64",
+        )
+
+    def test_dp_larger_than_tp_is_refused_instead_of_rank_tp_zero(self):
+        with self.assertRaisesRegex(ValueError, "must divide tensor_parallel_size 4"):
+            self._job_with(tp=4, dp=8)
+
+    def test_dp_that_does_not_divide_tp_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "must divide tensor_parallel_size 16"):
+            self._job_with(tp=16, dp=3)
+
+    def test_zero_dp_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "data_parallel_size 0"):
+            self._job_with(tp=16, dp=0)
+
+    def test_dp_that_divides_tp_is_accepted(self):
+        job = self._job_with(tp=16, dp=8)
+        self.assertEqual(job.rank_tp, "2")
+
+    def test_dp_that_does_not_split_evenly_across_nodes_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "data_parallel_size 8 must be a multiple of the 3 nodes"):
+            _job(hosts=(HEAD, WORKER, "10.0.0.3"), wide_ep=WIDE_EP)
 
 
 @mock.patch("cvs.lib.inference.vllm_job.time.sleep")

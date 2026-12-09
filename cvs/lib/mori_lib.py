@@ -5,9 +5,11 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import ipaddress
 import math
 import re
 import shlex
+import socket
 import time
 from typing import List, Dict, Tuple
 
@@ -306,6 +308,32 @@ def io_initiator(mori_dict, orch):
     return mori_dict.get('master_addr') or orch.head_node
 
 
+def io_target(hosts, initiator):
+    """The other host of the I/O pair: the one after ``initiator`` in ``hosts``, wrapping to the first.
+
+    None when ``initiator`` is not in ``hosts`` or there are fewer than two hosts.
+    """
+    hosts = list(hosts)
+    if len(hosts) < 2 or initiator not in hosts:
+        return None
+    return hosts[(hosts.index(initiator) + 1) % len(hosts)]
+
+
+def io_host_address(host):
+    """IPv4 address for benchmark.py ``--host``, which takes an address, not a host name.
+
+    Resolved where CVS runs. Raises ValueError when ``host`` does not resolve or
+    resolves to loopback, which the other nodes cannot reach.
+    """
+    try:
+        addr = socket.gethostbyname(host)
+    except OSError as e:
+        raise ValueError(f'cannot resolve MORI-IO host {host}: {e}') from e
+    if ipaddress.ip_address(addr).is_loopback:
+        raise ValueError(f'MORI-IO host {host} resolves to loopback {addr}; list it by address in the cluster file')
+    return addr
+
+
 class MoriBenchmark:
     """Runs the MORI benchmarks through an orchestrator.
 
@@ -330,12 +358,13 @@ class MoriBenchmark:
     # expire first so the command's process group is gone before CVS gives up.
     REMOTE_TIMEOUT_MARGIN = 30
     REMOTE_KILL_AFTER = 10
+    # MoRI's tests/python/io/benchmark.py asserts WORLD_SIZE == 2.
+    IO_NODES = 2
 
     def __init__(self, orch, mori_dict):
         self.orch = orch
         self.is_container = orch.orchestrator_type == 'container'
         self.host_list = list(orch.hosts)
-        self.nnodes = len(self.host_list)
         self.mori_dict = mori_dict
         self.master_addr = io_initiator(self.mori_dict, orch)
         self.master_port = self.mori_dict['master_port']
@@ -561,42 +590,50 @@ class MoriBenchmark:
                 fail_test('ERROR - one or more concurrent_put_signal_thread tests failed')
 
     def io_rank_hosts(self):
-        """Hosts in torchrun node-rank order. ``master_addr`` must be node rank 0: that node
-        hosts the rendezvous store and, as the MORI-IO initiator, prints the result tables."""
-        return [self.master_addr] + [h for h in self.host_list if h != self.master_addr]
+        """The two hosts of the I/O run in torchrun node-rank order: ``master_addr`` as node rank 0,
+        which hosts the rendezvous store and, as the MORI-IO initiator, prints the result tables,
+        then ``io_target``."""
+        return [self.master_addr, io_target(self.host_list, self.master_addr)]
 
     def build_io_launch_cmds(self, case_name, cmd_opts):
-        """Return ``(cmd_list, log_paths)`` for one torchrun per host.
+        """Return ``(cmd_list, log_paths)`` for one torchrun per host in ``io_rank_hosts``.
 
         ``cmd_list`` is in ``orch.hosts`` order because ``exec_cmd_list`` maps
         commands to hosts by position; each command carries that host's node
-        rank from ``io_rank_hosts``. Each torchrun runs detached with all fds
-        redirected, so the launching exec returns at once, and appends
-        ``IO_EXIT_MARKER<rc>`` to its log when it exits.
+        rank from ``io_rank_hosts``, and a host outside the I/O run gets ``true``.
+        Each torchrun runs detached with all fds redirected, so the launching exec
+        returns at once, and appends ``IO_EXIT_MARKER<rc>`` to its log when it exits.
+        ``log_paths`` holds only the hosts of the I/O run.
+
+        Raises ValueError when an I/O host has no usable address (``io_host_address``).
         """
         rank_hosts = self.io_rank_hosts()
+        addresses = {host: io_host_address(host) for host in rank_hosts}
         cmd_list = []
         log_paths = {}
         for host in self.host_list:
+            if host not in rank_hosts:
+                cmd_list.append('true')
+                continue
             rank = rank_hosts.index(host)
             log_path = f'{self.run_log_dir}/{case_name}_node{rank}.log'
             log_paths[host] = log_path
             torchrun = (
-                f'torchrun --nnodes={self.nnodes} --node_rank={rank} --nproc_per_node=1 '
+                f'torchrun --nnodes={self.IO_NODES} --node_rank={rank} --nproc_per_node=1 '
                 f'--master_addr={self.master_addr} --master_port={self.master_port} '
-                f'{self.mori_dir}/tests/python/io/benchmark.py --host={host} --all {cmd_opts}'
+                f'{self.mori_dir}/tests/python/io/benchmark.py --host={addresses[host]} --all {cmd_opts}'
             )
             inner = f'{torchrun}; echo {IO_EXIT_MARKER}$?'
             cmd_list.append(
                 f'mkdir -p {self.run_log_dir}; {self.env_prefix}'
                 f'cd {shlex.quote(self.mori_dir)} || exit 1; '
-                f'export NNODES={self.nnodes} NODE_RANK={rank}; '
+                f'export NNODES={self.IO_NODES} NODE_RANK={rank}; '
                 f'nohup bash -c {shlex.quote(inner)} > {log_path} 2>&1 < /dev/null &'
             )
         return cmd_list, log_paths
 
     def poll_io_completion(self, log_paths, timeout=None, interval=None):
-        """Poll every host's log for ``IO_EXIT_MARKER`` until all hosts report or ``timeout`` expires.
+        """Poll each host's log in ``log_paths`` for ``IO_EXIT_MARKER`` until all report or ``timeout`` expires.
 
         Each poll's exec timeout and each sleep are clamped to the remaining budget, so
         a hung poll overruns ``timeout`` by at most ``IO_POLL_MIN_TIMEOUT`` per host the
@@ -609,17 +646,20 @@ class MoriBenchmark:
         interval = self.IO_POLL_INTERVAL if interval is None else interval
         deadline = time.monotonic() + timeout
         exit_codes = {}
-        cmd_list = [f"grep -ho '{IO_EXIT_MARKER}[0-9]*' {log_paths[h]} 2>/dev/null | tail -1" for h in self.host_list]
+        cmd_list = [
+            f"grep -ho '{IO_EXIT_MARKER}[0-9]*' {log_paths[h]} 2>/dev/null | tail -1" if h in log_paths else 'true'
+            for h in self.host_list
+        ]
         while True:
             remaining = deadline - time.monotonic()
             poll_timeout = min(self.SETUP_TIMEOUT, max(self.IO_POLL_MIN_TIMEOUT, math.ceil(remaining)))
             out_dict = self.orch.exec_cmd_list(cmd_list, timeout=poll_timeout, print_console=False)
-            for host in self.host_list:
+            for host in log_paths:
                 match = re.search(rf'{IO_EXIT_MARKER}(\d+)', out_dict.get(host) or '')
                 if match:
                     exit_codes[host] = int(match.group(1))
             remaining = deadline - time.monotonic()
-            if len(exit_codes) == len(self.host_list) or remaining <= 0:
+            if len(exit_codes) == len(log_paths) or remaining <= 0:
                 return exit_codes
             time.sleep(min(interval, remaining))
 
@@ -647,8 +687,8 @@ class MoriBenchmark:
         bandwidth and latency thresholds.
 
         This test:
-        - Launches one detached torchrun process per node (inside the container,
-          or on the host under baremetal)
+        - Launches one detached torchrun process on each of the two ``io_rank_hosts``
+          (inside the container, or on the host under baremetal)
         - Runs a distributed IO benchmark
         - Polls until every node's torchrun exits, then kills any leftovers
         - Parses per-rank performance tables
@@ -671,6 +711,9 @@ class MoriBenchmark:
         if self.master_addr not in self.host_list:
             fail_test(f'master_addr {self.master_addr} is not one of the cluster hosts {self.host_list}')
             return
+        if len(self.host_list) < self.IO_NODES:
+            fail_test(f'MORI IO needs {self.IO_NODES} nodes; the cluster has {len(self.host_list)}')
+            return
 
         # Build command-line options for the MORI benchmark
         # These options control IO batching, buffer sizing, and device topology
@@ -684,7 +727,11 @@ class MoriBenchmark:
             cmd_opts = cmd_opts + ' --enable-sess'
 
         case_name = f'io_{op_type}_{buffer_size}_{transfer_batch_size}_{no_of_qp_per_transfer}'
-        cmd_list, log_paths = self.build_io_launch_cmds(case_name, cmd_opts)
+        try:
+            cmd_list, log_paths = self.build_io_launch_cmds(case_name, cmd_opts)
+        except ValueError as e:
+            fail_test(str(e))
+            return
         try:
             self.orch.exec_cmd_list(cmd_list, timeout=self.IO_LAUNCH_TIMEOUT)
             exit_codes = self.poll_io_completion(log_paths)
@@ -695,7 +742,7 @@ class MoriBenchmark:
             except Exception as e:
                 fail_test(f'could not kill MORI-IO processes: {e}')
 
-        for host in self.host_list:
+        for host in log_paths:
             if host not in exit_codes:
                 fail_test(f'MORI IO benchmark did not finish within {self.IO_POLL_TIMEOUT}s on node {host}')
             elif exit_codes[host] != 0:

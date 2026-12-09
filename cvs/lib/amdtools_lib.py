@@ -258,20 +258,43 @@ def remote_user_tmp(user):
     return f"/tmp/{sanitize_path_component(str(user))}"
 
 
+def is_unreachable_output(output):
+    '''
+    True when an exec result for one host is the transport's "unreachable" reply.
+
+    A node that did not answer does NOT simply drop out of the result: both SSH
+    backends keep the host and give it UNREACHABLE_MARKER as its output
+    (phandle.inform_unreachability, multiprocess_phandle._report_pruned_hosts).
+    Testing only for an absent key therefore misses the shape the transport
+    actually produces, and the caller goes on to judge that marker as if it were
+    command output.
+
+    Imported lazily: amdtools_lib is used widely, and phandle pulls in gevent and
+    pssh at module load.
+    '''
+    from cvs.lib.parallel.phandle import UNREACHABLE_MARKER  # Lazy: avoids gevent/pssh at import
+
+    return UNREACHABLE_MARKER.strip() in (output or "")
+
+
 def fail_unreachable_nodes(expected, out_dict, action, tool):
     '''
-    fail_test every expected node absent from an exec result (unreachable).
+    fail_test every expected node that an exec result shows as unreachable.
 
-    ``orch.exec`` only returns REACHABLE hosts, so a node that is down / did not
-    respond simply drops out of ``out_dict``. Callers that judge pass/fail from
-    ``out_dict`` alone would silently treat such a node as a success. This flags
-    every expected host missing from ``out_dict`` as a failed ``action`` (e.g.
-    "install", "ldconfig").
+    A node that is down / did not respond shows up two ways, and BOTH count:
+    it can be absent from ``out_dict`` entirely, or present with the transport's
+    unreachable marker as its output. Callers that judge pass/fail from
+    ``out_dict`` alone would otherwise treat the marker as a failed check of
+    whatever they were probing -- an install reported as missing, say -- instead
+    of as a node that never answered.
 
     Returns:
-      list[str]: the expected hosts that were missing from ``out_dict``.
+      list[str]: the expected hosts that were unreachable, so a caller can skip
+      them in its own per-host loop rather than reporting them twice.
     '''
-    missing = [host for host in expected if host not in (out_dict or {})]
+    missing = [
+        host for host in expected if host not in (out_dict or {}) or is_unreachable_output((out_dict or {}).get(host))
+    ]
     for host in missing:
         fail_test(f"{tool} {action} failed on {host}: node produced no output (unreachable / did not run)")
     return missing

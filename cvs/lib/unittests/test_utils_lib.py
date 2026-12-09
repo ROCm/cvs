@@ -27,9 +27,64 @@ BASH_MISSING = (
     'bash: /opt/vmware/x: No such file or directory',
 )
 PVRDMA_WITH_TRAILER = PVRDMA_WARNING + ' ORTE was unable to reliably start'
+# Built from RCCL ncclDebugLog's INFO header format, not a verbatim captured log.
+NCCL_INFO_PLUGIN = (
+    'node-a:12345:12345 [0] NCCL INFO NET/Plugin : dlerror=librccl-net.so: cannot open shared object file: '
+    'No such file or directory No plugin found (librccl-net.so), using internal implementation'
+)
 
 
 class TestUtilsLib(unittest.TestCase):
+    def test_is_nccl_debug_info_line_matches_header_variants(self):
+        lines = (
+            NCCL_INFO_PLUGIN,
+            '[1,3]<stdout>:' + NCCL_INFO_PLUGIN,
+            '[0,0]<stderr>: ' + NCCL_INFO_PLUGIN,
+            '12: ' + NCCL_INFO_PLUGIN,
+            '[2026-12-03 10:00:00] ' + NCCL_INFO_PLUGIN,
+            'node-a.example:1:2 [-1] NCCL INFO cudaDriverVersion 60443484',
+            'node-a:1:2 [0] init.cc:123 NCCL INFO x',
+            'node-a:1:2 [0] NCCL INFO NET/Plugin: Could not find: librccl-net.so.',
+            '  ' + NCCL_INFO_PLUGIN + '\r',
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertTrue(utils_lib.is_nccl_debug_info_line(line))
+
+    def test_is_nccl_debug_info_line_rejects_warn_and_error_lines(self):
+        lines = (
+            'node-a:1:2 [0] misc/ibvwrap.cc:100 NCCL WARN Call to ibv_open_device failed: No such file or directory',
+            'NCCL ERROR: unhandled system error',
+            'node-a: Test failure common.cu:891',
+            'node-a:1:2 [0] NCCL WARN x',
+            'node-a:1:2 [0] NCCL INFO NET/Plugin: librccl-anp.so: libdep.so: cannot open shared object file: No such file or directory',
+            '[1,0]<stderr>:node-a:1:2 [0] NCCL INFO NET/Plugin: librccl-anp.so: libdep.so: cannot open shared object file: No such file or directory',
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertFalse(utils_lib.is_nccl_debug_info_line(line))
+
+    def test_is_nccl_debug_info_line_rejects_mid_line_header(self):
+        lines = (
+            'bash: /opt/rccl-tests/build/all_reduce_perf: No such file or directory ' + NCCL_INFO_PLUGIN,
+            'Test failure common.cu:1 ' + NCCL_INFO_PLUGIN,
+            'ORTE was unable to reliably start node-a:1:1 [0] NCCL INFO x',
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertFalse(utils_lib.is_nccl_debug_info_line(line))
+
+    def test_is_nccl_debug_info_line_rejects_non_info(self):
+        lines = BASH_MISSING + (PVRDMA_WARNING, '# Avg bus bandwidth    : 406.0', 'NCCL INFO bare')
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertFalse(utils_lib.is_nccl_debug_info_line(line))
+
+    def test_is_nccl_debug_info_line_rejects_empty(self):
+        for line in ('', None, '   '):
+            with self.subTest(line=line):
+                self.assertFalse(utils_lib.is_nccl_debug_info_line(line))
+
     def test_is_unselected_pvrdma_warning_matches_rdma_core_format(self):
         lines = (
             PVRDMA_WARNING,
@@ -255,6 +310,24 @@ class TestUnresolvedPlaceholderError(unittest.TestCase):
         self.assertIn("Unresolved placeholder found in cluster file", message)
         self.assertIn("auth.token", message)
         self.assertNotIn("hf_FAKE123", message)
+
+    def test_every_unresolved_field_is_reported_at_once(self):
+        raw = {
+            "image": "<changeme>",
+            "env": {"NCCL_IB_HCA": "<auto-detect>"},
+            "volumes": ["/home:/home", "<changeme-models-mount>:/models:ro"],
+            "mounts": {"<changeme>": "/models"},
+            "gid": "<detect>",
+        }
+        message = self._logged_error(lambda: utils_lib.resolve_test_config_placeholders(raw, {"username": "jdoe"}))
+        for path in ("image", "env.NCCL_IB_HCA", "volumes[1]", "mounts.<changeme>", "gid"):
+            with self.subTest(path=path):
+                self.assertIn(f"  {path}: placeholder not replaced", message)
+
+    def test_documentation_keys_do_not_stop_a_filled_config(self):
+        raw = {"_comment": "replace every <changeme>", "path": "/home/{user-id}", "nested": {"_note": "<detect>"}}
+        resolved = utils_lib.resolve_test_config_placeholders(raw, {"username": "jdoe"})
+        self.assertEqual(resolved["path"], "/home/jdoe")
 
 
 class TestConfigPlaceholderMap(unittest.TestCase):

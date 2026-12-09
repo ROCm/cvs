@@ -91,6 +91,128 @@ _TICKET_GPU_NIC['node1']['card7']['gpu_bdf'] = '0000:F5:00.0'
 _TICKET_EXPECTED = {'card0': 1, 'card1': 3, 'card2': 2, 'card3': 0, 'card4': 5, 'card5': 7, 'card6': 6, 'card7': 4}
 
 
+class TestConfiguredPathTypes(unittest.TestCase):
+    def test_missing_key_defaults_to_gpu_switch_gpu(self):
+        self.assertEqual(ibperf_lib.configured_path_types({}), ['gpu_switch_gpu'])
+
+    def test_default_is_a_copy(self):
+        ibperf_lib.configured_path_types({}).append('loopback')
+        self.assertEqual(ibperf_lib.DEFAULT_PATH_TYPES, ['gpu_switch_gpu'])
+
+    def test_follows_config_order(self):
+        requested = ['loopback', 'gpu_switch_gpu', 'nic_switch_nic']
+        self.assertEqual(ibperf_lib.configured_path_types({'path_type_list': requested}), requested)
+
+    def test_rejects_unknown_path_type(self):
+        for value in ('loopbak', 'ib_write_bw', 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'unsupported path types'):
+                    ibperf_lib.configured_path_types({'path_type_list': [value]})
+
+    def test_rejects_non_list(self):
+        with self.assertRaisesRegex(ValueError, 'must be a list'):
+            ibperf_lib.configured_path_types({'path_type_list': 'loopback'})
+
+    def test_rejects_empty_list(self):
+        with self.assertRaisesRegex(ValueError, 'at least one'):
+            ibperf_lib.configured_path_types({'path_type_list': []})
+
+    def test_rejects_duplicates(self):
+        with self.assertRaisesRegex(ValueError, 'more than once'):
+            ibperf_lib.configured_path_types({'path_type_list': ['loopback', 'loopback']})
+
+
+class TestConfiguredNicLinkSpeed(unittest.TestCase):
+    def test_unset_or_blank_returns_none(self):
+        for config in ({}, {'nic_link_speed': None}, {'nic_link_speed': ''}, {'nic_link_speed': '  '}):
+            with self.subTest(config=config):
+                self.assertIsNone(ibperf_lib.configured_nic_link_speed(config))
+
+    def test_parses_mbps_string_or_int(self):
+        self.assertEqual(ibperf_lib.configured_nic_link_speed({'nic_link_speed': '400000'}), 400000)
+        self.assertEqual(ibperf_lib.configured_nic_link_speed({'nic_link_speed': 200000}), 200000)
+
+    def test_rejects_non_positive_or_non_integer(self):
+        for value in ('400G', '0', '-1', '400.5'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'nic_link_speed'):
+                    ibperf_lib.configured_nic_link_speed({'nic_link_speed': value})
+
+
+class TestResolvePathBars(unittest.TestCase):
+    def test_absent_or_empty_means_no_gating(self):
+        self.assertEqual(ibperf_lib.resolve_path_bars({}), {})
+        self.assertEqual(ibperf_lib.resolve_path_bars({'path_bars': {}}), {})
+        self.assertEqual(ibperf_lib.resolve_path_bars({'path_bars': None}), {})
+
+    def test_converts_speed_keys_and_bars_to_numbers(self):
+        config = {'path_bars': {'loopback': {'400000': '390'}, 'gpu_switch_gpu': {'400000': 770.5, '200000': '385'}}}
+        self.assertEqual(
+            ibperf_lib.resolve_path_bars(config),
+            {'loopback': {400000: 390.0}, 'gpu_switch_gpu': {400000: 770.5, 200000: 385.0}},
+        )
+
+    def test_rejects_unknown_path_type(self):
+        with self.assertRaisesRegex(ValueError, 'unsupported path type'):
+            ibperf_lib.resolve_path_bars({'path_bars': {'switch': {'400000': '770'}}})
+
+    def test_rejects_non_dict_values(self):
+        with self.assertRaisesRegex(ValueError, 'path_bars must map'):
+            ibperf_lib.resolve_path_bars({'path_bars': ['loopback']})
+        with self.assertRaisesRegex(ValueError, r'path_bars\.loopback must map'):
+            ibperf_lib.resolve_path_bars({'path_bars': {'loopback': '390'}})
+
+    def test_rejects_speed_not_in_mbps(self):
+        for speed in ('400G', '0', 'fast'):
+            with self.subTest(speed=speed):
+                with self.assertRaisesRegex(ValueError, 'positive integers in Mb/s'):
+                    ibperf_lib.resolve_path_bars({'path_bars': {'loopback': {speed: '390'}}})
+
+    def test_rejects_invalid_bars(self):
+        # NaN and inf would silently pass or fail every GPU.
+        for bar in ('nan', 'inf', '-5', '0', 'high', None):
+            with self.subTest(bar=bar):
+                with self.assertRaisesRegex(ValueError, 'positive number of Gbps'):
+                    ibperf_lib.resolve_path_bars({'path_bars': {'loopback': {'400000': bar}}})
+
+
+class TestFindUnusedPathBars(unittest.TestCase):
+    def test_reports_bars_for_paths_not_run(self):
+        bars = {'loopback': {400000: 390.0}, 'nic_switch_nic': {400000: 770.0}}
+        self.assertEqual(ibperf_lib.find_unused_path_bars(bars, ['nic_switch_nic']), ['loopback'])
+
+    def test_all_covered_or_empty_returns_empty(self):
+        bars = {'loopback': {400000: 390.0}}
+        self.assertEqual(ibperf_lib.find_unused_path_bars(bars, ['loopback', 'gpu_switch_gpu']), [])
+        self.assertEqual(ibperf_lib.find_unused_path_bars({}, ['loopback']), [])
+        self.assertEqual(ibperf_lib.find_unused_path_bars(None, ['loopback']), [])
+
+
+class TestSampleConfigPathSurface(unittest.TestCase):
+    def setUp(self):
+        with open(SAMPLE_CONFIG) as config_file:
+            self.config = json.load(config_file)['ibperf']
+
+    def test_sample_path_surface_resolves(self):
+        self.assertNotIn('path_type_list', self.config)
+        self.assertEqual(ibperf_lib.configured_path_types(self.config), ['gpu_switch_gpu'])
+        self.assertEqual(ibperf_lib.configured_nic_link_speed(self.config), 400000)
+        self.assertEqual(
+            ibperf_lib.resolve_path_bars(self.config),
+            {
+                'loopback': {400000: 390.0},
+                'nic_switch_nic': {400000: 770.0},
+                'gpu_switch_gpu': {400000: 770.0},
+            },
+        )
+
+    def test_sample_sweep_includes_8_mib(self):
+        self.assertIn(8388608, self.config['msg_size_list'])
+
+    def test_sample_has_no_placeholder_thresholds(self):
+        self.assertEqual(self.config['expected_results'], {})
+
+
 class TestParseKfdGpuBdfList(unittest.TestCase):
     def test_orders_gpus_by_kfd_node_and_skips_cpus(self):
         self.assertEqual(
@@ -326,7 +448,9 @@ class TestIbperfLib(unittest.TestCase):
         worksheet = mock_workbook_class.return_value.add_worksheet.return_value
         res_dict = {
             'ib_write_bw': {
-                1024: {1: {'node1': {i: {'pps': str(10.0 + i), 'bw': str(1.0 + i * 0.1)} for i in range(8)}}}
+                'gpu_switch_gpu': {
+                    1024: {1: {'node1': {i: {'pps': str(10.0 + i), 'bw': str(1.0 + i * 0.1)} for i in range(8)}}}
+                }
             }
         }
         ibperf_lib.generate_ibperf_bw_chart(res_dict, 'test.xlsx', dmabuf_dict={'ib_write_bw': True})
@@ -341,7 +465,7 @@ class TestIbperfLib(unittest.TestCase):
 
     def test_latency_chart_uses_available_rows(self):
         latency = {'t_min': '10.66', 't_max': '13.76', 't_avg': '10.98', 't_stdev': '0.10', 't_99_pct': '12.01'}
-        results = {'ib_read_lat': {8192: {'server': {}, 'client': {0: latency}}}}
+        results = {'ib_read_lat': {'gpu_switch_gpu': {8192: {'server': {}, 'client': {0: latency}}}}}
         with tempfile.TemporaryDirectory() as temp_dir:
             chart_path = Path(temp_dir) / 'ib_lat_perf.xlsx'
             ibperf_lib.generate_ibperf_lat_chart(results, str(chart_path))
@@ -350,7 +474,7 @@ class TestIbperfLib(unittest.TestCase):
                 self.assertIn('10.98', chart.read('xl/worksheets/sheet1.xml').decode())
 
     def test_latency_chart_rejects_test_without_rows(self):
-        results = {'ib_read_lat': {8192: {'server': {}, 'client': {}}}}
+        results = {'ib_read_lat': {'gpu_switch_gpu': {8192: {'server': {}, 'client': {}}}}}
         with self.assertRaisesRegex(ValueError, 'No latency results for ib_read_lat'):
             ibperf_lib.generate_ibperf_lat_chart(results)
 
@@ -359,16 +483,18 @@ class TestIbperfLib(unittest.TestCase):
         worksheet = mock_workbook_class.return_value.add_worksheet.return_value
         res_dict = {
             'ib_write_lat': {
-                1024: {
-                    'node1': {
-                        i: {
-                            't_min': str(1.0 + i * 0.1),
-                            't_max': str(2.0 + i * 0.1),
-                            't_avg': str(1.5 + i * 0.1),
-                            't_stdev': str(0.1 + i * 0.01),
-                            't_99_pct': str(1.9 + i * 0.1),
+                'gpu_switch_gpu': {
+                    1024: {
+                        'node1': {
+                            i: {
+                                't_min': str(1.0 + i * 0.1),
+                                't_max': str(2.0 + i * 0.1),
+                                't_avg': str(1.5 + i * 0.1),
+                                't_stdev': str(0.1 + i * 0.01),
+                                't_99_pct': str(1.9 + i * 0.1),
+                            }
+                            for i in range(8)
                         }
-                        for i in range(8)
                     }
                 }
             }
@@ -1517,7 +1643,7 @@ class TestSampleConfigDuration(unittest.TestCase):
             {n: {} for n in nodes},
             '/opt/perftest/bin',
             config['msg_size_list'][0],
-            config['gid_index'],
+            '1',
             config['qp_count_list'][0],
             int(config['port_no']),
             duration,
@@ -1528,6 +1654,28 @@ class TestSampleConfigDuration(unittest.TestCase):
         _, client_cmd = phdl.exec_cmd_list.call_args_list[1].args[0]
         self.assertIn(f' -D {duration} ', client_cmd)
         self.assertLess(duration + PERFTEST_SETUP_HEADROOM_S, mock_wait.call_args.args[2])
+
+
+class TestSampleConfigGidIndex(unittest.TestCase):
+    def test_sample_gid_index_auto_selects_ipv4_mapped_roce_v2(self):
+        config = json.loads(SAMPLE_CONFIG.read_text())['ibperf']
+        table = (
+            'GIDENT|nic0|0|fe80:0000:0000:0000:0000:0000:0000:0001|RoCE v2|Ethernet\n'
+            'GIDENT|nic0|1|0000:0000:0000:0000:0000:ffff:c000:0201|RoCE v2|Ethernet\n'
+        )
+        probe = 'DEVICE:nic0\nLINK_LAYER:Ethernet\nGID:0000:0000:0000:0000:0000:ffff:c000:0201\nGID_TYPE:RoCE v2\n'
+        phdl = MagicMock()
+        phdl.exec.side_effect = [{'nodeA': table, 'nodeB': table}, {'nodeA': probe, 'nodeB': probe}]
+
+        with patch.object(ibperf_lib, 'fail_test') as fail:
+            result = ibperf_lib.resolve_gid_index(
+                phdl, {'nodeA': ['nic0'], 'nodeB': ['nic0']}, config['gid_index'], config['gid_type']
+            )
+
+        self.assertEqual(result, '1')
+        fail.assert_not_called()
+        self.assertEqual(phdl.exec.call_count, 2)
+        self.assertIn('gids/1', phdl.exec.call_args_list[1].args[0])
 
 
 AFM_FIXTURE = Path(__file__).parent / 'fixtures' / 'afmctl_show_device_mi450.json'
@@ -1970,25 +2118,27 @@ class TestDynamicIbperfCharts(unittest.TestCase):
     def bw_results(self, gpu_count=8):
         return {
             'ib_write_bw': {
-                size: {
-                    8: {
-                        node: {
-                            g: {
-                                'bw': str(100 * node_index + 10 * size_index + g + 1),
-                                'pps': str(1000 * node_index + 100 * size_index + g + 1),
+                'gpu_switch_gpu': {
+                    size: {
+                        8: {
+                            node: {
+                                g: {
+                                    'bw': str(100 * node_index + 10 * size_index + g + 1),
+                                    'pps': str(1000 * node_index + 100 * size_index + g + 1),
+                                }
+                                for g in range(gpu_count)
                             }
-                            for g in range(gpu_count)
+                            for node_index, node in enumerate(('node1', 'node2'))
                         }
-                        for node_index, node in enumerate(('node1', 'node2'))
                     }
+                    for size_index, size in enumerate((1024, 2048))
                 }
-                for size_index, size in enumerate((1024, 2048))
             }
         }
 
     def lat_results(self, gpu_count=8):
         data = {metric: '1.0' for metric in ('t_min', 't_max', 't_avg', 't_stdev', 't_99_pct')}
-        return {'ib_write_lat': {1024: {'node1': {g: dict(data) for g in range(gpu_count)}}}}
+        return {'ib_write_lat': {'gpu_switch_gpu': {1024: {'node1': {g: dict(data) for g in range(gpu_count)}}}}}
 
     @patch('xlsxwriter.Workbook')
     def test_bw_chart_8_gpu_golden(self, workbook_class):
@@ -2094,6 +2244,564 @@ class TestDynamicIbperfCharts(unittest.TestCase):
     def test_result_gpu_list(self):
         self.assertEqual(ibperf_lib._result_gpu_list([{}, {0: {}, 3: {}}]), [0, 1, 2, 3])
         self.assertEqual(ibperf_lib._result_gpu_list([{}, {}]), [])
+
+
+class TestConfiguredSweepMode(unittest.TestCase):
+    def test_defaults_to_list(self):
+        self.assertEqual(ibperf_lib.configured_sweep_mode({}), 'list')
+
+    def test_accepts_list_and_all(self):
+        for mode in ('list', 'all'):
+            self.assertEqual(ibperf_lib.configured_sweep_mode({'sweep_mode': mode}), mode)
+
+    def test_rejects_other_values(self):
+        for value in ('sizes', '', None, 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'sweep_mode'):
+                    ibperf_lib.configured_sweep_mode({'sweep_mode': value})
+
+
+class TestPerftestTimeouts(unittest.TestCase):
+    def test_list_mode_keeps_the_fixed_constants(self):
+        timeouts = ibperf_lib.perftest_timeouts('list', 10)
+        self.assertEqual(
+            timeouts,
+            {
+                'bw_exit': 10 + ibperf_lib.PERFTEST_EXIT_SLACK_S,
+                'lat_exit': ibperf_lib.PERFTEST_LAT_EXIT_TIMEOUT_S,
+                'bw_result': ibperf_lib.PERFTEST_BW_RESULT_TIMEOUT_S,
+                'lat_result': ibperf_lib.PERFTEST_LAT_RESULT_TIMEOUT_S,
+            },
+        )
+
+    def test_all_mode_adds_a_per_size_budget_to_all_four(self):
+        sweep = ibperf_lib.PERFTEST_ALL_SIZES_COUNT * ibperf_lib.PERFTEST_ALL_SIZES_BUDGET_S
+        timeouts = ibperf_lib.perftest_timeouts('all', 10)
+        self.assertEqual(timeouts['bw_exit'], ibperf_lib.PERFTEST_EXIT_SLACK_S + sweep)
+        self.assertEqual(timeouts['lat_exit'], ibperf_lib.PERFTEST_LAT_EXIT_TIMEOUT_S + sweep)
+        self.assertEqual(timeouts['bw_result'], ibperf_lib.PERFTEST_BW_RESULT_TIMEOUT_S + sweep)
+        self.assertEqual(timeouts['lat_result'], ibperf_lib.PERFTEST_LAT_RESULT_TIMEOUT_S + sweep)
+
+    def test_all_mode_ignores_duration(self):
+        self.assertEqual(ibperf_lib.perftest_timeouts('all', 10), ibperf_lib.perftest_timeouts('all', 7200))
+
+    def test_all_sizes_constants_match_the_perftest_sweep(self):
+        self.assertEqual(ibperf_lib.PERFTEST_ALL_SIZES_LAST, 2 ** (ibperf_lib.PERFTEST_ALL_SIZES_COUNT))
+
+
+BW_SWEEP_LOG = """\
+ allocated 8388608 bytes of GPU buffer
+ ---------------------------------------------------------------------------------------
+ #bytes     #iterations    BW peak[Gb/sec]    BW average[Gb/sec]   MsgRate[Mpps]
+ 2          5000             0.052286            0.052198            3.262379
+ 32         5000             0.84                0.83                3.25
+ 512        5000             13.2                13.1                3.20
+ 8388608    5000             391.40              390.10              0.005812
+ ---------------------------------------------------------------------------------------
+"""
+
+LAT_SWEEP_LOG = """\
+ allocated 8388608 bytes of GPU buffer
+ #bytes #iterations    t_min[usec]    t_max[usec]  t_typical[usec]    t_avg[usec]    t_stdev[usec]   99% percentile[usec]   99.9% percentile[usec]
+ 2       1000          1.10           9.50         1.20               1.25           0.10            1.80                   2.40
+ 32      1000          1.12           9.60         1.22               1.27           0.11            1.82                   2.42
+"""
+
+
+class TestParseSweepRows(unittest.TestCase):
+    def test_bw_rows_keyed_by_size_with_average_and_rate(self):
+        rows = ibperf_lib.parse_ib_bw_rows(BW_SWEEP_LOG)
+        self.assertEqual(sorted(rows), [2, 32, 512, 8388608])
+        self.assertEqual(rows[8388608], {'bw': '390.10', 'pps': '0.005812'})
+        self.assertEqual(rows[2], {'bw': '0.052198', 'pps': '3.262379'})
+
+    def test_bw_rows_are_anchored_so_size_2_does_not_match_32_or_512(self):
+        rows = ibperf_lib.parse_ib_bw_rows(
+            ' 32         5000   0.84   0.83   3.25\n 512        5000   13.2   13.1   3.20\n'
+        )
+        self.assertEqual(sorted(rows), [32, 512])
+
+    def test_bw_ignores_headers_and_other_numbers(self):
+        text = ' mtu 4096 qp 8\n #bytes #iterations BW peak[Gb/sec]\n 4096 5000 1.0 2.0 3.0 extra\n'
+        self.assertEqual(ibperf_lib.parse_ib_bw_rows(text), {})
+
+    def test_lat_rows_keyed_by_size_with_all_columns(self):
+        rows = ibperf_lib.parse_ib_lat_rows(LAT_SWEEP_LOG)
+        self.assertEqual(sorted(rows), [2, 32])
+        self.assertEqual(
+            rows[2],
+            {
+                't_min': '1.10',
+                't_max': '9.50',
+                't_typical': '1.20',
+                't_avg': '1.25',
+                't_stdev': '0.10',
+                't_99_pct': '1.80',
+                't_99_9_pct': '2.40',
+            },
+        )
+
+    def test_lat_does_not_read_bandwidth_rows(self):
+        self.assertEqual(ibperf_lib.parse_ib_lat_rows(BW_SWEEP_LOG), {})
+        self.assertEqual(ibperf_lib.parse_ib_bw_rows(LAT_SWEEP_LOG), {})
+
+
+class TestGetIbSweepRows(unittest.TestCase):
+    def setUp(self):
+        globals.error_list = []
+
+    def _read(self, outputs, **kwargs):
+        phdl = MagicMock()
+        phdl.exec.return_value = outputs
+        kwargs.setdefault('nodes', list(outputs))
+        with patch.object(ibperf_lib, 'fail_test') as mock_fail:
+            rows = ibperf_lib.get_ib_sweep_rows(
+                phdl, 'cat log', ibperf_lib.parse_ib_bw_rows, result_timeout=0, **kwargs
+            )
+        return rows, mock_fail
+
+    def test_complete_sweep_returns_every_size(self):
+        rows, mock_fail = self._read({'n1': BW_SWEEP_LOG})
+        self.assertEqual(sorted(rows['n1']), [2, 32, 512, 8388608])
+        mock_fail.assert_not_called()
+
+    def test_sweep_without_final_size_fails_with_last_size(self):
+        partial = BW_SWEEP_LOG.replace(
+            ' 8388608    5000             391.40              390.10              0.005812\n', ''
+        )
+        rows, mock_fail = self._read({'n1': partial + 'perftest_rc=0\n'})
+        self.assertEqual(sorted(rows['n1']), [2, 32, 512])
+        self.assertIn('ended before size 8388608; last size read: 512', mock_fail.call_args.args[0])
+
+    def test_unfinished_sweep_fails_after_timeout(self):
+        partial = ' allocated 8 bytes of GPU buffer\n 2 5000 0.1 0.1 3.0\n'
+        rows, mock_fail = self._read({'n1': partial})
+        self.assertEqual(rows, {})
+        self.assertIn('did not finish the all-sizes sweep', mock_fail.call_args.args[0])
+
+    def test_nonzero_exit_code_fails(self):
+        _rows, mock_fail = self._read({'n1': BW_SWEEP_LOG + 'perftest_rc=3\\n'.replace('\\n', '\n')})
+        mock_fail.assert_called_with('perftest instance None on node n1 exited with code 3')
+
+    def test_missing_gpu_buffer_fails_unless_not_expected(self):
+        host_log = BW_SWEEP_LOG.replace(
+            'allocated 8388608 bytes of GPU buffer', 'allocated 8388608 bytes of host buffer'
+        )
+        _rows, mock_fail = self._read({'n1': host_log})
+        self.assertIn('GPU Buffer allocation failed', mock_fail.call_args.args[0])
+        rows, mock_fail = self._read({'n1': host_log}, expect_gpu_buffer=False)
+        mock_fail.assert_not_called()
+        self.assertEqual(sorted(rows['n1']), [2, 32, 512, 8388608])
+
+    def test_only_result_nodes_must_report(self):
+        rows, mock_fail = self._read({'n1': BW_SWEEP_LOG, 'n2': BW_SWEEP_LOG}, result_nodes=['n2'])
+        self.assertEqual(sorted(rows), ['n2'])
+        mock_fail.assert_not_called()
+
+
+class TestPerftestCmdParts(unittest.TestCase):
+    def _parts(self, **kwargs):
+        args = dict(
+            app_path='/p',
+            test='ib_write_bw',
+            rdma_dev='rdma0',
+            local_cpus='0-63',
+            hip_dev=2,
+            gid_index=3,
+            port_no=1516,
+            msg_size=64,
+            sweep_mode='list',
+            use_gpu=True,
+            use_dmabuf=False,
+            bw=(10, 1),
+        )
+        args.update(kwargs)
+        return ibperf_lib._perftest_cmd_parts(**args)
+
+    def test_list_mode_bandwidth_uses_duration_and_size(self):
+        self.assertEqual(
+            ' '.join(self._parts()),
+            'numactl --physcpubind=0-63 --localalloc /p/ib_write_bw -d rdma0 --use_rocm=2 -x 3 '
+            '--report_gbits -b -F -D 10 -p 1516 -s 64 -q 1',
+        )
+
+    def test_all_mode_replaces_size_and_drops_duration(self):
+        cmd = ' '.join(self._parts(sweep_mode='all'))
+        self.assertIn(' -a ', cmd + ' ')
+        self.assertNotIn(' -s ', cmd)
+        self.assertNotIn(' -D ', cmd)
+
+    def test_all_mode_latency_uses_a_and_never_duration(self):
+        cmd = ' '.join(self._parts(test='ib_write_lat', bw=None, sweep_mode='all'))
+        self.assertTrue(cmd.endswith('-F -p 1516 -a'))
+
+    def test_without_gpu_there_is_no_rocm_or_dmabuf_flag(self):
+        cmd = ' '.join(self._parts(use_gpu=False, use_dmabuf=True))
+        self.assertNotIn('rocm', cmd)
+
+    def test_target_is_appended_last(self):
+        self.assertEqual(self._parts(target='10.0.0.1')[-1], '10.0.0.1')
+
+
+class TestPathAwareRunners(IbPerfCommandFixtures, unittest.TestCase):
+    def _single_node(self):
+        self.bck_nic_dict = {'node1': {}}
+        self.phdl.all.reachable_hosts = ['node1']
+
+    def test_loopback_bandwidth_runs_server_then_client_on_one_node(self):
+        self._single_node()
+        with patch.object(ibperf_lib, '_check_loopback_server_log'):
+            result = self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        calls = self.phdl.exec_cmd_list.call_args_list
+        self.assertEqual(len(calls), 18)
+        self.assertEqual(calls[0].args[0], ['echo "sleep 1" >> /tmp/ib_cmds_file.txt'])
+        self.assertEqual(calls[9].args[0], ['echo "sleep 5" >> /tmp/ib_cmds_file.txt'])
+        for g in range(8):
+            base = f'-d rdma{g}'
+            tail = f'-x 3 --report_gbits -b -F -D 60 -p {1516 + g} -s 64 -q 8'
+            server = calls[1 + g].args[0][0]
+            client = calls[10 + g].args[0][0]
+            self.assertIn(f'{base} {tail}; echo perftest_rc=', server)
+            self.assertIn(f'/tmp/ib_perf_server_{g}_logs', server)
+            self.assertNotIn('use_rocm', server)
+            self.assertIn(f'{base} --use_rocm={g} {tail} 127.0.0.1; echo perftest_rc=', client)
+            self.assertIn(f'/tmp/ib_perf_client_{g}_logs', client)
+        self.assertEqual({n: set(result[n]) for n in result}, {'node1': set(range(8))})
+
+    def test_loopback_results_are_read_from_client_logs(self):
+        self._single_node()
+        with patch.object(ibperf_lib, '_check_loopback_server_log') as check_server:
+            self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        read_cmds = [c.args[2] for c in ibperf_lib.get_ib_bw_pps.call_args_list]
+        self.assertEqual(read_cmds, [f'cat /tmp/ib_perf_client_{g}_logs' for g in range(8)])
+        self.assertEqual(check_server.call_count, 8)
+
+    def test_loopback_needs_no_node_pair(self):
+        self._single_node()
+        with patch.object(ibperf_lib, '_check_loopback_server_log'):
+            result = self.run_bandwidth(path_type='loopback', node_pairs=[])
+        self.assertEqual(set(result), {'node1'})
+
+    def test_loopback_runs_every_node_on_its_own(self):
+        with patch.object(ibperf_lib, '_check_loopback_server_log'):
+            result = self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        self.assertEqual(set(result), {'node1', 'node2'})
+        self.assertEqual(len(self.phdl.exec_cmd_list.call_args_list), 18)
+        self.assertEqual(len(self.phdl.exec_cmd_list.call_args_list[1].args[0]), 2)
+
+    def test_loopback_excludes_a_node_with_an_unmapped_gpu(self):
+        del self.hip_dev_dict['node2']['card3']
+        with patch.object(ibperf_lib, '_check_loopback_server_log'):
+            result = self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        self.assertEqual(set(result), {'node1'})
+        self.assertIn('node2', globals.error_list[0])
+        self.assertNotIn('node2', self.bck_nic_dict)
+
+    def test_loopback_with_every_node_unmapped_runs_nothing(self):
+        for node in ('node1', 'node2'):
+            del self.hip_dev_dict[node]['card0']
+        result = self.run_bandwidth(use_dmabuf=False, path_type='loopback')
+        self.assertEqual(result, {})
+        self.phdl.exec_cmd_list.assert_not_called()
+        self.assertEqual(self.bck_nic_dict, {})
+        self.assertEqual(len(globals.error_list), 2)
+
+    def test_prepare_loopback_nodes_returns_no_roles_and_no_cards_when_none_is_usable(self):
+        with patch.object(ibperf_lib, 'fail_test'):
+            roles, cards, excluded = ibperf_lib._prepare_loopback_nodes(
+                ['node1', 'node2'], self.gpu_nic_dict, {}, self.hip_dev_dict, 'ib_write_bw'
+            )
+        self.assertEqual((roles, cards, excluded), ({}, [], ['node1', 'node2']))
+
+    def test_loopback_server_log_errors_and_exit_code_fail(self):
+        phdl = MagicMock()
+        phdl.exec.return_value = {'node1': 'Failed to init\nperftest_rc=2\n'}
+        with patch.object(ibperf_lib, 'fail_test') as mock_fail:
+            ibperf_lib._check_loopback_server_log(phdl, 4, ['node1'])
+        phdl.exec.assert_called_once_with('cat /tmp/ib_perf_server_4_logs', print_console=False)
+        self.assertEqual(
+            [c.args[0] for c in mock_fail.call_args_list],
+            [
+                'IB Test failed - Error patterns seen on loopback server of node node1',
+                'perftest instance 4 on node node1 exited with code 2',
+            ],
+        )
+
+    def test_nic_switch_nic_drops_gpu_flags_and_gpu_buffer_check(self):
+        self.run_bandwidth(path_type='nic_switch_nic')
+        for cmd in self.commands():
+            self.assertNotIn('use_rocm', cmd)
+        for call in ibperf_lib.get_ib_bw_pps.call_args_list:
+            self.assertIs(call.kwargs['expect_gpu_buffer'], False)
+
+    def test_nic_switch_nic_latency_drops_gpu_flags(self):
+        self.run_latency(path_type='nic_switch_nic')
+        for cmd in self.commands():
+            self.assertNotIn('use_rocm', cmd)
+        self.assertIs(ibperf_lib.get_ib_lat_numb.call_args.kwargs['expect_gpu_buffer'], False)
+
+    def test_default_path_does_not_pass_new_read_arguments(self):
+        self.run_bandwidth(use_dmabuf=False)
+        self.assertNotIn('expect_gpu_buffer', ibperf_lib.get_ib_bw_pps.call_args.kwargs)
+        self.assertNotIn('result_timeout', ibperf_lib.get_ib_bw_pps.call_args.kwargs)
+
+    def test_loopback_read_latency_reads_every_node_not_clients_only(self):
+        self._single_node()
+        with patch.object(ibperf_lib, '_check_loopback_server_log'):
+            self.run_latency_test_named('ib_read_lat', path_type='loopback')
+        self.assertIsNone(ibperf_lib.get_ib_lat_numb.call_args.kwargs['result_nodes'])
+        self.assertEqual(ibperf_lib.get_ib_lat_numb.call_args.args[2], 'cat /tmp/ib_perf_client_7_logs')
+
+    def run_latency_test_named(self, name, **kwargs):
+        kwargs.setdefault('hip_dev_dict', self.hip_dev_dict)
+        return ibperf_lib.run_ib_perf_lat_test(
+            self.phdl,
+            name,
+            self.gpu_numa_dict,
+            self.gpu_nic_dict,
+            self.bck_nic_dict,
+            '/opt/perftest/bin',
+            64,
+            3,
+            **kwargs,
+        )
+
+    def test_invalid_path_type_or_sweep_mode_raises(self):
+        with self.assertRaisesRegex(ValueError, 'path_type'):
+            self.run_bandwidth(path_type='bogus')
+        with self.assertRaisesRegex(ValueError, 'sweep_mode'):
+            self.run_latency(sweep_mode='bogus')
+        self.phdl.exec_cmd_list.assert_not_called()
+
+
+class TestAllSizesRunners(IbPerfCommandFixtures, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.exit_wait = patch.object(ibperf_lib, 'wait_for_perftest_exit', return_value=[])
+        self.exit_wait.start()
+        self.addCleanup(self.exit_wait.stop)
+
+    def _rows(self, row):
+        sizes = [2, 8388608]
+
+        def read(phdl, cmd, parse_rows, **kwargs):
+            return {node: {size: row for size in sizes} for node in kwargs['nodes']}
+
+        return patch.object(ibperf_lib, 'get_ib_sweep_rows', side_effect=read)
+
+    def test_bandwidth_a_run_has_no_duration_and_returns_results_by_size(self):
+        with self._rows({'bw': '1.0', 'pps': '2.0'}) as read:
+            result = self.run_bandwidth(use_dmabuf=False, sweep_mode='all')
+        for cmd in self.commands():
+            self.assertIn(' -a -q 8', cmd)
+            self.assertNotIn(' -D ', cmd)
+            self.assertNotIn(' -s ', cmd)
+        self.assertEqual(sorted(result), [2, 8388608])
+        self.assertEqual(set(result[2]), {'node1', 'node2'})
+        self.assertEqual(result[8388608]['node1'][7], {'bw': '1.0', 'pps': '2.0'})
+        self.assertEqual(read.call_count, 8)
+        self.assertEqual(read.call_args.args[2], ibperf_lib.parse_ib_bw_rows)
+
+    def test_bandwidth_a_run_sizes_all_timeouts_from_the_sweep(self):
+        timeouts = ibperf_lib.perftest_timeouts('all')
+        with self._rows({'bw': '1.0', 'pps': '2.0'}) as read:
+            self.run_bandwidth(use_dmabuf=False, sweep_mode='all', duration=7200)
+        self.assertEqual(ibperf_lib.wait_for_perftest_exit.call_args.args[2], timeouts['bw_exit'])
+        self.assertEqual(read.call_args.kwargs['result_timeout'], timeouts['bw_result'])
+
+    def test_latency_a_run_returns_results_by_size_with_latency_timeouts(self):
+        timeouts = ibperf_lib.perftest_timeouts('all')
+        row = dict.fromkeys(ibperf_lib._LAT_KEYS, '1.0')
+        with self._rows(row) as read:
+            result = self.run_latency(use_dmabuf=False, sweep_mode='all')
+        for cmd in self.commands():
+            self.assertIn(' -a', cmd)
+            self.assertNotIn(' -s ', cmd)
+        self.assertEqual(sorted(result), [2, 8388608])
+        self.assertEqual(ibperf_lib.wait_for_perftest_exit.call_args.args[2], timeouts['lat_exit'])
+        self.assertEqual(read.call_args.kwargs['result_timeout'], timeouts['lat_result'])
+        self.assertEqual(read.call_args.args[2], ibperf_lib.parse_ib_lat_rows)
+
+    def test_list_mode_exit_wait_keeps_todays_constants(self):
+        self.run_bandwidth(use_dmabuf=False, duration=10)
+        self.assertEqual(ibperf_lib.wait_for_perftest_exit.call_args.args[2], 10 + ibperf_lib.PERFTEST_EXIT_SLACK_S)
+        self.run_latency(use_dmabuf=False)
+        self.assertEqual(ibperf_lib.wait_for_perftest_exit.call_args.args[2], ibperf_lib.PERFTEST_LAT_EXIT_TIMEOUT_S)
+
+    def test_loopback_a_run_uses_role_named_logs(self):
+        self.bck_nic_dict = {'node1': {}}
+        self.phdl.all.reachable_hosts = ['node1']
+        with self._rows({'bw': '1.0', 'pps': '2.0'}) as read, patch.object(ibperf_lib, '_check_loopback_server_log'):
+            self.run_bandwidth(use_dmabuf=False, sweep_mode='all', path_type='loopback')
+        self.assertEqual(read.call_args.args[1], 'cat /tmp/ib_perf_client_7_logs')
+
+
+class TestPathChartSheets(unittest.TestCase):
+    def _bw(self, node):
+        return {1024: {1: {node: {0: {'pps': '1.0', 'bw': '2.0'}}}}}
+
+    @patch('xlsxwriter.Workbook')
+    def test_bw_chart_has_one_sheet_per_path_with_short_names(self, workbook_class):
+        results = {
+            'ib_write_bw': {'loopback': self._bw('node1'), 'nic_switch_nic': self._bw('node1')},
+            'ib_send_bw': {'gpu_switch_gpu': self._bw('node1')},
+        }
+        ibperf_lib.generate_ibperf_bw_chart(results, 'test.xlsx', dmabuf_dict={'ib_write_bw': True})
+        names = [c.args[0] for c in workbook_class.return_value.add_worksheet.call_args_list]
+        self.assertEqual(names, ['ib_write_bw_lb_qp_1', 'ib_write_bw_n2n_qp_1', 'ib_send_bw_qp_1'])
+        self.assertTrue(all(len(name) <= 31 for name in names))
+        worksheet = workbook_class.return_value.add_worksheet.return_value
+        worksheet.merge_range.assert_any_call(
+            'A1:F1', 'Test ib_write_bw_lb - BW, MPPS Numbers for 1 QPs (DMA-BUF on)', ANY
+        )
+
+    @patch('xlsxwriter.Workbook')
+    def test_lat_chart_has_one_sheet_per_path(self, workbook_class):
+        row = {m: '1.0' for m in ('t_min', 't_max', 't_avg', 't_stdev', 't_99_pct')}
+        results = {
+            'ib_write_lat': {'loopback': {1024: {'node1': {0: row}}}, 'gpu_switch_gpu': {1024: {'node1': {0: row}}}}
+        }
+        ibperf_lib.generate_ibperf_lat_chart(results, 'test.xlsx')
+        names = [c.args[0] for c in workbook_class.return_value.add_worksheet.call_args_list]
+        self.assertEqual(names, ['ib_write_lat_lb_lat', 'ib_write_lat_g2g_lat'])
+
+
+class TestGetInstanceLinkSpeeds(unittest.TestCase):
+    def setUp(self):
+        self.gpu_nic = {
+            'n1': {'card0': {'rdma_dev': 'r0'}, 'card10': {'rdma_dev': 'r10'}, 'card2': {'rdma_dev': 'r2'}},
+        }
+        self.rdma = {'n1': {'r0': {'eth_device': 'e0'}, 'r2': {'eth_device': 'e2'}, 'r10': {'eth_device': 'e10'}}}
+
+    def _speeds(self, output):
+        phdl = MagicMock()
+        phdl.exec.return_value = {'n1': output}
+        return ibperf_lib.get_instance_link_speeds(phdl, self.gpu_nic, self.rdma), phdl
+
+    def test_speed_follows_card_order_not_name_order(self):
+        output = 'e0 speed=400000 operstate=up flags=0x1003\ne2 speed=200000 operstate=up flags=0x1003\ne10 speed=100000 operstate=up flags=0x1003\n'
+        speeds, phdl = self._speeds(output)
+        self.assertEqual(speeds, {'n1': {0: 400000, 1: 200000, 2: 100000}})
+        self.assertIn('/sys/class/net/$i', phdl.exec.call_args.args[0])
+
+    def test_unreadable_or_unknown_speed_is_none(self):
+        output = 'e0 speed=400000 operstate=up flags=0x1003\ne2 speed= operstate=down flags=0x1002\ne10 speed=-1 operstate=down flags=0x1002\n'
+        self.assertEqual(self._speeds(output)[0], {'n1': {0: 400000, 1: None, 2: None}})
+
+    def test_native_infiniband_without_a_netdev_is_none(self):
+        self.rdma['n1']['r2']['eth_device'] = None
+        output = 'e0 speed=400000 operstate=up flags=0x1003\ne10 speed=400000 operstate=up flags=0x1003\n'
+        self.assertEqual(self._speeds(output)[0], {'n1': {0: 400000, 1: None, 2: 400000}})
+
+
+class TestVerifyPathPeakBw(unittest.TestCase):
+    BARS = {'loopback': {400000: 390.0}, 'gpu_switch_gpu': {400000: 770.0}}
+    SPEEDS = {'n1': {0: 400000, 1: 400000}}
+
+    def _verify(self, results, path='loopback', speeds=None, bars=None, expected_speed=None):
+        with patch.object(ibperf_lib, 'fail_test') as mock_fail:
+            verdicts = ibperf_lib.verify_path_peak_bw(
+                'ib_write_bw',
+                path,
+                8,
+                results,
+                speeds or self.SPEEDS,
+                self.BARS if bars is None else bars,
+                expected_speed,
+            )
+        return verdicts, mock_fail
+
+    def test_peak_across_sizes_decides_not_the_largest_size(self):
+        results = {
+            2: {'n1': {0: {'bw': '100'}, 1: {'bw': '395'}}},
+            65536: {'n1': {0: {'bw': '391.5'}, 1: {'bw': '200'}}},
+            8388608: {'n1': {0: {'bw': '50'}, 1: {'bw': '60'}}},
+        }
+        verdicts, mock_fail = self._verify(results)
+        mock_fail.assert_not_called()
+        self.assertEqual(
+            [(v['instance'], v['peak'], v['size'], v['ok']) for v in verdicts],
+            [(0, 391.5, 65536, True), (1, 395.0, 2, True)],
+        )
+
+    def test_instance_below_the_bar_fails_with_its_peak_and_size(self):
+        results = {2: {'n1': {0: {'bw': '380'}, 1: {'bw': '400'}}}, 4: {'n1': {0: {'bw': '389.9'}, 1: {'bw': '1'}}}}
+        verdicts, mock_fail = self._verify(results)
+        self.assertEqual([v['ok'] for v in verdicts], [False, True])
+        message = mock_fail.call_args.args[0]
+        self.assertIn('node n1 GPU 0', message)
+        self.assertIn('peak 389.90 Gbps (at msg_size 4)', message)
+        self.assertIn('below the 390 Gbps bar for a 400000 Mb/s NIC', message)
+        mock_fail.assert_called_once()
+
+    def test_bar_is_chosen_by_path(self):
+        results = {2: {'n1': {0: {'bw': '500'}, 1: {'bw': '500'}}}}
+        self.assertTrue(all(v['ok'] for v in self._verify(results, 'loopback')[0]))
+        verdicts, mock_fail = self._verify(results, 'gpu_switch_gpu')
+        self.assertFalse(any(v['ok'] for v in verdicts))
+        self.assertEqual(mock_fail.call_count, 2)
+
+    def test_path_without_bars_is_not_gated(self):
+        for bars in ({}, {'nic_switch_nic': {400000: 770.0}}, None):
+            with self.subTest(bars=bars):
+                verdicts, mock_fail = self._verify({2: {'n1': {0: {'bw': '1'}}}}, bars=bars if bars is not None else {})
+                self.assertIsNone(verdicts)
+                mock_fail.assert_not_called()
+
+    def test_speed_without_a_bar_fails_so_a_degraded_link_cannot_pass(self):
+        results = {2: {'n1': {0: {'bw': '1'}, 1: {'bw': '1'}}}}
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: 200000, 1: 400000}})
+        self.assertEqual([(v['instance'], v['bar'], v['ok']) for v in verdicts], [(0, None, False), (1, 390.0, False)])
+        messages = [c.args[0] for c in mock_fail.call_args_list]
+        self.assertIn('node n1 GPU 0: no loopback bar for a 200000 Mb/s NIC (path_bars has [400000])', messages[0])
+
+    def test_unreadable_speed_without_nic_link_speed_fails(self):
+        results = {2: {'n1': {0: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: None}})
+        self.assertEqual([(v['speed'], v['bar'], v['ok']) for v in verdicts], [(None, None, False)])
+        self.assertIn('link speed could not be read and nic_link_speed is not set', mock_fail.call_args.args[0])
+
+    def test_speed_other_than_nic_link_speed_fails_even_when_a_bar_exists_for_it(self):
+        bars = {'loopback': {400000: 390.0, 200000: 190.0}}
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(
+            results, speeds={'n1': {0: 200000, 1: 400000}}, bars=bars, expected_speed=400000
+        )
+        self.assertEqual(
+            [(v['instance'], v['speed'], v['bar'], v['ok']) for v in verdicts],
+            [(0, 200000, None, False), (1, 400000, 390.0, True)],
+        )
+        mock_fail.assert_called_once()
+        self.assertIn(
+            'node n1 GPU 0: link speed 200000 Mb/s does not match nic_link_speed 400000 Mb/s',
+            mock_fail.call_args.args[0],
+        )
+
+    def test_unreadable_speed_is_taken_as_nic_link_speed_and_gated(self):
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '100'}}}}
+        verdicts, mock_fail = self._verify(results, speeds={'n1': {0: None, 1: None}}, expected_speed=400000)
+        self.assertEqual(
+            [(v['speed'], v['bar'], v['ok']) for v in verdicts], [(400000, 390.0, True), (400000, 390.0, False)]
+        )
+        mock_fail.assert_called_once()
+        self.assertIn('is below the 390 Gbps bar', mock_fail.call_args.args[0])
+
+    def test_matching_nic_link_speed_changes_nothing(self):
+        results = {2: {'n1': {0: {'bw': '999'}, 1: {'bw': '999'}}}}
+        verdicts, mock_fail = self._verify(results, expected_speed=400000)
+        self.assertTrue(all(v['ok'] for v in verdicts))
+        mock_fail.assert_not_called()
+
+    def test_no_results_fails(self):
+        verdicts, mock_fail = self._verify({})
+        self.assertEqual(verdicts, [])
+        self.assertIn('No BW results', mock_fail.call_args.args[0])
+
+    def test_invalid_bw_values_fail_and_are_ignored(self):
+        results = {2: {'n1': {0: {'bw': 'nan'}, 1: {'bw': '400'}}}}
+        verdicts, mock_fail = self._verify(results)
+        self.assertEqual([v['instance'] for v in verdicts], [1])
+        self.assertIn('Invalid BW', mock_fail.call_args.args[0])
 
 
 if __name__ == '__main__':

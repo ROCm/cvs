@@ -20,6 +20,16 @@ from cvs.lib.inference.utils.vllm_metrics import (
 from cvs.lib.inference.utils.vllm_server_metrics import to_prom_metrics
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
 from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
+from cvs.lib.inference.vllm_wide_ep import (
+    GPU_COUNT_CMD,
+    GPU_COUNT_TIMEOUT_SEC,
+    MORI_CHECK_CMD,
+    MORI_CHECK_TIMEOUT_SEC,
+    mori_failures,
+    wide_ep_enabled,
+    wide_ep_gpu_failures,
+    wide_ep_uses_mori,
+)
 from cvs.lib.utils.gpu import (
     agg_readings,
     capture_gpu_metrics,
@@ -42,7 +52,7 @@ VLLM_JUNIT_PROPERTY = "cvs_vllm_metrics_v1"
 
 def pytest_generate_tests(metafunc):
     config_file = metafunc.config.getoption("config_file")
-    if not config_file:
+    if not config_file or not pathlib.Path(config_file).is_file():
         return
     variant = load_variant(config_file, {}, warn=False)
     runs = variant.resolved_runs()
@@ -94,9 +104,42 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
         pytest.fail("support matrix gate blocked this run: " + "; ".join(result.violations))
 
 
+def wide_ep_mori(orch, variant_config, lifecycle, request):
+    """Wide-EP with a MoRI all-to-all backend: check that every node's container can import mori."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    if not wide_ep_enabled(variant_config):
+        pytest.skip("wide-EP is not enabled (needs server_params.ep and server_params.dp > 1)")
+    if not wide_ep_uses_mori(variant_config):
+        pytest.skip("engine_args.all2all_backend is not a mori backend")
+    started = time.monotonic()
+    try:
+        out = orch.exec(MORI_CHECK_CMD, timeout=MORI_CHECK_TIMEOUT_SEC, detailed=True)
+    except Exception:
+        lifecycle.failed = True
+        raise
+    lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)
+    failures = mori_failures(out)
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
+
+
+def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
+    started = time.monotonic()
+    out = orch.exec(GPU_COUNT_CMD, timeout=GPU_COUNT_TIMEOUT_SEC)
+    lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
+    failures = wide_ep_gpu_failures(out, tp=variant_config.server_params.tp, nnodes=nnodes)
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("wide-EP GPU count check failed:\n" + "\n".join(failures))
+
+
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
+    if wide_ep_enabled(variant_config):
+        _check_wide_ep_gpus(orch, variant_config, len(vllm_targets[0]), lifecycle, request)
     if len(vllm_targets[0]) == 1:
         lifecycle.ib_hcas = []
         return

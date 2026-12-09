@@ -65,6 +65,17 @@ class Orchestrator(ABC):
         """Execute a command on the host OS, bypassing runtime environments."""
         pass
 
+    def exec_on_host_isolated(self, cmd, hosts, timeout=None, detailed=False, print_console=True):
+        """
+        Execute on the host OS through a handle built for ``hosts`` alone.
+
+        Reaches every host in ``hosts`` even if the shared handle has pruned it as
+        unreachable, and leaves the shared handle's reachable set unchanged. Not abstract:
+        an orchestrator that keeps no pooled handles can rely on ``exec_on_host``, which is
+        what this default does.
+        """
+        return self.exec_on_host(cmd, hosts=hosts, timeout=timeout, detailed=detailed, print_console=print_console)
+
     def exec_cmd_list(self, cmd_list, timeout=None, print_console=True):
         """
         Run different commands on hosts using the orchestrator's execution strategy.

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "profile_id": "vllm_rundeck",
   "suite_id": "vllm",
+  "area": "Inference",
   "metric_contract": {"id": "vllm-bare", "version": 1},
   "report_basename": "vllm_run_deck",
   "title": "vLLM Run Deck",
@@ -17,6 +18,7 @@
     "lifecycle": "lifecycle"
   },
   "hooks": {
+    "run_card_display": "cvs.lib.report.profiles.hooks.vllm_run_card:vllm_run_card_display",
     "tier_metric_specs": "cvs.lib.inference.utils.vllm_metrics:tier_metric_specs",
     "metric_units": "cvs.lib.inference.utils.vllm_metrics:METRIC_UNITS",
     "metric_categories": "cvs.lib.inference.utils.vllm_metrics:METRIC_CATEGORIES",

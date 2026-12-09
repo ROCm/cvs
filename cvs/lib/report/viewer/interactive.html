@@ -216,9 +216,11 @@ footer.page-foot { text-align: center; margin-top: 2rem; }
   .chart-grid { grid-template-columns: 1fr; }
 }
 </style>
+__THEME_HEAD__
 </head>
 <body>
 <div class="wrap" id="top">
+__THEME_HEADER__
 <header class="hero">
   <div>
     <h1>__TITLE__</h1>
@@ -1320,7 +1322,7 @@ function dpAttentionLabel() {
   const launch = String((reportData.provenance || {}).launch_summary || '');
   const server = String((reportData.panels || {}).launch?.server_cmd || '');
   const blob = (launch + ' ' + server).toLowerCase();
-  if (/(-dp\b|dp_attention|atom_dp_size|--enable-dp)/.test(blob)) return 'True';
+  if (/(-dp\b|dp_attention|atom_dp_size|--enable-dp|--data-parallel-size)/.test(blob)) return 'True';
   return 'False';
 }
 
@@ -1378,6 +1380,13 @@ function inputPerGpuThroughput(cell, totalPg, outputPg) {
   return null;
 }
 
+// Wide-EP vLLM runs use data-parallel attention and no pipeline stages, so their
+// run card reports EP in the slot PP would otherwise take.
+function parallelismRows(rc, pp) {
+  if (rc.EP) return [['Expert Parallelism', String(rc.EP)]];
+  return [['Pipeline Parallelism', String(pp)], ['Expert Parallelism', '1']];
+}
+
 function buildInteractivityTooltipMeta(cell, interactivity, totalPg) {
   const rc = runCardMap();
   const prov = reportData.provenance || {};
@@ -1399,8 +1408,7 @@ function buildInteractivityTooltipMeta(cell, interactivity, totalPg) {
       ['Output Token Throughput per GPU', fmtTooltipNum(outputPg, 3)],
       ['Total GPUs', totalGpus != null ? String(totalGpus) : '—'],
       ['Tensor Parallelism', tp != null ? String(tp) : '—'],
-      ['Pipeline Parallelism', String(pp)],
-      ['Expert Parallelism', '1'],
+      ...parallelismRows(rc, pp),
       ['DP Attention', dpAttentionLabel()],
       ['Concurrency', String(cell.concurrency)],
       ['Precision', precisionLabel(cell)],
@@ -2042,6 +2050,19 @@ function buildComparisonCharts(rows) {
 function buildCharts(rows) {
   destroyCharts();
   const chartsPanel = $('charts');
+  if (typeof Chart === 'undefined') {
+    $('comparison-block').style.display = 'none';
+    $('margin-block').style.display = 'none';
+    if (!$('charts-unavailable')) {
+      const note = document.createElement('p');
+      note.id = 'charts-unavailable';
+      note.className = 'subsection-hint';
+      note.textContent = 'Chart.js could not be loaded; the tables below have the same data.';
+      chartsPanel.appendChild(note);
+    }
+    chartsPanel.style.display = 'block';
+    return;
+  }
 
   buildInteractivityChart(rows);
   buildStepCharts(rows);

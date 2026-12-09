@@ -211,7 +211,11 @@ def should_skip_individual_test(rvs_version_str, rvs_test_level):
         return (False, None)
 
     # Skip individual tests if RVS >= 1.3.0 and level != 0
-    return (True, f"RVS version {rvs_version_str} >= 1.3.0: Running LEVEL-{rvs_test_level} test instead")
+    reason = (
+        f"RVS version {rvs_version_str} >= 1.3.0: the combined LEVEL-{rvs_test_level} test "
+        "(test_rvs_level_config) covers this module. Set rvs_test_level=0 to run individual module tests instead"
+    )
+    return (True, reason)
 
 
 def get_gpu_device_name(orch):

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from cvs.lib.report.accuracy_lifecycle import extract_accuracy_from_lifecycle
 from cvs.lib.report.cell_build import CellRecordBuilder, numeric_token, sweep_result_sort_key
 from cvs.lib.report.panels.panel_builder import ComparisonPanelBuilder
+from cvs.lib.report.platform_info import add_platform_rows
 from cvs.lib.report.provenance import ProvenanceCollector
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
 from cvs.lib.report.sweep_shape import (
@@ -188,6 +189,7 @@ class InferencePayloadBuilder:
         self,
         variant_config,
         prov: dict[str, str],
+        generated=None,
     ) -> tuple[list[tuple[str, str, bool]], str, str]:
         raw_run_card = self.config.run_card_display_builder(variant_config, prov)
         run_card_notes = ""
@@ -203,9 +205,10 @@ class InferencePayloadBuilder:
             (label, value, is_link) for label, value, is_link in run_card_display if label != "CVS version"
         ]
         display_labels = {label for label, _value, _link in run_card_display}
+        run_card_display = add_platform_rows(run_card_display, prov)
         if prov.get("cvs_version") and "CVS" not in display_labels:
             run_card_display.append(("CVS", str(prov["cvs_version"]), False))
-        generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        generated_at = (generated or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
         if "Generated" not in display_labels:
             run_card_display.append(("Generated", generated_at, False))
         return run_card_display, run_card_notes, generated_at
@@ -342,7 +345,9 @@ def build_run_card_display(
     config: InferenceReportConfig,
     variant_config,
     prov: dict[str, str],
+    generated=None,
 ) -> tuple[list[tuple[str, str, bool]], str, str]:
+    """Return run card rows, notes, and ``generated_at``, formatted from ``generated`` (UTC; default now)."""
     return InferencePayloadBuilder(
         InferencePayloadContext(
             config=config,
@@ -350,7 +355,7 @@ def build_run_card_display(
             inf_res_dict={},
             lifecycle_report={},
         )
-    )._build_run_card_display(variant_config, prov)
+    )._build_run_card_display(variant_config, prov, generated=generated)
 
 
 def build_inference_report_payload(

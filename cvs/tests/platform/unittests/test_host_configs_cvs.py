@@ -9,7 +9,7 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from _pytest.outcomes import Failed
+from _pytest.outcomes import Failed, Skipped
 
 from cvs.lib import globals
 from cvs.tests.platform import host_configs_cvs as suite
@@ -26,24 +26,72 @@ def _orch(outputs):
     return orch
 
 
+SESSION_START_EPOCHS = {'n1': '1790000000\n', 'n2': '1790000000\n'}
+
+
+def _journal_entry(message, priority='3', facility='0'):
+    return json.dumps(
+        {
+            'MESSAGE': message,
+            'PRIORITY': priority,
+            'SYSLOG_FACILITY': facility,
+            '__REALTIME_TIMESTAMP': '1790000001000000',
+        }
+    )
+
+
+RING_GFX_TIMEOUT = _journal_entry('amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout')
+FATAL_GPU_INIT = _journal_entry('amdgpu: Fatal error during GPU init', priority='4', facility='1')
+JOURNAL_DENIED = 'CVS_CMD_DENIED sudo: a password is required'
+JOURNAL_NOTICE = 'No journal files were opened due to insufficient permissions.'
+
+
 class TestCheckDmesgDriverErrors(unittest.TestCase):
     def setUp(self):
         globals.error_list = []
 
-    def test_dmesg_reads_disable_console_echo(self):
-        orch = _orch({'n1': '\n', 'n2': '\n'})
-        suite.test_check_dmesg_driver_errors(orch, {}, None, {}, None)
+    def _run(self, outputs, start_epochs=SESSION_START_EPOCHS):
+        orch = _orch(outputs)
+        host_res_dict = {}
+        suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None, start_epochs)
+        return orch
+
+    def test_journal_read_is_bounded_by_session_start_and_tries_without_sudo_first(self):
+        orch = self._run({'n1': '\n', 'n2': '\n'})
         orch.all.exec.assert_called_once()
         self.assertIs(orch.all.exec.call_args.kwargs['print_console'], False)
-        self.assertIn('--time-format iso -x', orch.all.exec.call_args.args[0])
+        command = orch.all.exec.call_args.args[0]
+        self.assertIn('journalctl -k -o json --no-pager --all --since @1790000000', command)
+        self.assertIn('journalctl -k -o json --no-pager -n 1 | grep -q .', command)
+        self.assertLess(command.index('journalctl -k'), command.index('sudo -n journalctl -k'))
+        self.assertNotIn('dmesg', command)
 
-    def test_dmesg_driver_error_fails(self):
-        line = 'kern  :err   : 2026-09-30T16:38:51,000000+00:00 amdgpu 0000:05:00.0: amdgpu: [drm] *ERROR* ring gfx timeout'
-        orch = _orch({'n1': line + '\n', 'n2': '\n'})
-        host_res_dict = {}
+    def test_kernel_ring_timeout_in_journal_fails(self):
         with self.assertRaises(Failed):
-            suite.test_check_dmesg_driver_errors(orch, {}, host_res_dict, {}, None)
+            self._run({'n1': RING_GFX_TIMEOUT + '\n', 'n2': '\n'})
         self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_journal_fatal_error_after_session_start_fails(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': FATAL_GPU_INIT + '\n', 'n2': '\n'})
+        self.assertTrue(any('n1' in message for message in globals.error_list))
+
+    def test_node_without_journal_access_is_reported_as_denied(self):
+        with self.assertRaises(Failed):
+            self._run({'n1': JOURNAL_DENIED + '\n', 'n2': '\n'})
+        self.assertTrue(any('could not run on node n1' in message for message in globals.error_list))
+        self.assertFalse(any('n2' in message for message in globals.error_list))
+
+    def test_journalctl_notice_before_a_successful_read_is_not_a_denial(self):
+        self._run({'n1': JOURNAL_NOTICE + '\n', 'n2': '\n'})
+        self.assertEqual(globals.error_list, [])
+
+    def test_missing_start_time_fails_without_reading_the_log(self):
+        orch = _orch({'n1': '\n', 'n2': '\n'})
+        with self.assertRaises(Failed):
+            suite.test_check_dmesg_driver_errors(orch, {}, {}, {}, None, {'n1': 'garbage\n'})
+        orch.all.exec.assert_not_called()
+        self.assertTrue(any('start time' in message for message in globals.error_list))
 
 
 class TestCheckBeNicLinkSpeed(unittest.TestCase):
@@ -246,6 +294,205 @@ class TestCheckIfoeSwDetails(unittest.TestCase):
             suite.test_check_ifoe_sw_details(orch, config, host_res_dict, {}, None)
         self.assertEqual(host_res_dict['groups']['ifoe_kmod']['nodes']['n1']['status'], 'fail')
         self.assertTrue(any('n1' in message for message in globals.error_list))
+
+
+_TUNED_CMDLINE = (
+    'BOOT_IMAGE=/vmlinuz root=/dev/sda1 ro pci=realloc=off,bfsort iommu=pt numa_balancing=disable '
+    'modprobe.blacklist=amdgpu intel_iommu=on'
+)
+
+
+def _kernel_probe(cmdline=_TUNED_CMDLINE):
+    return f'CMDLINE={cmdline}\nCPU_VENDOR=GenuineIntel\nNUMA_BALANCING=0\nAMDGPU_INITSTATE=live\n'
+
+
+def _readiness_config(section, **settings):
+    return {section: settings}
+
+
+class TestHostReadinessTests(unittest.TestCase):
+    def setUp(self):
+        globals.error_list = []
+
+    def _run(self, orch, config, test=None):
+        host_res_dict = {}
+        test = test or suite.test_host_kernel_params
+        return host_res_dict, lambda: test(orch, config, host_res_dict, {}, None)
+
+    def test_every_documented_test_exists_with_the_suite_signature(self):
+        for name in ('test_host_kernel_params',):
+            self.assertEqual(
+                getattr(suite, name).__code__.co_varnames[:5],
+                ('orch', 'config_dict', 'host_res_dict', 'cluster_dict', 'lifecycle'),
+            )
+
+    def test_missing_section_skips_and_records_every_node_as_not_applicable(self):
+        orch = _orch({'n1': '', 'n2': ''})
+        host_res_dict, run = self._run(orch, {})
+        with self.assertRaises(Skipped) as ctx:
+            run()
+        self.assertEqual(str(ctx.exception), 'kernel_params is not configured')
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual({node: record['status'] for node, record in nodes.items()}, {'n1': 'na', 'n2': 'na'})
+        self.assertEqual(nodes['n1']['items_summary'], 'kernel_params is not configured')
+        orch.all.exec.assert_not_called()
+
+    def test_disabled_section_skips_the_test(self):
+        config = {'kernel_params': {'enabled': False}}
+        orch = _orch({'n1': ''})
+        with self.assertRaises(Skipped) as ctx:
+            suite.test_host_kernel_params(orch, config, {}, {}, None)
+        self.assertEqual(str(ctx.exception), 'kernel_params is disabled')
+        orch.all.exec.assert_not_called()
+
+    def test_null_section_fails_instead_of_skipping(self):
+        orch = _orch({'n1': '', 'n2': ''})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, {'kernel_params': None}, host_res_dict, {}, None)
+        self.assertIn('kernel_params must be an object', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+
+    def test_malformed_section_fails_and_names_the_key(self):
+        config = {'kernel_params': {'requird': []}}
+        orch = _orch({'n1': '', 'n2': ''})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, config, host_res_dict, {}, None)
+        self.assertIn('Invalid kernel_params: requird: Extra inputs are not permitted', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+
+    def test_tuned_nodes_pass_and_the_probe_goes_through_orch_all(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': _kernel_probe()})
+        host_res_dict = {}
+        suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), host_res_dict, {}, None)
+        orch.all.exec.assert_called_once()
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual({node: record['status'] for node, record in nodes.items()}, {'n1': 'pass', 'n2': 'pass'})
+        self.assertEqual(globals.error_list, [])
+
+    def test_failure_names_the_failed_nodes_and_leaves_the_others_passing(self):
+        untuned = _kernel_probe(cmdline=_TUNED_CMDLINE.replace('iommu=pt ', ''))
+        orch = _orch({'n1': _kernel_probe(), 'n2': untuned, 'n3': _kernel_probe(), 'n4': untuned})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), host_res_dict, {}, None)
+        self.assertIn('Check failed on 2 node(s): n2, n4', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([nodes[node]['status'] for node in ('n1', 'n2', 'n3', 'n4')], ['pass', 'fail', 'pass', 'fail'])
+        self.assertEqual(nodes['n2']['items_summary'], 'Kernel parameter iommu=pt is not set (found: absent)')
+        self.assertEqual(
+            nodes['n2']['items'],
+            [
+                {
+                    'name': 'host_kernel_params',
+                    'status': 'fail',
+                    'message': 'Kernel parameter iommu=pt is not set (found: absent)',
+                }
+            ],
+        )
+
+    def test_warn_mode_keeps_the_row_green_and_carries_the_warning(self):
+        untuned = _kernel_probe(cmdline=_TUNED_CMDLINE.replace('iommu=pt ', ''))
+        orch = _orch({'n1': untuned})
+        host_res_dict = {}
+        suite.test_host_kernel_params(
+            orch, _readiness_config('kernel_params', on_mismatch='warn'), host_res_dict, {}, None
+        )
+        record = host_res_dict['groups']['host_kernel_params']['nodes']['n1']
+        self.assertEqual(record['status'], 'pass')
+        self.assertEqual(record['items_summary'], 'warning: Kernel parameter iommu=pt is not set (found: absent)')
+
+    def test_findings_are_logged_per_node_with_the_check_label(self):
+        orch = _orch({'n1': _kernel_probe(cmdline=_TUNED_CMDLINE.replace('iommu=pt ', ''))})
+        with self.assertLogs(suite.log, level='INFO') as logs:
+            with self.assertRaises(Failed):
+                suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), {}, {}, None)
+        text = '\n'.join(logs.output)
+        self.assertIn('Node n1 Host Kernel Parameters: Kernel parameter iommu=pt is not set (found: absent)', text)
+        self.assertIn('Host Kernel Parameters results: 0/1 nodes pass', text)
+
+    def test_the_count_line_mentions_warnings(self):
+        orch = _orch({'n1': _kernel_probe(cmdline=_TUNED_CMDLINE + ' iommu=off iommu=pt'), 'n2': _kernel_probe()})
+        with self.assertLogs(suite.log, level='INFO') as logs:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), {}, {}, None)
+        self.assertIn('Host Kernel Parameters results: 2/2 nodes pass (1 with warnings)', '\n'.join(logs.output))
+
+    def test_unreachable_node_fails_and_the_rest_finish(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': 'ABORT: Host Unreachable Error'})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), host_res_dict, {}, None)
+        self.assertIn('Check failed on 1 node(s): n2', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual((nodes['n1']['status'], nodes['n2']['status']), ('pass', 'fail'))
+        self.assertEqual(nodes['n2']['items_summary'], 'Node n2 is unreachable')
+
+    def test_timed_out_node_fails_and_the_rest_finish(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': _kernel_probe() + 'ABORT: Timeout Error in Host: n2\n'})
+        host_res_dict = {}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), host_res_dict, {}, None)
+        self.assertIn('Check failed on 1 node(s): n2', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual((nodes['n1']['status'], nodes['n2']['status']), ('pass', 'fail'))
+        self.assertIn('probe timed out', nodes['n2']['items_summary'])
+
+    def test_no_output_from_any_node_fails(self):
+        orch = _orch({})
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), {}, {}, None)
+        self.assertIn('Host Kernel Parameters: no node returned output', str(ctx.exception))
+
+    def test_a_misspelt_section_name_skips_the_test_and_says_it_is_not_configured(self):
+        orch = _orch({'n1': _kernel_probe()})
+        with self.assertRaises(Skipped) as ctx:
+            suite.test_host_kernel_params(orch, {'kernal_params': {}}, {}, {}, None)
+        self.assertEqual(str(ctx.exception), 'kernel_params is not configured')
+        orch.all.exec.assert_not_called()
+
+    def test_pci_realloc_that_disagrees_with_the_required_token_fails_naming_both_fields(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': _kernel_probe()})
+        host_res_dict = {}
+        config = {'pci_realloc': 'on', 'kernel_params': {}}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, config, host_res_dict, {}, None)
+        self.assertIn(
+            'host.pci_realloc is "on" but kernel_params requires pci=realloc=off; set both to the same value',
+            str(ctx.exception),
+        )
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+
+    def test_pci_realloc_that_agrees_with_the_required_token_runs_the_check(self):
+        orch = _orch({'n1': _kernel_probe()})
+        suite.test_host_kernel_params(orch, {'pci_realloc': 'off', 'kernel_params': {}}, {}, {}, None)
+        orch.all.exec.assert_called_once()
+
+    def test_pci_realloc_on_is_accepted_when_the_section_requires_on(self):
+        orch = _orch({'n1': _kernel_probe(cmdline=_TUNED_CMDLINE.replace('realloc=off', 'realloc=on'))})
+        config = {'pci_realloc': 'on', 'kernel_params': {'required': ['pci=realloc=on']}}
+        suite.test_host_kernel_params(orch, config, {}, {}, None)
+        orch.all.exec.assert_called_once()
+
+    def test_stage_time_is_recorded_under_the_check_id(self):
+        lifecycle = MagicMock()
+        orch = _orch({'n1': _kernel_probe()})
+        suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), {}, {}, lifecycle)
+        self.assertEqual(lifecycle.record.call_args.args[0], 'host_kernel_params')
+
+    def test_cluster_name_reaches_the_deck_meta(self):
+        orch = _orch({'n1': _kernel_probe()})
+        host_res_dict = {}
+        suite.test_host_kernel_params(
+            orch, _readiness_config('kernel_params'), host_res_dict, {'cluster_name': 'helios'}, None
+        )
+        self.assertEqual(host_res_dict['_meta']['cluster'], 'helios')
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
 from cvs.lib.report.health_lifecycle import HealthLifecycle
-from cvs.lib.preflight.report import CRASHED_CHECKS_KEY
+from cvs.lib.preflight.report import CRASHED_CHECKS_KEY, PreflightReportGenerator
 from cvs.tests.preflight import preflight_checks
 
 
@@ -174,6 +174,46 @@ class TestTimedPreflightChecksSurfaceOutcomes(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 preflight_checks.test_rdma_connectivity(orch, {}, config)
         self.assertIn('rdma_connectivity', preflight_checks.preflight_results[CRASHED_CHECKS_KEY])
+
+    def test_node_smoke_tier2_without_tier1_fails_and_summary_reports_error(self):
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertIn('test_node_smoke_tier1', str(ctx.exception))
+        recorded = preflight_checks.preflight_results[CRASHED_CHECKS_KEY][preflight_checks.NODE_SMOKE_TIER2]
+        self.assertIn('requires Node Smoke Tier 1 results', recorded)
+
+        summary = PreflightReportGenerator(
+            MagicMock(), preflight_checks.preflight_results, {}
+        )._generate_preflight_summary()
+        self.assertEqual(summary['checks']['node_smoke_tier2']['status'], 'ERROR')
+        self.assertIn('requires Node Smoke Tier 1 results', summary['checks']['node_smoke_tier2']['summary'])
+        self.assertEqual(summary['overall_status'], 'FAIL')
+
+    def test_node_smoke_tier2_skipped_tier1_stays_a_skip(self):
+        preflight_checks.preflight_results['node_smoke_tier1'] = {'skipped': True, 'message': 'no nodes'}
+        with self.assertRaises(pytest.skip.Exception):
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
+
+    def test_node_smoke_tier2_disabled_stays_a_skip(self):
+        preflight_checks.preflight_results['node_smoke_tier1'] = {
+            'tier2_perf': False,
+            'node_results': {'node0': {'status': 'PASS', 'node_payload': {}}},
+        }
+        with self.assertRaises(pytest.skip.Exception) as ctx:
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertIn('tier2_perf=false', str(ctx.exception))
+        self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
+
+    def test_node_smoke_tier2_absent_metrics_stays_a_skip(self):
+        preflight_checks.preflight_results['node_smoke_tier1'] = {
+            'tier2_perf': True,
+            'node_results': {'node0': {'status': 'PASS', 'node_payload': {}}},
+        }
+        with self.assertRaises(pytest.skip.Exception) as ctx:
+            preflight_checks.test_node_smoke_tier2(MagicMock(), {})
+        self.assertIn('no Tier 2 metrics', str(ctx.exception))
+        self.assertNotIn(CRASHED_CHECKS_KEY, preflight_checks.preflight_results)
 
     def test_decorated_check_records_stage_when_failing(self):
         @preflight_checks._timed_stage(preflight_checks.GID_CONSISTENCY)

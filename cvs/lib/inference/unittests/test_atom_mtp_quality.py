@@ -21,7 +21,7 @@ class TestAtomMtpQuality(unittest.TestCase):
     def test_parse_mtp_log_metrics_finds_acceptance_rate(self):
         log = "INFO draft acceptance rate=0.8123 speculative tokens avg"
         out = parse_mtp_log_metrics(log)
-        self.assertAlmostEqual(out["mtp.acceptance_rate"], 0.8123)
+        self.assertAlmostEqual(out["spec_acceptance_rate"], 0.8123)
 
     def test_degenerate_decode_ratio_empty_is_one(self):
         self.assertEqual(degenerate_decode_ratio(""), 1.0)

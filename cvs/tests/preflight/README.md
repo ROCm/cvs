@@ -125,7 +125,7 @@ Located at: `cvs/input/config_file/preflight/preflight_config.json`
 - **`connectivity_check.ifoe.transferbench.message_sizes`**, **`iterations`**, **`warmup_iterations`**: Workload intensity
 - **`node_check.expected_rocm_version`**: ROCm version expected across all nodes
 - **`connectivity_check.rdma.interfaces`**: List of expected RDMA interface names
-- **`connectivity_check.rdma.gid_index`**: GID index validated on those interfaces
+- **`connectivity_check.rdma.gid_index`**: GID index validated on those interfaces; an explicit integer (`"auto"` is supported by ibperf only)
 - **`connectivity_check.rdma.gid_type`**: Expected sysfs GID type (default `"RoCE v2"`); use `"any"` to disable type checking. InfiniBand link layers are exempt.
 - **`connectivity_check.rdma.ibv_test_timeout`**: Timeout in seconds for ibv_rc_pingpong tests
 - **`connectivity_check.rdma.ibv_test_port_range`**: Port range for parallel ibv_rc_pingpong tests
@@ -285,7 +285,8 @@ cvs run preflight_checks test_node_smoke_tier1 \
   --cluster_file cluster.json \
   --config_file preflight_config.json
 
-# Tier 2 rows (requires a prior Tier 1 run in the same session with tier2_perf=true)
+# Tier 2 rows (requires Tier 1 in the same run with tier2_perf=true;
+# selecting test_node_smoke_tier2 alone fails with a message to include Tier 1)
 cvs run preflight_checks test_node_smoke_tier1 test_node_smoke_tier2 \
   --cluster_file cluster.json \
   --config_file preflight_config.json
@@ -429,8 +430,9 @@ lsmod | grep rdma
 rdma link show
 
 # Check GID entries manually
-cat /sys/class/infiniband/*/ports/1/gids/3
-cat /sys/class/infiniband/*/ports/1/gid_attrs/types/3
+show_gids   # pick the RoCE v2 index with an IPv4-mapped GID
+cat /sys/class/infiniband/*/ports/1/gids/<gid_index>
+cat /sys/class/infiniband/*/ports/1/gid_attrs/types/<gid_index>
 ```
 
 #### MTU Check Failures
@@ -533,7 +535,7 @@ cvs/input/config_file/preflight/
     "connectivity_check": {
       "rdma": {
         "connectivity_mode": "full_mesh",
-        "gid_index": "3",
+        "gid_index": "<changeme>",
         "interfaces": ["mlx5_0", "mlx5_1"],
         "ibv_test_timeout": 15,
         "ibv_test_port_range": "10000-10999"

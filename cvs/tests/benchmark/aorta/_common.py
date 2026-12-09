@@ -117,6 +117,10 @@ def launch_container(aorta_job, lifecycle):
         name = orch.get_container_name(orch.container_config, orch.container_config["image"])
         if not orch.verify_containers_running(name):
             pytest.fail(f"Aorta container {name} is not running on every node")
+        try:
+            aorta_job.verify_gpu_visibility()
+        except RuntimeError as exc:
+            pytest.fail(str(exc))
 
 
 def clone_aorta(aorta_job, lifecycle):
@@ -213,10 +217,11 @@ def parse_results(aorta_job, lifecycle):
         if parsed.status == ParseStatus.FAILED or not parsed.has_results:
             pytest.fail(f"Aorta parsing produced no usable metrics: {parsed.errors}")
         config = aorta_job.config
+        aorta_job.warn_on_rank_mismatch(len(parsed.results))
         lifecycle.benchmark_result = parser.aggregate(
             parsed,
             num_nodes=len(aorta_job.hosts),
-            gpus_per_node=config.multi_node.nproc_per_node or config.gpus_per_node,
+            gpus_per_node=aorta_job.ranks_per_node,
             nccl_channels=int(aorta_job._build_base_env()["NCCL_MAX_NCHANNELS"]),
             rccl_branch=config.rccl.branch,
         )

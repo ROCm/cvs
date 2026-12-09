@@ -1,4 +1,4 @@
-﻿.. meta::
+.. meta::
   :description: Run ATOM LLM inference benchmarks with CVS on AMD Instinct GPUs for single-node and multinode pipeline-parallel deployments using ROCm.
   :keywords: CVS, ATOM, inference, benchmark, AMD Instinct, ROCm, AMD, GPU, LLM, multinode, pipeline parallel, DeepSeek
 
@@ -8,12 +8,12 @@ Run ATOM LLM inference benchmarks with Cluster Validation Suite (CVS)
 
 The ATOM suite benchmarks LLM serving on AMD Instinct GPUs using the ATOM stack
 (``atom.entrypoints.openai_server`` + ``atom.benchmarks.benchmark_serving`` on
-single-node variants, or a PP coordinator with ``params.driver: vllm_atom`` /
+single-node variants, or a PP coordinator with ``atom.driver: vllm_atom`` /
 ``sglang`` on multinode stems). One suite name — ``atom`` — covers single-node
 and multinode pipeline-parallel runs; topology comes from the config and cluster
 file.
 
-This page walks through a first run. For the full schema, profiles, thresholds,
+This page walks through a first run. For the full schema, thresholds,
 and parameter reference, see :doc:`/reference/configuration-files/inference/atom`.
 
 Prerequisites
@@ -23,7 +23,7 @@ In addition to the :ref:`common inference prerequisites <inference-common-prereq
 
 - The container image must provide the selected serving stack: native ATOM,
   vLLM-ATOM, or SGLang.
-- When ``model.remote`` is ``0``, place the weights at ``paths.models_dir``.
+- Place the weights at ``paths.models_dir``.
 - For multinode pipeline parallelism, mount the shared log path on every node.
 
 Run ATOM tests
@@ -69,7 +69,7 @@ runs (two hosts for distributed PP). In the config, set at minimum:
 - ``container.runtime.args.volumes`` — replace ``<changeme-models-mount>`` with
   the host models directory (for example ``/it-share-prj2-1/models``).
 - ``paths.shared_fs``, ``paths.log_dir``, ``paths.hf_token_file``.
-- ``model.id`` — model under test.
+- ``server_params.model`` — model under test.
 
 ``paths.models_dir`` is ``/models``, the in-container weights mount. Keep it
 as shipped and customize only the host side of the models volume. ATOM
@@ -80,11 +80,19 @@ defaults ``HF_HUB_CACHE`` to that path for Hub weight lookups. SGLang
 
 For multinode PP, also set:
 
-- ``params.nnodes`` — number of hosts; keep ``node_dict`` the same length.
-- ``params.master_addr`` — head-node address reachable from every node.
-- ``roles.server.ib_hca_devices`` and ``roles.server.ib_netdev`` — verify
+- ``server_params.nnodes`` — number of hosts; keep ``node_dict`` the same length.
+- The first host in the cluster file is the head node, and it must be reachable from every node.
+- ``ib_hca_devices`` and ``ib_netdev`` — verify
   automatic fabric discovery or set these explicitly. The netdev must be a
   network interface name, not an ``mlx5_*`` HCA device name.
+
+.. note::
+
+  A config copied from 0.3.0 may still use the old layout (``model.id``,
+  ``params``, ``roles.server``, ``profiles``). CVS loads it with one
+  deprecation warning that names each old key. Edit the old names in place,
+  or rewrite the file with the names above; see
+  :doc:`/reference/configuration-files/inference/atom`.
 
 .. tip::
 
@@ -112,26 +120,18 @@ Multinode PP (``driver=vllm_atom``):
     --config_file ~/input/config_file/inference/atom/distributed/mi3xx_atom_vllm_deepseek-r1_fp8_distributed.json \
     --html ~/cvs_results/atom-w1-distributed.html --self-contained-html -vvv
 
-MTP-3 speculative decode (``schema_version: 2`` profile on a native
-single-node stem — DeepSeek R1 or Qwen FP8):
-
-.. code:: bash
-
-  cvs run atom \
-    --cluster_file ~/input/cluster_file/atom_cluster.json \
-    --config_file "$SINGLE_DIR/mi3xx_atom_deepseek-r1_fp8_single.json" \
-    --config_profile mtp3 \
-    -vvv
-
-Serving-schema configs (``*_vllm_*``, ``*_sglang_*``) do not accept
-``--config_profile``.
+Each config file is one run shape, so there is no profile option. To run
+MTP-3 speculative decode, point ``--config_file`` at a config whose
+``server_params.engine_args`` sets ``method`` to ``mtp`` and
+``num_speculative_tokens`` to ``3``. ``cvs run atom`` fails when the
+``CVS_CONFIG_PROFILE`` variable from an earlier release is still set.
 
 vLLM and SGLang parity configs live in ``inference/atom/`` (for example
 ``mi3xx_atom_vllm_deepseek-r1_fp8_single.json``) and run with ``cvs run atom``,
 not ``cvs run vllm`` or ``cvs run sglang``.
 
 To smoke-test a single sweep cell, pass ``-k``, for example
-``-k "w1_1k_1k-conc128"``.
+``-k "isl1024_osl1024-conc128"``.
 
 After ``git pull``, run ``make install`` before
 ``source .cvs_venv/bin/activate``. On SPUR or Slurm, run ``make install``
@@ -182,14 +182,13 @@ one row per metric tier per cell.
      - Tear down the container
 
 On inference failure, ``lifecycle.failed`` skips downstream cells and metric
-rows. When ``reuse_server_across_sweep: true``, a warm server is kept across cells
-with the same ``server_session_key``.
+rows. A warm server is kept across cells with the same ``server_session_key``.
 
 Sweeps and metrics
 ==================
 
-Each **sweep cell** is one ``(ISL, OSL, concurrency)`` pair from ``sweep.runs``.
-Parametrize IDs look like ``w1_1k_1k-conc128`` or ``w1_1k_1k-conc128-throughput``.
+Each **sweep cell** is one ``(ISL, OSL, concurrency)`` pair from ``runs``.
+Parametrize IDs look like ``isl1024_osl1024-conc128`` or ``isl1024_osl1024-conc128-throughput``.
 
 Threshold **cell keys** (must match the sibling threshold file):
 
@@ -204,21 +203,21 @@ true``:
    :header-rows: 1
 
    * - Tier
-     - Example metrics (bare names in thresholds)
+     - Example metrics
    * - ``throughput``
-     - ``output_throughput``, ``per_gpu_throughput``, …
+     - ``output_throughput``, ``per_gpu_throughput``, ``output_throughput_per_gpu``, …
    * - ``ttft`` or ``tpot``
      - ``mean_ttft_ms``, ``p99_ttft_ms``, …
    * - ``health``
      - ``success_rate``, ``failed``
    * - ``scaling``
-     - ``scaling.efficiency_pct`` (multinode)
+     - ``scaling_efficiency_pct`` (multinode)
    * - ``record``
      - Remaining metrics — logged, not gated
 
-Benchmark artifacts still expose ``client.*`` keys internally; threshold JSON
-uses bare metric names. ATOM might omit tail percentiles even when
-``metric_percentiles`` requests them — only present metrics are gated.
+Results and threshold files use the same metric names. ATOM might omit tail
+percentiles even when ``metric_percentiles`` requests them — only present
+metrics are gated.
 
 Reports and logs
 ================

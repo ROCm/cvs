@@ -7,29 +7,23 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import json
 import re
-import shlex
 
 import pytest
 
 from cvs.lib import globals, transferbench_rundeck
-from cvs.lib.env_lib import build_env_prefix
+from cvs.lib.env_lib import ENV_VAR_NAME_RE
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.utils_lib import *
+from cvs.lib.transferbench.tool import (
+    build_transferbench_command,
+    detect_num_cpu_devices,
+    detect_rocm_path,
+    parse_cpu_device_count,
+    payload_sudo_prefix,
+)
 
 log = globals.log
 
-_ENV_VAR_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
-_LINUX_ID_LIST_PART_RE = re.compile(r'^(\d+)(?:-(\d+))?$')
-_DETECT_NUM_CPU_DEVICES_CMD = (
-    "c=0; "
-    "for f in /sys/devices/system/node/node*/cpulist; do "
-    "[ -f \"$f\" ] || continue; "
-    "grep -q '[0-9]' \"$f\" || continue; "
-    "c=$((c+1)); "
-    "done; "
-    "if [ \"$c\" -gt 0 ]; then printf '%s\\n' \"$c\"; "
-    "else awk '/^Mems_allowed_list:/ {print $2}' /proc/self/status; fi"
-)
 _TB_NUMA_ABORT_HINT = (
     "If the run aborted enumerating sparse NUMA CPU endpoints, set "
     "transferbench.num_cpu_devices or transferbench.env.NUM_CPU_DEVICES to the "
@@ -61,44 +55,6 @@ def resolve_a2asweep_timeout(config_dict):
     return max(timeout, _A2ASWEEP_MIN_TIMEOUT)
 
 
-def count_linux_id_list(spec):
-    """Count IDs in a Linux cpuset-style list such as ``0-1,4,6-8``."""
-    text = str(spec or '').strip()
-    if not text:
-        raise ValueError('linux id list is empty')
-    total = 0
-    for part in text.split(','):
-        part = part.strip()
-        match = _LINUX_ID_LIST_PART_RE.fullmatch(part)
-        if not match:
-            raise ValueError(f'invalid linux id list: {spec!r}')
-        start = int(match.group(1))
-        end = int(match.group(2) or start)
-        if end < start:
-            raise ValueError(f'invalid linux id list: {spec!r}')
-        total += end - start + 1
-    return total
-
-
-def parse_cpu_device_count(value):
-    """Accept an int, a numeric string, or a Linux cpuset list (``0-1`` -> 2)."""
-    if value is None or value == '':
-        return None
-    if isinstance(value, bool):
-        raise ValueError(f'invalid CPU device count: {value!r}')
-    if isinstance(value, int):
-        if value < 1:
-            raise ValueError('num_cpu_devices must be >= 1')
-        return value
-    text = str(value).strip()
-    if re.fullmatch(r'\d+', text):
-        parsed = int(text)
-        if parsed < 1:
-            raise ValueError('num_cpu_devices must be >= 1')
-        return parsed
-    return count_linux_id_list(text)
-
-
 def _validate_tb_env(env_vars):
     if env_vars is None:
         return {}
@@ -106,7 +62,7 @@ def _validate_tb_env(env_vars):
         raise ValueError('transferbench.env must be a mapping of environment variable names to values')
     normalized = {}
     for key, value in env_vars.items():
-        if not isinstance(key, str) or not _ENV_VAR_NAME_RE.fullmatch(key):
+        if not isinstance(key, str) or not ENV_VAR_NAME_RE.fullmatch(key):
             raise ValueError(f'Invalid environment variable name in transferbench.env: {key!r}')
         if value is None:
             raise ValueError(f'transferbench.env[{key!r}] must not be null')
@@ -123,36 +79,6 @@ def resolve_configured_tb_env(config_dict):
     return extra
 
 
-def _payload_sudo_prefix(orch):
-    """Sudo for a command passed to orch.exec().
-
-    sudo_prefix() is host passwordless sudo. Container exec already applies
-    that to `docker exec`, and the payload runs inside the container.
-    """
-    if getattr(orch, 'orchestrator_type', None) == 'container':
-        return ''
-    return orch.sudo_prefix()
-
-
-def detect_num_cpu_devices(orch):
-    """Probe populated CPU NUMA nodes; return a count only when all hosts agree."""
-    out_dict = orch.exec(_DETECT_NUM_CPU_DEVICES_CMD, timeout=30)
-    counts = {}
-    for node, output in (out_dict or {}).items():
-        text = output if isinstance(output, str) else (output or {}).get('output', '')
-        line = next((ln.strip() for ln in str(text).splitlines() if ln.strip()), '')
-        try:
-            counts[node] = parse_cpu_device_count(line)
-        except (TypeError, ValueError):
-            log.warning('Could not parse CPU NUMA count from %s: %r', node, line)
-    values = {count for count in counts.values() if count}
-    if len(values) == 1:
-        return next(iter(values))
-    if len(values) > 1:
-        log.warning('NUMA CPU device counts disagree across nodes: %s', counts)
-    return None
-
-
 def resolve_runtime_tb_env(orch, config_dict):
     """Merge config env with auto-detected NUM_CPU_DEVICES when unset."""
     extra = resolve_configured_tb_env(config_dict)
@@ -167,23 +93,6 @@ def resolve_runtime_tb_env(orch, config_dict):
     return extra
 
 
-def build_transferbench_command(path, rocm_path, preset, extra_env=None, sudo_prefix=''):
-    """Build a TransferBench invocation with env inside an inner bash.
-
-    Cluster/PSSH ``env_vars`` do not survive sudo wrappers, so NUM_CPU_DEVICES
-    and LD_LIBRARY_PATH are exported in the inner script. sudo strips the
-    environment, which is why the exports sit inside bash -c after the prefix.
-    sudo_prefix is _payload_sudo_prefix(): '' inside a container, 'sudo -n ' on
-    bare metal.
-    """
-    env = {'LD_LIBRARY_PATH': f'{rocm_path}/lib:$LD_LIBRARY_PATH'}
-    if extra_env:
-        env.update(extra_env)
-    exports = build_env_prefix(env)
-    inner = f'{exports} && echo "LD_LIBRARY_PATH: $LD_LIBRARY_PATH" && {path}/TransferBench {preset}'
-    return f'{sudo_prefix}bash -c {shlex.quote(inner)}'
-
-
 def run_transferbench(orch, config_dict, preset, timeout, extra_env=None, lifecycle=None, stage=None, detailed=False):
     """Resolve ROCm/env and execute one TransferBench preset on all orch hosts."""
     path = config_dict['path']
@@ -191,7 +100,7 @@ def run_transferbench(orch, config_dict, preset, timeout, extra_env=None, lifecy
     env = resolve_runtime_tb_env(orch, config_dict)
     if extra_env:
         env.update(extra_env)
-    cmd = build_transferbench_command(path, rocm_path, preset, env, sudo_prefix=_payload_sudo_prefix(orch))
+    cmd = build_transferbench_command(path, rocm_path, preset, env, sudo_prefix=payload_sudo_prefix(orch))
     log.info('TransferBench command: %s', cmd)
     with timed_stage(lifecycle, stage or preset):
         # The sharded SSH handle can only print string results, so detailed callers log the output themselves.
@@ -257,63 +166,6 @@ def transferbench_res_dict():
     at module teardown.
     """
     return {}
-
-
-def detect_rocm_path(orch, config_rocm_path):
-    """
-    Detect the ROCm installation path, supporting both old (/opt/rocm) and new (/opt/rocm/core-X.Y) layouts.
-    Args:
-        orch: Orchestrator instance
-        config_rocm_path (str): Configured ROCm path from config file (empty string for auto-detect)
-    Returns:
-        str: Detected ROCm path
-    """
-    # If rocm_path is explicitly configured, validate and use it. The validation
-    # is a glob+pipe pipeline (does {path}/lib exist AND does it contain a
-    # libamdhip64.so*?), wrapped in explicit `bash -c` because
-    # ContainerOrchestrator's docker-exec transport does not spawn a shell.
-    if config_rocm_path and config_rocm_path != '<changeme>':
-        out_dict = orch.exec(
-            f"bash -c 'test -d {config_rocm_path}/lib"
-            f" && ls {config_rocm_path}/lib/libamdhip64.so* 2>/dev/null | head -1'"
-        )
-        for node, output in out_dict.items():
-            if output.strip() and 'libamdhip64.so' in output:
-                log.info(f'Using configured ROCm path: {config_rocm_path} (validated)')
-                return config_rocm_path
-            else:
-                log.warning(
-                    f'Configured ROCm path {config_rocm_path} does not contain required libraries, will auto-detect'
-                )
-
-    # Auto-detect ROCm path
-    log.info('Auto-detecting ROCm path...')
-
-    # Try new ROCm 7.x structure first (/opt/rocm/core-X.Y). Glob+pipe wrapped
-    # in explicit `bash -c`; same rationale as the configured-path probe above.
-    out_dict = orch.exec("bash -c 'ls -d /opt/rocm/core-* 2>/dev/null | sort -V | tail -1'")
-    for node, output in out_dict.items():
-        if output and '/opt/rocm/core-' in output:
-            rocm_path = output.strip()
-            # Validate it has the library
-            validate_dict = orch.exec(
-                f"bash -c 'test -d {rocm_path}/lib && ls {rocm_path}/lib/libamdhip64.so* 2>/dev/null | head -1'"
-            )
-            for _, lib_output in validate_dict.items():
-                if lib_output.strip() and 'libamdhip64.so' in lib_output:
-                    log.info(f'Detected ROCm path (new layout): {rocm_path}')
-                    return rocm_path
-
-    # Fall back to legacy /opt/rocm
-    out_dict = orch.exec("bash -c 'test -d /opt/rocm/lib && ls /opt/rocm/lib/libamdhip64.so* 2>/dev/null | head -1'")
-    for node, output in out_dict.items():
-        if output.strip() and 'libamdhip64.so' in output:
-            log.info('Detected ROCm path (legacy layout): /opt/rocm')
-            return '/opt/rocm'
-
-    # If nothing found, default to /opt/rocm (will fail gracefully later)
-    log.warning('Could not detect ROCm path with required libraries, defaulting to /opt/rocm')
-    return '/opt/rocm'
 
 
 def a2a_per_link_values(rtotal_values):

@@ -597,6 +597,62 @@ class TestBaremetalOrchestratorSubsetHandleCleanup(unittest.TestCase):
         orch.all.destroy_clients.assert_not_called()
 
 
+class TestBaremetalOrchestratorExecOnHostIsolated(unittest.TestCase):
+    """exec_on_host_isolated runs on a handle of its own and never touches the shared ``all``."""
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_builds_a_handle_for_exactly_the_requested_hosts_even_when_they_are_every_host(self, mock_pssh):
+        orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
+        orch.all = MagicMock()
+        mock_pssh.reset_mock()
+
+        orch.exec_on_host_isolated("hostname", hosts=["10.0.0.1", "10.0.0.2"])
+
+        self.assertEqual(mock_pssh.call_count, 1)
+        self.assertEqual(mock_pssh.call_args.args[1], ["10.0.0.1", "10.0.0.2"])
+        orch.all.exec.assert_not_called()
+        mock_pssh.return_value.exec.assert_called_once()
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_forwards_command_and_options(self, mock_pssh):
+        orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
+        mock_pssh.reset_mock()
+        mock_pssh.return_value.exec.return_value = {"10.0.0.1": {"output": "", "exit_code": 0}}
+
+        result = orch.exec_on_host_isolated("true", hosts=["10.0.0.1"], timeout=7, detailed=True, print_console=False)
+
+        mock_pssh.return_value.exec.assert_called_once_with("true", timeout=7, detailed=True, print_console=False)
+        self.assertEqual(result, {"10.0.0.1": {"output": "", "exit_code": 0}})
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_does_not_change_the_shared_handles_reachable_hosts(self, _mock_pssh):
+        orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
+        orch.all = MagicMock()
+        orch.all.reachable_hosts = ["10.0.0.1"]
+
+        orch.exec_on_host_isolated("true", hosts=["10.0.0.1", "10.0.0.2"])
+
+        self.assertEqual(orch.all.reachable_hosts, ["10.0.0.1"])
+        orch.all.prune_nodes.assert_not_called()
+        orch.all.destroy_clients.assert_not_called()
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_destroys_its_handle_whether_exec_returns_or_raises(self, mock_pssh):
+        for label, side_effect in (("returns", None), ("raises", RuntimeError("timed out"))):
+            with self.subTest(label):
+                orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
+                mock_pssh.reset_mock()
+                mock_pssh.return_value.exec.side_effect = side_effect
+
+                if side_effect is None:
+                    orch.exec_on_host_isolated("true", hosts=["10.0.0.2"])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        orch.exec_on_host_isolated("true", hosts=["10.0.0.2"])
+
+                mock_pssh.return_value.destroy_clients.assert_called_once_with()
+
+
 class TestBaremetalOrchestratorHttpTransport(unittest.TestCase):
     """Managed jobs use HTTP when the cluster file has agent endpoints."""
 

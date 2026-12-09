@@ -12,7 +12,6 @@ import shlex
 from typing import Any, Dict
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.long_context_accuracy_config import LongContextAccCell
 from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
 
 log = globals.log
@@ -22,15 +21,13 @@ def run_niah_cell(
     *,
     orch: Any,
     variant,
-    cell: LongContextAccCell,
+    cell,
     expected_pass_rate: float,
     output_dir: str,
 ) -> Dict[str, float]:
-    p = variant.params
-    port = int(p.port_no)
-    host = (p.base_url or "http://0.0.0.0").replace("http://", "").replace("https://", "")
-    if host in ("0.0.0.0", ""):
-        host = "127.0.0.1"
+    port = int(variant.server_params.port)
+    # The server listens on 0.0.0.0; the probe runs on the head node and reaches it by loopback.
+    host = "127.0.0.1"
 
     i_dict = {
         "num_prompts": cell.num_prompts,
@@ -42,7 +39,7 @@ def run_niah_cell(
         i_dict,
         port=port,
         host=host,
-        model_id=variant.model.id,
+        model_id=variant.model_id,
         isl=cell.isl,
         osl=cell.osl,
         log_dir=output_dir,
@@ -64,4 +61,4 @@ def run_niah_cell(
     if not ok:
         raise RuntimeError(err or f"NIAH cell {cell.id!r} failed")
     actual = float(summary["actual"])
-    return {f"accuracy.niah_pass_rate__{cell.id}": actual}
+    return {"pass_rate": actual}

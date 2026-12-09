@@ -1,3 +1,5 @@
+import io
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 import sys
@@ -9,13 +11,24 @@ from importlib.machinery import FileFinder
 sys.path.insert(0, os.path.dirname(__file__))
 
 import cvs.main as main
+from cvs.cli_plugins.base import SubcommandPlugin
 
 
 class TestMain(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         """Set up shared test data"""
-        cls.expected_ordered_plugins = ["config", "copy-config", "generate", "list", "run", "scp", "monitor", "exec"]
+        cls.expected_ordered_plugins = [
+            "config",
+            "consolidate-report",
+            "copy-config",
+            "generate",
+            "list",
+            "run",
+            "scp",
+            "monitor",
+            "exec",
+        ]
 
     def test_get_version_success(self):
         """Test successful version retrieval"""
@@ -50,6 +63,7 @@ class TestMain(unittest.TestCase):
         # Version should not be empty
         self.assertTrue(len(version) > 5)
 
+    @patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": ""})
     def test_load_plugins_success(self):
         """Test successful plugin loading"""
         plugins = main.discover_plugins()
@@ -75,6 +89,7 @@ class TestMain(unittest.TestCase):
         expected_plugins = ["generate", "list", "run"]
         self.assertEqual(plugin_names, expected_plugins)
 
+    @patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": ""})
     def test_main_plugin_execution(self):
         """Test main function with plugin execution using real plugins with mocked run methods"""
         # Discover real plugins
@@ -114,6 +129,118 @@ class TestMain(unittest.TestCase):
                         for other_plugin in real_plugins:
                             if other_plugin is not plugin:
                                 other_plugin.run.assert_not_called()
+
+
+def _fake_plugin_class(status):
+    class Plugin(SubcommandPlugin):
+        run = MagicMock()
+
+        def get_name(self):
+            return status
+
+        def get_cli_status(self):
+            return status
+
+        def get_parser(self, subparsers):
+            parser = subparsers.add_parser(status, help=f"the {status} command")
+            parser.set_defaults(_plugin=self)
+
+    Plugin.__name__ = f"{status.capitalize()}Plugin"
+    return Plugin
+
+
+def _fake_plugin_module(*classes):
+    module = types.ModuleType("cvs.cli_plugins.fake_plugin")
+    for cls in classes:
+        cls.__module__ = module.__name__
+        setattr(module, cls.__name__, cls)
+    return module
+
+
+class TestDiscoverPlugins(unittest.TestCase):
+    def test_discovery_returns_every_status(self):
+        classes = [_fake_plugin_class(status) for status in ("supported", "beta", "preview")]
+        modules = [ModuleInfo(FileFinder("/fake"), "fake_plugin", False)]
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("cvs.main.pkgutil.iter_modules", return_value=modules),
+            patch("cvs.main.importlib.import_module", return_value=_fake_plugin_module(*classes)),
+        ):
+            self.assertEqual([p.get_name() for p in main.discover_plugins()], ["beta", "preview", "supported"])
+
+
+class TestCliStatusGate(unittest.TestCase):
+    """main() with the real parser, for explicitly passed plugins and for discovered ones."""
+
+    def setUp(self):
+        self.classes = {status: _fake_plugin_class(status) for status in ("supported", "beta", "preview")}
+
+    def _main(self, source, argv, env):
+        """Run main() and return (exit code or None, stdout, stderr)."""
+        plugins = [cls() for cls in self.classes.values()] if source == "explicit" else None
+        modules = [ModuleInfo(FileFinder("/fake"), "fake_plugin", False)]
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("sys.argv", ["cvs", *argv]),
+            patch("sys.stdout", new_callable=io.StringIO) as stdout,
+            patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            # Last: patch() resolves its targets through importlib.import_module.
+            patch("cvs.main.pkgutil.iter_modules", return_value=modules),
+            patch("cvs.main.importlib.import_module", return_value=_fake_plugin_module(*self.classes.values())),
+        ):
+            try:
+                main.main(plugins=plugins)
+                code = None
+            except SystemExit as e:
+                code = e.code
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_hidden_command_is_absent_from_help_and_cannot_run(self):
+        for source in ("explicit", "discovered"):
+            for status, switch in (("beta", "CVS_BETA"), ("preview", "CVS_PREVIEW")):
+                with self.subTest(source=source, status=status):
+                    self.classes[status].run.reset_mock()
+                    code, stdout, _ = self._main(source, ["--help"], {switch: "0"})
+                    self.assertEqual(code, 0)
+                    self.assertIn("the supported command", stdout)
+                    self.assertNotIn(f"the {status} command", stdout)
+
+                    code, _, stderr = self._main(source, [status], {switch: "0"})
+                    self.assertEqual(code, 2)
+                    self.assertIn("invalid choice", stderr)
+                    self.classes[status].run.assert_not_called()
+
+    def test_switch_on_dispatches_once_with_one_warning(self):
+        warnings = {
+            "beta": "cvs beta is a beta command (complete, but not tested end to end).\n",
+            "preview": "cvs preview is a preview command (partly built; may change or break).\n",
+        }
+        for source in ("explicit", "discovered"):
+            for status, switch in (("beta", "CVS_BETA"), ("preview", "CVS_PREVIEW")):
+                with self.subTest(source=source, status=status):
+                    self.classes[status].run.reset_mock()
+                    code, stdout, stderr = self._main(source, ["--help"], {switch: "1"})
+                    self.assertIn(f"the {status} command", stdout)
+
+                    code, _, stderr = self._main(source, [status], {switch: "1"})
+                    self.assertIsNone(code)
+                    self.classes[status].run.assert_called_once()
+                    self.assertEqual(stderr, warnings[status])
+
+    def test_supported_command_runs_without_warning(self):
+        for source in ("explicit", "discovered"):
+            with self.subTest(source=source):
+                self.classes["supported"].run.reset_mock()
+                code, _, stderr = self._main(source, ["supported"], {})
+                self.assertIsNone(code)
+                self.classes["supported"].run.assert_called_once()
+                self.assertEqual(stderr, "")
+
+    def test_unknown_status_stops_main_before_parsing(self):
+        self.classes["alpha"] = _fake_plugin_class("alpha")
+        for source in ("explicit", "discovered"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, r"^cvs alpha: unknown CLI status"):
+                self._main(source, ["supported"], {})
 
 
 if __name__ == "__main__":

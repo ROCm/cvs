@@ -17,11 +17,12 @@ cvs config copy benchmark/aorta/mi3xx_aorta_profile_overlap_2gpu_threshold.json 
 ```
 
 Replace every `<changeme>` in your chosen variant. Set `paths.shared_fs` to storage available
-at the same path on each node, and `gpus_per_node` to the number of GPUs used per node. Local
-storage is sufficient; the path does not have to be an NFS filesystem. For distributed runs,
-set `multi_node.extra_env.NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` to your fabric interfaces, or
-remove these entries when using transport defaults. Keep GPU counts and profiling settings
-consistent with Aorta's `config/profile_overlap_2gpu.yaml`, the proof variant migrated from
+at the same path on each node, and `gpus_per_node` to the number of ranks used per node. Local
+storage is sufficient; the path does not have to be an NFS filesystem. Both samples ship
+`NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in `multi_node.extra_env` for the data-plane
+interface; the distributed sample also ships `NCCL_IB_HCA`. Replace these values with your
+fabric interfaces, or remove them when using transport defaults. Keep GPU counts and profiling
+settings consistent with Aorta's `config/profile_overlap_2gpu.yaml`, the proof variant migrated from
 the previous sample. Adjust that base YAML for your distributed workload as necessary.
 
 Place the Aorta repository at `aorta_path` on every node, or set `aorta_auto_clone: true` and
@@ -39,7 +40,8 @@ multiple nodes use per-node torchrun processes. Explicit `torchrun` is also supp
 node through `aorta_single`; `script` requires one node. Rendezvous uses `master_addr` when
 set, otherwise the first cluster node's `vpc_ip`, otherwise its node identifier. Omit
 `master_port` or set it to zero to choose an available port on that node. Omit
-`nproc_per_node` or set it to zero to use `gpus_per_node`.
+`nproc_per_node` or set it to zero to use `gpus_per_node`. This resolution applies to both
+launch modes. Script mode exports `NPROC` with that rank count for `launch_rocm.sh`.
 
 In script mode with `training_overrides`, CVS writes the overrides into a run-local copy of
 `base_config` under `.cvs-aorta/<run-id>/node_0/` and passes that path to `experiment_script`.
@@ -55,7 +57,8 @@ markers fail before container launch. The common schema includes `model`, `model
 ## Outputs and validation
 
 Artifacts are downloaded through the orchestrator's transport to `output_dir/<run-id>/` on
-the machine running CVS. Shared storage between that machine and the cluster is unnecessary.
+the machine running CVS. A relative `output_dir` resolves against the `cvs run` working
+directory. Shared storage between that machine and the cluster is unnecessary.
 In script mode with overrides, `effective_config.yaml` records the YAML actually launched
 in `output_dir/<run-id>/`.
 Distributed traces retain the parser layout

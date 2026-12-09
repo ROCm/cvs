@@ -5,7 +5,11 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import re
 import shlex
+
+from cvs.lib.agfhc_results import REMOTE_TIMEOUT_MARKER
+from cvs.lib.utils.remote_timeout import REMOTE_TIMEOUT_MARGIN, bound_remote_command
 
 # ./install without -o exits unless uid is 0. Paths are remote POSIX paths,
 # so this does not use os.path (Windows normpath rewrites /opt to \opt).
@@ -71,16 +75,77 @@ def install_command(sudo_prefix, orchestrator_type, install_dir, path):
     return f'{prefix}bash -c {shlex.quote(inner)}'
 
 
-def agfhc_command(sudo_prefix, path, args, env=None):
-    """AGFHC CLI. Companion paths come from agfhc.env, including a /opt/amd install."""
+def agfhc_command(sudo_prefix, path, args, env=None, timeout=None):
+    """AGFHC CLI. Companion paths come from agfhc.env, including a /opt/amd install.
+
+    With ``timeout`` the node kills agfhc and its tools shortly before that many seconds.
+    The bound runs inside the sudo shell so it can signal the root-owned tools; the
+    transport timeout alone only stops CVS waiting and leaves agfhc running.
+    """
     tool = f'{path.rstrip("/")}/agfhc'
     resolved = resolve_agfhc_env(path, env)
     firexs = resolved['FIREXS_PATH'].rstrip('/')
     lines = [f'export {key}={shlex.quote(resolved[key])}' for key in _COMPANION_KEYS]
     lines.append(f'export FIREXS2_APP_PATH={shlex.quote(firexs + "/usr/lib/firexs2")}')
     lines.append('export LD_LIBRARY_PATH=' + shlex.quote(firexs + '/usr/lib') + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}')
-    lines.append(f'exec {shlex.quote(tool)} {args}')
+    launch = f'exec {shlex.quote(tool)} {args}'
+    if timeout is not None:
+        launch = bound_remote_command(launch, timeout, REMOTE_TIMEOUT_MARKER)
+    lines.append(launch)
     return f'{sudo_prefix}bash -c {shlex.quote("; ".join(lines))}'
+
+
+RECIPE_NAMES = ('all_lvl5', 'hbm_lvl5', 'minihpl', 'xgmi_lvl1', 'pcie_lvl2', 'all_perf')
+
+
+def validate_recipe_timeouts(config):
+    """Reject a bad agfhc.recipe_timeouts before any recipe runs.
+
+    recipe_timeout only looks up the recipe that is starting, so without this a
+    misspelled name is silently ignored and a bad value fails hours into the run.
+    Keys starting with an underscore are comments, as elsewhere in CVS configs.
+    """
+    timeouts = config.get('recipe_timeouts')
+    if timeouts is None:
+        return
+    if not isinstance(timeouts, dict):
+        raise ValueError(f'agfhc.recipe_timeouts must map recipe names to seconds, got {timeouts!r}')
+    names = [name for name in timeouts if not str(name).startswith('_')]
+    unknown = [name for name in names if name not in RECIPE_NAMES]
+    if unknown:
+        raise ValueError(f'agfhc.recipe_timeouts has unknown recipe(s) {unknown}; valid names are {list(RECIPE_NAMES)}')
+    for name in names:
+        recipe_timeout(config, name, None)
+
+
+def recipe_timeout(config, stage, default):
+    """Seconds allowed for one recipe: agfhc.recipe_timeouts[stage] if set, else default."""
+    configured = (config.get('recipe_timeouts') or {}).get(stage)
+    if configured is None:
+        return default
+    if isinstance(configured, bool) or not isinstance(configured, (int, float)) or configured <= REMOTE_TIMEOUT_MARGIN:
+        raise ValueError(
+            f'agfhc.recipe_timeouts.{stage} must be a number of seconds above {REMOTE_TIMEOUT_MARGIN}, '
+            f'got {configured!r}'
+        )
+    return configured
+
+
+def stop_command(sudo_prefix, path):
+    """Kill every agfhc process on a node, with the tools it started.
+
+    A timed-out controller is abandoned by the transport but keeps running on the node,
+    so the payload tools keep the GPUs busy for the next recipe. The bracketed first
+    character keeps pgrep from matching this shell, whose command line holds the pattern.
+    """
+    tool = f'{path.rstrip("/")}/agfhc'
+    pattern = f'[{tool[0]}]{re.escape(tool[1:])}'
+    script = (
+        'kill_tree() { for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }; '
+        f'for round in 1 2 3; do pids=$(pgrep -f {shlex.quote(pattern)} 2>/dev/null); '
+        '[ -z "$pids" ] && break; for p in $pids; do kill_tree "$p"; done; sleep 1; done; true'
+    )
+    return f'{sudo_prefix}bash -c {shlex.quote(script)}'
 
 
 def writable_dir_commands(directory, sudo_prefix=''):

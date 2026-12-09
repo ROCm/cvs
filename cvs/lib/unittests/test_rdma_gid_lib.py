@@ -174,3 +174,43 @@ class TestCommonIndexInfiniBand(unittest.TestCase):
         index, errors = gid.select_common_gid_index(self.tables, self.nodes)
         self.assertIsNone(index)
         self.assertIn('Node B NIC mlx5_1', errors[0])
+
+
+class TestUsableGidIndices(unittest.TestCase):
+    def test_roce_needs_type_and_ipv4_mapped_address(self):
+        table = {
+            0: {'gid': LINK_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'},
+            1: {'gid': IPV4_GID, 'gid_type': 'IB/RoCE v1', 'link_layer': 'Ethernet'},
+            3: {'gid': IPV4_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'},
+        }
+        self.assertEqual(gid.usable_gid_indices(table), {3})
+        self.assertEqual(gid.usable_gid_indices(table, gid.GID_TYPE_ANY), {1, 3})
+
+    def test_infiniband_accepts_every_populated_index(self):
+        table = {0: {'gid': IB_PORT_GID, 'gid_type': '', 'link_layer': 'InfiniBand'}}
+        self.assertEqual(gid.usable_gid_indices(table), {0})
+
+    def test_empty_table(self):
+        self.assertEqual(gid.usable_gid_indices({}), set())
+
+
+class TestNicGidCandidates(unittest.TestCase):
+    def test_usable_index_has_no_error(self):
+        table = {3: {'gid': IPV4_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'}}
+        self.assertEqual(gid.nic_gid_candidates(table, 'NIC rdma0'), ({3}, None))
+
+    def test_nothing_usable_names_the_nic_and_what_it_holds(self):
+        table = {0: {'gid': LINK_GID, 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'}}
+        self.assertEqual(
+            gid.nic_gid_candidates(table, 'NIC rdma0'),
+            (
+                set(),
+                f'NIC rdma0: no RoCE v2 GID with an IPv4-mapped address (found: idx=0 type=RoCE v2 gid={LINK_GID})',
+            ),
+        )
+
+    def test_empty_table_says_none(self):
+        self.assertEqual(
+            gid.nic_gid_candidates({}, 'Node n1 NIC rdma0'),
+            (set(), 'Node n1 NIC rdma0: no RoCE v2 GID with an IPv4-mapped address (found: none)'),
+        )

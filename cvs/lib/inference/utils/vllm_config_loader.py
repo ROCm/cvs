@@ -10,13 +10,12 @@ inference load path with vLLM's old-key tables below, so a 0.3.0 config and
 its threshold file still load, with one warning.
 '''
 
-import copy
-import json
 from collections import namedtuple
 from typing import List, Literal, Optional, Union
 
 from pydantic import Field, PrivateAttr, TypeAdapter, ValidationError, create_model, field_validator, model_validator
 
+from cvs.lib.inference.utils.serving_flags import refuse_false
 from cvs.lib.inference.utils.vllm_metrics import validate_threshold_spec
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
@@ -41,7 +40,15 @@ from cvs.parsers.schemas import (
 
 # Server flags the vLLM job writes itself from the shared fields and the vllm block.
 _HARNESS_SERVER_FLAGS = frozenset(
-    {"headless", "tensor_parallel_size", "pipeline_parallel_size", "max_model_len", "distributed_executor_backend"}
+    {
+        "headless",
+        "tensor_parallel_size",
+        "pipeline_parallel_size",
+        "data_parallel_size",
+        "enable_expert_parallel",
+        "max_model_len",
+        "distributed_executor_backend",
+    }
 )
 # Client flags that take false: the job always sends --ignore-eos unless told not to.
 _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
@@ -49,8 +56,6 @@ _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
 _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations", "client_poll_wait_s"})
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
-    "server_params.dp",
-    "server_params.ep",
     "server_params.prefill_nnodes",
     "server_params.long_context",
     "benchmark_params.scaling_baseline_output_throughput",
@@ -79,41 +84,12 @@ _UNREPORTED_METRICS = frozenset(
 _UNREPORTED_THRESHOLD_SECTIONS = ("custom_eval", "quant_parity", "mtp_quality")
 
 
-def serialize_cli_options(options):
-    """Serialize a snake_case option map into vLLM command-line flags; true writes a bare flag."""
-    check_flags(options, "option", ())
-    _refuse_false(options, "option")
-    argv = []
-    for name, value in options.items():
-        if value is None:
-            continue
-        flag = f"--{name.replace('_', '-')}"
-        if value is True:
-            argv.append(flag)
-        elif isinstance(value, list):
-            argv.extend([flag, *(str(item) for item in value)])
-        elif isinstance(value, dict):
-            argv.extend([flag, json.dumps(value, separators=(",", ":"))])
-        else:
-            argv.extend([flag, str(value)])
-    return argv
-
-
 RunCell = namedtuple("RunCell", "key isl osl tp pp concurrency")
 ResolvedRun = namedtuple("ResolvedRun", "cell benchmark_params")
 
 
 def parse_run_cell(key):
     return RunCell(key, **parse_cell_key(key))
-
-
-def _refuse_false(flags, section, allowed=frozenset()):
-    for name, value in flags.items():
-        if name in allowed:
-            if not isinstance(value, bool):
-                raise ValueError(f"{section}.{name} must be true or false")
-        elif value is False:
-            raise ValueError(f"{section}.{name}=false is ambiguous; omit it or use the option's negative flag")
 
 
 def _check_vllm(self):
@@ -126,13 +102,21 @@ def _check_vllm(self):
     )
     check_not_implemented("vLLM", names)
 
+    if server.dp > 1:
+        if not server.ep:
+            raise ValueError("server_params.dp > 1 requires server_params.ep=true")
+        if server.pp != 1 or self.vllm.distributed_executor_backend != "mp":
+            raise ValueError(
+                "server_params.dp > 1 requires server_params.pp=1 and vllm.distributed_executor_backend=mp"
+            )
+
     check_flags(server.engine_args, "server_params.engine_args", _HARNESS_SERVER_FLAGS)
-    _refuse_false(server.engine_args, "server_params.engine_args")
+    refuse_false(server.engine_args, "server_params.engine_args")
     check_flags(self.benchmark_params.client_args, "benchmark_params.client_args", _CLIENT_WAIT_FLAGS)
-    _refuse_false(self.benchmark_params.client_args, "benchmark_params.client_args", _BOOLEAN_CLIENT_FLAGS)
+    refuse_false(self.benchmark_params.client_args, "benchmark_params.client_args", _BOOLEAN_CLIENT_FLAGS)
     for key, overrides in self.sweeps.items():
         check_flags(overrides, f"sweeps.{key}", _CLIENT_WAIT_FLAGS)
-        _refuse_false(overrides, f"sweeps.{key}", _BOOLEAN_CLIENT_FLAGS)
+        refuse_false(overrides, f"sweeps.{key}", _BOOLEAN_CLIENT_FLAGS)
 
     check_container_network_env(self.container)
 
@@ -395,20 +379,3 @@ def load_variant(config_path, cluster_dict, warn=True):
         unreported=_UNREPORTED_METRICS,
         warn=warn,
     )
-
-
-def _deep_merge(base, override):
-    if not (isinstance(base, dict) and isinstance(override, dict)):
-        return override
-    out = dict(base)
-    for key, value in override.items():
-        out[key] = _deep_merge(base[key], value) if key in base else value
-    return out
-
-
-def merged_container(cluster_dict, config):
-    """The cluster's container block with the config's merged over it, as a copy.
-
-    Dicts merge by key; lists and scalars from the config replace the cluster's.
-    """
-    return copy.deepcopy(_deep_merge(cluster_dict.get("container") or {}, config.container.model_dump()))

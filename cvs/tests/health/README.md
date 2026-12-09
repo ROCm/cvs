@@ -130,7 +130,7 @@ In future CVS releases, individual RVS module test functions will be removed in 
 When running RVS tests, you may see some tests being skipped. This is **expected behavior** based on:
 
 1. **RVS Version**: Tests skip based on version capabilities
-   - Example: `SKIPPED [test_rvs_gpup_single: RVS version 1.3.0 >= 1.3.0: Running LEVEL-4 test instead]`
+   - Example: `SKIPPED [test_rvs_gst_single: RVS version 1.3.0 >= 1.3.0: the combined LEVEL-4 test (test_rvs_level_config) covers this module. Set rvs_test_level=0 to run individual module tests instead]`
 
 2. **Test Level Configuration**: Setting `rvs_test_level=0` skips LEVEL tests
    - Example: `SKIPPED [test_rvs_level_config: rvs_test_level=0: Running individual tests instead]`

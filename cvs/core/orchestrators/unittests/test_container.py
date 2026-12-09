@@ -126,6 +126,17 @@ class TestContainerOrchestrator(unittest.TestCase):
         runtime.exec_cmd_list.assert_not_called()
         runtime.exec_on_head.assert_not_called()
 
+    def test_a_failed_teardown_keeps_the_container_id_for_a_retry(self):
+        orch, runtime = self._make(lifetime="per_run")
+        orch.container_id = "cvs_iter_test"
+        runtime.teardown_containers.return_value = False
+        self.assertFalse(orch.teardown_containers())
+        self.assertEqual(orch.container_id, "cvs_iter_test")
+        runtime.teardown_containers.return_value = True
+        self.assertTrue(orch.teardown_containers())
+        self.assertIsNone(orch.container_id)
+        self.assertEqual(runtime.teardown_containers.call_args_list[-1].args, ("cvs_iter_test",))
+
     def test_exec_on_head_raises_after_teardown(self):
         orch, runtime = self._make(lifetime="per_run")
         orch.container_id = "cvs_iter_test"
@@ -591,6 +602,41 @@ class TestDefaultExclusions(unittest.TestCase):
     def test_exclude_default_security_opts(self):
         orch = self._orch({"exclude_default_security_opts": ["apparmor=unconfined"], "security_opt": ["label=disable"]})
         self.assertEqual(orch.get_security_opts(), ["seccomp=unconfined", "label=disable"])
+
+
+class TestHostSshMount(unittest.TestCase):
+    """runtime.args.mount_host_ssh=false keeps the operator's SSH keys out of the container."""
+
+    def setUp(self):
+        for target in (
+            "cvs.core.orchestrators.baremetal.MultiProcessParallelHandle",
+            "cvs.core.orchestrators.container.RuntimeFactory",
+        ):
+            p = patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _volumes(self, **runtime_args):
+        return ContainerOrchestrator(MagicMock(), _make_orch_config(runtime_args=runtime_args)).get_volumes()
+
+    def test_the_ssh_directory_is_mounted_by_default(self):
+        volumes = self._volumes(volumes=["/data:/data:ro"])
+        self.assertEqual(len([v for v in volumes if v.endswith(":/host_ssh")]), 1)
+        self.assertIn("/data:/data:ro", volumes)
+
+    def test_the_ssh_directory_can_be_left_out_and_explicit_volumes_stay(self):
+        self.assertEqual(
+            self._volumes(mount_host_ssh=False, volumes=["/data:/data:ro", "/logs:/logs"]),
+            ["/data:/data:ro", "/logs:/logs"],
+        )
+
+    def test_an_explicit_true_keeps_the_multinode_mount(self):
+        self.assertTrue(any(v.endswith(":/host_ssh") for v in self._volumes(mount_host_ssh=True)))
+
+    def test_a_string_false_is_rejected_instead_of_mounting_the_keys(self):
+        for value in ("false", "0", 0, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "must be a JSON boolean"):
+                self._volumes(mount_host_ssh=value)
 
 
 class TestInfinibandDeviceExpansion(unittest.TestCase):

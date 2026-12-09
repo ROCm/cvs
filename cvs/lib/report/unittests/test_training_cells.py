@@ -1,6 +1,7 @@
 '''Unit tests for the framework-agnostic training-cell builder.'''
 
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 
 from cvs.lib.report.rundeck.config_builder import make_inference_report_config
@@ -129,6 +130,30 @@ class TestGenericTrainingCells(unittest.TestCase):
         res = {"BS=4,PRECISION=BF16,SL=8192": {"throughput_per_gpu": ["1"], "_tb_note": "collection failed (timeout)"}}
         cells = build_training_cells(config, _jax_variant(), res, {})
         self.assertEqual(cells[0]["tb_note"], "collection failed (timeout)")
+
+    def test_info_threshold_records_and_gated_threshold_still_fails(self):
+        variant = _jax_variant()
+        variant.enforce_thresholds = True
+        variant.thresholds = {
+            "BS=4,SL=8192,PRECISION=BF16": {"training.throughput_per_gpu": {"kind": "info", "value": 0}},
+            "BS=8,SL=8192,PRECISION=BF16": {"training.throughput_per_gpu": {"kind": "min", "value": 1000}},
+        }
+        cells = {c["bs"]: c for c in build_training_cells(_jax_config(), variant, _jax_res(), {})}
+        self.assertEqual(cells["4"]["metrics"][0]["status"], "record")
+        self.assertEqual(cells["8"]["metrics"][0]["status"], "fail")
+
+    def test_info_only_tier_records_instead_of_failing(self):
+        variant = _jax_variant()
+        variant.enforce_thresholds = True
+        variant.thresholds = {
+            "BS=4,SL=8192,PRECISION=BF16": {"training.throughput_per_gpu": {"kind": "info", "value": 0}},
+        }
+        config = replace(
+            _jax_config(),
+            tier_metric_specs=lambda _cell, _tier: {"training.throughput_per_gpu": {"kind": "info", "value": 0}},
+        )
+        cells = {c["bs"]: c for c in build_training_cells(config, variant, _jax_res(), {})}
+        self.assertEqual(cells["4"]["tiers"]["throughput"], "record")
 
     def test_results_table_headers_map_generic_fields(self):
         config = _jax_config()

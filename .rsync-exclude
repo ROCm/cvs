@@ -1,0 +1,7 @@
+.cvs_venv/
+.test_venv/
+.ruff_venv/
+cvs_runs/
+dist/
+*.egg-info/
+__pycache__/

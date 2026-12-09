@@ -10,11 +10,13 @@ from pathlib import Path
 
 import pytest
 
+from cvs.lib.report.platform_info import record_platform_once
 from cvs.lib.report.pytest_hooks import (
     attach_rundeck_row_extras,
     cvs_rundeck_bind_module_fixture,
     cvs_rundeck_session_fixture,
 )
+from cvs.lib.report.run_record import mark_run_started
 from cvs.lib.report.subtest_reports import called_from_subtest_context
 from cvs.lib.report_plugins import HtmlReportManager, cli_option_value
 
@@ -91,16 +93,6 @@ def pytest_addoption(parser):
         # Option already exists, skip
         pass
 
-    try:
-        parser.addoption(
-            "--config_profile",
-            action="store",
-            default=None,
-            help="Schema v2 config profile name (ATOM and other multi-profile suites)",
-        )
-    except ValueError:
-        pass
-
 
 def pytest_metadata(metadata):
     """Add CVS version metadata for both console output and HTML report."""
@@ -131,6 +123,7 @@ def pytest_metadata(metadata):
 
 # Order of execution of hooks: (function names are standard names recognized by plugin manager)
 # pytest_sessionstart
+# pytest_runtest_call (each test's call phase)
 # pytest_runtest_makereport (for each test phase)
 # pytest_html_results_table_html (when pytest-html renders each row)
 # pytest_html_results_summary (when pytest-html builds summary section)
@@ -139,8 +132,16 @@ def pytest_metadata(metadata):
 
 # Prepare a clean per-run log directory before tests start.
 def pytest_sessionstart(session):
+    mark_run_started(session.config)
     _auto_register_suite_report(session.config)
     _ensure_html_report_manager(session.config).setup_log_dir()
+
+
+# Read the GPU model and ROCm version for the Run Deck after the first test that has a cluster handle.
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    yield
+    record_platform_once(item)
 
 
 # Capture each test report and attach a per-test external log link.

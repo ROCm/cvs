@@ -30,19 +30,6 @@ P2P_EXPECT = {
 }
 
 
-class TestCpuDeviceCount(unittest.TestCase):
-    def test_mems_allowed_list_helios_r(self):
-        self.assertEqual(tb.parse_cpu_device_count('0-1'), 2)
-
-    def test_numeric_and_int(self):
-        self.assertEqual(tb.parse_cpu_device_count(2), 2)
-        self.assertEqual(tb.parse_cpu_device_count('2'), 2)
-
-    def test_rejects_empty(self):
-        with self.assertRaises(ValueError):
-            tb.count_linux_id_list('')
-
-
 class TestTransferBenchEnvAndCommand(unittest.TestCase):
     def test_config_num_cpu_devices_wins(self):
         env = tb.resolve_configured_tb_env({'num_cpu_devices': 2, 'env': {'FOO': 'bar'}})
@@ -52,29 +39,6 @@ class TestTransferBenchEnvAndCommand(unittest.TestCase):
     def test_env_num_cpu_devices_without_knob(self):
         env = tb.resolve_configured_tb_env({'env': {'NUM_CPU_DEVICES': '2'}})
         self.assertEqual(env['NUM_CPU_DEVICES'], '2')
-
-    def test_command_exports_num_cpu_devices_inside_sudo(self):
-        cmd = tb.build_transferbench_command(
-            '/opt/amdtools/transferbench',
-            '/opt/rocm',
-            'p2p',
-            {'NUM_CPU_DEVICES': '2'},
-            sudo_prefix='sudo -n ',
-        )
-        self.assertTrue(cmd.startswith('sudo -n bash -c '))
-        self.assertIn('NUM_CPU_DEVICES', cmd)
-        self.assertIn('TransferBench p2p', cmd)
-        self.assertIn('LD_LIBRARY_PATH', cmd)
-
-    def test_command_omits_sudo_when_prefix_empty(self):
-        cmd = tb.build_transferbench_command(
-            '/opt/amdtools/transferbench',
-            '/opt/rocm',
-            'p2p',
-            {'NUM_CPU_DEVICES': '2'},
-        )
-        self.assertTrue(cmd.startswith('bash -c '))
-        self.assertNotIn('sudo', cmd.split('bash', 1)[0])
 
     def test_run_transferbench_passes_orch_sudo_prefix(self):
         orch = MagicMock()
@@ -117,10 +81,6 @@ class TestTransferBenchEnvAndCommand(unittest.TestCase):
         payload = rendered.split(' bash -c ', 1)[1]
         self.assertNotIn('sudo', payload)
         self.assertIn('TransferBench', payload)
-
-    def test_detect_command_counts_populated_cpulists(self):
-        self.assertIn('for f in /sys/devices/system/node/node*/cpulist', tb._DETECT_NUM_CPU_DEVICES_CMD)
-        self.assertIn('Mems_allowed_list', tb._DETECT_NUM_CPU_DEVICES_CMD)
 
     def test_auto_detect_when_hosts_agree(self):
         orch = MagicMock()

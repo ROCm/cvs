@@ -2,8 +2,31 @@
 
 import unittest
 
-from cvs.lib.report.rundeck.runtime.cards import DeckCardRenderer
+from cvs.lib.report.rundeck.runtime.cards import graded_heat_class, _heat_style, DeckCardRenderer
 from cvs.lib.report.rundeck.runtime.theme import report_css
+
+
+# Hover cell values, kept beside the shape cases below because the two
+# classes of defect are different. Both gates now call one
+# ``normalize_hover``, so these mainly guard the renderer's use of it: before
+# that, the renderer coerced cells itself and printed the literal text "None"
+# where the dataset builder printed nothing.
+HOVER_CELL_CASES = ([[None, 'x']], [['', 'x']], [[0, 'x']], [[False, 'x']])
+
+# Hover grids of the wrong shape. Both gates reject these, and
+# test_status_matrix_builder imports this list to drive the same cases
+# through the builder. Every entry is wrong for a 1-row, 2-column grid,
+# which is what both files build.
+RAGGED_HOVERS = (
+    [],
+    [["a"]],
+    [["a", "b", "c"]],
+    [["a", "b"], ["c", "d"]],
+    [["a", "b"], "nope"],
+    ["a", "b"],
+    "not-a-grid",
+    {"a": 1},
+)
 
 
 def _dataset():
@@ -75,15 +98,23 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("chip-na", html)
         self.assertIn("group not on node", html)
 
+    def test_na_cell_shows_its_skip_reason(self):
+        html = DeckCardRenderer._status_cell_html({"status": "na", "items_summary": "env is disabled"})
+        self.assertIn("env is disabled", html)
+        self.assertNotIn("group not on node", html)
+
     def test_empty_dataset_message(self):
         html = self.renderer.render_status_matrix({}, {}, {"nodes": [], "groups": [], "grid": {}})
         self.assertIn("No node results", html)
 
-    def test_item_message_only_on_fail(self):
+    def test_item_message_is_hidden_only_on_a_passing_row(self):
+        # A passing row needs no explanation; every other status is there
+        # because something happened, and the message is what says what.
         item_pass = DeckCardRenderer._status_item_html({"name": "x", "status": "pass", "message": "should hide"})
         self.assertNotIn("should hide", item_pass)
-        item_fail = DeckCardRenderer._status_item_html({"name": "y", "status": "fail", "message": "shown"})
-        self.assertIn("shown", item_fail)
+        for status in ("fail", "na", "skip", "warn"):
+            rendered = DeckCardRenderer._status_item_html({"name": "y", "status": status, "message": "shown"})
+            self.assertIn("shown", rendered, f"a {status} item must keep its reason")
 
     def test_card_registered_in_renderer_map(self):
         self.assertIn("status_matrix", self.renderer.card_renderers())
@@ -181,6 +212,113 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("power", html)
         self.assertIn("hm-pass", html)
         self.assertIn("xgmi", html)
+
+    def _graded_heatmap_html(self, value, scale):
+        data = {
+            "metrics": [],
+            "series": [],
+            "heatmaps": [
+                {
+                    "name": "nic_bandwidth",
+                    "node": "n1",
+                    "unit": "% of median",
+                    "rows": ["nic0"],
+                    "cols": ["nic1"],
+                    "values": [[value]],
+                    "threshold": 90,
+                    "direction": "higher",
+                    "scale": scale,
+                }
+            ],
+        }
+        return self.renderer.render_metric_charts({}, {}, data)
+
+    def test_graded_scale_bands_values_between_threshold_and_reference(self):
+        bands = {85: "hm-g1", 92: "hm-g2", 95: "hm-g3", 99: "hm-g4"}
+        for value, expected in bands.items():
+            html = self._graded_heatmap_html(value, "graded")
+            self.assertIn(expected, html, f'{value} should render as {expected}')
+
+    def test_heatmap_without_a_scale_keeps_binary_pass_fail(self):
+        self.assertIn("hm-pass", self._graded_heatmap_html(95, None))
+        self.assertNotIn("hm-g", self._graded_heatmap_html(95, None))
+        self.assertIn("hm-fail", self._graded_heatmap_html(85, None))
+
+    def test_unknown_scale_falls_back_to_binary(self):
+        html = self._graded_heatmap_html(95, "rainbow")
+        self.assertIn("hm-pass", html)
+        self.assertNotIn("hm-g", html)
+
+    def _hover_heatmap_html(self, hover):
+        heat = {
+            "name": "proximity",
+            "node": "n1",
+            "unit": "switches",
+            "rows": ["n1"],
+            "cols": ["n2", "n3"],
+            "values": [[3.0, 5.0]],
+        }
+        if hover is not None:
+            heat["hover"] = hover
+        return self.renderer.render_metric_charts({}, {}, {"metrics": [], "series": [], "heatmaps": [heat]})
+
+    def test_hover_text_reaches_the_rendered_cell(self):
+        html = self._hover_heatmap_html([["4.4 us (+2.3 vs baseline)", "6.7 us (+4.6 vs baseline)"]])
+        self.assertIn("title='n1 → n2: 4.4 us (+2.3 vs baseline)'", html)
+        self.assertIn("title='n1 → n3: 6.7 us (+4.6 vs baseline)'", html)
+
+    def test_heatmap_without_hover_renders_no_title_attribute(self):
+        # The regression guard for every deck that does not use hover: an
+        # absent key must leave the cell exactly as it was.
+        self.assertNotIn("title=", self._hover_heatmap_html(None))
+
+    def test_blank_hover_cell_renders_no_title_attribute(self):
+        html = self._hover_heatmap_html([["", "6.7 us"]])
+        self.assertNotIn("title='n1 → n2", html)
+        self.assertIn("title='n1 → n3: 6.7 us'", html)
+
+    def test_ragged_hover_is_ignored_and_the_heatmap_still_renders(self):
+        # The numbers are good data; a malformed optional annotation must not
+        # cost the measurement they came from. Checked here and not only in
+        # the dataset builder because a cluster grid published through _meta
+        # reaches this renderer unvalidated.
+        for ragged in RAGGED_HOVERS:
+            html = self._hover_heatmap_html(ragged)
+            self.assertIn("proximity", html, f'{ragged!r} should still render the heatmap')
+            self.assertNotIn("title=", html, f'{ragged!r} should not reach the cell')
+
+    def test_a_none_cell_renders_no_tooltip(self):
+        # Found in review: the renderer used to str() the cell, so a None
+        # became the literal tooltip "None" while the builder emitted ''.
+        html = self._hover_heatmap_html([[None, 'later']])
+        self.assertNotIn('None', html)
+        self.assertIn("title='n1 → n3: later'", html)
+
+    def test_cell_coercion_matches_the_dataset_builder(self):
+        # Both gates now call the same normalize_hover, so a cell value can
+        # no longer mean one thing on the _meta path and another on the
+        # per-node path. Asserted against the shared rule directly.
+        from cvs.lib.report.render.heatmap_hover import normalize_hover
+
+        for case in HOVER_CELL_CASES:
+            with self.subTest(case=case):
+                shared, problem = normalize_hover(case, 1, 2)
+                self.assertEqual(problem, '')
+                html = self._hover_heatmap_html(case)
+                for col, cell in enumerate(shared[0]):
+                    marker = f"title='n1 → n{col + 2}: {cell}'"
+                    self.assertEqual(marker in html, bool(cell), f'{case} cell {col} disagrees')
+
+    def test_hover_text_is_escaped_into_the_attribute(self):
+        html = self._hover_heatmap_html([["3 µs <b>'quoted'</b>", ""]])
+        self.assertNotIn("<b>", html)
+        self.assertNotIn("'quoted'", html)
+        self.assertIn("&#x27;quoted&#x27;", html)
+
+    def test_theme_defines_every_graded_band(self):
+        css = report_css()
+        for band in ("hm-g1", "hm-g2", "hm-g3", "hm-g4"):
+            self.assertIn(f".{band}", css)
 
     def test_metric_charts_empty_message(self):
         html = self.renderer.render_metric_charts({}, {}, {"metrics": [], "series": [], "heatmaps": []})
@@ -287,6 +425,106 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("rd-pager", html)
         self.assertIn("1–25 of 26", html)
         self.assertIn("n25", html)
+
+
+class TestGradedRejectsNonFinite(unittest.TestCase):
+    """NaN loses every `<` comparison, so an ungated NaN lands on the healthy
+    colour -- the most misleading answer the ramp can give."""
+
+    def test_a_nan_value_is_not_graded_green(self):
+        self.assertIsNone(graded_heat_class(float('nan'), 90))
+
+    def test_a_nan_threshold_is_not_graded_green(self):
+        self.assertIsNone(graded_heat_class(95, float('nan')))
+
+    def test_infinities_are_refused(self):
+        self.assertIsNone(graded_heat_class(float('inf'), 90))
+        self.assertIsNone(graded_heat_class(95, float('-inf')))
+
+    def test_graded_renders_a_nan_exactly_as_the_ungraded_path_does(self):
+        # The ramp is opt-in; it must never change how a value renders.
+        nan = float('nan')
+        self.assertEqual(
+            _heat_style(nan, 90, 'higher', 0, 100, 'graded'),
+            _heat_style(nan, 90, 'higher', 0, 100, None),
+        )
+
+    def test_ordinary_values_still_grade(self):
+        self.assertEqual(graded_heat_class(95, 90), 'hm-g3')
+
+
+class TestHeatmapAxisLabels(unittest.TestCase):
+    """A square grid of NIC names cannot be read without knowing which axis
+    sends and which receives, and the topology profile has no interactive
+    viewer to fall back on."""
+
+    HEAT = {
+        'name': 'NIC bandwidth',
+        'rows': ['nic0'],
+        'cols': ['nodeB:nic0'],
+        'values': [[100.0]],
+        'row_label': 'source NIC',
+        'col_label': 'destination NIC',
+    }
+
+    def _panel(self, heat):
+        return DeckCardRenderer()._heatmap_panel(heat)
+
+    def test_both_axis_labels_are_rendered(self):
+        panel = self._panel(self.HEAT)
+        self.assertIn('source NIC', panel)
+        self.assertIn('destination NIC', panel)
+
+    def test_a_heatmap_without_labels_is_unchanged(self):
+        bare = {key: value for key, value in self.HEAT.items() if not key.endswith('_label')}
+        self.assertIn('<th></th>', self._panel(bare))
+
+    def test_a_label_is_escaped_not_injected(self):
+        panel = self._panel({**self.HEAT, 'row_label': '<script>x</script>'})
+        self.assertNotIn('<script>', panel)
+        self.assertIn('&lt;script&gt;', panel)
+
+    def test_the_corner_class_is_styled(self):
+        self.assertIn('hm-corner', self._panel(self.HEAT))
+        self.assertIn('hm-corner', report_css())
+
+
+class TestAnNaCellKeepsWhatTheCallerSaid(unittest.TestCase):
+    """A reason recorded and then discarded by the renderer is the same as no
+    reason at all. 'group not on node' is the fallback for a suite that did
+    not run here, not an answer for one that explained itself."""
+
+    def test_a_reason_on_an_na_cell_is_rendered(self):
+        cell = {
+            "status": "na",
+            "items_summary": "not in scope: no NIC matches nic_filter",
+            "items": [{"name": "mlx0 excluded", "status": "na", "message": "nic_filter does not match this device"}],
+        }
+        rendered = DeckCardRenderer._status_cell_html(cell)
+        self.assertIn("no NIC matches nic_filter", rendered)
+        self.assertIn("nic_filter does not match this device", rendered)
+        self.assertNotIn("group not on node", rendered, 'the group did apply to this node')
+
+    def test_an_na_cell_with_nothing_to_say_is_unchanged(self):
+        rendered = DeckCardRenderer._status_cell_html({"status": "na"})
+        self.assertIn("group not on node", rendered)
+
+    def test_an_na_cell_with_a_summary_but_no_items_stays_one_line(self):
+        # host-configs and AGFHC build exactly this shape. An expandable
+        # whose body reads "No per-item detail captured" is worse than the
+        # chip it replaced.
+        rendered = DeckCardRenderer._status_cell_html({"status": "na", "items_summary": "not applicable"})
+        self.assertIn("not applicable", rendered)
+        self.assertNotIn("<details", rendered)
+        self.assertNotIn("No per-item detail captured", rendered)
+
+    def test_an_excluded_nic_reason_shows_on_a_failed_node_too(self):
+        cell = {
+            "status": "fail",
+            "items_summary": "kernel errors during the measurement",
+            "items": [{"name": "mgmt0 excluded", "status": "na", "message": "no GPU in the same PCI domain"}],
+        }
+        self.assertIn("no GPU in the same PCI domain", DeckCardRenderer._status_cell_html(cell))
 
 
 if __name__ == "__main__":

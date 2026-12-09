@@ -16,14 +16,13 @@ from tabulate import tabulate
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.sglang.sglang_config_loader import perf_specs_for_cell, resolve_benchmark_variant_key
+from cvs.lib.inference.sglang.sglang_config_loader import ACC_CELL_RE, perf_specs_for_cell
 from cvs.lib.inference.sglang.sglang_common import perf_enforce_thresholds
 from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
 
 log = globals.log
 
 __all__ = [
-    "resolve_benchmark_variant_key",
     "SGLANG_TEST_ORDER",
     "SGLANG_SINGLE_TEST_ORDER",
     "SGLANG_DISTRIBUTED_TEST_ORDER",
@@ -131,7 +130,7 @@ def _perf_result(actual, expected, metric_key, *, enforce_thresholds=True):
 def _thresholds_for_cell(variant_config, isl, osl, conc) -> dict[str, float]:
     if variant_config is None:
         return {}
-    return perf_specs_for_cell(getattr(variant_config, "thresholds", None) or {}, isl, osl, conc)
+    return perf_specs_for_cell(variant_config.thresholds, isl, osl, conc)
 
 
 def test_print_results_table(inf_res_dict, lifecycle, variant_config=None):
@@ -193,15 +192,13 @@ def test_print_results_table(inf_res_dict, lifecycle, variant_config=None):
             ),
         )
 
-    bp = (getattr(variant_config, "benchmark_params", None) or {}) if variant_config else {}
-
-    _ACC_CELL_RE = re.compile(r"^ACC_ISL=(?P<isl>\d+),OSL=(?P<osl>\d+)$")
+    bp = variant_config.bp_dict if variant_config else {}
 
     acc_by_cell = phase_labels.get("accuracy_by_cell") or {}
     if acc_by_cell:
         long_ctx_rows = []
         for cell_id, result in sorted(acc_by_cell.items()):
-            m = _ACC_CELL_RE.match(str(cell_id))
+            m = ACC_CELL_RE.match(str(cell_id))
             if not m:
                 continue
             key = f"accuracy_long_ctx_{m.group('isl')}"

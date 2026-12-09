@@ -11,7 +11,7 @@ import time
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, linux_utils
-from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command
+from cvs.lib.platform import host_readiness_base, host_readiness_checks
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.rocm_plib import *
 from cvs.lib.utils_lib import *
@@ -93,6 +93,12 @@ def config_dict(config_file, cluster_dict):
 def lifecycle():
     """Wall-clock of each host check, bound as the deck lifecycle source."""
     return HealthLifecycle()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def session_start_time(orch):
+    """Each node's Unix time when this module starts; the kernel journal check reads entries from then on."""
+    return node_epoch_now(orch.all)
 
 
 @pytest.fixture(scope="module")
@@ -328,56 +334,6 @@ def test_check_gpu_fw_version(orch, config_dict, host_res_dict, cluster_dict, li
     update_test_result()
 
 
-def _resolve_tool(var, tool, fallbacks):
-    '''Resolve ``tool`` to an absolute path in ``var``, trying ``fallbacks`` in order.
-
-    A non-login SSH PATH may omit a tool's directory (for example ``modinfo`` in
-    /usr/sbin), so the path is captured from ``command -v`` (which prints the resolved
-    location, not the tool's output) and each known install path in ``fallbacks`` is
-    probed with ``-x`` when that misses. This runs only after the module-presence gate,
-    so an unresolved tool on a loaded-module node is a read failure
-    (``CVS_IFOE_READER_MISSING``), not the absent-module sentinel.
-    '''
-    candidates = ' '.join(fallbacks)
-    return (
-        f'{var}="$(command -v {tool} 2>/dev/null)"; '
-        f'[ -n "${var}" ] || for _cvs_c in {candidates}; do '
-        f'[ -x "$_cvs_c" ] && {{ {var}="$_cvs_c"; break; }}; done; '
-        f'case "${var}" in /*) ;; *) echo CVS_IFOE_READER_MISSING; exit 0 ;; esac; '
-    )
-
-
-# The ifoe kernel module loaded is the single "IFoE present on this node" signal for
-# both checks. When it is absent the node is not an IFoE compute tray, so the outer
-# branch emits CVS_IFOE_ABSENT and the evals record NA. When it is loaded, the shared
-# build_afmctl_command resolves afmctl around sudo's secure_path (the same mechanism
-# ibperf uses for AFM discovery) and reads ``show device --json``. The denied_marker
-# checks the actual afmctl read, so a refused sudo for afmctl itself emits
-# CVS_CMD_DENIED (recorded as a denial); an unresolved binary emits
-# CVS_IFOE_READER_MISSING, so the check fails as unreadable rather than recording NA.
-_IFOE_FW_CMD = (
-    'if [ -d /sys/module/ifoe ]; then '
-    + build_afmctl_command(
-        'show device --json',
-        'afmctl',
-        fallbacks=('/usr/sbin/afmctl', '/opt/amd/afm/bin/afmctl'),
-        denied_marker='CVS_CMD_DENIED',
-        missing_marker=host_configs_rundeck.CVS_IFOE_READER_MISSING,
-    )
-    + '; else echo CVS_IFOE_ABSENT; fi'
-)
-# modinfo reports the on-disk .ko metadata whether or not the module is loaded, so
-# gate on the loaded state first. A loaded module with no version line yields empty
-# output (a recorded "could not be read"), not NA. modinfo lives in /usr/sbin, which
-# a non-login ssh PATH may omit, so resolve its absolute path the same way.
-_IFOE_KMOD_CMD = (
-    'if [ -d /sys/module/ifoe ]; then '
-    + _resolve_tool('_mi', 'modinfo', ['/usr/sbin/modinfo', '/sbin/modinfo'])
-    + '"$_mi" ifoe 2>/dev/null | grep -E \'^(version|srcversion):\' || true; '
-    'else echo CVS_IFOE_ABSENT; fi'
-)
-
-
 def test_check_ifoe_sw_details(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
     """
     Report and validate the host IFoE software details on each node.
@@ -397,12 +353,12 @@ def test_check_ifoe_sw_details(orch, config_dict, host_res_dict, cluster_dict, l
     log.info('Testcase check IFoE software details (firmware, kmod version)')
 
     with timed_stage(lifecycle, host_configs_rundeck.IFOE_FW):
-        fw_out = orch.all.exec(_IFOE_FW_CMD)
+        fw_out = orch.all.exec(host_configs_rundeck.IFOE_FW_CMD)
     fw_records, fw_messages = host_configs_rundeck.eval_ifoe_firmware(fw_out, config_dict.get('ifoe_fw_version'))
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.IFOE_FW, fw_records)
 
     with timed_stage(lifecycle, host_configs_rundeck.IFOE_KMOD):
-        kmod_out = orch.all.exec(_IFOE_KMOD_CMD)
+        kmod_out = orch.all.exec(host_configs_rundeck.IFOE_KMOD_CMD)
     kmod_records, kmod_messages = host_configs_rundeck.eval_ifoe_kmod(kmod_out, config_dict.get('ifoe_kmod_version'))
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.IFOE_KMOD, kmod_records)
 
@@ -729,37 +685,48 @@ def test_check_pci_acs(orch, config_dict, host_res_dict, cluster_dict, lifecycle
     update_test_result()
 
 
-def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dict, lifecycle, session_start_time):
     """
-    Check dmesg for AMDGPU driver errors and reset/hang lines on each node.
+    Check the kernel log for AMDGPU driver errors and reset/hang lines on each node.
 
-    dmesg is parsed with node-scraper. Healthy zero-valued status fields
+    The kernel journal is rendered as dmesg text and parsed with node-scraper.
+    Healthy zero-valued status fields
     (WALKER_ERROR: 0x0, MAPPING_ERROR: 0x0) and hypervisor ``[Firmware Bug]:``
     warnings are not failures.
 
     Args:
       phdl: Remote execution handle with exec(cmd: str) -> dict[node, str].
       config_dict: Unused; kept for consistent test signature.
+      session_start_time: Per-node Unix time captured when the module started.
 
     Notes:
       - globals.error_list is reset at test start; fail_test() accumulates failures.
-      - dmesg content depends on the kernel ring buffer.
+      - Reads the kernel journal from the first node's start time, so stale boot-time
+        events in the kernel ring buffer do not fail a healthy node. Each node's
+        clock is assumed NTP-synced, as in verify_dmesg_for_errors.
+      - The user must be in the systemd-journal or adm group, or have passwordless sudo
+        for journalctl; a node where neither works is reported as denied.
     """
 
     globals.error_list = []
-    # One dmesg read feeds both checks. Split that shared time evenly so
+    start_epoch = node_start_epoch(session_start_time)
+    if start_epoch is None:
+        fail_test(f'could not read the start time from the nodes ({session_start_time}); not scanning the kernel log')
+        update_test_result()
+        return
+    # One journal read feeds both checks. Split that shared time evenly so
     # neither stage clock owns the whole command.
     started = time.perf_counter()
     out_dict = orch.all.exec(
         linux_utils._sudo_n_or_denied(
-            'sudo -n /usr/bin/dmesg --time-format iso -x',
+            kernel_journal_since_cmd(start_epoch),
             "egrep -v 'ALLOWED|DENIED' --color=never",
         ),
         print_console=False,
     )
-    denied_nodes = [node for node, output in out_dict.items() if 'CVS_CMD_DENIED' in str(output)]
-    readable = {node: output for node, output in out_dict.items() if node not in denied_nodes}
-    events_by_node = parse_dmesg_nodes(readable)
+    denied_nodes = [node for node, output in out_dict.items() if journal_read_denied(output)]
+    readable = {node: journal_json_to_dmesg(output) for node, output in out_dict.items() if node not in denied_nodes}
+    events_by_node = parse_dmesg_nodes(readable, cvs_dmesg_analysis_args())
     driver_records, driver_messages, reset_records, reset_messages = host_configs_rundeck.eval_dmesg_node_events(
         events_by_node, denied_nodes=denied_nodes
     )
@@ -772,3 +739,71 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     _fail_messages(reset_messages)
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.DMESG_RESET, reset_records)
     update_test_result()
+
+
+def _report_host_readiness(check, results):
+    """Log one line per finding, then the node count. Return the nodes that failed."""
+    for node, result in sorted(results.items()):
+        for error in result['errors']:
+            log.error('Node %s %s: %s', node, check.label, error)
+        for warning in result['warnings']:
+            log.warning('Node %s %s: %s', node, check.label, warning)
+    passed, total, warned = host_readiness_base.count_summary(results)
+    suffix = f' ({warned} with warnings)' if warned else ''
+    log.info('%s results: %d/%d nodes pass%s', check.label, passed, total, suffix)
+    return sorted(node for node, result in results.items() if result['status'] == host_readiness_base.STATUS_FAIL)
+
+
+def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """Run one host readiness check and record its per-node results.
+
+    A missing or disabled section skips the test. A malformed section fails only this test.
+    A node that fails never stops the other nodes or the other checks.
+    """
+    globals.error_list = []
+    section = host_readiness_checks.section_of(check_id)
+    nodes = [str(host) for host in orch.hosts]
+    log.info('Testcase %s', check_id)
+    check = None
+    try:
+        settings, skip_reason = host_readiness_base.section_settings(config_dict, section)
+        if settings is not None:
+            check = host_readiness_checks.build_check(check_id, orch, settings)
+            check.validate_host_config(config_dict)
+    except ValueError as exc:
+        message = str(exc)
+        _capture_host_rundeck(
+            host_res_dict, cluster_dict, check_id, host_configs_rundeck.config_error_records(nodes, check_id, message)
+        )
+        fail_test(message)
+        update_test_result()
+        return
+    if settings is None:
+        _capture_host_rundeck(
+            host_res_dict, cluster_dict, check_id, host_configs_rundeck.skip_records(nodes, skip_reason)
+        )
+        pytest.skip(skip_reason)
+
+    with timed_stage(lifecycle, check_id):
+        results = check.run()
+    failed = _report_host_readiness(check, results)
+    _capture_host_rundeck(
+        host_res_dict, cluster_dict, check_id, host_configs_rundeck.eval_host_readiness(check_id, results)
+    )
+    if not results:
+        fail_test(f'{check.label}: no node returned output')
+    elif failed:
+        fail_test(f'Check failed on {len(failed)} node(s): {", ".join(failed)}')
+    update_test_result()
+
+
+def test_host_kernel_params(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify the kernel command line carries the required parameters on every node.
+
+    Match is per parameter. Required, optional and forbidden tokens come from ``host.kernel_params``,
+    and each node is also compared with its peers (``drift``).
+    """
+    _run_host_readiness(
+        host_configs_rundeck.HOST_KERNEL_PARAMS, orch, config_dict, host_res_dict, cluster_dict, lifecycle
+    )

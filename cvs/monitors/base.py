@@ -12,8 +12,10 @@ import pkgutil
 import importlib
 from abc import ABC, abstractmethod
 
+from cvs.cli_plugins.base import CliStatusMixin, visible_plugins, warn_if_not_supported
 
-class MonitorPlugin(ABC):
+
+class MonitorPlugin(CliStatusMixin, ABC):
     """Base class for all monitor plugins"""
 
     @abstractmethod
@@ -72,7 +74,9 @@ def _discover_monitors():
             print(f"Warning: Failed to load monitor {module_info.name}: {e}")
             continue
 
-    return monitors
+    # After the loop: its per-module except would turn an unknown status into a load warning.
+    shown = visible_plugins(monitors.values(), "cvs monitor")
+    return {plugin.get_name(): plugin for plugin in shown}
 
 
 def _run_monitor(monitor_name, args):
@@ -93,6 +97,8 @@ def _run_monitor(monitor_name, args):
     parser.prog = f"cvs monitor {monitor_name}"
     try:
         parsed_args = parser.parse_args(args)
+        # After parsing, so --help exits without the warning.
+        warn_if_not_supported(plugin, "cvs monitor")
         # Call the plugin's monitor method
         plugin.monitor(parsed_args)
     except SystemExit as e:

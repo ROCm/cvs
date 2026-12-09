@@ -2,6 +2,7 @@
   "schema_version": 1,
   "profile_id": "pytorch_training_rundeck",
   "suite_id": "pytorch_training",
+  "area": "Training",
   "report_basename": "pytorch_training_run_deck",
   "title": "PyTorch Training Run Deck",
   "subtitle": "PyTorch Training \u00b7 {mode} LLM training summary",

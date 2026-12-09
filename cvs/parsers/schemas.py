@@ -40,6 +40,8 @@ from pydantic import (
     model_validator,
 )
 
+from cvs.lib.utils.placeholders import find_placeholders, is_placeholder
+
 
 # =============================================================================
 # Common Types
@@ -401,9 +403,9 @@ class ClusterConfigFile(BaseModel):
     @classmethod
     def validate_username_not_placeholder(cls, v: str) -> str:
         """Check that username is not still a placeholder."""
-        if '<changeme>' in v.lower():
+        if is_placeholder(v):
             raise ValueError(
-                "Username contains placeholder '<changeme>'. Please set a valid username in cluster config."
+                "Username contains a placeholder such as '<changeme>'. Please set a valid username in cluster config."
             )
         return v
 
@@ -888,8 +890,10 @@ class PytorchXditWanConfig(PytorchXditDistributedNcclExamples):
         """Check that paths are not still placeholders."""
         if not v:
             return v
-        if '<changeme>' in v.lower():
-            raise ValueError(f"{info.field_name} contains placeholder '<changeme>'. Please set a valid path in config.")
+        if is_placeholder(v):
+            raise ValueError(
+                f"{info.field_name} contains a placeholder such as '<changeme>'. Please set a valid path in config."
+            )
         return v
 
 
@@ -1027,8 +1031,10 @@ class PytorchXditFluxConfig(PytorchXditDistributedNcclExamples):
         """Check that paths are not still placeholders."""
         if not v:
             return v
-        if '<changeme>' in v.lower():
-            raise ValueError(f"{info.field_name} contains placeholder '<changeme>'. Please set a valid path in config.")
+        if is_placeholder(v):
+            raise ValueError(
+                f"{info.field_name} contains a placeholder such as '<changeme>'. Please set a valid path in config."
+            )
         return v
 
 
@@ -1439,7 +1445,6 @@ RuntimeArgs = create_model(
 # ``create_model(__base__=InferenceVariantConfig, <engine block>)`` in its own
 # loader module, with one after-validator for the checks only it needs.
 
-_CHANGEME_RE = re.compile(r"<changeme(?:-[^<>]*)?>", re.IGNORECASE)
 _HF_TOKEN_ENV = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
 _CELL_KEY_RE = re.compile(r"^ISL=([1-9]\d*),OSL=([1-9]\d*),TP=([1-9]\d*),PP=([1-9]\d*),CONC=([1-9]\d*)$")
 _CELL_KEY_AXES = ("isl", "osl", "tp", "pp", "concurrency")
@@ -1584,16 +1589,25 @@ def _check_engine_args(self):
     return self
 
 
+def _check_dp_divides_tp(self):
+    if self.tp % self.dp:
+        raise ValueError(f"tp must be a multiple of dp, got tp={self.tp} dp={self.dp}")
+    return self
+
+
 # One class for every engine; any other server flag goes in ``engine_args``.
 ServingServerParams = create_model(
     "ServingServerParams",
     __base__=_Forbid,
-    __validators__={"_check_engine_args": model_validator(mode="after")(_check_engine_args)},
+    __validators__={
+        "_check_engine_args": model_validator(mode="after")(_check_engine_args),
+        "_check_dp_divides_tp": model_validator(mode="after")(_check_dp_divides_tp),
+    },
     model=(str, ...),
     tp=(PositiveInt, ...),
     pp=(PositiveInt, 1),
     dp=(PositiveInt, 1),
-    # Expert parallel across the full tp x dp group; its size is always derived.
+    # Expert parallel across all tp GPUs; dp > 1 splits them into dp attention ranks.
     ep=(StrictBool, False),
     port=(int, 8888),
     master_port=(int, 29501),
@@ -1784,6 +1798,7 @@ NiahEval = create_model(
     osl=(PositiveInt, 32),
     num_prompts=(PositiveInt, 8),
     seed=(int, 42),
+    enable_thinking=(Optional[StrictBool], None),
 )
 
 QuantParityConfig = create_model(
@@ -1828,19 +1843,8 @@ def _printable_key(key):
     return "<key>"
 
 
-def _changeme_paths(value, path):
-    if isinstance(value, str):
-        return [path] if _CHANGEME_RE.search(value) else []
-    if isinstance(value, dict):
-        items = ((key, item) for key, item in value.items() if not (isinstance(key, str) and key.startswith("_")))
-        return [found for key, item in items for found in _changeme_paths(item, f"{path}.{_printable_key(key)}")]
-    if isinstance(value, list):
-        return [found for index, item in enumerate(value) for found in _changeme_paths(item, f"{path}[{index}]")]
-    return []
-
-
 def _reject_changeme(cls, value, info):
-    found = [path.lstrip(".") for path in _changeme_paths(value, "")]
+    found = find_placeholders(value, format_key=_printable_key)
     if found == [""]:
         raise ValueError("replace <changeme> with the value for your setup")
     if found:
@@ -1995,6 +1999,12 @@ _NOT_IMPLEMENTED_FIELDS = {
     "benchmark_params.scaling_baseline_output_throughput": lambda config: (
         config.benchmark_params.scaling_baseline_output_throughput is not None
     ),
+    "benchmark_params.seed": lambda config: config.benchmark_params.seed != 0,
+    "benchmark_params.request_rate": lambda config: str(config.benchmark_params.request_rate).lower() != "inf",
+    "benchmark_params.burstiness": lambda config: config.benchmark_params.burstiness != 1.0,
+    "benchmark_params.random_prefix_len": lambda config: config.benchmark_params.random_prefix_len != 0,
+    "benchmark_params.tokenizer_mode": lambda config: config.benchmark_params.tokenizer_mode != "auto",
+    "benchmark_params.client_args": lambda config: bool(config.benchmark_params.client_args),
     "accuracy.custom_eval": lambda config: bool(config.accuracy.custom_eval),
     "accuracy.quant_parity": lambda config: config.accuracy.quant_parity != QuantParityConfig(),
     "accuracy.mtp_quality": lambda config: config.accuracy.mtp_quality != MtpQualityConfig(),
@@ -2212,7 +2222,7 @@ def _expand_old_key_rows(config, table, rules, check_dotted):
     }
 
 
-def _write_old_key_value(converted, old_name, row, value, label, prefix):
+def _write_old_key_value(converted, old_name, row, value, label, prefix, written):
     new_name = prefix + ".".join(row.new_path)
     node = converted
     for depth, part in enumerate(row.new_path[:-1], start=1):
@@ -2222,11 +2232,13 @@ def _write_old_key_value(converted, old_name, row, value, label, prefix):
     key = row.new_path[-1]
     if key in node and row.conflict == "fail":
         if node[key] != value:
+            other = written.get(row.new_path, new_name)
             raise ValueError(
-                f"Conflicting {label} options: {old_name} and {new_name} must have the same value when both are provided"
+                f"Conflicting {label} options: {old_name} and {other} must have the same value when both are provided"
             )
         return
     node[key] = value
+    written[row.new_path] = old_name
 
 
 def _drop_emptied_parents(config, parts):
@@ -2293,13 +2305,14 @@ def resolve_old_keys(
                     _drop_emptied_parents(converted, parts[:-1])
 
     changes = []
+    written = {}
     for parts, row in rows.items():
         old_name = prefix + ".".join(parts)
         present = _get_config_path(config, parts) is not _MISSING
         if row is OLD_KEY_DROPPED:
             changes.append(f"{old_name} (dropped)")
             continue
-        _write_old_key_value(converted, old_name, row, values[parts], label, prefix)
+        _write_old_key_value(converted, old_name, row, values[parts], label, prefix, written)
         if present:
             changes.append(f"{old_name} -> {prefix}{'.'.join(row.new_path)}")
     return converted, message.replace("{keys}", ", ".join(changes))
@@ -2949,7 +2962,10 @@ class PreflightNodeSmokeConfig(BaseModel):
         default="",
         description="Comma-separated CLI tools that must exist in PATH (empty = warn only)",
     )
-    nccl_socket_ifname: str = Field(default="", description="NCCL_SOCKET_IFNAME override for node_smoke")
+    nccl_socket_ifname: str = Field(
+        default="",
+        description="NCCL_SOCKET_IFNAME for node_smoke Tier 2; required on nodes with more than one IP interface (empty logs a warning when tier2_perf is true unless cluster env_vars sets it)",
+    )
     gloo_socket_ifname: str = Field(
         default="", description="GLOO_SOCKET_IFNAME override (defaults to nccl_socket_ifname)"
     )
@@ -3082,6 +3098,105 @@ class PreflightConfigFile(BaseModel):
         if self.connectivity_check.ifoe.fabric_checks and not self.node_check.enabled:
             raise ValueError("connectivity_check.ifoe.fabric_checks requires node_check.enabled=true")
         return self
+
+
+# =============================================================================
+# Host readiness (host_configs_cvs) configuration
+# =============================================================================
+
+
+HOST_KERNEL_REQUIRED_DEFAULT = [
+    "pci=realloc=off",
+    "iommu=pt",
+    "numa_balancing=disable",
+]
+HOST_KERNEL_OPTIONAL_DEFAULT = [
+    "pci=bfsort",
+    "modprobe.blacklist=amdgpu",
+]
+HOST_KERNEL_REQUIRED_INTEL_DEFAULT = ["intel_iommu=on"]
+HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
+    "BOOT_IMAGE",
+    "BOOTIF",
+    "ip",
+    "root",
+    "rootflags",
+    "resume",
+    "resume_offset",
+    "initrd",
+    "rd.luks.uuid",
+    "rd.lvm.lv",
+    "rd.md.uuid",
+    "cryptdevice",
+    "ostree",
+]
+
+
+_HostReadinessSection = create_model(
+    "_HostReadinessSection",
+    __base__=_Forbid,
+    enabled=(StrictBool, Field(default=True, description="Run this check; false reports its test as skipped")),
+    on_mismatch=(
+        Literal["fail", "warn"],
+        Field(
+            default="fail",
+            description="fail makes a configuration gap a node failure; warn records it as a warning",
+        ),
+    ),
+)
+
+_HostDriftSection = create_model(
+    "_HostDriftSection",
+    __base__=_HostReadinessSection,
+    drift=(
+        Literal["warn", "fail", "off"],
+        Field(
+            default="warn",
+            description="How a difference from the other nodes is reported; off disables the comparison",
+        ),
+    ),
+)
+
+
+def _check_tokens(cls, tokens):
+    for token in tokens:
+        if not token or any(ch.isspace() for ch in token) or token.startswith("="):
+            raise ValueError(f"'{token}' is not a kernel parameter token")
+    return tokens
+
+
+HostKernelParamsConfig = create_model(
+    "HostKernelParamsConfig",
+    __base__=_HostDriftSection,
+    __validators__={
+        "_check_tokens": field_validator("required", "required_intel", "required_amd", "optional", "forbidden")(
+            _check_tokens
+        )
+    },
+    required=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_DEFAULT))),
+    required_intel=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_INTEL_DEFAULT))),
+    required_amd=(List[str], Field(default_factory=list)),
+    optional=(
+        List[str],
+        Field(
+            default_factory=lambda: list(HOST_KERNEL_OPTIONAL_DEFAULT),
+            description="Tokens that should be on the command line; a missing one is a warning and never fails the node",
+        ),
+    ),
+    forbidden=(List[str], Field(default_factory=list)),
+    drift_ignore=(
+        List[str],
+        Field(
+            default_factory=lambda: list(HOST_KERNEL_DRIFT_IGNORE_DEFAULT),
+            description="Command line keys that legitimately differ per node and are left out of the drift comparison",
+        ),
+    ),
+)
+
+
+HOST_READINESS_SECTION_MODELS = {
+    "kernel_params": HostKernelParamsConfig,
+}
 
 
 def validate_config_file(

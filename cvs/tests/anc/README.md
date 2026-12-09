@@ -22,10 +22,10 @@ This directory packages the ANC validation suite as CVS tests.
 suite is a single file in this directory and holds one `test_<name>` **function**
 per ANC group (cpu/gpu) or individual item (the family suites). Running the
 whole suite runs every function in that set; naming a function runs just that
-one. Each function ensures ANC is installed and ROCm ldconfig is fixed first
-(session-cached via `anc_lib.ensure_anc_ready`, so a full-suite run pays the
-setup cost once). The suite files are **generated** from the single source in
-`anc_lib` — `CPU_GROUPS` / `GPU_GROUPS` and the per-family item lists
+one. Each function ensures ANC is installed first (session-cached via
+`anc_lib.ensure_anc_ready`, so a full-suite run pays the setup cost once). The
+suite files are **generated** from the single source in `anc_lib` —
+`CPU_GROUPS` / `GPU_GROUPS` and the per-family item lists
 (`COMPUTEROCKER_ITEMS`, `MEMROCKER_ITEMS`, `OBLEX_ITEMS`, `GEMM_ITEMS`,
 `XGMI_ITEMS`, `UALINK_ITEMS`, `PCIE_ITEMS`, `BABEL_ITEMS`, `BASIC_ITEMS`). The
 DIMM/UMC groups live in `anc_test_cpu` because ANC reports them under the CPU
@@ -67,9 +67,9 @@ cvs list anc_test_computerocker
   `cvs list anc_test_<family>`.
 
 Shared logic — package install by archive flavour (deb/rpm/tar), version check,
-the session-cached setup guard `ensure_anc_ready`, ldconfig fix, group/item
-execution (`run_anc_groups` / `run_anc_items`, both thin wrappers over the
-shared `run_anc_selection` core), and artifact collection — lives in
+the session-cached setup guard `ensure_anc_ready`, install-location resolution,
+group/item execution (`run_anc_groups` / `run_anc_items`, both thin wrappers
+over the shared `run_anc_selection` core), and artifact collection — lives in
 `cvs/lib/anc_lib.py` (group sets are `CPU_GROUPS` / `GPU_GROUPS` with the
 DIMM/UMC groups part of `CPU_GROUPS`; individual items are in the per-family
 lists above).
@@ -89,7 +89,7 @@ by default, or, for **tar** installs only, the relocated `ANC_INSTALL_PATH`
 `anc_logs/<node>/<test_name>/<timestamp>` structure (`<node>` is that node's
 `<ip>_<hostname>` label — so multi-node runs group every test/timestamp under
 each node's own folder); the resolved pattern is printed before the run. Set `print_all_to_console` to `False` in config to suppress the
-ANC group output on the console (install/ldconfig diagnostics still print). Pass
+ANC group output on the console (install diagnostics still print). Pass
 or fail is read from each run's `console.log` final `ANC_SUCCESS [0]`.
 
 ---
@@ -278,10 +278,10 @@ delegates to `cvs/lib/anc_lib.py`).
 
 ## 4. Run the ANC validation tests
 
-Each group/item function first ensures ANC is installed and ROCm ldconfig is
-fixed (session-cached, so it happens once per run), then runs its group on
-**all** nodes in parallel with a single `anc.py -g <group>` invocation (the
-`anc_test_<family>` item functions run `anc.py -i <item>` instead).
+Each group/item function first ensures ANC is installed (session-cached, so it
+happens once per run), then runs its group on **all** nodes in parallel with a
+single `anc.py -g <group>` invocation (the `anc_test_<family>` item functions
+run `anc.py -i <item>` instead).
 
 **Single group / item** — name the `test_<group>` (or `test_<item>`) function on
 its suite:
@@ -304,10 +304,10 @@ cvs run anc_test_gemm test_gemm_fp8_trig \
   --config_file cvs/input/config_file/anc/anc_config.json
 ```
 
-**All groups / items in a set** — run the whole suite. ANC install + ldconfig
-happen once (session-cached), then every group/item in that suite (CPU, GPU, or
-an item family) runs as its own test with its own log dir (the CPU suite covers
-the DIMM/UMC groups too):
+**All groups / items in a set** — run the whole suite. ANC install happens once
+(session-cached), then every group/item in that suite (CPU, GPU, or an item
+family) runs as its own test with its own log dir (the CPU suite covers the
+DIMM/UMC groups too):
 
 ```bash
 cvs run anc_test_cpu \

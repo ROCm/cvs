@@ -32,6 +32,8 @@ subtrees:
     - entries:
       - file: how-to/configure/test-suite-config/pick-config-file
         title: Choose a config template
+      - file: how-to/configure/test-suite-config/detect-cluster-facts
+        title: Detect node facts for configs
   - file: how-to/test-suites/index
     title: Run test suites
     subtrees:
@@ -50,6 +52,8 @@ subtrees:
         title: Network tests
         subtrees:
         - entries:
+          - file: how-to/test-suites/network/topology
+            title: Topology validation
           - file: how-to/test-suites/network/ib-perf
             title: InfiniBand (IB Perf) tests
           - file: how-to/test-suites/network/rccl
@@ -68,6 +72,8 @@ subtrees:
             title: Megatron tests
           - file: how-to/test-suites/training/pytorch_training
             title: PyTorch Training (LLM) tests
+          - file: how-to/test-suites/training/pytorch_vision
+            title: PyTorch Vision tests
           - file: how-to/test-suites/training/torchtitan
             title: TorchTitan tests
       - file: how-to/test-suites/inference/index
@@ -131,6 +137,8 @@ subtrees:
         title: Network
         subtrees:
         - entries:
+          - file: reference/configuration-files/network/topology
+            title: Topology validation
           - file: reference/configuration-files/network/ib
             title: IB Perf
           - file: reference/configuration-files/network/rccl
@@ -147,6 +155,8 @@ subtrees:
             title: Megatron
           - file: reference/configuration-files/training/pytorch_training
             title: PyTorch Training (LLM)
+          - file: reference/configuration-files/training/pytorch_vision
+            title: PyTorch Vision
           - file: reference/configuration-files/training/torchtitan
             title: TorchTitan
           - file: reference/configuration-files/training/aorta

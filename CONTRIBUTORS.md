@@ -198,6 +198,36 @@ make clean
 
 7. Create a pull request
 
+## Beta and Preview CLI Commands
+
+A new `cvs` command, `cvs generate` generator or `cvs monitor` monitor whose feature lands over several PRs or releases can be merged before it is ready for users. Its plugin returns its status from `get_cli_status()`, which `SubcommandPlugin`, `GeneratorPlugin` and `MonitorPlugin` all inherit from `CliStatusMixin`:
+
+| Status | Meaning | Shown when |
+|---|---|---|
+| `supported` (default) | Fully available | Always |
+| `beta` | Complete, but not tested end to end | `CVS_BETA` is set |
+| `preview` | Partly built; may change or break | `CVS_PREVIEW` is set |
+
+```python
+class MyFeaturePlugin(SubcommandPlugin):
+    def get_cli_status(self):
+        return "preview"
+```
+
+A switch is set when its value is `1`, `true`, `yes` or `on` (any case). Without it, a command is left out of `cvs --help` and cannot be run, and a generator or monitor is left out of the `cvs generate` or `cvs monitor` list and reported as not found. When it is shown, `cvs` prints a one-line warning on stderr each time the command runs. Any other status stops `cvs` with an error naming the plugin.
+
+```bash
+CVS_PREVIEW=1 cvs my-feature --help
+```
+
+While the command is beta or preview:
+
+- Unit tests that need the command set its switch with `patch.dict(os.environ, {"CVS_PREVIEW": "1"})`. Tests that list the default commands clear both switches with `{"CVS_BETA": "", "CVS_PREVIEW": ""}`.
+- `test_cli.sh` checks for the command run it as `CVS_PREVIEW=1 $CVS my-feature ...` (or `CVS_BETA=1`).
+- Do not add user docs, `CHANGELOG.md` entries or sample configs under `cvs/input/config_file/` for it. Users should not find an unfinished feature.
+
+To move a command from preview to beta, return `"beta"`. To ship it, remove the `get_cli_status()` override and, in the same PR, add its docs, sample configs and a `CHANGELOG.md` entry.
+
 ## Building for Distribution
 
 To build the package for distribution:

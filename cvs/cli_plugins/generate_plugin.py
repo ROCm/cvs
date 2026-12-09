@@ -1,4 +1,4 @@
-from .base import SubcommandPlugin
+from .base import CliStatusMixin, SubcommandPlugin, visible_plugins, warn_if_not_supported
 import argparse
 import sys
 import os
@@ -7,7 +7,7 @@ import importlib
 from abc import ABC, abstractmethod
 
 
-class GeneratorPlugin(ABC):
+class GeneratorPlugin(CliStatusMixin, ABC):
     """Base class for all generator plugins"""
 
     @abstractmethod
@@ -89,7 +89,9 @@ def _discover_generators():
                 print(f"Warning: Failed to load generator {module_info.name}: {e}")
                 continue
 
-    return generators
+    # After the loop: its per-module except would turn an unknown status into a load warning.
+    shown = visible_plugins(generators.values(), "cvs generate")
+    return {plugin.get_name(): plugin for plugin in shown}
 
 
 def _run_generator(generator_name, args):
@@ -117,6 +119,8 @@ def _run_generator(generator_name, args):
             parsed_args._raw_args = list(args)
         else:
             parsed_args = parser.parse_args(args)
+        # After parsing, so --help exits without the warning.
+        warn_if_not_supported(plugin, "cvs generate")
         # Call the plugin's generate method
         plugin.generate(parsed_args)
     except SystemExit as e:
