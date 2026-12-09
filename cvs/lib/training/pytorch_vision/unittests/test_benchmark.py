@@ -1,4 +1,8 @@
+import argparse
+import contextlib
+import importlib
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +19,7 @@ try:
         _eval_ranks,
         _evaluation_meets_convergence_target,
         _exact_eval_batch_size,
-        _evaluation_meets_stop_target,
+        _evaluation_meets_eval_targets,
         _next_rocal_batches,
         _rocal_batches_per_epoch,
         _scorecard_milestone_metrics,
@@ -27,7 +31,7 @@ except ModuleNotFoundError:
     _build_lr_scheduler = None
     _eval_ranks = None
     _evaluation_meets_convergence_target = None
-    _evaluation_meets_stop_target = None
+    _evaluation_meets_eval_targets = None
     _next_rocal_batches = None
     _rocal_batches_per_epoch = None
     _scorecard_milestone_metrics = None
@@ -105,13 +109,13 @@ class TestLearningRateSchedule(unittest.TestCase):
             )
         )
         self.assertFalse(
-            _evaluation_meets_stop_target(
+            _evaluation_meets_eval_targets(
                 {"top1_accuracy_pct": 76.0, "top5_accuracy_pct": 92.0, "eval_loss": 1.4},
                 args,
             )
         )
         self.assertTrue(
-            _evaluation_meets_stop_target(
+            _evaluation_meets_eval_targets(
                 {"top1_accuracy_pct": 76.0, "top5_accuracy_pct": 93.0, "eval_loss": 1.4},
                 args,
             )
@@ -130,20 +134,46 @@ class TestLearningRateSchedule(unittest.TestCase):
         )
 
 
+@contextlib.contextmanager
+def torchless_modules():
+    """Stand-ins for torch, scoped to the ``with`` block.
+
+    ``Module`` and ``Dataset`` are real classes so modules that subclass them still import.
+    """
+    torch_stand_in = mock.MagicMock(name="torch")
+    torch_stand_in.nn.Module = object
+    torch_stand_in.utils.data.Dataset = object
+    names = {
+        "torch": torch_stand_in,
+        "torch.distributed": torch_stand_in.distributed,
+        "torch.nn": torch_stand_in.nn,
+        "torch.nn.functional": torch_stand_in.nn.functional,
+        "torch.nn.parallel": torch_stand_in.nn.parallel,
+        "torch.utils": torch_stand_in.utils,
+        "torch.utils.data": torch_stand_in.utils.data,
+    }
+    with mock.patch.dict(sys.modules, names):
+        yield torch_stand_in
+
+
 def _load_benchmark_without_torch():
     """Import the real benchmark.py with torch replaced by stand-in modules.
 
-    Only the pure-Python batch helpers are exercised, so these tests run in the default
+    Only the pure-Python helpers are exercised, so these tests run in the default
     suite whether or not PyTorch is installed. The stand-ins are scoped to the import.
     """
-    names = ("torch", "torch.distributed", "torch.nn", "torch.nn.parallel")
-    stand_ins = {name: mock.MagicMock() for name in names}
     path = Path(__file__).resolve().parents[1] / "benchmark.py"
-    with mock.patch.dict(sys.modules, stand_ins):
+    with torchless_modules():
         spec = importlib.util.spec_from_file_location("_benchmark_without_torch", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
+
+
+def import_vision_module_without_torch(name):
+    """``vision_tasks.<name>`` imported against the torch stand-ins."""
+    with torchless_modules():
+        return importlib.import_module(f"cvs.lib.training.pytorch_vision.vision_tasks.{name}")
 
 
 class _FakeTensor:
@@ -420,3 +450,209 @@ class TestWaitForAllRanks(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(first.startswith("coco_eval/"))
         self.assertEqual(wait.call_args_list[0].args[1], 1800)
+
+
+def _harness_args(**overrides):
+    values = dict(
+        harness="native",
+        model="resnet50",
+        model_id="",
+        backend="torchvision",
+        data_mode="rocal",
+        stop_on_convergence=False,
+        convergence_top1=None,
+        convergence_eval_loss=None,
+        convergence_train_loss=None,
+        target_top5=None,
+        eval_enabled=True,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+class TestHarnessContractWithoutTorch(unittest.TestCase):
+    """What a harness may be asked to do is decided before any GPU work starts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bench = _load_benchmark_without_torch()
+
+    def test_one_backend_rule_serves_every_harness(self):
+        expected = self.bench._expected_backend
+        self.assertEqual(expected(_harness_args()), "torchvision")
+        self.assertEqual(expected(_harness_args(model_id="google/vit")), "transformers")
+        self.assertEqual(expected(_harness_args(model="vim_tiny", model_id="hustvl/Vim")), "mamba")
+        self.assertEqual(expected(_harness_args(harness="hf_trainer", model="vit_base")), "transformers")
+        self.assertEqual(expected(_harness_args(harness="task", model="detr")), "transformers")
+
+    def test_hf_trainer_reads_a_dataset_and_not_rocal(self):
+        hf = dict(harness="hf_trainer", model="vit_base", backend="transformers")
+        self.bench._require_harness_contract(_harness_args(data_mode="dataset", **hf))
+        with self.assertRaisesRegex(ValueError, "data modes \\['dataset'\\], got 'rocal'"):
+            self.bench._require_harness_contract(_harness_args(data_mode="rocal", **hf))
+
+    def test_hf_trainer_with_the_old_torchvision_backend_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "needs backend 'transformers', got 'torchvision'"):
+            self.bench._require_harness_contract(
+                _harness_args(harness="hf_trainer", model="vit_base", backend="torchvision", data_mode="dataset")
+            )
+
+    def test_native_never_silently_treats_a_dataset_as_synthetic(self):
+        with self.assertRaisesRegex(ValueError, "data modes \\['synthetic', 'rocal'\\], got 'dataset'"):
+            self.bench._require_harness_contract(_harness_args(data_mode="dataset"))
+
+    def test_task_and_hf_harnesses_refuse_every_convergence_request(self):
+        for harness in ("task", "hf_trainer"):
+            for field, value in (
+                ("stop_on_convergence", True),
+                ("convergence_top1", 76.0),
+                ("convergence_eval_loss", 1.0),
+                ("convergence_train_loss", 0.5),
+                ("target_top5", 90.0),
+            ):
+                with self.subTest(harness=harness, field=field):
+                    args = _harness_args(
+                        harness=harness, model="m", backend="transformers", data_mode="dataset", **{field: value}
+                    )
+                    with self.assertRaisesRegex(ValueError, "no convergence tracking"):
+                        self.bench._require_harness_contract(args)
+
+    def test_a_zero_target_is_still_a_target(self):
+        args = _harness_args(
+            harness="task", model="m", backend="transformers", data_mode="dataset", convergence_train_loss=0.0
+        )
+        with self.assertRaisesRegex(ValueError, "--convergence-train-loss"):
+            self.bench._require_harness_contract(args)
+
+
+class TestInputNormalizationWithoutTorch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bench = _load_benchmark_without_torch()
+
+    @staticmethod
+    def _rocal_normalization(bench, normalization):
+        args = SimpleNamespace(
+            dataset_path="/data",
+            rocal_device="gpu",
+            rocal_num_threads=2,
+            image_size=224,
+            batch_size=4,
+            task_options={"input_normalization": normalization},
+        )
+        fn, types, pipeline = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+        fn.readers.file.return_value = (mock.MagicMock(), mock.MagicMock())
+        rocal = mock.MagicMock(fn=fn, types=types, pipeline=mock.MagicMock(Pipeline=pipeline))
+        modules = {
+            "amd": mock.MagicMock(rocal=rocal),
+            "amd.rocal": rocal,
+            "amd.rocal.fn": fn,
+            "amd.rocal.types": types,
+            "amd.rocal.pipeline": rocal.pipeline,
+            "amd.rocal.plugin": rocal.plugin,
+            "amd.rocal.plugin.pytorch": rocal.plugin.pytorch,
+        }
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, {"LOCAL_RANK": "0"}):
+            bench._build_rocal_loader(args, 0, 1, "val")
+        return pipeline.call_args.kwargs, fn.crop_mirror_normalize.call_args.kwargs
+
+    def test_half_maps_pixels_to_minus_one_one_in_the_rocal_pipeline(self):
+        pipeline, normalize = self._rocal_normalization(self.bench, "half")
+        for kwargs in (pipeline, normalize):
+            self.assertEqual(kwargs["mean"], [127.5] * 3)
+            self.assertEqual(kwargs["std"], [127.5] * 3)
+
+    def test_imagenet_statistics_are_scaled_to_the_0_255_range(self):
+        pipeline, normalize = self._rocal_normalization(self.bench, "imagenet")
+        for kwargs in (pipeline, normalize):
+            self.assertEqual([round(v, 3) for v in kwargs["mean"]], [123.675, 116.28, 103.53])
+            self.assertEqual([round(v, 3) for v in kwargs["std"]], [58.395, 57.12, 57.375])
+
+    def test_the_hf_transforms_read_the_same_definition(self):
+        self.assertEqual(self.bench._input_normalization("half"), ((0.5,) * 3, (0.5,) * 3))
+        self.assertEqual(self.bench._input_normalization("imagenet")[0], (0.485, 0.456, 0.406))
+
+    def test_an_unknown_normalization_is_an_error_not_imagenet(self):
+        with self.assertRaisesRegex(ValueError, "input_normalization must be one of"):
+            self.bench._input_normalization("halv")
+
+    def test_the_eval_resize_keeps_the_0_875_crop_ratio(self):
+        self.assertEqual(self.bench._eval_resize_shorter(224), 256)
+        self.assertEqual(self.bench._eval_resize_shorter(384), 439)
+
+
+class TestSharedDefinitionsWithoutTorch(unittest.TestCase):
+    """One definition each of milestone parsing, loss slope, step statistics and loader rate."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bench = _load_benchmark_without_torch()
+
+    def test_milestones_parse_into_a_set_of_steps(self):
+        self.assertEqual(self.bench._parse_milestones("100, 500,,1000"), {100, 500, 1000})
+        self.assertEqual(self.bench._parse_milestones(""), set())
+
+    def test_task_options_arrive_as_one_parsed_object(self):
+        argv = [
+            "benchmark.py",
+            *("--model", "m", "--batch-size", "1", "--training-flops-per-image", "1"),
+            *("--peak-tflops-per-gpu", "1", "--output", "out.json"),
+            *("--task-options", '{"strategy": "fsdp", "loader_workers": 2}'),
+        ]
+        with mock.patch.object(sys, "argv", argv):
+            args = self.bench._parse_args()
+        self.assertEqual(args.task_options, {"strategy": "fsdp", "loader_workers": 2})
+        with mock.patch.object(sys, "argv", argv[:-2]):
+            self.assertEqual(self.bench._parse_args().task_options, {})
+
+    def test_task_options_that_are_not_an_object_are_refused(self):
+        with self.assertRaisesRegex(argparse.ArgumentTypeError, "must be a JSON object"):
+            self.bench._parse_task_options("[1, 2]")
+
+    def test_loss_slope_agrees_with_the_metrics_definition(self):
+        from cvs.lib.training.pytorch_vision.utils.metrics import loss_decreased
+
+        for losses in ([3.0, 2.0, 1.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [5.0], [], [3.0, float("nan"), 1.0]):
+            for minimum_points in (1, 2, 4):
+                with self.subTest(losses=losses, minimum_points=minimum_points):
+                    self.assertEqual(
+                        self.bench._loss_decreased(losses, minimum_points), loss_decreased(losses, minimum_points)
+                    )
+
+    def test_a_curve_shorter_than_the_minimum_does_not_count_as_decreasing(self):
+        self.assertFalse(self.bench._loss_decreased([2.0, 1.0], 3))
+        self.assertTrue(self.bench._loss_decreased([2.0, 1.0], 2))
+
+    def test_step_time_metrics_ignore_input_order(self):
+        metrics = self.bench._step_time_metrics([30.0, 10.0, 20.0, 40.0])
+        self.assertEqual(metrics, {"step_time_mean_ms": 25.0, "step_time_p50_ms": 20.0, "step_time_p95_ms": 40.0})
+
+    def _rate(self, times, rank=0, floor=None):
+        with (
+            mock.patch.object(self.bench, "_reduce_min", side_effect=lambda value, device: value),
+            mock.patch.object(self.bench, "_gather_step_times", side_effect=lambda t, *_: t if rank == 0 else None),
+        ):
+            return self.bench._data_loader_images_per_sec(times, 64, rank, 8, "cpu")
+
+    def test_loader_rate_is_the_global_batch_over_the_mean_critical_fetch(self):
+        self.assertAlmostEqual(self._rate([20.0, 40.0]), 64 * 1000.0 / 30.0)
+
+    def test_only_rank_zero_receives_the_loader_rate(self):
+        self.assertIsNone(self._rate([20.0], rank=3))
+
+    def test_loader_rate_refuses_to_invent_a_value(self):
+        with self.assertRaisesRegex(RuntimeError, "data loader benchmark"):
+            self._rate([])
+        with self.assertRaisesRegex(RuntimeError, "data loader benchmark"):
+            self._rate([20.0, 0.0])
+
+    def test_the_refusal_is_decided_by_every_rank_together(self):
+        votes = []
+        with (
+            mock.patch.object(self.bench, "_reduce_min", side_effect=lambda value, device: votes.append(value) or 0.0),
+            mock.patch.object(self.bench, "_gather_step_times") as gather,
+        ):
+            with self.assertRaises(RuntimeError):
+                self.bench._data_loader_images_per_sec([5.0], 64, 1, 8, "cpu")
+        self.assertEqual(votes, [1.0])
+        gather.assert_not_called()

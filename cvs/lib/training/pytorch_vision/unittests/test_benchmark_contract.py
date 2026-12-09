@@ -180,6 +180,7 @@ def _loader(split, rank=0, world_size=1, batch_size=None, rocal_device="gpu"):
         rocal_num_threads=4,
         image_size=224,
         batch_size=64,
+        task_options={"input_normalization": "imagenet"},
     )
     fn, types = mock.MagicMock(name="fn"), mock.MagicMock(name="types")
     fn.readers.file.return_value = (mock.MagicMock(name="jpegs"), mock.MagicMock(name="labels"))
