@@ -10,8 +10,24 @@ import unittest
 from unittest.mock import patch
 
 from cvs.lib import env_lib
-from cvs.lib.env_lib import build_env_prefix, env_var_problem, redact_secrets
+from cvs.lib.env_lib import ENV_VAR_NAME_RE, build_env_prefix, env_var_problem, redact_secrets
 from cvs.unittests.support import FAKE_CRED, TMP
+
+
+class TestEnvVarNameRe(unittest.TestCase):
+    """The TransferBench suites share this pattern, so it must hold under any matcher."""
+
+    def test_rejects_a_trailing_newline_under_every_matcher(self):
+        # \A..\Z rather than ^..$: `$` also matches before a final newline, so an
+        # anchored `$` pattern accepts "FOO\n" under .match/.search. A caller that
+        # reaches for one of those must not get a weaker answer than fullmatch.
+        for matcher in (ENV_VAR_NAME_RE.fullmatch, ENV_VAR_NAME_RE.match, ENV_VAR_NAME_RE.search):
+            with self.subTest(matcher=matcher.__name__):
+                self.assertIsNone(matcher("FOO\n"))
+                self.assertIsNotNone(matcher("FOO"))
+
+    def test_rejects_a_name_with_trailing_shell_syntax_under_match(self):
+        self.assertIsNone(ENV_VAR_NAME_RE.match("FOO; touch /tmp/pwn #"))
 
 
 class TestEnvVarProblem(unittest.TestCase):
@@ -19,7 +35,8 @@ class TestEnvVarProblem(unittest.TestCase):
 
     def test_legal_entries_have_no_problem(self):
         for key, value in (("PATH", "/x"), ("_FOO", "1"), ("A1_b2", ""), ("X", "a b;c")):
-            self.assertIsNone(env_var_problem(key, value))
+            with self.subTest(key=key, value=value):
+                self.assertIsNone(env_var_problem(key, value))
 
     def test_injection_name_reported(self):
         problem = env_var_problem("FOO; rm -rf /", "/x")
@@ -27,14 +44,19 @@ class TestEnvVarProblem(unittest.TestCase):
         self.assertIn("cannot be quoted", problem)
 
     def test_other_illegal_names_reported(self):
-        for bad in ("FOO BAR", "2FOO", "", "FOO-BAR", "FOO$BAR", "FOO'", "FOO\nBAR", 7):
-            self.assertIsNotNone(env_var_problem(bad, "v"))
+        # "FOO\n" is the boundary case: a `$`-anchored pattern matches it, since
+        # `$` also matches before a final newline, and `export FOO\n=/x` would
+        # run `=/x` as its own command.
+        for bad in ("FOO BAR", "2FOO", "", "FOO-BAR", "FOO$BAR", "FOO'", "FOO\nBAR", "FOO\n", "\nFOO", 7):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(env_var_problem(bad, "v"))
 
     def test_non_string_value_reported(self):
         for bad in (123, None, ["/x"], {"a": 1}):
-            problem = env_var_problem("FOO", bad)
-            self.assertIsNotNone(problem)
-            self.assertIn("must be a string", problem)
+            with self.subTest(bad=bad):
+                problem = env_var_problem("FOO", bad)
+                self.assertIsNotNone(problem)
+                self.assertIn("must be a string", problem)
 
 
 class TestBuildEnvPrefixSkipsUnsafeEntries(unittest.TestCase):
@@ -53,17 +75,19 @@ class TestBuildEnvPrefixSkipsUnsafeEntries(unittest.TestCase):
 
     def test_injection_key_skipped_for_every_value_form(self):
         for value in ("/x", "/x:$FOO", "$FOO:/x"):
-            result, warned = self._build({"FOO; id #": value})
-            self.assertEqual(result, "")
-            self.assertEqual(warned, 1)
+            with self.subTest(value=value):
+                result, warned = self._build({"FOO; id #": value})
+                self.assertEqual(result, "")
+                self.assertEqual(warned, 1)
 
     def test_non_string_value_is_skipped_not_raised(self):
         # Previously an AttributeError escaped from .endswith during orchestrator
         # construction; it must now be a warning and a skip.
         for bad in (123, None, ["/x"]):
-            result, warned = self._build({"ROCM_PATH": bad})
-            self.assertEqual(result, "")
-            self.assertEqual(warned, 1)
+            with self.subTest(bad=bad):
+                result, warned = self._build({"ROCM_PATH": bad})
+                self.assertEqual(result, "")
+                self.assertEqual(warned, 1)
 
     def test_non_mapping_is_skipped_not_raised(self):
         result, warned = self._build(["A=1"])
