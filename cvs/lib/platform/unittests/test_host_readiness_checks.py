@@ -15,8 +15,7 @@ EXPECTED = {
 
 def _build(check_id, section=None, config=None):
     config = dict(config or {})
-    config.setdefault('host_readiness', {})
-    config['host_readiness'].setdefault(section_of(check_id), section or {})
+    config.setdefault(section_of(check_id), section or {})
     settings, _ = section_settings(config, section_of(check_id))
     return build_check(check_id, MagicMock(), settings)
 

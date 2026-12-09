@@ -133,7 +133,7 @@ def _readiness_results():
         "fail", failure, [{"name": "host_kernel_params", "status": "fail", "message": failure}]
     )
     nodes["gpu-a-02"]["host_kernel_params"] = cell("pass", _WARNING)
-    nodes["gpu-a-04"]["host_kernel_params"] = cell("na", "host_readiness.kernel_params is disabled")
+    nodes["gpu-a-04"]["host_kernel_params"] = cell("na", "kernel_params is disabled")
     return {
         "_meta": {
             "cluster": "helios",
@@ -170,7 +170,7 @@ class TestHostReadinessColumns(unittest.TestCase):
         self.assertIn(_WARNING, self.html)
 
     def test_disabled_check_is_a_not_applicable_chip_with_the_skip_reason(self):
-        self.assertIn("host_readiness.kernel_params is disabled", self.html)
+        self.assertIn("kernel_params is disabled", self.html)
         self.assertEqual(self.payload["datasets"]["status_matrix"]["counts"], {"pass": 1, "fail": 1, "na": 1})
 
 

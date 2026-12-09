@@ -798,11 +798,12 @@ def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict
     section = host_readiness_checks.section_of(check_id)
     nodes = [str(host) for host in orch.hosts]
     log.info('Testcase %s', check_id)
-    unknown = host_readiness_base.unknown_sections(config_dict)
-    if unknown:
-        log.warning('host_readiness has unknown section(s) that are ignored: %s', ', '.join(unknown))
+    check = None
     try:
         settings, skip_reason = host_readiness_base.section_settings(config_dict, section)
+        if settings is not None:
+            check = host_readiness_checks.build_check(check_id, orch, settings)
+            check.validate_host_config(config_dict)
     except ValueError as exc:
         message = str(exc)
         _capture_host_rundeck(
@@ -817,7 +818,6 @@ def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict
         )
         pytest.skip(skip_reason)
 
-    check = host_readiness_checks.build_check(check_id, orch, settings)
     with timed_stage(lifecycle, check_id):
         results = check.run()
     failed = _report_host_readiness(check, results)
@@ -835,7 +835,7 @@ def test_host_kernel_params(orch, config_dict, host_res_dict, cluster_dict, life
     """
     Verify the kernel command line carries the required parameters on every node.
 
-    Match is per parameter. Required and forbidden tokens come from ``host_readiness.kernel_params``,
+    Match is per parameter. Required, optional and forbidden tokens come from ``host.kernel_params``,
     and each node is also compared with its peers (``drift``).
     """
     _run_host_readiness(

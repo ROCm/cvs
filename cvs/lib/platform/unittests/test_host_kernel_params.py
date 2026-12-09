@@ -228,8 +228,8 @@ class TestEvaluate(unittest.TestCase):
             ['Kernel parameter intel_iommu option off/on is given more than once (on, off); the last one applies'],
         )
 
-    def test_later_nobfsort_fails_the_node(self):
-        found = _evaluate(_probe(cmdline=TUNED_CMDLINE + ' pci=nobfsort'))
+    def test_later_nobfsort_fails_a_node_that_requires_bfsort(self):
+        found = _evaluate(_probe(cmdline=TUNED_CMDLINE + ' pci=nobfsort'), required=['pci=bfsort'], required_intel=[])
         self.assertEqual(found['mismatches'], ['Kernel parameter pci=bfsort is not set (found: realloc=off,nobfsort)'])
 
     def test_intel_host_needs_intel_iommu(self):
@@ -416,6 +416,104 @@ class TestNumaBalancing(unittest.TestCase):
     def test_unreadable_value_is_an_error(self):
         found = _evaluate(_probe(numa=''))
         self.assertEqual(found['errors'], ['Cannot read /proc/sys/kernel/numa_balancing'])
+
+
+class TestOptional(unittest.TestCase):
+    def test_a_missing_optional_token_warns_and_the_node_passes_when_failing_on_mismatch(self):
+        cmdline = TUNED_CMDLINE.replace('pci=realloc=off,bfsort', 'pci=realloc=off').replace(
+            ' modprobe.blacklist=amdgpu', ''
+        )
+        check = _check(on_mismatch='fail')
+        check.orch.all.exec.return_value = {'n1': _probe(cmdline=cmdline)}
+        result = check.run()['n1']
+        self.assertEqual((result['status'], result['errors']), ('PASS', []))
+        self.assertEqual(
+            result['warnings'],
+            [
+                'Optional kernel parameter pci=bfsort is not set (found: realloc=off)',
+                'Optional kernel parameter modprobe.blacklist=amdgpu is not set (found: absent)',
+            ],
+        )
+
+    def test_optional_tokens_that_are_present_say_nothing(self):
+        found = _evaluate(_probe())
+        self.assertEqual((found['mismatches'], found['errors'], found['warnings']), ([], [], []))
+
+    def test_a_token_in_both_lists_is_required(self):
+        cmdline = TUNED_CMDLINE.replace('pci=realloc=off,bfsort', 'pci=realloc=off')
+        found = _evaluate(_probe(cmdline=cmdline), required=['pci=bfsort'], optional=['pci=bfsort'])
+        self.assertEqual(found['mismatches'], ['Kernel parameter pci=bfsort is not set (found: realloc=off)'])
+        self.assertEqual(found['warnings'], [])
+
+    def test_optional_has_the_same_option_resolution_as_required(self):
+        found = _evaluate(_probe(cmdline=TUNED_CMDLINE + ' pci=nobfsort'))
+        self.assertEqual(
+            found['warnings'][0], 'Optional kernel parameter pci=bfsort is not set (found: realloc=off,nobfsort)'
+        )
+
+    def test_optional_numa_token_is_judged_from_the_running_kernel(self):
+        found = _evaluate(_probe(numa='1'), required=[], required_intel=[], optional=['numa_balancing=disable'])
+        self.assertEqual(found['mismatches'], [])
+        self.assertEqual(len(found['warnings']), 1)
+        self.assertIn('optional numa_balancing=disable is not met', found['warnings'][0])
+        self.assertIn('/proc/sys/kernel/numa_balancing is 1', found['warnings'][0])
+
+    def test_optional_numa_token_that_is_met_says_nothing(self):
+        found = _evaluate(_probe(numa='0'), required=[], required_intel=[], optional=['numa_balancing=disable'])
+        self.assertEqual(found['warnings'], [])
+
+    def test_an_unreadable_numa_value_is_not_an_error_when_only_optional_tokens_use_it(self):
+        found = _evaluate(_probe(numa=''), required=[], required_intel=[], optional=['numa_balancing=disable'])
+        self.assertEqual((found['errors'], found['warnings']), ([], []))
+
+    def test_a_blacklisted_amdgpu_that_is_not_loaded_is_still_an_error(self):
+        found = _evaluate(_probe(initstate=''), required=[], required_intel=[])
+        self.assertEqual(len(found['errors']), 1)
+        self.assertIn('amdgpu is blacklisted', found['errors'][0])
+
+    def test_optional_misses_never_become_node_failures_under_warn(self):
+        cmdline = TUNED_CMDLINE.replace(' modprobe.blacklist=amdgpu', '')
+        check = _check(on_mismatch='warn')
+        check.orch.all.exec.return_value = {'n1': _probe(cmdline=cmdline)}
+        self.assertEqual(check.run()['n1']['status'], 'PASS')
+
+
+class TestPciReallocAgreement(unittest.TestCase):
+    def test_a_disagreeing_value_is_rejected_naming_both_fields(self):
+        with self.assertRaises(ValueError) as ctx:
+            _check().validate_host_config({'pci_realloc': 'on'})
+        self.assertEqual(
+            str(ctx.exception),
+            'host.pci_realloc is "on" but kernel_params requires pci=realloc=off; set both to the same value',
+        )
+
+    def test_the_same_value_is_accepted_whatever_its_case(self):
+        _check().validate_host_config({'pci_realloc': 'off'})
+        _check().validate_host_config({'pci_realloc': 'OFF'})
+
+    def test_a_missing_field_is_not_a_conflict(self):
+        _check().validate_host_config({})
+        _check().validate_host_config(None)
+
+    def test_a_requirement_for_on_agrees_with_on(self):
+        _check(required=['pci=realloc=on']).validate_host_config({'pci_realloc': 'on'})
+
+    def test_a_bare_realloc_means_on(self):
+        _check(required=['pci=realloc']).validate_host_config({'pci_realloc': 'on'})
+        with self.assertRaises(ValueError):
+            _check(required=['pci=realloc']).validate_host_config({'pci_realloc': 'off'})
+
+    def test_a_vendor_list_is_checked_too(self):
+        with self.assertRaises(ValueError):
+            _check(required=[], required_intel=['pci=realloc=on']).validate_host_config({'pci_realloc': 'off'})
+
+    def test_a_section_with_no_realloc_requirement_has_nothing_to_contradict(self):
+        _check(required=['iommu=pt'], required_intel=[]).validate_host_config({'pci_realloc': 'on'})
+
+    def test_an_optional_token_is_not_a_requirement(self):
+        _check(required=['iommu=pt'], required_intel=[], optional=['pci=realloc=off']).validate_host_config(
+            {'pci_realloc': 'on'}
+        )
 
 
 class TestDrift(unittest.TestCase):

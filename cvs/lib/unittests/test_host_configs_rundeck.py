@@ -925,9 +925,9 @@ class TestHostReadinessRecords(unittest.TestCase):
         )
 
     def test_skip_records_mark_every_node_not_applicable_with_the_reason(self):
-        records = host_configs_rundeck.skip_records(['n1', 'n2'], 'host_readiness.env is disabled')
+        records = host_configs_rundeck.skip_records(['n1', 'n2'], 'env is disabled')
         self.assertEqual({node: record['status'] for node, record in records.items()}, {'n1': 'na', 'n2': 'na'})
-        self.assertEqual(records['n1']['items_summary'], 'host_readiness.env is disabled')
+        self.assertEqual(records['n1']['items_summary'], 'env is disabled')
 
     def test_records_merge_into_the_deck_results(self):
         res = {}

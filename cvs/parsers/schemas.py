@@ -3104,9 +3104,11 @@ class PreflightConfigFile(BaseModel):
 
 HOST_KERNEL_REQUIRED_DEFAULT = [
     "pci=realloc=off",
-    "pci=bfsort",
     "iommu=pt",
     "numa_balancing=disable",
+]
+HOST_KERNEL_OPTIONAL_DEFAULT = [
+    "pci=bfsort",
     "modprobe.blacklist=amdgpu",
 ]
 HOST_KERNEL_REQUIRED_INTEL_DEFAULT = ["intel_iommu=on"]
@@ -3164,11 +3166,20 @@ HostKernelParamsConfig = create_model(
     "HostKernelParamsConfig",
     __base__=_HostDriftSection,
     __validators__={
-        "_check_tokens": field_validator("required", "required_intel", "required_amd", "forbidden")(_check_tokens)
+        "_check_tokens": field_validator("required", "required_intel", "required_amd", "optional", "forbidden")(
+            _check_tokens
+        )
     },
     required=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_DEFAULT))),
     required_intel=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_INTEL_DEFAULT))),
     required_amd=(List[str], Field(default_factory=list)),
+    optional=(
+        List[str],
+        Field(
+            default_factory=lambda: list(HOST_KERNEL_OPTIONAL_DEFAULT),
+            description="Tokens that should be on the command line; a missing one is a warning and never fails the node",
+        ),
+    ),
     forbidden=(List[str], Field(default_factory=list)),
     drift_ignore=(
         List[str],

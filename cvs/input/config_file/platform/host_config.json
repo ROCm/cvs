@@ -12,8 +12,8 @@
        "_example_rocm_version": "7.0.2",
        "bios_version": "<changeme>",
        "_example_bios_version": "20171212",
-       "pci_realloc": "<changeme>",
-       "_example_pci_realloc": "off",
+       "pci_realloc": "off",
+       "_comment_pci_realloc": "Expected pci=realloc value. It ships as the AMD host readiness value and must agree with kernel_params.required.",
        "online_memory": "<changeme>",
        "_example_online_memory": "1.3T",
        "gpu_count": "<changeme>",
@@ -73,22 +73,21 @@
        "ifoe_kmod_version": "",
        "_example_ifoe_kmod_version": "1.0.0",
         "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
-       "host_readiness":
+       "kernel_params":
        {
-           "_comment": "Host readiness checks (test_host_kernel_params). Remove a section or set enabled to false to skip that test. on_mismatch is fail (a gap fails the node) or warn (a gap is recorded as a warning). drift is warn, fail or off and sets how a difference from the other nodes in the cluster is reported.",
-           "kernel_params":
-           {
-               "enabled": true,
-               "on_mismatch": "fail",
-               "drift": "warn",
-               "required": ["pci=realloc=off", "pci=bfsort", "iommu=pt", "numa_balancing=disable", "modprobe.blacklist=amdgpu"],
-               "_comment_required": "The AMD host readiness acceptance list. Remove a token your platform does not need. numa_balancing is judged from /proc/sys/kernel/numa_balancing, so a node that turned it off with sysctl passes with a warning.",
-               "required_intel": ["intel_iommu=on"],
-               "required_amd": [],
-               "_comment_required_amd": "For example [\"amd_iommu=pgtbl_v2\"]. Applied only on AMD CPUs.",
-               "forbidden": [],
-               "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, BOOTIF, ip, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
-           }
+           "_comment": "Host kernel parameter check (test_host_kernel_params). Remove this section or set enabled to false to skip that test. on_mismatch is fail (a gap in required fails the node) or warn (it is recorded as a warning). drift is warn, fail or off and sets how a difference from the other nodes in the cluster is reported.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "drift": "warn",
+           "required": ["pci=realloc=off", "iommu=pt", "numa_balancing=disable"],
+           "_comment_required": "Tokens that must be on the kernel command line. pci=realloc must agree with pci_realloc above. numa_balancing is judged from /proc/sys/kernel/numa_balancing, so a node that turned it off with sysctl passes with a warning.",
+           "required_intel": ["intel_iommu=on"],
+           "required_amd": [],
+           "_comment_required_amd": "For example [\"amd_iommu=pgtbl_v2\"]. Applied only on AMD CPUs.",
+           "optional": ["pci=bfsort", "modprobe.blacklist=amdgpu"],
+           "_comment_optional": "Tokens that should be on the command line. A missing one is a warning and never fails the node, whatever on_mismatch says.",
+           "forbidden": [],
+           "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, BOOTIF, ip, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
        }
     }
 

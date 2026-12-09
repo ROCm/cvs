@@ -14,7 +14,6 @@ from cvs.lib.platform.host_readiness_base import (
     node_result,
     parse_markers,
     section_settings,
-    unknown_sections,
 )
 
 
@@ -76,68 +75,55 @@ class TestNodeResult(unittest.TestCase):
 
 
 class TestSectionSettings(unittest.TestCase):
-    def test_missing_host_readiness_skips(self):
+    def test_missing_section_skips(self):
         settings, reason = section_settings({}, 'kernel_params')
         self.assertIsNone(settings)
-        self.assertEqual(reason, 'host_readiness is not configured')
+        self.assertEqual(reason, 'kernel_params is not configured')
 
-    def test_null_host_readiness_is_a_config_error(self):
-        with self.assertRaises(ValueError) as ctx:
-            section_settings({'host_readiness': None}, 'kernel_params')
-        self.assertEqual(str(ctx.exception), 'host_readiness must be an object')
+    def test_none_config_skips(self):
+        self.assertEqual(section_settings(None, 'kernel_params'), (None, 'kernel_params is not configured'))
+
+    def test_other_host_keys_are_not_a_section(self):
+        self.assertEqual(
+            section_settings({'os_version': 'x', 'fw_dict': {}}, 'kernel_params'),
+            (None, 'kernel_params is not configured'),
+        )
 
     def test_null_section_is_a_config_error(self):
         with self.assertRaises(ValueError) as ctx:
-            section_settings({'host_readiness': {'kernel_params': None}}, 'kernel_params')
-        self.assertEqual(str(ctx.exception), 'host_readiness.kernel_params must be an object')
+            section_settings({'kernel_params': None}, 'kernel_params')
+        self.assertEqual(str(ctx.exception), 'kernel_params must be an object')
 
-    def test_none_config_skips(self):
-        self.assertEqual(section_settings(None, 'kernel_params'), (None, 'host_readiness is not configured'))
-
-    def test_missing_section_skips(self):
-        config = {'host_readiness': {}}
-        self.assertEqual(
-            section_settings(config, 'kernel_params'), (None, 'host_readiness.kernel_params is not configured')
-        )
+    def test_non_object_section_is_a_config_error(self):
+        for value in ([], 'on', 1):
+            with self.assertRaises(ValueError):
+                section_settings({'kernel_params': value}, 'kernel_params')
 
     def test_disabled_section_skips(self):
-        config = {'host_readiness': {'kernel_params': {'enabled': False}}}
-        self.assertEqual(section_settings(config, 'kernel_params'), (None, 'host_readiness.kernel_params is disabled'))
+        config = {'kernel_params': {'enabled': False}}
+        self.assertEqual(section_settings(config, 'kernel_params'), (None, 'kernel_params is disabled'))
 
     def test_defaults_apply_to_an_empty_section(self):
-        settings, _ = section_settings({'host_readiness': {'kernel_params': {}}}, 'kernel_params')
+        settings, _ = section_settings({'kernel_params': {}}, 'kernel_params')
         self.assertEqual(settings.on_mismatch, 'fail')
         self.assertEqual(settings.drift, 'warn')
         self.assertIn('iommu=pt', settings.required)
 
     def test_unknown_key_names_the_bad_key(self):
-        config = {'host_readiness': {'kernel_params': {'requird': []}}}
+        config = {'kernel_params': {'requird': []}}
         with self.assertRaises(ValueError) as ctx:
             section_settings(config, 'kernel_params')
-        self.assertEqual(
-            str(ctx.exception), 'Invalid host_readiness.kernel_params: requird: Extra inputs are not permitted'
-        )
+        self.assertEqual(str(ctx.exception), 'Invalid kernel_params: requird: Extra inputs are not permitted')
 
     def test_bad_value_is_a_config_error(self):
-        config = {'host_readiness': {'kernel_params': {'on_mismatch': 'ignore'}}}
+        config = {'kernel_params': {'on_mismatch': 'ignore'}}
         with self.assertRaises(ValueError) as ctx:
             section_settings(config, 'kernel_params')
         self.assertIn('on_mismatch', str(ctx.exception))
 
     def test_comment_keys_are_ignored(self):
-        config = {'host_readiness': {'kernel_params': {'_comment': 'note', '_example_required': []}}}
+        config = {'kernel_params': {'_comment': 'note', '_example_required': []}}
         self.assertIsNotNone(section_settings(config, 'kernel_params')[0])
-
-    def test_non_object_values_are_rejected(self):
-        with self.assertRaises(ValueError):
-            section_settings({'host_readiness': []}, 'kernel_params')
-        with self.assertRaises(ValueError):
-            section_settings({'host_readiness': {'kernel_params': 'on'}}, 'kernel_params')
-
-    def test_unknown_sections_are_listed(self):
-        config = {'host_readiness': {'kernel_params': {}, 'idle_stat': {}}}
-        self.assertEqual(unknown_sections(config), ['idle_stat'])
-        self.assertEqual(unknown_sections({}), [])
 
 
 class _EchoCheck(HostReadinessCheck):

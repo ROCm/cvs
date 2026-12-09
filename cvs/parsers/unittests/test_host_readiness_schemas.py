@@ -1,4 +1,4 @@
-'''Unit tests for the host_readiness configuration models in cvs.parsers.schemas.'''
+'''Unit tests for the host readiness configuration models in cvs.parsers.schemas.'''
 
 import json
 import unittest
@@ -39,10 +39,8 @@ class TestSectionDefaults(unittest.TestCase):
 
     def test_documented_defaults(self):
         kernel = HostKernelParamsConfig()
-        self.assertEqual(
-            kernel.required,
-            ['pci=realloc=off', 'pci=bfsort', 'iommu=pt', 'numa_balancing=disable', 'modprobe.blacklist=amdgpu'],
-        )
+        self.assertEqual(kernel.required, ['pci=realloc=off', 'iommu=pt', 'numa_balancing=disable'])
+        self.assertEqual(kernel.optional, ['pci=bfsort', 'modprobe.blacklist=amdgpu'])
         self.assertEqual(kernel.required_intel, ['intel_iommu=on'])
         for key in ('BOOT_IMAGE', 'BOOTIF', 'ip', 'root'):
             self.assertIn(key, kernel.drift_ignore)
@@ -86,7 +84,7 @@ class TestTokens(unittest.TestCase):
             self.assertIn('is not a kernel parameter token', _message(error))
 
     def test_the_same_rule_applies_to_every_token_list(self):
-        for field in ('required_intel', 'required_amd', 'forbidden'):
+        for field in ('required_intel', 'required_amd', 'optional', 'forbidden'):
             with self.assertRaises(ValidationError, msg=field):
                 HostKernelParamsConfig(**{field: ['a b']})
 
@@ -94,19 +92,26 @@ class TestTokens(unittest.TestCase):
 class TestShippedSample(unittest.TestCase):
     def setUp(self):
         raw = json.loads(_SAMPLE.read_text())
-        self.host_readiness = omit_doc_config_keys(raw['host'])['host_readiness']
+        self.host = omit_doc_config_keys(raw['host'])
 
-    def test_sample_declares_every_section_and_nothing_else(self):
-        self.assertEqual(sorted(self.host_readiness), sorted(HOST_READINESS_SECTION_MODELS))
+    def test_sample_declares_every_section_at_the_top_of_host(self):
+        for name in HOST_READINESS_SECTION_MODELS:
+            self.assertIn(name, self.host)
+        self.assertNotIn('host_readiness', self.host)
 
     def test_sample_validates_and_states_exactly_the_documented_defaults(self):
         for name, model in HOST_READINESS_SECTION_MODELS.items():
-            shipped = model(**self.host_readiness[name]).model_dump()
+            shipped = model(**self.host[name]).model_dump()
             defaults = model().model_dump()
             self.assertEqual(shipped, defaults, name)
 
-    def test_sample_has_no_unresolved_placeholder_in_host_readiness(self):
-        self.assertNotIn('<changeme>', json.dumps(self.host_readiness))
+    def test_sample_sections_have_no_unresolved_placeholder(self):
+        sections = {name: self.host[name] for name in HOST_READINESS_SECTION_MODELS}
+        self.assertNotIn('<changeme>', json.dumps(sections))
+
+    def test_sample_ships_the_pci_realloc_value_the_kernel_check_requires(self):
+        self.assertEqual(self.host['pci_realloc'], 'off')
+        self.assertIn('pci=realloc=off', self.host['kernel_params']['required'])
 
 
 if __name__ == '__main__':

@@ -14,7 +14,7 @@ Every check sends one probe per node through ``orch.all.exec``. The probe prints
   fails the node or is recorded as a warning.
 - an error: the node could not be read (missing tool, refused ``sudo -n``,
   unreachable, probe timed out). It fails the node in either mode.
-- a warning: informational.
+- a warning: informational, or a missing ``optional`` setting. Optional settings never fail the node.
 '''
 
 import re
@@ -86,40 +86,27 @@ def node_result(found, on_mismatch, drift_messages=(), drift=DRIFT_WARN):
 
 
 def section_settings(config_dict, section):
-    '''Validate ``host_readiness.<section>`` and return ``(settings, skip_reason)``.
+    '''Validate the ``<section>`` key of the host config and return ``(settings, skip_reason)``.
 
-    A missing ``host_readiness`` key, a missing section, or ``enabled: false`` gives
-    ``(None, reason)``. A key that is present but not an object, ``null`` included, and a
-    malformed section raise ``ValueError`` naming the bad key, so a config mistake is
-    never mistaken for a section left out on purpose.
+    A missing section or ``enabled: false`` gives ``(None, reason)``. A section that is
+    present but not an object, ``null`` included, and a malformed section raise
+    ``ValueError`` naming the bad key, so a config mistake is never mistaken for a section
+    left out on purpose.
     '''
     config_dict = config_dict or {}
-    if 'host_readiness' not in config_dict:
-        return None, 'host_readiness is not configured'
-    readiness = config_dict['host_readiness']
-    if not isinstance(readiness, dict):
-        raise ValueError('host_readiness must be an object')
-    if section not in readiness:
-        return None, f'host_readiness.{section} is not configured'
-    raw = readiness[section]
+    if section not in config_dict:
+        return None, f'{section} is not configured'
+    raw = config_dict[section]
     if not isinstance(raw, dict):
-        raise ValueError(f'host_readiness.{section} must be an object')
+        raise ValueError(f'{section} must be an object')
     try:
         settings = HOST_READINESS_SECTION_MODELS[section].model_validate(raw)
     except ValidationError as exc:
         problems = '; '.join(validation_problem_lines(exc))
-        raise ValueError(f'Invalid host_readiness.{section}: {problems}') from None
+        raise ValueError(f'Invalid {section}: {problems}') from None
     if not settings.enabled:
-        return None, f'host_readiness.{section} is disabled'
+        return None, f'{section} is disabled'
     return settings, ''
-
-
-def unknown_sections(config_dict):
-    '''Names under ``host_readiness`` that are not a known section.'''
-    readiness = (config_dict or {}).get('host_readiness')
-    if not isinstance(readiness, dict):
-        return []
-    return sorted(set(readiness) - set(HOST_READINESS_SECTION_MODELS))
 
 
 def count_summary(results):
@@ -147,6 +134,9 @@ class HostReadinessCheck:
         self.on_mismatch = settings.on_mismatch
         self.drift = getattr(settings, 'drift', DRIFT_OFF)
         self.results = {}
+
+    def validate_host_config(self, config_dict):
+        '''Raise ``ValueError`` when this section contradicts another field of the host config.'''
 
     def build_command(self):
         raise NotImplementedError

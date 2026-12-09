@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Platform `host_configs_cvs` adds the `test_host_kernel_params` host readiness test. It reads a new optional `host.host_readiness` block in the platform config, and a missing or disabled section skips its test. Existing configs run unchanged. See the platform configuration reference.
+- Platform `host_configs_cvs` adds the `test_host_kernel_params` host readiness test. It reads a new optional `host.kernel_params` section in the platform config, and a missing or disabled section skips its test. Existing configs run unchanged. See the platform configuration reference.
 - The GPU metric poll records `gpu.max_used_vram`, the largest single-device used memory per poll (see `cvs/lib/utils/docs/gpu-metrics.md`), for suites that report per-GPU peak memory.
 - Container runs accept `runtime.args.exclude_default_caps` and `runtime.args.exclude_default_security_opts`, which drop entries from the built-in `cap_add` and `security_opt` defaults for hosts whose container policy denies them (for example `SYS_ADMIN`). Entries you list in `cap_add` and `security_opt` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects `--privileged` also needs `privileged: false`.
 - `install_mori` builds MoRI from `git_url` at `git_ref` into `mori_dir`, using the MORI config, before `mori_benchmark_test` runs. In container mode it needs `container.lifetime` `persistent` or `no_launch`. The MORI run card shows the built commit.

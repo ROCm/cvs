@@ -221,6 +221,19 @@ def check_tokens(params, required, forbidden):
     return mismatches
 
 
+def check_optional(params, optional):
+    '''Return a warning for each optional token that is not on the command line.
+
+    numa_balancing tokens that name a runtime state are left to the /proc check.
+    '''
+    numa_tokens = {token for token, _ in numa_states(optional)}
+    return [
+        f'Optional kernel parameter {token} is not set (found: {found_text(params, token.partition("=")[0])})'
+        for token in optional
+        if token not in numa_tokens and not token_present(params, token)
+    ]
+
+
 class KernelParamsCheck(HostReadinessCheck):
     label = 'Host Kernel Parameters'
 
@@ -229,8 +242,26 @@ class KernelParamsCheck(HostReadinessCheck):
         self.required = list(settings.required)
         self.required_intel = list(settings.required_intel)
         self.required_amd = list(settings.required_amd)
+        self.optional = list(settings.optional)
         self.forbidden = list(settings.forbidden)
         self.drift_ignore = {normalize_key(key) for key in settings.drift_ignore}
+
+    def validate_host_config(self, config_dict):
+        '''``host.pci_realloc`` and a required ``pci=realloc=`` token must ask for the same value.'''
+        wanted = str((config_dict or {}).get('pci_realloc', '')).strip().lower()
+        if not wanted:
+            return
+        for token in self.required + self.required_intel + self.required_amd:
+            key, _, value = token.partition('=')
+            if normalize_key(key) != 'pci':
+                continue
+            for option in value.split(','):
+                name, setting = split_option('pci', option)
+                if name == 'realloc' and setting.lower() != wanted:
+                    raise ValueError(
+                        f'host.pci_realloc is "{wanted}" but kernel_params requires pci=realloc={setting}; '
+                        'set both to the same value'
+                    )
 
     def build_command(self):
         return '; '.join(
@@ -270,15 +301,17 @@ class KernelParamsCheck(HostReadinessCheck):
             signature[f'Kernel parameter {key}'] = shown
         return signature
 
-    def _check_numa_balancing(self, markers, params, required, found):
+    def _check_numa_balancing(self, markers, params, required, optional, found):
         '''Judge numa_balancing tokens by the running kernel, which also reflects a sysctl setting.'''
         wanted = numa_states(required)
         banned = numa_states(self.forbidden)
-        if not wanted and not banned:
+        hoped = numa_states(optional)
+        if not wanted and not banned and not hoped:
             return
         numa = first_marker(markers, 'NUMA_BALANCING', '').strip()
         if not numa:
-            found['errors'].append('Cannot read /proc/sys/kernel/numa_balancing')
+            if wanted or banned:
+                found['errors'].append('Cannot read /proc/sys/kernel/numa_balancing')
             return
         enabled = numa != '0'
         shown = f'NUMA balancing is {"on" if enabled else "off"} (/proc/sys/kernel/numa_balancing is {numa})'
@@ -295,6 +328,9 @@ class KernelParamsCheck(HostReadinessCheck):
                 found['mismatches'].append(f'{shown}, but {token} is forbidden')
             elif token_present(params, token):
                 found['warnings'].append(f'{token} is on the kernel command line, but {shown}')
+        for token, state in hoped:
+            if state != enabled:
+                found['warnings'].append(f'{shown}, but optional {token} is not met')
 
     def evaluate_node(self, node, output):
         markers = parse_markers(output)
@@ -309,13 +345,16 @@ class KernelParamsCheck(HostReadinessCheck):
         found['details']['cmdline'] = cmdline
         found['details']['cpu_vendor'] = vendor
 
+        optional = [token for token in self.optional if token not in required]
+
         found['mismatches'].extend(check_tokens(params, required, self.forbidden))
+        found['warnings'].extend(check_optional(params, optional))
         for name, values in duplicates:
             found['warnings'].append(
                 f'Kernel parameter {name} is given more than once ({", ".join(values)}); the last one applies'
             )
 
-        self._check_numa_balancing(markers, params, required, found)
+        self._check_numa_balancing(markers, params, required, optional, found)
 
         if 'amdgpu' in blacklisted_modules(params):
             initstate = first_marker(markers, 'AMDGPU_INITSTATE', '').strip()

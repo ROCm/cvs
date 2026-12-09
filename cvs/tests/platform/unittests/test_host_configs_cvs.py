@@ -259,7 +259,7 @@ def _kernel_probe(cmdline=_TUNED_CMDLINE):
 
 
 def _readiness_config(section, **settings):
-    return {'host_readiness': {section: settings}}
+    return {section: settings}
 
 
 class TestHostReadinessTests(unittest.TestCase):
@@ -278,44 +278,42 @@ class TestHostReadinessTests(unittest.TestCase):
                 ('orch', 'config_dict', 'host_res_dict', 'cluster_dict', 'lifecycle'),
             )
 
-    def test_missing_host_readiness_skips_and_records_every_node_as_not_applicable(self):
+    def test_missing_section_skips_and_records_every_node_as_not_applicable(self):
         orch = _orch({'n1': '', 'n2': ''})
         host_res_dict, run = self._run(orch, {})
         with self.assertRaises(Skipped) as ctx:
             run()
-        self.assertEqual(str(ctx.exception), 'host_readiness is not configured')
+        self.assertEqual(str(ctx.exception), 'kernel_params is not configured')
         nodes = host_res_dict['groups']['host_kernel_params']['nodes']
         self.assertEqual({node: record['status'] for node, record in nodes.items()}, {'n1': 'na', 'n2': 'na'})
-        self.assertEqual(nodes['n1']['items_summary'], 'host_readiness is not configured')
+        self.assertEqual(nodes['n1']['items_summary'], 'kernel_params is not configured')
         orch.all.exec.assert_not_called()
 
     def test_disabled_section_skips_the_test(self):
-        config = {'host_readiness': {'kernel_params': {'enabled': False}}}
+        config = {'kernel_params': {'enabled': False}}
         orch = _orch({'n1': ''})
         with self.assertRaises(Skipped) as ctx:
             suite.test_host_kernel_params(orch, config, {}, {}, None)
-        self.assertEqual(str(ctx.exception), 'host_readiness.kernel_params is disabled')
+        self.assertEqual(str(ctx.exception), 'kernel_params is disabled')
         orch.all.exec.assert_not_called()
 
     def test_null_section_fails_instead_of_skipping(self):
         orch = _orch({'n1': '', 'n2': ''})
         host_res_dict = {}
         with self.assertRaises(Failed) as ctx:
-            suite.test_host_kernel_params(orch, {'host_readiness': {'kernel_params': None}}, host_res_dict, {}, None)
-        self.assertIn('host_readiness.kernel_params must be an object', str(ctx.exception))
+            suite.test_host_kernel_params(orch, {'kernel_params': None}, host_res_dict, {}, None)
+        self.assertIn('kernel_params must be an object', str(ctx.exception))
         nodes = host_res_dict['groups']['host_kernel_params']['nodes']
         self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
         orch.all.exec.assert_not_called()
 
     def test_malformed_section_fails_and_names_the_key(self):
-        config = {'host_readiness': {'kernel_params': {'requird': []}}}
+        config = {'kernel_params': {'requird': []}}
         orch = _orch({'n1': '', 'n2': ''})
         host_res_dict = {}
         with self.assertRaises(Failed) as ctx:
             suite.test_host_kernel_params(orch, config, host_res_dict, {}, None)
-        self.assertIn(
-            'Invalid host_readiness.kernel_params: requird: Extra inputs are not permitted', str(ctx.exception)
-        )
+        self.assertIn('Invalid kernel_params: requird: Extra inputs are not permitted', str(ctx.exception))
         nodes = host_res_dict['groups']['host_kernel_params']['nodes']
         self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
         orch.all.exec.assert_not_called()
@@ -402,12 +400,37 @@ class TestHostReadinessTests(unittest.TestCase):
             suite.test_host_kernel_params(orch, _readiness_config('kernel_params'), {}, {}, None)
         self.assertIn('Host Kernel Parameters: no node returned output', str(ctx.exception))
 
-    def test_unknown_section_is_reported_and_ignored(self):
-        config = {'host_readiness': {'kernel_params': {}, 'kernal_params': {}}}
+    def test_a_misspelt_section_name_skips_the_test_and_says_it_is_not_configured(self):
         orch = _orch({'n1': _kernel_probe()})
-        with self.assertLogs(suite.log, level='WARNING') as logs:
-            suite.test_host_kernel_params(orch, config, {}, {}, None)
-        self.assertIn('unknown section(s) that are ignored: kernal_params', '\n'.join(logs.output))
+        with self.assertRaises(Skipped) as ctx:
+            suite.test_host_kernel_params(orch, {'kernal_params': {}}, {}, {}, None)
+        self.assertEqual(str(ctx.exception), 'kernel_params is not configured')
+        orch.all.exec.assert_not_called()
+
+    def test_pci_realloc_that_disagrees_with_the_required_token_fails_naming_both_fields(self):
+        orch = _orch({'n1': _kernel_probe(), 'n2': _kernel_probe()})
+        host_res_dict = {}
+        config = {'pci_realloc': 'on', 'kernel_params': {}}
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_kernel_params(orch, config, host_res_dict, {}, None)
+        self.assertIn(
+            'host.pci_realloc is "on" but kernel_params requires pci=realloc=off; set both to the same value',
+            str(ctx.exception),
+        )
+        nodes = host_res_dict['groups']['host_kernel_params']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+
+    def test_pci_realloc_that_agrees_with_the_required_token_runs_the_check(self):
+        orch = _orch({'n1': _kernel_probe()})
+        suite.test_host_kernel_params(orch, {'pci_realloc': 'off', 'kernel_params': {}}, {}, {}, None)
+        orch.all.exec.assert_called_once()
+
+    def test_pci_realloc_on_is_accepted_when_the_section_requires_on(self):
+        orch = _orch({'n1': _kernel_probe(cmdline=_TUNED_CMDLINE.replace('realloc=off', 'realloc=on'))})
+        config = {'pci_realloc': 'on', 'kernel_params': {'required': ['pci=realloc=on']}}
+        suite.test_host_kernel_params(orch, config, {}, {}, None)
+        orch.all.exec.assert_called_once()
 
     def test_stage_time_is_recorded_under_the_check_id(self):
         lifecycle = MagicMock()
