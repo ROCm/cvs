@@ -6,13 +6,17 @@ from cvs.lib.report.rundeck.runtime.cards import graded_heat_class, _heat_style,
 from cvs.lib.report.rundeck.runtime.theme import report_css
 
 
-# Heatmap hover is validated twice, by two gates on two different paths: the
-# dataset builder for per-node heatmaps, and the renderer for cluster grids
-# published through ``_meta``, which the builder copies through unchecked. The
-# renderer cannot import the builder's copy of the rule -- that package pulls
-# in pydantic -- so this shared fixture is what keeps the two from drifting.
-# test_status_matrix_builder imports it to drive the same cases. Every entry is
-# the wrong shape for a 1-row, 2-column grid, which is what both files build.
+# Hover cell values, kept beside the shape cases below because the two
+# classes of defect are different. Both gates now call one
+# ``normalize_hover``, so these mainly guard the renderer's use of it: before
+# that, the renderer coerced cells itself and printed the literal text "None"
+# where the dataset builder printed nothing.
+HOVER_CELL_CASES = ([[None, 'x']], [['', 'x']], [[0, 'x']], [[False, 'x']])
+
+# Hover grids of the wrong shape. Both gates reject these, and
+# test_status_matrix_builder imports this list to drive the same cases
+# through the builder. Every entry is wrong for a 1-row, 2-column grid,
+# which is what both files build.
 RAGGED_HOVERS = (
     [],
     [["a"]],
@@ -277,6 +281,28 @@ class TestStatusMatrixCard(unittest.TestCase):
             html = self._hover_heatmap_html(ragged)
             self.assertIn("proximity", html, f'{ragged!r} should still render the heatmap')
             self.assertNotIn("title=", html, f'{ragged!r} should not reach the cell')
+
+    def test_a_none_cell_renders_no_tooltip(self):
+        # Found in review: the renderer used to str() the cell, so a None
+        # became the literal tooltip "None" while the builder emitted ''.
+        html = self._hover_heatmap_html([[None, 'later']])
+        self.assertNotIn('None', html)
+        self.assertIn("title='n1 → n3: later'", html)
+
+    def test_cell_coercion_matches_the_dataset_builder(self):
+        # Both gates now call the same normalize_hover, so a cell value can
+        # no longer mean one thing on the _meta path and another on the
+        # per-node path. Asserted against the shared rule directly.
+        from cvs.lib.report.render.heatmap_hover import normalize_hover
+
+        for case in HOVER_CELL_CASES:
+            with self.subTest(case=case):
+                shared, problem = normalize_hover(case, 1, 2)
+                self.assertEqual(problem, '')
+                html = self._hover_heatmap_html(case)
+                for col, cell in enumerate(shared[0]):
+                    marker = f"title='n1 → n{col + 2}: {cell}'"
+                    self.assertEqual(marker in html, bool(cell), f'{case} cell {col} disagrees')
 
     def test_hover_text_is_escaped_into_the_attribute(self):
         html = self._hover_heatmap_html([["3 µs <b>'quoted'</b>", ""]])

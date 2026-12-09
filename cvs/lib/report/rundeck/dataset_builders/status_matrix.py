@@ -97,6 +97,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.panel_shell import artifact_link_records
 from cvs.lib.report.rundeck.dataset_builders.registry import register_dataset_builder
 
@@ -257,23 +258,6 @@ def _normalize_series(raw, parent_group):
     }
 
 
-def _normalize_hover(raw, row_count, col_count):
-    """Per-cell hover text, or None when absent or the wrong shape.
-
-    A ragged hover costs its own annotation and nothing else: the measurement
-    it decorates is still good data, and dropping the whole heatmap over a
-    malformed optional key would lose the numbers the suite ran to get.
-    """
-    if not isinstance(raw, list) or len(raw) != row_count:
-        return None
-    normalized = []
-    for row in raw:
-        if not isinstance(row, list) or len(row) != col_count:
-            return None
-        normalized.append(["" if item is None else str(item) for item in row])
-    return normalized
-
-
 def _normalize_heatmap(raw, parent_group):
     if not isinstance(raw, dict):
         return None
@@ -305,7 +289,7 @@ def _normalize_heatmap(raw, parent_group):
     }
     # Added only when supplied, so a heatmap without one is byte-identical to
     # what every suite already publishes.
-    hover = _normalize_hover(raw.get("hover"), len(rows), len(cols))
+    hover, _problem = normalize_hover(raw.get("hover"), len(rows), len(cols))
     if hover is not None:
         heatmap["hover"] = hover
     return heatmap
