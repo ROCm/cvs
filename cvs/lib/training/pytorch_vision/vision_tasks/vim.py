@@ -4,8 +4,6 @@ Matches the hustvl/Vim "midclstok" checkpoints: a class token in the middle of t
 bidirectional ("v2") Mamba mixers whose forward and backward scans have separate parameters.
 """
 
-from __future__ import annotations
-
 import argparse
 import math
 
