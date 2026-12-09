@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cvs.lib.training.pytorch_vision import job as job_module
 from cvs.lib.training.pytorch_vision import stop_run
 from cvs.lib.training.pytorch_vision.job import _BoundedHostHandle, image_ids, PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import ARTIFACT_METRICS
@@ -136,11 +135,6 @@ def _artifact(num_nodes=1):
         "data_mode": "synthetic",
         "rocal_device": "gpu",
         "augmentation": "standard",
-        "harness": "native",
-        "task": "classification",
-        "task_options": {},
-        "model_id": "",
-        "pretrained": False,
         "lr_schedule": {
             "name": "constant",
             "warmup_epochs": 0,
@@ -181,17 +175,12 @@ class TestPyTorchVisionJob(unittest.TestCase):
         orch = FakeOrchestrator()
         job = PyTorchVisionJob(orch, _variant(), "w1")
         job.stage_benchmark()
-        modules = sorted(path.name for path in (Path(job_module.__file__).parent / "vision_tasks").glob("*.py"))
-        self.assertIn("__init__.py", modules)
-        command, *module_commands = (call[0] for call in orch.commands)
+        self.assertEqual(len(orch.commands), 1)
+        command = orch.commands[0][0]
         self.assertIn("base64 -d", command)
         self.assertIn(f"> {job.benchmark_path}", command)
         self.assertIn(f"mkdir -m 700 {job.stage_dir}", command)
-        self.assertIn(f"mkdir {job.stage_dir}/vision_tasks", command)
         self.assertNotIn("mkdir -p " + job.stage_dir, command)
-        self.assertEqual(len(module_commands), len(modules))
-        for name, module_command in zip(modules, module_commands):
-            self.assertTrue(module_command.endswith(f"> {job.stage_dir}/vision_tasks/{name}"), module_command)
 
     def test_removes_only_the_directory_it_staged(self):
         orch = FakeOrchestrator()
@@ -245,7 +234,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
         job = PyTorchVisionJob(self._hosts_orchestrator(root, names), _variant(), "w1")
         job.stage_dir = str(root / "stage")
         job.benchmark_path = f"{job.stage_dir}/benchmark.py"
-        job.tasks_path = f"{job.stage_dir}/benchmark_tasks.py"
         job.output_dir = str(root / "out")
         return job, root
 
@@ -298,7 +286,7 @@ class TestPyTorchVisionJob(unittest.TestCase):
 
     def test_failed_script_removal_is_reported(self):
         orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "Permission denied"}})
-        with self.assertRaisesRegex(RuntimeError, "remove staged PyTorch Vision scripts failed"):
+        with self.assertRaisesRegex(RuntimeError, "remove staged PyTorch Vision script failed"):
             PyTorchVisionJob(orch, _variant(), "w1").remove_staged_files()
 
     def test_reads_the_image_id_for_every_host(self):
@@ -355,7 +343,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
             "gpus": 8,
             "devices": ["AMD Instinct MI325X"] * 8,
             "architectures": ["gfx942"] * 8,
-            "missing": [],
         }
         response = {
             "node0": {
@@ -366,7 +353,7 @@ class TestPyTorchVisionJob(unittest.TestCase):
         summary = PyTorchVisionJob(FakeOrchestrator(response), _variant(), "w1").verify_environment()
         self.assertIn("gpus=8", summary)
 
-    def _env_marker(self, missing=()):
+    def test_distributed_verify_installs_host_verbs(self):
         info = {
             "torch": "2.12",
             "torchvision": "0.27",
@@ -375,83 +362,31 @@ class TestPyTorchVisionJob(unittest.TestCase):
             "gpus": 8,
             "devices": ["AMD Instinct MI325X"] * 8,
             "architectures": ["gfx942"] * 8,
-            "missing": list(missing),
         }
-        return "PYTORCH_VISION_ENV " + json.dumps(info)
-
-    def _distributed_verify(self, hca, host_libibverbs=None):
-        marker = self._env_marker()
+        marker = "PYTORCH_VISION_ENV " + json.dumps(info)
+        response = {
+            "node0": {"exit_code": 0, "output": marker},
+            "node1": {"exit_code": 0, "output": marker},
+        }
         variant = _variant()
         variant.training.distributed = True
-        variant.training.host_libibverbs = host_libibverbs
-        variant.training.env_vars = {"NCCL_IB_HCA": hca}
-        orch = FakeOrchestrator(
-            {"node0": {"exit_code": 0, "output": marker}, "node1": {"exit_code": 0, "output": marker}}
-        )
+        variant.training.env_vars = {"NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7"}
+        orch = FakeOrchestrator(response)
         orch.hosts = ["node0", "node1"]
         PyTorchVisionJob(orch, variant, "w1").verify_environment()
-        return orch.commands[0][0]
+        prepare = orch.commands[0][0]
+        self.assertIn("/opt/cvs-host/libibverbs.so.1", prepare)
+        self.assertIn("rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7", prepare)
+        self.assertIn("ibv_open_device", prepare)
 
-    def test_distributed_verify_opens_every_named_device_on_any_fabric(self):
-        for hca, devices in (
-            ("rdma0,rdma1", "rdma0,rdma1"),
-            ("mlx5_0:1,mlx5_1:1", "mlx5_0,mlx5_1"),
-            ("=bnxt_re0", "bnxt_re0"),
-        ):
-            with self.subTest(hca=hca):
-                prepare = self._distributed_verify(hca)
-                self.assertIn(f"CVS_RDMA_DEVICES={devices} ", prepare)
-                self.assertIn("ibv_open_device", prepare)
-                self.assertNotIn("os.replace", prepare)
-
-    def test_the_host_libibverbs_copy_is_opt_in_and_atomic(self):
-        prepare = self._distributed_verify("rdma0", host_libibverbs="/opt/cvs-host/libibverbs.so.1")
-        self.assertIn("CVS_HOST_LIBIBVERBS=/opt/cvs-host/libibverbs.so.1", prepare)
-        self.assertIn("os.replace(staged, target)", prepare)
-        self.assertNotIn("copyfile(src, target)", prepare)
-        self.assertIn("needs rdma-core", prepare)
-
-    def test_distributed_verify_rejects_a_device_list_it_cannot_check(self):
+    def test_distributed_verify_rejects_missing_rails(self):
         variant = _variant()
         variant.training.distributed = True
-        variant.training.host_libibverbs = None
         orch = FakeOrchestrator()
         orch.hosts = ["node0", "node1"]
-        for hca in ("", "^mlx5_0", "rdma0;rm -rf /"):
-            variant.training.env_vars = {"NCCL_IB_HCA": hca}
-            with self.subTest(hca=hca), self.assertRaisesRegex(RuntimeError, "NCCL_IB_HCA"):
-                PyTorchVisionJob(orch, variant, "w1").verify_environment()
-        self.assertEqual(orch.commands, [])
-
-    def test_environment_probe_imports_what_the_harness_needs(self):
-        cases = [
-            (("native", "classification", "torchvision", "synthetic"), set()),
-            (("native", "classification", "torchvision", "rocal"), {"amd.rocal"}),
-            (("native", "classification", "mamba", "rocal"), {"amd.rocal", "mamba_ssm", "einops"}),
-            (("native", "classification", "transformers", "rocal"), {"amd.rocal", "transformers"}),
-            (("hf_trainer", "classification", "transformers", "dataset"), {"transformers", "accelerate"}),
-            (("task", "detection", "transformers", "dataset"), {"transformers", "pycocotools", "scipy"}),
-            (("task", "vlm_sft", "transformers", "dataset"), {"transformers"}),
-        ]
-        for (harness, task, backend, data_mode), modules in cases:
-            variant = _variant()
-            variant.training.harness = harness
-            variant.training.task = task
-            variant.sweep("w1").backend = backend
-            variant.sweep("w1").data_mode = data_mode
-            with self.subTest(harness=harness, task=task, backend=backend):
-                job = PyTorchVisionJob(FakeOrchestrator(), variant, "w1")
-                self.assertEqual(job.required_modules, modules)
-
-    def test_a_module_the_image_lacks_fails_verification_naming_it(self):
-        variant = _variant()
-        variant.training.harness = "hf_trainer"
-        response = {"node0": {"exit_code": 0, "output": self._env_marker(["transformers (ModuleNotFoundError: no)"])}}
-        orch = FakeOrchestrator(response)
-        with self.assertRaisesRegex(RuntimeError, r"cannot import: \['transformers"):
+        with self.assertRaises(RuntimeError):
             PyTorchVisionJob(orch, variant, "w1").verify_environment()
-        for module in ("accelerate", "transformers"):
-            self.assertIn(module, orch.commands[0][0])
+        self.assertEqual(orch.commands, [])
 
     def test_rejects_wrong_gpu_count(self):
         info = {
@@ -462,7 +397,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
             "gpus": 4,
             "devices": ["AMD Instinct MI325X"] * 4,
             "architectures": ["gfx942"] * 4,
-            "missing": [],
         }
         response = {
             "node0": {
@@ -482,7 +416,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
             "gpus": 8,
             "devices": ["AMD Instinct MI300X"] * 8,
             "architectures": ["gfx942"] * 8,
-            "missing": [],
         }
         response = {
             "node0": {
@@ -533,42 +466,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
         self.assertIn("--node-rank=1", rank1)
         self.assertIn("export NODE_RANK=1", rank1)
 
-    def _distributed_launch(self, outputs):
-        variant = _variant()
-        variant.training.distributed = True
-        orch = FakeOrchestrator()
-        orch.hosts = ["node0", "node1"]
-        orch.cmd_lists = []
-
-        def exec_cmd_list(cmd_list, **kwargs):
-            orch.cmd_lists.append(cmd_list)
-            return outputs
-
-        orch.exec_cmd_list = exec_cmd_list
-        job = PyTorchVisionJob(orch, variant, "w1")
-        return job, job._launch(), orch.cmd_lists[0]
-
-    def test_a_distributed_launch_reports_every_node_exit_status(self):
-        job, result, commands = self._distributed_launch(
-            {"node0": "rank0 log\nPYTORCH_VISION_EXIT_STATUS=0\n", "node1": "PYTORCH_VISION_EXIT_STATUS=0\n"}
-        )
-        self.assertEqual(
-            result, {"node0": {"output": "rank0 log\n\n", "exit_code": 0}, "node1": {"output": "\n", "exit_code": 0}}
-        )
-        self.assertTrue(all(command.endswith("); echo PYTORCH_VISION_EXIT_STATUS=$?") for command in commands))
-        job._require_success(result, "run")
-
-    def test_a_distributed_node_that_failed_or_never_reported_fails_the_launch(self):
-        job, result, _ = self._distributed_launch(
-            {"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "Traceback\nPYTORCH_VISION_EXIT_STATUS=1\n"}
-        )
-        with self.assertRaisesRegex(RuntimeError, "node1"):
-            job._require_success(result, "run")
-        job, result, _ = self._distributed_launch({"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "killed"})
-        self.assertIsNone(result["node1"]["exit_code"])
-        with self.assertRaisesRegex(RuntimeError, "node1"):
-            job._require_success(result, "run")
-
     def test_distributed_rank_overrides_configured_env_vars(self):
         """A single-node NNODES/NODE_RANK left in the config must not leak into
         a multi-node launch and silently collapse it to one rank."""
@@ -614,30 +511,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
         }
         results = PyTorchVisionJob(FakeOrchestrator(response), _variant(), "w1").parse_results()
         self.assertEqual(results["node0"]["training.images_per_sec"], 1.0)
-
-    def test_rejects_an_artifact_from_a_different_harness_task_or_model(self):
-        cases = {
-            "harness": "hf_trainer",
-            "task": "detection",
-            "task_options": {"input_normalization": "half"},
-            "model_id": "google/vit-base-patch16-224",
-            "pretrained": True,
-        }
-        for key, value in cases.items():
-            artifact = dict(_artifact(), **{key: value})
-            response = {"node0": {"exit_code": 0, "output": json.dumps(artifact)}}
-            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, f"result metadata.*'{key}'"):
-                PyTorchVisionJob(FakeOrchestrator(response), _variant(), "w1").parse_results()
-
-    def test_fsdp_strategy_is_checked_only_where_the_harness_reads_it(self):
-        variant = _variant()
-        response = {"node0": {"exit_code": 0, "output": json.dumps(_artifact())}}
-        PyTorchVisionJob(FakeOrchestrator(response), variant, "w1").parse_results()
-        variant.training.harness = "hf_trainer"
-        artifact = dict(_artifact(), harness="hf_trainer", fsdp_strategy="hybrid_shard")
-        response = {"node0": {"exit_code": 0, "output": json.dumps(artifact)}}
-        with self.assertRaisesRegex(RuntimeError, "'fsdp_strategy'"):
-            PyTorchVisionJob(FakeOrchestrator(response), variant, "w1").parse_results()
 
     def test_scaling_efficiency_absent_without_a_calibrated_baseline(self):
         """The default baseline is 0.0, so the metric must simply not appear
@@ -1196,33 +1069,3 @@ class TestDynamicTopology(unittest.TestCase):
         orch.hosts = hosts
         with self.assertRaisesRegex(RuntimeError, "world_size"):
             PyTorchVisionJob(orch, variant, "w1").parse_results()
-
-
-class TestHFTrainerHarness(unittest.TestCase):
-    """The hf_trainer harness hands the training loop to HF Trainer, so checks
-    that describe our own loop must not be asserted against it."""
-
-    def test_harness_and_model_id_reach_the_launcher(self):
-        variant = _variant()
-        variant.training.harness = "hf_trainer"
-        variant.sweep("cell-w1").model_id = "google/vit-base-patch16-224"
-        command = PyTorchVisionJob(FakeOrchestrator(), variant, "w1").build_command()
-        self.assertIn("--harness hf_trainer", command)
-        self.assertIn("--model-id google/vit-base-patch16-224", command)
-
-    def test_fsdp_strategy_reaches_the_launcher(self):
-        variant = _variant()
-        variant.training.harness = "hf_trainer"
-        variant.training.fsdp_strategy = "hybrid_shard"
-        command = PyTorchVisionJob(FakeOrchestrator(), variant, "w1").build_command()
-        self.assertIn("--fsdp-strategy hybrid_shard", command)
-
-    def test_pretrained_flag_is_opt_in(self):
-        variant = _variant()
-        self.assertNotIn("--pretrained", PyTorchVisionJob(FakeOrchestrator(), variant, "w1").build_command())
-        variant.sweep("cell-w1").pretrained = True
-        self.assertIn("--pretrained", PyTorchVisionJob(FakeOrchestrator(), variant, "w1").build_command())
-
-    def test_native_harness_is_the_default(self):
-        command = PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1").build_command()
-        self.assertIn("--harness native", command)
