@@ -63,7 +63,7 @@
         "rocm_runtime_lib_path": "",
         "_comment_config_path": "RVS config folder. Set config_path_default only. The run suite auto-detects each node's GPU type with amd-smi and uses the matching subfolder (for example conf/MI355X or conf/MI300X) when one exists, so no per-GPU key is needed.",
         "config_path_default": "/opt/rocm/share/rocm-validation-suite/conf",
-        "_comment_rvs_test_level": "RVS test level configuration (0-5). 0: Run individual tests (skip level test), 1-5: Run LEVEL config test if RVS >= 1.3.0, else run individual tests. Default is 4.",
+        "_comment_rvs_test_level": "RVS test level (0-5). 0 runs the individual module tests (mem, gst, iet, pebb, pbqt, babel) and skips the LEVEL test. 1-5 run one combined LEVEL test (test_rvs_level_config) on RVS >= 1.3.0. The individual module tests are then reported as skipped by design, because the LEVEL test covers those modules. On RVS < 1.3.0 the individual tests run instead. Default is 4.",
         "rvs_test_level": 4,
         "tests": [
             {

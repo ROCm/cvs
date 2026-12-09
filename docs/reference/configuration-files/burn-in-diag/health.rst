@@ -77,7 +77,7 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
             "rocm_path": "<changeme>",
             "_comment_config_path": "RVS config folder. Set config_path_default only. The run suite auto-detects each node's GPU type with amd-smi and uses the matching subfolder (for example conf/MI355X or conf/MI300X) when one exists, so no per-GPU key is needed.",
             "config_path_default": "/opt/rocm/share/rocm-validation-suite/conf",
-            "_comment_rvs_test_level": "RVS test level configuration (0-5). 0: Run individual tests (skip level test), 1-5: Run LEVEL config test if RVS >= 1.3.0, else run individual tests. Default is 4.",
+            "_comment_rvs_test_level": "RVS test level (0-5). 0 runs the individual module tests (mem, gst, iet, pebb, pbqt, babel) and skips the LEVEL test. 1-5 run one combined LEVEL test (test_rvs_level_config) on RVS >= 1.3.0. The individual module tests are then reported as skipped by design, because the LEVEL test covers those modules. On RVS < 1.3.0 the individual tests run instead. Default is 4.",
             "rvs_test_level": 4,
             "tests": [
                 {
@@ -303,7 +303,7 @@ RVS configuration parameters and their defaults are listed below.
      - Base folder for the RVS config files. The run suite detects each node's GPU type with ``amd-smi`` and uses the matching subfolder, such as ``MI355X``, when it exists. There is no per-GPU key to set.
    * - ``rvs_test_level``
      - 4
-     - Test level
+     - Test level (0-5). ``0`` runs the individual module tests and skips the LEVEL test. ``1`` to ``5`` run one combined LEVEL test on RVS 1.3.0 or newer, and the individual module tests are reported as skipped because the LEVEL test covers them. On earlier RVS versions the individual tests run instead.
    * - ``name``
      - ``level_config``
      - Test name
