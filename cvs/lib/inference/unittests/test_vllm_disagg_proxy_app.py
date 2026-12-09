@@ -3,8 +3,13 @@ import os
 import unittest
 from collections import namedtuple
 
-import aiohttp
-from aiohttp import test_utils, web
+try:
+    import aiohttp
+    from aiohttp import test_utils, web
+except ImportError:
+    # aiohttp comes with the vLLM image the proxy runs in, so CVS does not depend on it; the proxy app is driven
+    # for real wherever it is installed (pip install aiohttp) and skipped elsewhere.
+    raise unittest.SkipTest("aiohttp is not installed") from None
 
 from cvs.lib.inference import vllm_disagg_proxy
 
