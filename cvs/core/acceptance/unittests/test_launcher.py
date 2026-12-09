@@ -75,7 +75,7 @@ class TestLauncher(unittest.TestCase):
             run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 5, 'out\n', None
             self.assertEqual(launcher.capture_cvs('run', 'x', '--collect-only'), (5, 'out\n'))
         run.assert_called_once_with(
-            ['/v/bin/cvs', 'run', 'x', '--collect-only'], capture_output=True, text=True, check=False
+            ['/v/bin/cvs', 'run', 'x', '--collect-only'], capture_output=True, text=True, check=False, env=None
         )
 
     def test_ctrl_c_lets_the_child_stop_on_its_own(self):

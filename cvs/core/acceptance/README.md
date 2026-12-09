@@ -33,7 +33,7 @@ Edit the copy, not the shipped file, and leave `guide.guide_version` as it is: `
 In the copy:
 
 - `acceptance_check_list` lists every requirement in run order. Set `enabled` to `false` to leave one out, and say why in `_reason`. A requirement CVS has no test for yet ships disabled, with its reason.
-- `guide_requirements.<REQ_ID>` names the suite and tests that verify a requirement. Changing them changes what the requirement means, and the run is labeled Customer Acceptance (see below). A `config_file` there runs that suite a second time with that config.
+- `guide_requirements.<REQ_ID>` names the suite and tests that verify a requirement. Changing them changes what the requirement means, and the run is labeled Customer Acceptance (see below). A `config_file` there runs that requirement's suite with that config; each suite runs once per distinct config.
 - `suite_inputs.<suite>.config_overrides` answers fields of that suite's config, with the same keys as `cvs generate suite_config_json --override_config`. Suites that share a config share one generated file, so they must not set the same field to different values.
 - `global_config_overrides` holds values that are the same for every suite, such as a shared folder. An entry fills a field only where the config ships a placeholder, and each entry can also be used as `{name}` inside any override value.
 - `bkc` holds the guide's best known configuration. A value shown as `<amd-pending: ...>` is not supplied yet; until it is, nodes are compared with your golden node, and you answer the field yourself.
@@ -72,7 +72,7 @@ Run the same command without `--dry_run`. The run can take many hours, so start 
 - Each suite runs once, in the order of the guide. A failed suite does not stop the run. `--fail_fast` stops after the first failed suite instead, and the rest are reported as not run.
 - Ctrl-C lets the running suite stop, marks the rest as not run and still writes the summary.
 
-Each suite runs only the tests its enabled requirements name, plus the setup and report tests it needs (for example the RCCL firewall and host-information tests, or the preflight report); a requirement that names `*` runs the whole suite. Before anything is installed, the run, and the dry run, collect each suite's selection with your generated configs and stop if a test a requirement names is not found. A test that matches the selection without being named (selected names are matched as substrings) runs too, is listed, and counts for no requirement.
+Each suite runs only the tests its enabled requirements name, plus the setup and report tests it needs (for example the RCCL firewall and host-information tests, or the preflight report); a requirement that names `*` runs the whole suite, and the JAX-MaxText suites always run whole. A test name selects that test with all its cases, and `name[case]` selects one case; names are matched exactly. Before anything is installed, the run, and the dry run, collect each suite with your generated config and stop if a test a requirement names is not found.
 
 ## Read the results
 

@@ -35,20 +35,9 @@ SETUP_TESTS = {
         'test_build_ib_lat_perf_chart',
         'test_teardown_containers',
     ),
-    'jaxmaxtext_single': ('test_launch_container', 'test_support_matrix_gate', 'test_setup_tokenizer', 'test_teardown'),
-    'jaxmaxtext_distributed': (
-        'test_launch_container',
-        'test_support_matrix_gate',
-        'test_setup_rdma',
-        'test_setup_tokenizer',
-        'test_teardown',
-    ),
 }
-
-
-def selection_argument(tests):
-    """The pytest ``-k`` argument for ``tests``, as one word so cvs run passes it on unchanged."""
-    return '-k' + ' or '.join(tests)
+# Their checks read the training run's results, so a partial selection would only skip them.
+WHOLE_SUITE_ONLY = ('jaxmaxtext_single', 'jaxmaxtext_distributed')
 
 
 class SuiteRun:
@@ -66,6 +55,7 @@ class SuiteRun:
         self.installer = installer
         self.skipped = skipped
         self.config = None
+        self.selected = None
 
     @property
     def installers(self):
@@ -74,7 +64,7 @@ class SuiteRun:
     @property
     def tests(self):
         """The tests the requirements of this run name, each once, in the order first named; None for the whole suite."""
-        if self.installer or any(req.whole_suite for req in self.requirements):
+        if self.installer or self.suite in WHOLE_SUITE_ONLY or any(req.whole_suite for req in self.requirements):
             return None
         names = []
         for req in self.requirements:
@@ -91,7 +81,7 @@ class SuiteRun:
 
     @property
     def selection(self):
-        """Every test this run asks pytest for, or None for the whole suite."""
+        """Every test this run needs, or None for the whole suite; the collect step turns it into ``selected``."""
         tests = self.tests
         return None if tests is None else tests + self.setup_tests
 

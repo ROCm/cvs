@@ -60,10 +60,10 @@ def run_cvs(*args, env=None):
         raise
 
 
-def capture_cvs(*args):
+def capture_cvs(*args, env=None):
     """Run ``cvs <args>`` and return ``(exit code, combined output)``, for short steps whose output is parsed."""
     done = subprocess.run(  # nosec B603 - fixed executable, argument list
-        cvs_command(*args), capture_output=True, text=True, check=False
+        cvs_command(*args), capture_output=True, text=True, check=False, env=env
     )
     return done.returncode, (done.stdout or '') + (done.stderr or '')
 

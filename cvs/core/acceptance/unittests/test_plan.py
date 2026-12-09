@@ -4,7 +4,7 @@ import unittest
 from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.core.acceptance import manifest as mf
 from cvs.core.acceptance.plan import SETUP_TESTS, build_plan
-from cvs.core.acceptance.unittests.fixtures import AcceptanceCase, base_manifest, requirement
+from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest, requirement
 
 
 def multi_suite_manifest():
@@ -101,6 +101,14 @@ class TestBuildPlan(AcceptanceCase):
                 source = handle.read()
             for test in tests:
                 self.assertIn(f'def {test}(', source, f'{suite}: {test}')
+
+    def test_training_suites_always_run_whole(self):
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-2'] = requirement('jaxmaxtext_single', ['test_metric'])
+        data['suite_inputs']['jaxmaxtext_single'] = {'config_file': 'a_config.json'}
+        plan = build_plan(self.load(data, suites=SUITES | {'jaxmaxtext_single'}))
+        run = next(r for r in plan.suites if r.suite == 'jaxmaxtext_single')
+        self.assertEqual((run.tests, run.selection, run.setup_tests), (None, None, []))
 
     def test_whole_suite_from_any_requirement(self):
         data = multi_suite_manifest()

@@ -134,6 +134,46 @@ class TestLabels(LabelingCase):
             [{'REQ_ID': 'R-1', 'field': 'tests', 'canonical': ['test_a'], 'supplied': ['test_other']}],
         )
 
+    def test_changing_a_kind_changes_the_bar(self):
+        def optional(data):
+            data['guide_requirements']['R-1']['kind'] = 'Optional'
+
+        result = self.label(optional)
+        self.assertEqual(result.label, lb.CUSTOMER_ACCEPTANCE)
+        self.assertEqual(result.deviations['changed_mappings'][0]['field'], 'kind')
+
+    def test_a_dotted_key_wins_over_a_flat_key_as_in_generation(self):
+        self.assertEqual(self.label(overrides={'level': 6, 'x.level': 5}).label, lb.AMD_ACCEPTANCE)
+        self.assertEqual(self.label(overrides={'level': 5, 'x.level': 6}).label, lb.CUSTOMER_ACCEPTANCE)
+
+    def test_an_added_suite_on_a_shared_config_is_compared(self):
+        def add(data):
+            data['acceptance_check_list'].append({'REQ_ID': 'R-4', 'enabled': True})
+            data['guide_requirements']['R-4'] = requirement('suite_b', ['test_b'])
+            data['suite_inputs']['suite_b'] = {'config_file': 'c.json', 'config_overrides': {'x.speed': '200'}}
+
+        result = self.label(add)
+        self.assertEqual(result.label, lb.CUSTOMER_ACCEPTANCE)
+        self.assertEqual(result.deviations['bar_changing_overrides'][0]['suite'], 'suite_a, suite_b')
+
+    def test_an_added_suite_on_its_own_config_is_not_compared(self):
+        def add(data):
+            data['acceptance_check_list'].append({'REQ_ID': 'R-4', 'enabled': True})
+            data['guide_requirements']['R-4'] = requirement('suite_b', ['test_b'])
+            data['suite_inputs']['suite_b'] = {'config_file': 'other.json', 'config_overrides': {'x.speed': '200'}}
+
+        result = self.label(add)
+        self.assertEqual(result.label, lb.AMD_ACCEPTANCE)
+        self.assertEqual(result.deviations['additional_requirements'][0]['REQ_ID'], 'R-4')
+
+    def test_a_requirement_with_its_own_config_is_compared_on_that_config(self):
+        def own(data):
+            data['guide_requirements']['R-1']['config_file'] = 'other.json'
+
+        result = self.label(own)
+        self.assertEqual(result.label, lb.CUSTOMER_ACCEPTANCE)
+        self.assertEqual(result.deviations['changed_mappings'][0]['field'], 'config_file')
+
     def test_test_order_is_not_a_change(self):
         def reorder(data):
             data['guide_requirements']['R-1']['tests'] = ['test_a']

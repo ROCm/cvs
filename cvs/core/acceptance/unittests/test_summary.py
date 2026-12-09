@@ -208,6 +208,21 @@ class TestBuildSummary(SummaryCase):
             ],
         )
 
+    def test_requirement_removed_from_the_manifest_is_listed(self):
+        class Removed:
+            label = 'Modified Acceptance'
+            deviations = {'disabled_requirements': [{'REQ_ID': 'R-9', 'reason': 'removed from the manifest'}]}
+
+        with mock.patch.object(ex, 'run_cvs', side_effect=FakeCvsRun()), redirect_stdout(io.StringIO()):
+            execution = ex.execute_plan(self.plan, self.attempt, self.write_json('cluster.json', {}))
+        summary = sm.build_summary(
+            self.plan, self.attempt, self.facts, self.generated, execution, judge(self.plan, execution), Removed()
+        )
+        self.assertIn(
+            {'REQ_ID': 'R-9', 'reason': 'removed from the manifest', 'canonical_enabled': True},
+            summary['deviations']['disabled_requirements'],
+        )
+
     def test_runs_configs_and_provenance_use_attempt_paths(self):
         summary = self.summarize(FakeCvsRun())
         runs = summary['suite_runs']
@@ -219,6 +234,7 @@ class TestBuildSummary(SummaryCase):
         self.assertEqual(runs[1]['junit'], os.path.join('junit', 'suite_a.xml'))
         self.assertEqual(runs[1]['requirements'], ['R-1', 'R-2'])
         self.assertEqual((runs[1]['name'], runs[1]['tests']), ('suite_a', ['test_a', 'test_b']))
+        self.assertIsNone(runs[1]['selected'])
         self.assertIsNone(runs[0]['tests'])
         self.assertEqual(
             summary['generated_configs'][0]['globals_skipped'], [{'key': 'rocm_dir', 'field': 'x.rocm_dir'}]
