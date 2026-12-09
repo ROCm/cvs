@@ -58,6 +58,13 @@ MORIIO_CONNECTOR = "MoRIIOConnector"
 NIXL_CONNECTOR = "NixlConnector"
 # The shared kv_transfer_backend name of each connector class the disaggregated suite's proxy speaks.
 CONNECTOR_BY_BACKEND = {"mooncake": MOONCAKE_CONNECTOR, "mori": MORIIO_CONNECTOR, "nixl": NIXL_CONNECTOR}
+
+
+def connector_of(server):
+    """The connector class that ``server.kv_transfer_backend`` names; None when no backend is set."""
+    return CONNECTOR_BY_BACKEND.get(server.kv_transfer_backend)
+
+
 # kv_connector_extra_config keys CVS sets for MoRIIO from the host list and the disaggregation ports.
 _MORIIO_MANAGED_EXTRA_CONFIG = frozenset({"proxy_ip", "proxy_ping_port", "http_port", "handshake_port", "notify_port"})
 # Client flags that take false: the job always sends --ignore-eos unless told not to.
@@ -125,7 +132,7 @@ def _check_disaggregation(self):
         _refuse_false(role_args, section)
     # Only the ports of the connector kv_transfer_backend names are checked: the other connectors' ports keep their
     # defaults and are never opened, so checking them would reject valid configs.
-    connector = CONNECTOR_BY_BACKEND.get(server.kv_transfer_backend)
+    connector = connector_of(server)
     if connector == MORIIO_CONNECTOR:
         managed = sorted(_MORIIO_MANAGED_EXTRA_CONFIG & set(server.kv_connector_extra_config))
         if managed:
@@ -236,7 +243,7 @@ class _VllmVariant(InferenceVariantConfig):
                     f"server_params.kv_transfer_backend ({', '.join(KV_TRANSFER_BACKENDS)}). Remove it from {where}"
                 )
         topology = self._effective_topology
-        if CONNECTOR_BY_BACKEND.get(server.kv_transfer_backend) == MORIIO_CONNECTOR and topology is not None:
+        if connector_of(server) == MORIIO_CONNECTOR and topology is not None:
             spanning = [name for name in ("prefill", "decode") if len(getattr(topology, name).hosts) > 1]
             if spanning:
                 raise ValueError(

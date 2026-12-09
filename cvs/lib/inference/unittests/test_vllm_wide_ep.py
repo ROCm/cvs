@@ -51,7 +51,13 @@ class TestWideEpGpuFailures(unittest.TestCase):
         failures = vllm_wide_ep.wide_ep_gpu_failures({"node-a": "VLLM_GPUS=8"}, tp=16, nnodes=1)
         self.assertEqual(len(failures), 1)
         self.assertIn("node-a: sees 8 GPUs", failures[0])
-        self.assertIn("= 16 per node", failures[0])
+        self.assertIn("wide-EP needs server_params.tp / nodes = 16 per node", failures[0])
+
+    def test_the_caller_can_state_its_own_rule(self):
+        failures = vllm_wide_ep.wide_ep_gpu_failures(
+            {"node-a": "VLLM_GPUS=4"}, tp=16, nnodes=2, needs="the role needs tp * pp / hosts"
+        )
+        self.assertEqual(failures, ["node-a: sees 4 GPUs, the role needs tp * pp / hosts = 8 per node"])
 
     def test_each_node_is_judged_on_its_own_count(self):
         out = {"node-a": "VLLM_GPUS=4", "node-b": "VLLM_GPUS=8"}
@@ -95,6 +101,14 @@ class TestMoriFailures(unittest.TestCase):
         self.assertIn("mori is not importable", failures[0])
         self.assertIn("the image must ship the amd_mori package", failures[0])
         self.assertIn("No module named 'mori'", failures[0])
+
+    def test_failure_names_what_needs_mori(self):
+        bad = {"output": "ModuleNotFoundError", "exit_code": 1}
+        default = vllm_wide_ep.mori_failures({"node-a": bad})
+        self.assertIn("for the MoRI all2all backend", default[0])
+        named = vllm_wide_ep.mori_failures({"node-a": bad}, "server_params.kv_transfer_backend mori")
+        self.assertIn("for server_params.kv_transfer_backend mori", named[0])
+        self.assertNotIn("all2all", named[0])
 
     def test_missing_exit_code_fails_the_node(self):
         self.assertEqual(len(vllm_wide_ep.mori_failures({"node-a": {"output": ""}})), 1)

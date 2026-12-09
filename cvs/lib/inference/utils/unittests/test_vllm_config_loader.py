@@ -12,24 +12,25 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 from pydantic import ValidationError
 
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
-from cvs.parsers.schemas import keep_sweep_cells
 from cvs.lib.inference.utils.serving_flags import merged_container
 from cvs.lib.inference.utils.vllm_config_loader import (
     DISAGG_SERVER_FIELDS,
     VllmConfig,
+    connector_of,
     load_variant,
     resolve_old_vllm_keys,
 )
 from cvs.lib.inference.utils.vllm_metrics import METRICS_BY_NAME
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
-from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.inference.vllm_job import VllmJob
 from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
-from cvs.parsers.schemas import UNIFIED_GATED_METRICS, validation_problem_lines
+from cvs.lib.utils.config_loader import ConfigError
+from cvs.parsers.schemas import UNIFIED_GATED_METRICS, keep_sweep_cells, validation_problem_lines
 from cvs.unittests.support import FAKE_CRED, write_filled_config
 
 CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16"
@@ -303,6 +304,18 @@ def bound_disagg_config(prefill_hosts, decode_hosts, pipeline_parallel_size=1, *
     return config
 
 
+class TestConnectorOf(unittest.TestCase):
+    def test_each_backend_names_its_connector_and_no_backend_names_none(self):
+        for backend, connector in (
+            ("mooncake", "MooncakeConnector"),
+            ("mori", "MoRIIOConnector"),
+            ("nixl", "NixlConnector"),
+        ):
+            with self.subTest(backend=backend):
+                self.assertEqual(connector_of(SimpleNamespace(kv_transfer_backend=backend)), connector)
+        self.assertIsNone(connector_of(SimpleNamespace(kv_transfer_backend=None)))
+
+
 class TestDisaggregationKeys(unittest.TestCase):
     def test_defaults_when_keys_are_absent(self):
         server = validate(new_config()).server_params
@@ -455,7 +468,7 @@ class TestVerdicts(unittest.TestCase):
 class TestShippedConfigs(unittest.TestCase):
     def test_vllm_shipped_configs_load(self):
         templates = sorted(path for path in SHIPPED.glob("mi*_vllm_*.json") if "threshold" not in path.name)
-        self.assertEqual(len(templates), 34)
+        self.assertEqual(len(templates), 35)
         for template in templates:
             with self.subTest(config=template.name), tempfile.TemporaryDirectory() as tmp:
                 path = write_filled_config(template, tmp)

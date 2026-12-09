@@ -23,10 +23,11 @@ def wide_ep_uses_mori(variant):
     return backend == MORI_BACKEND_PREFIX or backend.startswith(MORI_BACKEND_PREFIX + "_")
 
 
-def mori_failures(out_dict):
+def mori_failures(out_dict, needed_by="the MoRI all2all backend"):
     """Failure messages from per-node ``MORI_CHECK_CMD`` results; empty when every node imports mori.
 
     ``out_dict`` maps host to the ``detailed=True`` result dict (``output`` and ``exit_code``).
+    ``needed_by`` names what in the config requires mori, for the failure message.
     """
     failures = []
     for node, result in (out_dict or {}).items():
@@ -35,7 +36,7 @@ def mori_failures(out_dict):
             output = str(result.get("output") or "")
             failures.append(
                 f"{node}: mori is not importable in the container; the image must ship the "
-                f"{MORI_DISTRIBUTION} package for the MoRI all2all backend: {output.strip()[-500:]!r}"
+                f"{MORI_DISTRIBUTION} package for {needed_by}: {output.strip()[-500:]!r}"
             )
     return failures
 
@@ -57,10 +58,11 @@ def parse_gpu_count(output):
     return None
 
 
-def wide_ep_gpu_failures(out_dict, *, tp, nnodes):
+def wide_ep_gpu_failures(out_dict, *, tp, nnodes, needs="wide-EP needs server_params.tp / nodes"):
     """Failure messages from per-node ``GPU_COUNT_CMD`` output; empty when every node has the GPUs its ranks need.
 
-    ``tp`` is the GPU count of the whole wide-EP group, spread evenly over the ``nnodes`` hosts.
+    ``tp`` is the GPU count of the whole group, spread evenly over the ``nnodes`` hosts. ``needs`` states
+    the rule behind that count for the failure message, which ends ``<needs> = <GPUs> per node``.
     """
     needed = int(tp) // int(nnodes)
     failures = []
@@ -71,5 +73,5 @@ def wide_ep_gpu_failures(out_dict, *, tp, nnodes):
                 f"{node}: could not read the GPU count from the container: {str(output or '').strip()[-300:]!r}"
             )
         elif count < needed:
-            failures.append(f"{node}: sees {count} GPUs, wide-EP needs server_params.tp / nodes = {needed} per node")
+            failures.append(f"{node}: sees {count} GPUs, {needs} = {needed} per node")
     return failures
