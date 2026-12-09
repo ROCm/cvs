@@ -13,6 +13,7 @@ except ImportError:
 
 from cvs.lib.inference import vllm_disagg_proxy
 
+MOONCAKE = vllm_disagg_proxy.MOONCAKE
 NIXL = vllm_disagg_proxy.NIXL
 MORIIO = vllm_disagg_proxy.MORIIO
 
@@ -70,6 +71,19 @@ class FakeInstance:
         return web.json_response({})
 
 
+class FakeBootstrap:
+    """A Mooncake bootstrap server double: ``/query`` lists the engine ID of each prefill data-parallel rank."""
+
+    def __init__(self, engine_ids, status=200):
+        self.status = status
+        self._engines = {str(rank): {"engine_id": engine_id} for rank, engine_id in enumerate(engine_ids)}
+        self.app = web.Application()
+        self.app.router.add_get("/query", self._query)
+
+    async def _query(self, request):
+        return web.json_response(self._engines, status=self.status)
+
+
 def json_reply(payload, status=200):
     async def respond(request, body):
         return web.json_response(payload, status=status)
@@ -123,7 +137,7 @@ def registry_with(prefill_mode="WRITE", decode_mode="WRITE"):
 
 
 class ProxyCase(unittest.IsolatedAsyncioTestCase):
-    async def start(self, connector, prefill, decode, registry=None):
+    async def start(self, connector, prefill, decode, registry=None, bootstrap=None):
         """Serve both instances and a proxy in front of them; return the client of the proxy."""
         urls = []
         for instance in (prefill, decode):
@@ -131,7 +145,14 @@ class ProxyCase(unittest.IsolatedAsyncioTestCase):
             await server.start_server()
             self.addAsyncCleanup(server.close)
             urls.append(str(server.make_url("")))
-        app = vllm_disagg_proxy.build_app(connector, *urls, registry=registry)
+        bootstrap_port = None
+        if bootstrap is not None:
+            # The proxy looks for the bootstrap server on the prefill host, which is this machine.
+            bootstrap_server = test_utils.TestServer(bootstrap.app)
+            await bootstrap_server.start_server()
+            self.addAsyncCleanup(bootstrap_server.close)
+            bootstrap_port = bootstrap_server.port
+        app = vllm_disagg_proxy.build_app(connector, *urls, bootstrap_port=bootstrap_port, registry=registry)
         client = test_utils.TestClient(test_utils.TestServer(app), connector=aiohttp.TCPConnector(limit=0))
         await client.start_server()
         self.addAsyncCleanup(client.close)
@@ -232,6 +253,41 @@ class TestNixlFlow(ProxyCase):
 
         self.assertEqual({status for status, _, _ in results}, {200})
         self.assertEqual((len(prefill.requests), len(decode.requests)), (MORE_THAN_THE_DEFAULT_POOL,) * 2)
+
+
+class TestMooncakeFlow(ProxyCase):
+    async def test_both_requests_go_out_together_and_decode_names_the_prefill_engine(self):
+        handoffs = Handoffs()
+        prefill = FakeInstance("prefill", handoffs.prefill({}))
+        decode = FakeInstance("decode", handoffs.decode({"choices": []}))
+        client = await self.start(MOONCAKE, prefill, decode, bootstrap=FakeBootstrap(["engine-0"]))
+
+        status, _, _ = await self.complete(client, {"model": "m", "prompt": "hi", "max_tokens": 16, "stream": True})
+
+        self.assertEqual(status, 200)
+        (to_prefill,), (to_decode,) = prefill.requests, decode.requests
+        self.assertEqual((to_prefill.body["max_tokens"], to_prefill.body["stream"]), (1, False))
+        self.assertEqual((to_decode.body["max_tokens"], to_decode.body["stream"]), (16, True))
+        prefill_params, decode_params = to_prefill.body["kv_transfer_params"], to_decode.body["kv_transfer_params"]
+        self.assertTrue(prefill_params["do_remote_decode"])
+        self.assertTrue(decode_params["do_remote_prefill"])
+        self.assertEqual(decode_params["remote_engine_id"], "engine-0")
+        self.assertEqual(prefill_params["transfer_id"], decode_params["transfer_id"])
+        self.assertTrue(decode_params["remote_bootstrap_addr"].startswith("http://127.0.0.1:"))
+        self.assertEqual(to_prefill.headers["X-Request-Id"], to_decode.headers["X-Request-Id"])
+
+    async def test_health_is_503_until_the_bootstrap_server_answers(self):
+        client = await self.start(
+            MOONCAKE, FakeInstance("prefill"), FakeInstance("decode"), bootstrap=FakeBootstrap(["engine-0"], status=503)
+        )
+        async with client.get("/health") as response:
+            self.assertEqual((response.status, (await response.json())["bootstrap"]), (503, False))
+
+        client = await self.start(
+            MOONCAKE, FakeInstance("prefill"), FakeInstance("decode"), bootstrap=FakeBootstrap(["engine-0"])
+        )
+        async with client.get("/health") as response:
+            self.assertEqual((response.status, (await response.json())["bootstrap"]), (200, True))
 
 
 class TestMoriioFlow(ProxyCase):
