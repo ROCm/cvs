@@ -24,16 +24,80 @@ from cvs.lib.utils.gpu import agg_readings, start_gpu_poller, stop_and_collect_g
 log = globals.log
 
 _RUN_ENV = "CVS_PTV_RUN_ID"
+# Staged beside benchmark.py, which imports it from its own directory.
+_TASKS_PACKAGE = "vision_tasks"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Printed by benchmark once warmup ends, and with the metrics on success.
 WARMUP_OK = "PYTORCH_VISION_WARMUP_OK"
 # The benchmark prints ``PYTORCH_VISION_OK <json>``; the trailing space is part of
 # the marker and separates it from the payload, so keep it.
 RUN_OK = "PYTORCH_VISION_OK "
+# The per-host launch command path has no structured exit status, so each node's
+# command prints its own after it finishes; a node killed or timed out prints none.
+_EXIT_STATUS = "PYTORCH_VISION_EXIT_STATUS="
+_EXIT_STATUS_LINE = re.compile(rf"^{_EXIT_STATUS}(\d+)$", re.M)
 # Fragment of the kernel-log scan command that verify_lib issues (``_DMESG_ISO_CMD``
 # in cvs/lib/verify_lib.py). _BoundedHostHandle recognises the scan by it, so a
 # change to that command must change this too; test_job checks the two still match.
 _DMESG_SCAN = "dmesg --time-format iso -x"
+
+
+# Replaces the image's libibverbs with the host copy named by CVS_HOST_LIBIBVERBS.
+# Each target is written beside itself and renamed over, so a process that has the
+# old library loaded keeps its mapping instead of reading a half-written file.
+_HOST_VERBS_SCRIPT = r"""
+import os, shutil, tempfile
+src = os.environ["CVS_HOST_LIBIBVERBS"]
+if not os.path.isfile(src) or os.path.getsize(src) == 0:
+    raise SystemExit(f"host libibverbs is not mounted at {src}")
+links = [p for p in ("/usr/lib/x86_64-linux-gnu/libibverbs.so.1", "/lib/x86_64-linux-gnu/libibverbs.so.1") if os.path.lexists(p)]
+if not links:
+    raise SystemExit("the image has no libibverbs.so.1; multi-node RDMA needs rdma-core (libibverbs1, ibverbs-providers) in the image")
+src_real = os.path.realpath(src)
+for target in sorted({os.path.realpath(link) for link in links} - {src_real}):
+    fd, staged = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".cvs-libibverbs-")
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as data:
+            shutil.copyfileobj(data, out)
+        shutil.copymode(target, staged)
+        os.replace(staged, target)
+    except BaseException:
+        os.unlink(staged)
+        raise
+"""
+_OPEN_RDMA_DEVICES_SCRIPT = r"""
+import ctypes, os
+expected = [name for name in os.environ["CVS_RDMA_DEVICES"].split(",") if name]
+try:
+    lib = ctypes.CDLL("libibverbs.so.1")
+except OSError as exc:
+    raise SystemExit(f"cannot load libibverbs.so.1 ({exc}); multi-node RDMA needs rdma-core in the image")
+lib.ibv_get_device_list.argtypes = [ctypes.POINTER(ctypes.c_int)]
+lib.ibv_get_device_list.restype = ctypes.POINTER(ctypes.c_void_p)
+lib.ibv_get_device_name.argtypes = [ctypes.c_void_p]
+lib.ibv_get_device_name.restype = ctypes.c_char_p
+lib.ibv_open_device.argtypes = [ctypes.c_void_p]
+lib.ibv_open_device.restype = ctypes.c_void_p
+lib.ibv_close_device.argtypes = [ctypes.c_void_p]
+count = ctypes.c_int()
+devices = lib.ibv_get_device_list(ctypes.byref(count))
+if not devices:
+    raise SystemExit("ibv_get_device_list returned no devices")
+opened = []
+for index in range(count.value):
+    name = lib.ibv_get_device_name(devices[index]).decode()
+    if name not in expected:
+        continue
+    context = lib.ibv_open_device(devices[index])
+    if not context:
+        raise SystemExit(f"ibv_open_device failed for {name}")
+    lib.ibv_close_device(context)
+    opened.append(name)
+missing = [name for name in expected if name not in opened]
+if missing:
+    raise SystemExit(f"RDMA devices named by NCCL_IB_HCA did not open: {missing}; opened {sorted(opened)}")
+print("RDMA_DEVICES " + " ".join(sorted(opened)))
+"""
 
 
 def _normalized_hardware_name(value):
@@ -44,6 +108,17 @@ def _output_text(result):
     if isinstance(result, dict):
         return result.get("output") or result.get("stdout") or ""
     return str(result or "")
+
+
+def _with_exit_status(host_output):
+    """``{"output", "exit_code"}`` for one node of a per-host launch; ``exit_code`` is
+    ``None`` when the command never reported one."""
+    text = _output_text(host_output)
+    statuses = _EXIT_STATUS_LINE.findall(text)
+    return {
+        "output": _EXIT_STATUS_LINE.sub("", text),
+        "exit_code": int(statuses[-1]) if statuses else None,
+    }
 
 
 def image_ids(orch, image):
@@ -161,17 +236,25 @@ class PyTorchVisionJob:
             self._require_success(result, f"find image trainer {self.benchmark_path}")
             return
 
-        source = Path(__file__).with_name("benchmark.py").read_bytes()
-        encoded = base64.b64encode(gzip.compress(source, compresslevel=9)).decode("ascii")
-        write = f"printf %s {shlex.quote(encoded)} | base64 -d | gzip -d > {shlex.quote(self.benchmark_path)}"
+        def _write(source, target):
+            encoded = base64.b64encode(gzip.compress(source.read_bytes(), compresslevel=9)).decode("ascii")
+            return f"printf %s {shlex.quote(encoded)} | base64 -d | gzip -d > {shlex.quote(target)}"
+
         # mkdir without -p fails when the directory exists, so a second job can
         # never write into one it does not own.
         command = (
             f"mkdir -p {shlex.quote(self.output_dir)} && mkdir -m 700 {shlex.quote(self.stage_dir)} && "
-            f"printf %s {shlex.quote(self._stage_token)} > {shlex.quote(self._owner_file)} && {write}"
+            f"printf %s {shlex.quote(self._stage_token)} > {shlex.quote(self._owner_file)} && "
+            f"{_write(Path(__file__).with_name('benchmark.py'), self.benchmark_path)} && "
+            f"mkdir {shlex.quote(self.stage_dir + '/' + _TASKS_PACKAGE)}"
         )
         result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
         self._require_success(result, "stage PyTorch Vision benchmark.py")
+        # One exec per module: the payloads together exceed the SSH request limit.
+        for module in sorted(Path(__file__).with_name(_TASKS_PACKAGE).glob("*.py")):
+            target = f"{self.stage_dir}/{_TASKS_PACKAGE}/{module.name}"
+            result = self.orch.exec(_write(module, target), timeout=30, detailed=True, print_console=False)
+            self._require_success(result, f"stage PyTorch Vision {_TASKS_PACKAGE}/{module.name}")
 
     def remove_staged_files(self):
         # A per-run container is deleted along with these files, but a
@@ -188,7 +271,7 @@ class PyTorchVisionJob:
             f"then rm -rf {shlex.quote(self.stage_dir)}; fi"
         )
         result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
-        self._require_success(result, "remove staged PyTorch Vision script")
+        self._require_success(result, "remove staged PyTorch Vision scripts")
 
     def verify_environment(self):
         hosts = self.orch.hosts
@@ -200,13 +283,17 @@ class PyTorchVisionJob:
             raise RuntimeError(f"{self.workload} single-node requires exactly one node, received {len(hosts)}")
 
         probe = "python3 -c " + shlex.quote(
-            "import json, torch, torchvision; "
+            "import importlib, json, torch, torchvision; "
             "p=[torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]; "
+            "missing=[]\n"
+            f"for name in {sorted(self.required_modules)!r}:\n"
+            "    try:\n        importlib.import_module(name)\n"
+            "    except Exception as exc:\n        missing.append(f'{name} ({type(exc).__name__}: {exc})')\n"
             "print('PYTORCH_VISION_ENV ' + json.dumps({"
             "'torch': torch.__version__, 'torchvision': torchvision.__version__, "
             "'hip': torch.version.hip, 'cuda': torch.cuda.is_available(), "
             "'gpus': torch.cuda.device_count(), 'devices': [x.name for x in p], "
-            "'architectures': [getattr(x, 'gcnArchName', '') for x in p]}))"
+            "'architectures': [getattr(x, 'gcnArchName', '') for x in p], 'missing': missing}))"
         )
         result = self.orch.exec(probe, timeout=60, detailed=True, print_console=False)
         self._require_success(result, "verify PyTorch Vision environment")
@@ -224,6 +311,10 @@ class PyTorchVisionJob:
             if marker is None:
                 raise RuntimeError(f"environment probe returned no result marker on {host}")
             info = json.loads(marker)
+            if info["missing"]:
+                raise RuntimeError(
+                    f"{self.workload} needs Python modules the image on {host} cannot import: {info['missing']}"
+                )
             if not info["cuda"]:
                 raise RuntimeError(f"ROCm GPU support is unavailable in the container on {host}")
             # A single-GPU workload (W7) runs one rank on GPU 0 of a full node,
@@ -245,65 +336,50 @@ class PyTorchVisionJob:
             )
         return "; ".join(summaries)
 
-    def prepare_host_verbs(self):
-        """Install the host Thor2 verbs stack and open every configured rail.
+    @property
+    def required_modules(self):
+        """Modules the configured harness, task and backend import in the container."""
+        training = self.variant.training
+        modules = set()
+        if training.harness != "native" or self.sweep.backend == "transformers":
+            modules.add("transformers")
+        if training.harness == "hf_trainer":
+            modules.add("accelerate")
+        if self.sweep.backend == "mamba":
+            modules.update({"mamba_ssm", "einops"})
+        if training.task == "detection":
+            modules.update({"pycocotools", "scipy"})
+        if self.sweep.data_mode == "rocal":
+            modules.add("amd.rocal")
+        return modules
 
-        The container's libibverbs is older than the TW kernel. Bind-mounting
-        only the Broadcom provider then segfaults inside that library, so the
-        host libibverbs (mounted at ``/opt/cvs-host/libibverbs.so.1``) is
-        copied over the container copy before any collective starts.
+    def prepare_host_verbs(self):
+        """Open every RDMA device NCCL_IB_HCA names, before any collective starts.
+
+        With ``training.host_libibverbs`` set, the host library mounted there first
+        replaces the image's libibverbs: some fabrics' kernel drivers need a newer
+        library than the image ships, and loading their provider into the older one
+        crashes inside it.
         """
         hca = str(self.variant.training.env_vars.get("NCCL_IB_HCA", "")).strip()
-        names = [part.strip() for part in hca.split(",") if part.strip()]
-        if not names or any(not re.fullmatch(r"(?:rdma|bnxt_re)\d+", name) for name in names):
+        # NCCL_IB_HCA entries may carry a port (mlx5_0:1); "^" excludes and "=" matches
+        # exactly, so only a plain inclusion list names devices that must open.
+        if not hca or hca.startswith("^"):
             raise RuntimeError(
-                "distributed PyTorch Vision requires NCCL_IB_HCA to name the 400G rails "
-                f"(rdma0 through rdma7 on TW nodes); got {hca!r}"
+                f"distributed PyTorch Vision requires NCCL_IB_HCA to list the RDMA devices to use; got {hca!r}"
             )
-        script = r"""
-import ctypes, os, shutil
-src = "/opt/cvs-host/libibverbs.so.1"
-if not os.path.isfile(src) or os.path.getsize(src) == 0:
-    raise SystemExit("host libibverbs is not mounted at /opt/cvs-host/libibverbs.so.1")
-seen = set()
-src_real = os.path.realpath(src)
-for link in ("/usr/lib/x86_64-linux-gnu/libibverbs.so.1", "/lib/x86_64-linux-gnu/libibverbs.so.1"):
-    if not os.path.lexists(link):
-        continue
-    target = os.path.realpath(link)
-    if target in seen or target == src_real:
-        continue
-    seen.add(target)
-    shutil.copyfile(src, target)
-expected = [name for name in os.environ["NCCL_IB_HCA"].split(",") if name]
-lib = ctypes.CDLL("libibverbs.so.1")
-lib.ibv_get_device_list.argtypes = [ctypes.POINTER(ctypes.c_int)]
-lib.ibv_get_device_list.restype = ctypes.POINTER(ctypes.c_void_p)
-lib.ibv_get_device_name.argtypes = [ctypes.c_void_p]
-lib.ibv_get_device_name.restype = ctypes.c_char_p
-lib.ibv_open_device.argtypes = [ctypes.c_void_p]
-lib.ibv_open_device.restype = ctypes.c_void_p
-lib.ibv_close_device.argtypes = [ctypes.c_void_p]
-count = ctypes.c_int()
-devices = lib.ibv_get_device_list(ctypes.byref(count))
-if not devices:
-    raise SystemExit("ibv_get_device_list returned no devices")
-opened = []
-for index in range(count.value):
-    name = lib.ibv_get_device_name(devices[index]).decode()
-    context = lib.ibv_open_device(devices[index])
-    if not context:
-        raise SystemExit(f"ibv_open_device failed for {name}")
-    lib.ibv_close_device(context)
-    opened.append(name)
-missing = [name for name in expected if name not in opened]
-if missing:
-    raise SystemExit(f"400G rails not open: {missing}; opened {sorted(opened)}")
-print("RDMA_RAILS " + " ".join(sorted(opened)))
-"""
-        command = "export NCCL_IB_HCA=" + shlex.quote(",".join(names)) + "; python3 -c " + shlex.quote(script)
+        names = [part.split(":", 1)[0].strip() for part in hca.lstrip("=").split(",") if part.strip()]
+        if any(not re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in names):
+            raise RuntimeError(f"NCCL_IB_HCA names an invalid RDMA device: {hca!r}")
+        host_library = self.variant.training.host_libibverbs
+        script = _HOST_VERBS_SCRIPT if host_library else ""
+        script += _OPEN_RDMA_DEVICES_SCRIPT
+        command = (
+            f"export CVS_RDMA_DEVICES={shlex.quote(','.join(names))} "
+            f"CVS_HOST_LIBIBVERBS={shlex.quote(host_library or '')}; python3 -c {shlex.quote(script)}"
+        )
         result = self.orch.exec(command, timeout=60, detailed=True, print_console=False)
-        self._require_success(result, "prepare host verbs for the 400G rails")
+        self._require_success(result, "open the RDMA devices named by NCCL_IB_HCA")
 
     @property
     def workload(self):
@@ -342,6 +418,17 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
             self.benchmark_path,
             "--workload",
             self.workload,
+            "--harness",
+            training.harness,
+            "--task",
+            training.task,
+            "--task-options",
+            json.dumps(training.task_options, sort_keys=True),
+            "--fsdp-strategy",
+            training.fsdp_strategy,
+            "--model-id",
+            sweep.model_id,
+            *(["--pretrained"] if sweep.pretrained else []),
             "--model",
             sweep.model,
             "--backend",
@@ -492,9 +579,10 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
         return f"{self.output_dir}/training.node{node_rank}.log"
 
     def run_benchmark(self):
-        if not self.variant.training.enabled:
+        training = self.variant.training
+        if not training.enabled:
             raise RuntimeError("this PyTorch Vision profile is disabled")
-        retries = self.variant.training.startup_retries
+        retries = training.startup_retries
         started = time.monotonic()
         result = None
         launched = False
@@ -575,14 +663,12 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
         timeout = self.variant.training.timeout_s + 60
         if self.variant.training.distributed:
             # cmd_list[i] runs on hosts[i], which is the only way each node
-            # can receive its own --node-rank. This path has no `detailed`
-            # option, so per-host exit codes are unavailable; a failed rank
-            # is caught by the training-log scan and by parse_results,
-            # which rejects a missing or malformed artifact.
-            return self.orch.exec_cmd_list(
-                [self.build_command(node_rank=i) for i in range(self.num_nodes)],
+            # can receive its own --node-rank.
+            result = self.orch.exec_cmd_list(
+                [f"( {self.build_command(node_rank=i)} ); echo {_EXIT_STATUS}$?" for i in range(self.num_nodes)],
                 timeout=timeout,
             )
+            return {host: _with_exit_status(output) for host, output in (result or {}).items()}
         return self.orch.exec(self.build_command(), timeout=timeout, detailed=True)
 
     @staticmethod
@@ -731,12 +817,31 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
                 "data_mode": self.sweep.data_mode,
                 "rocal_device": self.sweep.rocal_device,
                 "augmentation": self.sweep.augmentation,
-                "lr_schedule": {
-                    "name": self.variant.training.lr_schedule.name,
-                    "warmup_epochs": self.variant.training.lr_schedule.warmup_epochs,
-                    "milestones_epochs": self.variant.training.lr_schedule.milestones_epochs,
-                    "gamma": self.variant.training.lr_schedule.gamma,
-                },
+                "harness": self.variant.training.harness,
+                "task": self.variant.training.task,
+                "task_options": self.variant.training.task_options,
+                "model_id": self.sweep.model_id,
+                "pretrained": self.sweep.pretrained,
+                **(
+                    {"fsdp_strategy": self.variant.training.fsdp_strategy}
+                    if self.variant.training.harness != "native"
+                    else {}
+                ),
+                # training.lr_schedule drives the native loop only; HF Trainer
+                # owns its own scheduler, so asserting our block against an
+                # hf_trainer run would compare against something that never ran.
+                **(
+                    {
+                        "lr_schedule": {
+                            "name": self.variant.training.lr_schedule.name,
+                            "warmup_epochs": self.variant.training.lr_schedule.warmup_epochs,
+                            "milestones_epochs": self.variant.training.lr_schedule.milestones_epochs,
+                            "gamma": self.variant.training.lr_schedule.gamma,
+                        }
+                    }
+                    if self.variant.training.harness == "native"
+                    else {}
+                ),
             }
             mismatches = {
                 key: {"expected": expected, "actual": raw.get(key)}
@@ -789,8 +894,12 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
                 completed_epochs >= milestone for milestone in schedule.milestones_epochs
             )
             lr_expectations = (
-                ("training.learning_rate_initial", expected_initial_lr),
-                ("training.learning_rate_final", expected_final_lr),
+                (
+                    ("training.learning_rate_initial", expected_initial_lr),
+                    ("training.learning_rate_final", expected_final_lr),
+                )
+                if self.variant.training.harness == "native"
+                else ()
             )
             for metric_name, expected_lr in lr_expectations:
                 actual_lr = metrics.get(metric_name)
