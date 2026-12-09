@@ -1,0 +1,21 @@
+# Default status of every suite per platform and scheduler, and the list of
+# known platform and scheduler names. A _metadata_defaults.yaml lower in the
+# tree, or a suite's entry in its directory's _metadata.yaml, overrides these
+# per name. Statuses: supported, beta (needs CVS_BETA=1), preview (needs
+# CVS_PREVIEW=1), unsupported.
+schema_version: 1
+
+platforms:
+  mi300x: supported
+  mi325x: supported
+  mi350x: supported
+  mi355x: supported
+  mi450x: preview
+  mi455x: preview
+
+# Same names as the Scheduler values in cvs/core/scheduler.py.
+schedulers:
+  bare_metal: supported
+  slurm: supported
+  spur: supported
+  kubernetes: unsupported
