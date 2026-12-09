@@ -91,6 +91,8 @@ by default, or, for **tar** installs only, the relocated `ANC_INSTALL_PATH`
 each node's own folder); the resolved pattern is printed before the run. Set `print_all_to_console` to `False` in config to suppress the
 ANC group output on the console (install diagnostics still print). Pass
 or fail is read from each run's `console.log` final `ANC_SUCCESS [0]`.
+Set `extra_args` (a list) to append `anc.py` options to every group or item
+run, for example `["--syssettings-skip"]`; see the ANC configuration reference.
 
 ---
 
@@ -164,6 +166,7 @@ The ANC config lives at `cvs/input/config_file/anc/anc_config.json`:
         "anc_release_url": "",
         "ANC_INSTALL_PATH": "",
         "print_all_to_console": "True",
+        "extra_args": [],
         "ADD_ANC_LOGS_TO_HTML_REPORTS": "False"
     }
 }
