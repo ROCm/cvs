@@ -20,6 +20,8 @@ __all__ = [
     'node_heatmap',
     'cluster_heatmap',
     'record_results',
+    # Re-exported for callers that build the deck meta beside these records;
+    # this module does not use it.
     'make_meta',
 ]
 
@@ -162,17 +164,21 @@ def cluster_heatmap(matrix, median, threshold):
     )
 
 
-def _node_status(node, flags):
+def _flagged_nodes(flags):
+    """Every node named by any flag shape, gathered in one pass.
+
+    Scanned once for the whole deck rather than per node: on a large cluster
+    the flag lists and the node list both grow, and rescanning every shape for
+    each node multiplies them together.
+    """
+    affected = set()
     for src_node, dst_node in flags.get('nodes', []):
-        if node in (src_node, dst_node):
-            return 'fail'
+        affected.update((src_node, dst_node))
     for flagged_node, _, _ in flags.get('nics', []):
-        if flagged_node == node:
-            return 'fail'
+        affected.add(flagged_node)
     for source, dest in flags.get('pairs', []):
-        if node in (source[0], dest[0]):
-            return 'fail'
-    return 'pass'
+        affected.update((source[0], dest[0]))
+    return affected
 
 
 def record_results(
@@ -203,6 +209,7 @@ def record_results(
     measured = {source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)}
     node_failures = node_failures or {}
     out_of_scope = set(out_of_scope or ())
+    flagged = _flagged_nodes(flags)
     nodes = sorted(measured | set(excluded_by_node or {}) | set(node_failures) | out_of_scope)
 
     node_records = {}
@@ -220,7 +227,7 @@ def record_results(
             status = 'fail'
             summary = '; '.join(reasons)
         elif node in measured:
-            status = _node_status(node, flags)
+            status = 'fail' if node in flagged else 'pass'
             summary = f'{len(heatmaps)} heatmap(s)'
         elif node in out_of_scope:
             status = 'na'
