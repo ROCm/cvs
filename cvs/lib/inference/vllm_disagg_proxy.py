@@ -50,6 +50,8 @@ NIXL = "NixlConnector"
 CONNECTORS = (MOONCAKE, MORIIO, NIXL)
 COMPLETION_PATHS = ("/v1/completions", "/v1/chat/completions")
 _MAX_REQUEST_BYTES = 256 * 1024 * 1024
+# The session has no timeout because completions can run long; a health probe must not wait on a hung instance.
+_HEALTH_TIMEOUT_S = 10
 MORIIO_TRANSFER_PREFIX = "tx"
 _MORIIO_ROLES = {"P": "prefill", "D": "decode"}
 _MORIIO_REGISTRATION_KEYS = frozenset({"http_address", "zmq_address", "dp_size", "tp_size", "transfer_mode"})
@@ -82,6 +84,19 @@ async def streamable_response(response):
             response.release()
         raise UpstreamError(response.status, payload, response.content_type)
     return response
+
+
+async def probe_status(session, url, failures, timeout=_HEALTH_TIMEOUT_S):
+    """HTTP status of ``url``, or None when the request raises one of ``failures`` or takes over ``timeout`` seconds."""
+
+    async def get_status():
+        async with session.get(url) as upstream:
+            return upstream.status
+
+    try:
+        return await asyncio.wait_for(get_status(), timeout)
+    except (asyncio.TimeoutError, *failures):
+        return None
 
 
 def single_token_request(body):
@@ -411,11 +426,7 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
         session = request.app["session"]
         states = {}
         for name, base_url in (("prefill", prefill_url), ("decode", decode_url)):
-            try:
-                async with session.get(base_url + "/health") as upstream:
-                    states[name] = upstream.status
-            except ClientError:
-                states[name] = None
+            states[name] = await probe_status(session, base_url + "/health", (ClientError,))
         healthy = all(status == 200 for status in states.values())
         if connector == MOONCAKE:
             try:
