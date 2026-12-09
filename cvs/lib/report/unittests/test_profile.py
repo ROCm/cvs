@@ -258,6 +258,38 @@ class TestProfile(unittest.TestCase):
             "cvs.lib.report.profiles.hooks.vllm_run_card:vllm_run_card_display",
         )
 
+    def test_vllm_disagg_distributed_has_its_own_profile(self):
+        schema = json.loads(profile_json_path("schema").read_text(encoding="utf-8"))
+        profile = load_json_profile("vllm_disagg_distributed")
+        Draft202012Validator(schema).validate(profile)
+        self.assertEqual(profile["suite_id"], "vllm_disagg_distributed")
+        self.assertEqual(profile["report_basename"], "vllm_disagg_distributed_run_deck")
+        self.assertIn("disaggregated", profile["subtitle"])
+        self.assertEqual(
+            profile["lifecycle"]["session_labels"],
+            [
+                "container_launch",
+                "topology_discovery",
+                "model_fetch",
+                "prefill_launch",
+                "decode_launch",
+                "server_ready",
+                "proxy_router_launch",
+                "openai_smoke",
+                "teardown",
+            ],
+        )
+        self.assertFalse(profile["viewer"]["interactivity"]["enabled"])
+        self.assertEqual(profile["hooks"], load_json_profile("vllm")["hooks"])
+
+    def test_vllm_single_and_distributed_keep_the_shared_profile(self):
+        for stem in ("vllm_single", "vllm_distributed"):
+            with self.subTest(stem=stem):
+                profile = load_json_profile(stem)
+                self.assertEqual(profile["suite_id"], "vllm")
+                self.assertTrue(profile["viewer"]["interactivity"]["enabled"])
+                self.assertNotIn("prefill_launch", profile["lifecycle"]["session_labels"])
+
     def test_vllm_profile_cell_highlights_include_output_throughput(self):
         from cvs.lib.report.rundeck.config_adapter import build_inference_config_from_profile
 
