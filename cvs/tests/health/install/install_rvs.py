@@ -17,7 +17,7 @@ from cvs.lib.verify_lib import *
 
 log = globals.log
 
-_RVS_PATH_KEYS = ('path', 'config_path_mi300x', 'config_path_default')
+_RVS_PATH_KEYS = ('path', 'config_path_default')
 _TARBALL_INDEX_URL = 'https://repo.amd.com/rocm/rvs/tarball/'
 _DEFAULT_EXTRAS_DIR = '/opt/rocm/extras-7'
 
@@ -101,9 +101,8 @@ def _payload_sudo_prefix(orch):
 
 
 def _gst_conf_ls_cmd(config_dict):
-    mi300x = config_dict['config_path_mi300x']
     default = config_dict['config_path_default']
-    return f'ls -l {mi300x}/gst_single.conf 2>/dev/null || ls -l {default}/gst_single.conf 2>/dev/null'
+    return f'ls -l {default}/gst_single.conf {default}/*/gst_single.conf 2>/dev/null'
 
 
 @pytest.fixture(scope="module")
@@ -326,9 +325,7 @@ def test_install_rvs(orch, config_dict):
             value = value.replace('<changeme>', rocm_path)
             config_dict[key] = value
 
-    log.info(
-        f"Using config paths: MI300X={config_dict.get('config_path_mi300x')}, default={config_dict.get('config_path_default')}"
-    )
+    log.info(f"Using config path: default={config_dict.get('config_path_default')}")
 
     log.info('Testcase install RVS (ROCmValidationSuite)')
     git_install_path = config_dict['git_install_path']
