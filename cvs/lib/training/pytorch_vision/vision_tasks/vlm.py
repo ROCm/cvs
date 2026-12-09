@@ -1,7 +1,5 @@
 """Multimodal SFT: Qwen2.5-VL on ChartQA."""
 
-from __future__ import annotations
-
 import contextlib
 import io
 from pathlib import Path
