@@ -341,8 +341,9 @@ the KV-cache transfer parameters the prefill instance returned. The benchmark cl
 the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
 named by ``server_params.kv_connector``: ``NixlConnector`` (the shipped default, which
 needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`` (which
-needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4) or ``MooncakeConnector``
-(which needs ``mooncake-transfer-engine``).
+needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4). ``MooncakeConnector``
+is not in the supported image, so use it only with an image that ships
+``mooncake-transfer-engine``.
 
 Copy the DeepSeek-R1-0528 pair and replace the placeholders as for the distributed
 file:
