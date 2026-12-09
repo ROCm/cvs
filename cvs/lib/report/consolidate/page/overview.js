@@ -6,7 +6,7 @@
     data = JSON.parse(document.getElementById('report-data').textContent);
   } catch (err) {
     var failure = document.createElement('p');
-    failure.textContent = 'This report data could not be read. summary.json in the same folder has the same results.';
+    failure.textContent = 'The embedded report data could not be read. Check the report folder for the raw results.';
     document.getElementById('app').appendChild(failure);
     return;
   }
