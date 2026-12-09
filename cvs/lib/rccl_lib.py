@@ -1542,10 +1542,10 @@ class RcclJob:
         if self.fabric == SCALE_UP:
             nic_type = SCALE_UP
         result_key = f'{self.test_name}-{"_".join(data_types)}-{self.no_of_global_ranks}'
-        return nic_type, result_key
+        return nic_type, result_key, nic_model
 
     def _reference_paths(self, data_types):
-        namespace, result_key = self._reference_key(data_types)
+        namespace, result_key, _ = self._reference_key(data_types)
         path = f'rccl.results.{namespace}.{result_key}'
         if self.fabric == SCALE_UP or not self.require_reference:
             return (path,)
@@ -1556,9 +1556,8 @@ class RcclJob:
         if not isinstance(self.expected_results, dict):
             fail_test('Invalid rccl.results; expected a dictionary of collectives')
             return None
-        nic_type, result_key = self._reference_key(data_types)
+        nic_type, result_key, nic_model = self._reference_key(data_types)
         path = f'rccl.results.{nic_type}.{result_key}'
-        nic_model = self.cvs_params.get('nic_model', 'ainic')
         log.info(f'Detected NIC type: {nic_type} from nic_model: {nic_model}')
         if self.fabric == SCALE_UP:
             # Scale-up traffic never reaches the NIC, so NIC-keyed references don't describe it.

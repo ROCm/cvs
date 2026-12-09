@@ -3217,8 +3217,9 @@ class TestRcclLib(unittest.TestCase):
 
     def test_reference_paths(self):
         config = self._shipped_config()
-        config['cvs_params']['nic_model'] = 'thor'
+        config['cvs_params']['nic_model'] = 'Broadcom Thor'
         job = rccl_lib.RcclJob.from_config(_FakeOrch(), 'all_reduce_perf', config, ['n1', 'n2'], ['v1', 'v2'])
+        self.assertEqual(job._reference_key(['float']), ('thor', 'all_reduce_perf-float-16', 'Broadcom Thor'))
         self.assertEqual(
             job._reference_paths(['float']),
             ('rccl.results.thor.all_reduce_perf-float-16', 'rccl.results.all_reduce_perf'),
