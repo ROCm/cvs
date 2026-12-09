@@ -1809,7 +1809,7 @@ class TestRcclLib(unittest.TestCase):
         self.assertEqual(rccl_lib.launch_output_tail(output), '\n'.join(f'line{i}' for i in range(11, 31)))
         capped = rccl_lib.launch_output_tail(output, max_chars=12)
         self.assertTrue(capped.startswith('...'))
-        self.assertLessEqual(len(capped), 15)
+        self.assertEqual(len(capped), 15)
         self.assertEqual(rccl_lib.launch_output_tail(None), '')
         self.assertEqual(rccl_lib.launch_output_tail(''), '')
 

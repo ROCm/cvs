@@ -438,7 +438,7 @@ def normalize_mpi_extra_args(value):
 
 
 def launch_output_tail(output, max_lines=LAUNCH_OUTPUT_TAIL_LINES, max_chars=LAUNCH_OUTPUT_TAIL_CHARS):
-    """Return the last launcher output lines, bounded by line and character count."""
+    """Return at most max_chars of the last output lines, plus '...' when truncated."""
     lines = [line.rstrip() for line in str(output or '').splitlines()]
     while lines and not lines[-1]:
         lines.pop()
