@@ -6,8 +6,10 @@ not their per-port link state, which is what choosing that one port needs.
 """
 
 # Every probe line carries this marker because a login shell may print a banner
-# or MOTD ahead of the command's own output.
+# or MOTD ahead of the command's own output. It is interpolated into the shell
+# snippet below, so it has to stay free of anything the shell would read.
 PROBE_MARKER = 'CVSNIC'
+assert PROBE_MARKER.isalnum(), 'PROBE_MARKER is interpolated into a shell command'
 
 # Every port is reported, not just port 1: a dual-port adapter can have its
 # first port down and its second carrying the backend link.
