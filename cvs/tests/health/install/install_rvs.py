@@ -168,9 +168,7 @@ def config_dict(config_file, cluster_dict):
     Returns:
       dict: The 'rvs' configuration block containing expected results, paths, etc.
     """
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-    config_dict = config_dict_t['rvs']
+    config_dict = load_config_section(config_file, 'rvs')
 
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)
 

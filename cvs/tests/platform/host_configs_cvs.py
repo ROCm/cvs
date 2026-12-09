@@ -79,9 +79,7 @@ def config_dict(config_file, cluster_dict):
         and are removed before placeholder checks and test comparisons.
       - Adjust if your configuration schema changes.
     """
-    with open(config_file) as json_file:
-        config_dict_t = json.load(json_file)
-    config_dict = omit_doc_config_keys(config_dict_t['host'])
+    config_dict = omit_doc_config_keys(load_config_section(config_file, 'host'))
 
     # Resolve path placeholders like {user-id}, {home-mount-dir}, etc.
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)

@@ -455,6 +455,43 @@ def omit_doc_config_keys(config):
     return config
 
 
+def load_config_section(config_file, section):
+    """Load config_file and return its top-level ``section`` block.
+
+    Exits the pytest run with an actionable message when the file is missing
+    or unreadable, is not valid JSON, or lacks the section or has a section
+    that is not a JSON object (typically a config written for a different
+    suite).
+    """
+    try:
+        with open(config_file) as json_file:
+            data = json.load(json_file)
+    except FileNotFoundError:
+        pytest.exit(f"Config file not found: {config_file}", returncode=2)
+    except OSError as e:
+        pytest.exit(f"Config file {config_file} cannot be read: {e.strerror or e}", returncode=2)
+    except UnicodeDecodeError as e:
+        pytest.exit(f"Config file {config_file} is not UTF-8 text: {e}", returncode=2)
+    except json.JSONDecodeError as e:
+        pytest.exit(f"Config file {config_file} is not valid JSON: {e}", returncode=2)
+
+    if not isinstance(data, dict) or section not in data:
+        found = ", ".join(omit_doc_config_keys(data)) if isinstance(data, dict) else ""
+        pytest.exit(
+            f"Config file {config_file} has no '{section}' section (found: {found or 'none'}). "
+            "It may be the config for a different suite. "
+            "Run `cvs config list` to find the right sample config.",
+            returncode=2,
+        )
+    if not isinstance(data[section], dict):
+        pytest.exit(
+            f"Config file {config_file} has a '{section}' section that is not a JSON object "
+            f"(got {type(data[section]).__name__}).",
+            returncode=2,
+        )
+    return data[section]
+
+
 def config_placeholder_map(config_dict, cluster_dict):
     """
     Build the test-config placeholder replacements for a cluster.
