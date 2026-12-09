@@ -393,8 +393,25 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
         for role in (job.prefill, job.decode):
             role._server_poll_count = 2
         with mock.patch.object(vllm_disagg_job.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+            with self.assertRaisesRegex(
+                RuntimeError, f"did not become ready before timeout: prefill on {PREFILL}, decode on {DECODE}"
+            ):
                 job.wait_ready()
+        self.assertFalse(commands_for(orch, PREFILL, "base64 -d"))
+
+    def test_only_the_role_still_waiting_is_named_on_timeout(self):
+        orch = ScriptedOrch([PREFILL, DECODE])
+        job = new_job(orch)
+        for role in (job.prefill, job.decode):
+            role._server_poll_count = 2
+        with mock.patch.object(job.prefill, "is_ready", return_value=True):
+            with mock.patch.object(job.decode, "is_ready", return_value=False):
+                with mock.patch.object(vllm_disagg_job.time, "sleep"):
+                    with self.assertRaises(RuntimeError) as raised:
+                        job.wait_servers_ready()
+        message = str(raised.exception)
+        self.assertTrue(message.endswith(f"decode on {DECODE}"), message)
+        self.assertNotIn("prefill", message)
         self.assertFalse(commands_for(orch, PREFILL, "base64 -d"))
 
     def test_proxy_launch_failure_is_reported(self):

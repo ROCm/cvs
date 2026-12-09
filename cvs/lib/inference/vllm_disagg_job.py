@@ -242,16 +242,19 @@ class VllmDisaggJob:
             role._check_early_failure(emit_tail=True)
 
         polls = max(role._server_poll_count for role in roles)
+        pending = roles
         for it in range(polls):
             log.info("readiness poll iter=%d/%d", it, polls - 1)
-            if self.is_ready():
+            pending = [role for role in roles if not role.is_ready()]
+            if not pending:
                 log.info("prefill and decode servers ready (iter=%d)", it)
                 break
             for role in roles:
                 role._check_early_failure()
             time.sleep(self.prefill._server_poll_wait)
         else:
-            raise RuntimeError("vllm prefill and decode servers did not become ready before timeout")
+            waiting = ", ".join(f"{role.role} on {role.hosts[0]}" for role in pending)
+            raise RuntimeError(f"vllm disaggregated servers did not become ready before timeout: {waiting}")
 
     def start_proxy(self):
         """Launch the proxy on the first prefill host and wait until it reports healthy."""
