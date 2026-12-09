@@ -1093,6 +1093,10 @@ class TestValidateWideEPLayout(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'deepep_mode in normal, low_latency, auto'):
             sglang_common.validate_wide_ep_layout(self._server(engine_args={'deepep_mode': 'fast'}))
 
+    def test_rejects_a_null_deepep_mode_the_launch_would_render(self):
+        with self.assertRaisesRegex(ValueError, "deepep_mode in normal, low_latency, auto, got None"):
+            sglang_common.validate_wide_ep_layout(self._server(engine_args={'deepep_mode': None}))
+
     def test_rejects_engine_args_the_launcher_sets(self):
         for name in sglang_common.WIDE_EP_LAUNCHER_ARGS:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, f'engine_args may not set {name}'):

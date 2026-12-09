@@ -476,9 +476,12 @@ def validate_wide_ep_layout(server):
         raise ValueError(f"{prefix} requires server_params.pp 1")
     if server.tp % server.nnodes:
         raise ValueError(f"{prefix} requires server_params.tp to split evenly across server_params.nnodes")
-    deepep_mode = server.engine_args.get("deepep_mode")
-    if deepep_mode is not None and str(deepep_mode) not in WIDE_EP_DEEPEP_MODES:
-        raise ValueError(f"{prefix} needs engine_args.deepep_mode in {', '.join(WIDE_EP_DEEPEP_MODES)}")
+    if "deepep_mode" in server.engine_args:
+        deepep_mode = server.engine_args["deepep_mode"]
+        if str(deepep_mode) not in WIDE_EP_DEEPEP_MODES:
+            raise ValueError(
+                f"{prefix} needs engine_args.deepep_mode in {', '.join(WIDE_EP_DEEPEP_MODES)}, got {deepep_mode!r}"
+            )
     owned = sorted(set(server.engine_args) & set(WIDE_EP_LAUNCHER_ARGS))
     if owned:
         raise ValueError(
