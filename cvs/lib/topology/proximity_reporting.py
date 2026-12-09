@@ -106,7 +106,7 @@ def summary_table(result):
             'Estimated delay per switch',
             'not measured (one tier)' if per_switch is None else f'{per_switch:.3f} us',
         ],
-        ['Per-switch estimate note', proximity.to_topology_json(result)['per_switch_note']],
+        ['Per-switch estimate note', proximity.PER_SWITCH_NOTE],
         ['Tiers found', str(len(result.get('tiers') or []))],
         ['NIC pairs measured', str(len(result.get('latency_by_pair') or {}))],
         ['Hostfile order', ', '.join(result.get('hostfile_order') or []) or '—'],

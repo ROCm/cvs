@@ -570,7 +570,9 @@ def _publish_proximity(topology_state, result, nodes, node_failures, skipped_by_
             },
         )
     except Exception as exc:
-        log.warning('the proximity results could not be recorded (%s): %s', type(exc).__name__, exc)
+        # exc_info, because this catch is broad enough to swallow a
+        # programming error and the warning alone would not locate it.
+        log.warning('the proximity results could not be recorded (%s): %s', type(exc).__name__, exc, exc_info=True)
 
 
 def test_proximity(orch, topology_state, config_dict, cluster_dict, env_overrides, lifecycle):
