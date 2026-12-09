@@ -145,7 +145,8 @@ def _tp_worker(rank, world_size, init_file):
         torch.testing.assert_close(losses[1], losses[0], rtol=1e-5, atol=1e-5)
         expected = dict(reference.named_parameters())
         for name, param in sharded.named_parameters():
-            assert hasattr(param, "full_tensor"), f"{name} is not on the tensor-parallel mesh"
+            if not hasattr(param, "full_tensor"):
+                raise AssertionError(f"{name} is not on the tensor-parallel mesh")
             torch.testing.assert_close(param.grad.full_tensor(), expected[name].grad, rtol=1e-4, atol=1e-5)
     finally:
         dist.destroy_process_group()

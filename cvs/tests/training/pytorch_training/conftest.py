@@ -247,7 +247,7 @@ def pytest_runtest_makereport(item, call):
                 b64 = base64.b64encode(fp.read()).decode("ascii")
             extras.append(pytest_html.extras.png(b64, name=name))
         except Exception:  # noqa: BLE001 - a missing thumbnail must not fail the row
-            pass
+            log.debug("could not inline thumbnail %s", abs_path, exc_info=True)
 
     report.extras = extras
 

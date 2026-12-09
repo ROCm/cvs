@@ -15,7 +15,7 @@ import os
 import re
 import select
 import shutil
-import subprocess
+import subprocess  # nosec B404 # fixed argv, no untrusted input
 import sys
 import threading
 import time
@@ -454,7 +454,7 @@ def build_model(args, device, mesh, rank):
     from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
     from transformers import AutoConfig, AutoModelForCausalLM
 
-    config = AutoConfig.from_pretrained(args.model_path)
+    config = AutoConfig.from_pretrained(args.model_path, local_files_only=True)  # nosec B615 # local model directory, no hub download
     # A quantized checkpoint's config (Llama-3.3-70B-FP8, GPT-OSS MXFP4) would
     # make from_config build inference-only quantized layers.
     if hasattr(config, "quantization_config"):
@@ -738,6 +738,11 @@ def _split_replicated(node):
     return None, node
 
 
+def _load_replicated(directory):
+    """Tensors, containers and scalars only: the file sits on a disk other jobs can write."""
+    return torch.load(Path(directory) / _REPLICATED_FILE, map_location="cpu", weights_only=True)
+
+
 def _merge_replicated(sharded, replicated, template):
     if isinstance(template, dict):
         return {
@@ -801,8 +806,7 @@ def checkpoint_roundtrip(model, optimizer, scheduler, data, step, args, rank, lo
     template = {"model": model_state, "optim": optim_state}
     sharded, _ = _split_replicated(template)
     dcp.load(sharded, checkpoint_id=str(directory))
-    replicated = torch.load(directory / _REPLICATED_FILE, map_location="cpu", weights_only=False)
-    restored = _merge_replicated(sharded, replicated, template)
+    restored = _merge_replicated(sharded, _load_replicated(directory), template)
     set_state_dict(model, optimizer, model_state_dict=restored["model"], optim_state_dict=restored["optim"])
     scheduler.load_state_dict(schedule)
     torch.cuda.synchronize()
@@ -810,7 +814,7 @@ def checkpoint_roundtrip(model, optimizer, scheduler, data, step, args, rank, lo
     load_seconds = time.perf_counter() - start
     model_state, optim_state = get_state_dict(model, optimizer)
     after, after_scalars = _fingerprint({"model": model_state, "optim": optim_state}, device)
-    del model_state, optim_state, restored, template, sharded, replicated
+    del model_state, optim_state, restored, template, sharded
     verdict = torch.tensor([1.0 if (before == after and before_scalars == after_scalars) else 0.0], device=device)
     dist.all_reduce(verdict, op=dist.ReduceOp.MIN)
 
@@ -909,7 +913,7 @@ def _start_codecarbon(args, rank, local_gpu_count):
             }
             if args.codecarbon_country_iso_code:
                 kwargs["country_iso_code"] = args.codecarbon_country_iso_code
-            tracker = subprocess.Popen(
+            tracker = subprocess.Popen(  # nosec B603 # fixed argv, no untrusted input
                 [sys.executable, "-c", _CODECARBON_WORKER, json.dumps(kwargs)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

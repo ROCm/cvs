@@ -46,7 +46,12 @@ def _raw(**training_overrides):
         "schema_version": 1,
         "framework": "pytorch_training",
         "gpu_name": "mi325x",
-        "paths": {"shared_fs": "/home/u", "models_dir": "/m", "log_dir": "/home/u/LOGS", "hf_token_file": "/home/u/t"},
+        "paths": {
+            "shared_fs": "/home/u",
+            "models_dir": "/m",
+            "log_dir": "/home/u/LOGS",
+            "hf_token_file": "/home/u/t",  # nosec B105 # file path, not a credential
+        },
         "model": {"id": "meta-llama/Llama-3.1-8B", "remote": 0},
         "container": {"image": "img", "name": "c", "runtime": {"name": "docker", "args": {}}},
         "thresholds": {

@@ -337,7 +337,7 @@ def convergence(sweep_name, variant_config, training_results):
         pytest.fail("configured convergence target was not reached")
 
 
-_STATUS_COLORS = {"PASS": "#137333", "FAIL": "#c5221f", "RECORD": "#5f6368"}
+_STATUS_COLORS = {"PASS": "#137333", "FAIL": "#c5221f", "RECORD": "#5f6368"}  # nosec B105 # status label, not a credential
 
 
 def _format_expected(spec):

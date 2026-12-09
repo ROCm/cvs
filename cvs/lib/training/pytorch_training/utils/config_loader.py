@@ -72,7 +72,7 @@ class CheckpointConfig(_Forbid):
     enabled: Literal[True] = True
     # Container path. A sharded checkpoint of a 70B model with optimizer state
     # is over a terabyte, so it belongs on node-local disk, not a shared share.
-    directory: str = "/tmp/cvs_pytorch_training_ckpt"
+    directory: str = "/tmp/cvs_pytorch_training_ckpt"  # nosec B108 # container path, not a local temp file
     keep: bool = False
     # Optimizer steps replayed after the reload; their losses are compared
     # with the uninterrupted run's.

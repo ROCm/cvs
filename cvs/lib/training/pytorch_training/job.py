@@ -95,7 +95,7 @@ class PyTorchTrainingJob:
         self.loss_series = []
         # Workload-scoped so two workloads staging onto the same host cannot
         # overwrite each other's script or kill each other's ranks.
-        stem = f"/tmp/cvs_pytorch_training_{variant.training.workload.lower()}"
+        stem = f"/tmp/cvs_pytorch_training_{variant.training.workload.lower()}"  # nosec B108 # path on the target host, not a local temp file
         self.train_path = f"{stem}.py"
         self.prepare_path = f"{stem}_prepare.py"
         self.log_glob = f"{shlex.quote(self.output_dir)}/training.node*.log"

@@ -109,7 +109,7 @@ def main():
     from transformers import AutoTokenizer
 
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "true")
-    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)  # nosec B615 # local model directory, no hub download
     if len(tokenizer) >= 2**32:
         raise ValueError("vocabulary does not fit uint32 token ids")
     digest = tokenizer_digest(args.tokenizer)
