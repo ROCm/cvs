@@ -262,7 +262,7 @@ class TestProfile(unittest.TestCase):
         schema = json.loads(profile_json_path("schema").read_text(encoding="utf-8"))
         profile = load_json_profile("vllm_disagg_distributed")
         Draft202012Validator(schema).validate(profile)
-        self.assertEqual(profile["suite_id"], "vllm_disagg_distributed")
+        self.assertEqual(profile["suite_id"], "vllm")
         self.assertEqual(profile["report_basename"], "vllm_disagg_distributed_run_deck")
         self.assertIn("disaggregated", profile["subtitle"])
         self.assertEqual(

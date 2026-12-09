@@ -2,7 +2,7 @@
   "schema_version": 1,
   "extends": "vllm",
   "profile_id": "vllm_disagg_distributed_rundeck",
-  "suite_id": "vllm_disagg_distributed",
+  "suite_id": "vllm",
   "report_basename": "vllm_disagg_distributed_run_deck",
   "title": "vLLM Run Deck · Disaggregated",
   "subtitle": "vLLM · disaggregated prefill/decode lab performance summary",

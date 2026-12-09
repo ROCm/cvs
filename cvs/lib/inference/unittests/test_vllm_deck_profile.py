@@ -109,7 +109,7 @@ class TestVllmDeckProfile(unittest.TestCase):
         for stem, suite_id in (
             ("vllm_single", "vllm"),
             ("vllm_distributed", "vllm"),
-            ("vllm_disagg_distributed", "vllm_disagg_distributed"),
+            ("vllm_disagg_distributed", "vllm"),
         ):
             with self.subTest(stem=stem):
                 cfg = _FakeConfig()
@@ -125,7 +125,7 @@ class TestVllmDeckProfile(unittest.TestCase):
         for stem, suite_id in (
             ("vllm_single", "vllm"),
             ("vllm_distributed", "vllm"),
-            ("vllm_disagg_distributed", "vllm_disagg_distributed"),
+            ("vllm_disagg_distributed", "vllm"),
         ):
             with self.subTest(stem=stem):
                 profile = load_json_profile(stem)
