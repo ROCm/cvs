@@ -18,7 +18,12 @@ import time
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from cvs.lib.preflight.base import PreflightCheck
-from cvs.lib.preflight.ifoe_l2_connectivity import AfmctlPortParser, parse_afmctl_show_device_json
+from cvs.lib.preflight.ifoe_l2_connectivity import (
+    AfmctlPortParser,
+    gpu_bdf_from_ifoe,
+    ifoe_bdf_from_gpu,
+    parse_afmctl_show_device_json,
+)
 
 
 _BDF_KEYS = ("bdf", "device_bdf", "pci_bdf")
@@ -761,14 +766,17 @@ class NodeHealthCheck(PreflightCheck):
         node with no published mask never ran ``afmctl show port`` at all, and
         the resulting empty output was then reported as a fabric error.
         """
-        bdfs = [gpu_bdf[:-1] + "1" for gpu_bdf in (result.get("station_masks") or {}) if gpu_bdf.endswith(".0")]
-        if bdfs:
-            return bdfs
+        mask_bdfs = [
+            ifoe_bdf_from_gpu(gpu_bdf) for gpu_bdf in (result.get("station_masks") or {}) if gpu_bdf.endswith(".0")
+        ]
+        if mask_bdfs:
+            return mask_bdfs
+        device_bdfs = []
         for device in result.get("afm_devices") or []:
             bdf = _normalize_bdf(device.get("bdf"))
-            if bdf and bdf not in bdfs:
-                bdfs.append(bdf)
-        return bdfs
+            if bdf and bdf not in device_bdfs:
+                device_bdfs.append(bdf)
+        return device_bdfs
 
     def _cross_check_port_inventory(self) -> None:
         commands: Dict[str, str] = {}
@@ -794,7 +802,7 @@ class NodeHealthCheck(PreflightCheck):
 
             masks = result.get("station_masks") or {}
             for ifoe_bdf in ifoe_bdfs:
-                mask = masks.get(ifoe_bdf[:-1] + "0")
+                mask = masks.get(gpu_bdf_from_ifoe(ifoe_bdf))
                 scoped = (parsed.get("ports_by_bdf") or {}).get(ifoe_bdf)
                 if scoped is None and len(ifoe_bdfs) == 1:
                     scoped = parsed.get("unscoped_ports") or {}
@@ -813,7 +821,7 @@ class NodeHealthCheck(PreflightCheck):
                     # for the same GPU in the station phase.
                     mask_phrase = (
                         "the station mask could not be read"
-                        if ifoe_bdf[:-1] + "0" in (result.get("unreadable_station_masks") or [])
+                        if gpu_bdf_from_ifoe(ifoe_bdf) in (result.get("unreadable_station_masks") or [])
                         else "no station mask is published"
                     )
                     up_ports = len([port for port in scoped.values() if port.get("is_up")])

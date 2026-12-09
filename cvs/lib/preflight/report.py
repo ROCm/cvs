@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from cvs.lib.preflight.base import PreflightCheck
+from cvs.lib.preflight.ifoe_l2_connectivity import gpu_bdf_from_ifoe
 from cvs.lib.preflight.mtu_check import (
     DEFAULT_MIN_ACTIVE_MTU,
     DEFAULT_MIN_NETDEV_MTU,
@@ -1783,7 +1784,7 @@ class PreflightReportGenerator(PreflightCheck):
                     # operator reads while debugging that exact failure.
                     reason = (
                         'no published station mask'
-                        if bdf[:-1] + '0' in unpublished_masks
+                        if gpu_bdf_from_ifoe(bdf) in unpublished_masks
                         else 'station mask unavailable'
                     )
                     up_port_items.append(f"{bdf}: {entry.get('up_ports', 0)} UP ({reason})")
