@@ -5,11 +5,11 @@
   "suite_id": "topology_validation",
   "report_basename": "topology_run_deck",
   "title": "Topology Validation Run Deck",
-  "subtitle": "Topology validation · GPU-NIC pairing and LLDP rails across the cluster",
+  "subtitle": "Topology validation · GPU-NIC pairing, LLDP rails and cross-node NIC bandwidth",
   "footer": "CVS topology validation · render-only · scale-up (vPOD/IFoE) admission is checked by preflight test_node_health",
   "link_name": "Topology Validation Run Deck",
   "sources": {"results": "topology_res_dict"},
-  "lifecycle": {"session_labels": ["node_reachability", "transferbench_topology", "nic_inventory", "gpu_nic_pairing", "lldp_neighbors", "rail_validation", "report"]},
+  "lifecycle": {"session_labels": ["node_reachability", "transferbench_topology", "nic_inventory", "gpu_nic_pairing", "lldp_neighbors", "rail_validation", "nic_bandwidth", "report"]},
   "cards": [
     {"id": "overview", "title": "Topology overview"},
     {"type": "status_matrix", "id": "results", "title": "Topology checks",
@@ -24,6 +24,10 @@
     {"type": "table", "id": "resolved-settings", "title": "Resolved settings",
      "bind": "datasets.status_matrix.tables.resolved_settings", "when_empty": "hide"},
     {"type": "table", "id": "gpu-nic-pairing", "title": "GPU-NIC pairing",
-     "bind": "datasets.status_matrix.tables.gpu_nic_pairing", "when_empty": "hide"}
+     "bind": "datasets.status_matrix.tables.gpu_nic_pairing", "when_empty": "hide"},
+    {"type": "metric_charts", "id": "nic-bandwidth-cluster", "title": "NIC bandwidth: cluster grids",
+     "bind": "datasets.status_matrix.meta.nic_grid", "when_empty": "hide", "heatmap_heading": false},
+    {"type": "metric_charts", "id": "nic-bandwidth-nodes", "title": "NIC bandwidth: per-node heatmaps",
+     "bind": "datasets.status_matrix.metric_charts", "when_empty": "hide"}
   ]
 }
