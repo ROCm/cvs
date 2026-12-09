@@ -1,5 +1,5 @@
 .. meta::
-  :description: Index of CVS training test configuration schemas, covering JAX MaxText, Megatron, TorchTitan, and Aorta distributed training, and PyTorch Vision single-node training benchmark suites.
+  :description: Index of CVS training test configuration schemas, covering JAX MaxText, Megatron, TorchTitan, and Aorta distributed training, and PyTorch Vision single-node and multi-node training benchmark suites.
   :keywords: CVS, training, JAX, MaxText, Megatron, TorchTitan, Aorta, PyTorch Vision, ROCm, GPU, AMD, distributed, benchmark, JSON
 
 ******************************************************************
@@ -10,7 +10,7 @@ JSON configuration schemas for distributed training benchmarks under |cvs-input-
 
 - :doc:`JAX MaxText </reference/configuration-files/training/jaxmaxtext>` — MaxText pre-training (single-node and distributed)
 - :doc:`Megatron </reference/configuration-files/training/megatron>` — Llama and DeepSeek, single-node and distributed
-- :doc:`PyTorch Vision </reference/configuration-files/training/pytorch_vision>` — torchvision ResNet-50 on ImageNet via rocAL (single-node)
+- :doc:`PyTorch Vision </reference/configuration-files/training/pytorch_vision>` — classification, detection, segmentation and vision-language training (single-node and multi-node)
 - :doc:`TorchTitan </reference/configuration-files/training/torchtitan>` — TorchTitan pre-training (single-node and distributed)
 - :doc:`Aorta (Distributed Training) </reference/configuration-files/training/aorta>` — Aorta RCCL/training throughput benchmark
 
