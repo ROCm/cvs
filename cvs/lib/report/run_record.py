@@ -82,7 +82,7 @@ def elapsed_text(seconds):
     return f"{secs} s"
 
 
-_ROLE_NODE_ROWS = (("prefill_nodes", "Prefill node"), ("decode_nodes", "Decode node"))
+_ROLE_NODE_ROWS = (("prefill_nodes", "Prefill nodes"), ("decode_nodes", "Decode nodes"))
 _NODES_SHOWN = 8
 
 
