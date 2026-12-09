@@ -8,9 +8,13 @@ from cvs.tests.inference.sglang import conftest
 
 
 class TestOrchFixture(unittest.TestCase):
-    def test_selected_hosts_are_recorded_for_single_and_distributed(self):
+    def test_selected_hosts_are_recorded_for_every_mode(self):
         cluster = {"node_dict": {"node-a": {}, "node-b": {}, "node-c": {}}}
-        for suite, hosts in (("sglang_single", ["node-a"]), ("sglang_distributed", ["node-a", "node-b"])):
+        for suite, hosts in (
+            ("sglang_single", ["node-a"]),
+            ("sglang_distributed", ["node-a", "node-b"]),
+            ("sglang_disagg_distributed", ["node-a", "node-b"]),
+        ):
             with self.subTest(suite=suite):
                 request = SimpleNamespace(module=SimpleNamespace(__name__=suite))
                 variant = SimpleNamespace(hosts=hosts, server_params=SimpleNamespace(nnodes=len(hosts)))
@@ -25,6 +29,7 @@ class TestOrchFixture(unittest.TestCase):
                     with self.assertRaises(StopIteration):
                         next(fixture)
                 self.assertEqual(list(create.call_args.args[0]["node_dict"]), hosts)
+                self.assertEqual(create.call_args.args[0]["head_node_dict"], {"mgmt_ip": "node-a"})
                 bind.assert_called_once_with(run_nodes=",".join(hosts))
 
 

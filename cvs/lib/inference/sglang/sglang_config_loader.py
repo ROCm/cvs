@@ -1030,7 +1030,6 @@ def perf_cells_for_variant(config):
                 "pp": str(axes["pp"]),
                 "conc": str(axes["concurrency"]),
                 "specs": config.thresholds.get(key, {}),
-                "benchmark_overrides": overrides,
                 "num_prompts": overrides.get("num_prompts", bench.num_prompts),
                 "random_range_ratio": overrides.get("random_range_ratio", bench.random_range_ratio),
             }

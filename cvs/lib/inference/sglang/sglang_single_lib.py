@@ -91,10 +91,9 @@ class SglangSingle:
         )
 
     def _resolve_execution_hosts(self):
-        hosts = list(self.config.hosts or self.orch.hosts or [])
-        if not hosts:
-            raise ValueError("SglangSingle requires at least one orchestrator host from cluster.json")
-        return hosts[:1]
+        if not self.config.hosts:
+            raise ValueError("SglangSingle requires a config loaded with a cluster.json node_dict")
+        return self.config.hosts
 
     def _node_log_dir(self, host):
         return f"{self.log_dir}/{host}"

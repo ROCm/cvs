@@ -104,15 +104,9 @@ class SglangDistributed:
         )
 
     def _resolve_server_nodes(self):
-        hosts = list(self.config.hosts or self.orch.hosts or [])
-        if not hosts:
-            raise ValueError("sglang_distributed requires orchestrator hosts from cluster.json")
-        nnodes = self.config.server_params.nnodes or 0
-        if nnodes < 2:
-            raise ValueError(f"sglang_distributed requires nnodes >= 2, got {nnodes}")
-        if nnodes > len(hosts):
-            raise ValueError(f"sglang_distributed requests {nnodes} nodes but the cluster only has {len(hosts)}")
-        return hosts[:nnodes]
+        if not self.config.hosts:
+            raise ValueError("sglang_distributed requires a config loaded with a cluster.json node_dict")
+        return self.config.hosts
 
     @property
     def _head_host(self) -> str:

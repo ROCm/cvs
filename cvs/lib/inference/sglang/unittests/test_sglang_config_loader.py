@@ -896,9 +896,7 @@ class TestCellsAndTiming(_Case):
         self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
         self.assertEqual(loaded.thresholds.get(CELL_PP2)["mean_ttft_ms"], {"kind": "max", "value": 60000})
         cell = loader.perf_cells_for_variant(loaded)[0]
-        self.assertEqual(
-            (cell["cell_key"], cell["pp"], cell["benchmark_overrides"]["num_prompts"]), (CELL_PP2, "2", 50)
-        )
+        self.assertEqual((cell["cell_key"], cell["pp"], cell["num_prompts"]), (CELL_PP2, "2", 50))
         self.assertEqual(loader.perf_specs_for_cell(loaded.thresholds, 1024, 1024, 64)["mean_ttft_ms"], 60000.0)
 
     def test_empty_runs_take_the_server_parallelism(self):
@@ -917,7 +915,7 @@ class TestCellsAndTiming(_Case):
         loaded = self.load(config)
         self.assertEqual(loaded.runs, [CELL_PP2])
         self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
-        self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["benchmark_overrides"]["num_prompts"], 50)
+        self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["num_prompts"], 50)
 
     def test_a_named_run_uses_its_own_cell_first(self):
         other = CELL.replace("TP=8,PP=1", "TP=4,PP=2")
