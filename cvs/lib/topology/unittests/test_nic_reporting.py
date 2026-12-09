@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.topology import nic_matrix, nic_reporting
 
 
@@ -228,6 +229,29 @@ class TestAFlaggedPairIsNotRoundedIntoHealth(unittest.TestCase):
 
     def test_an_exact_median_is_one_hundred(self):
         self.assertEqual(nic_reporting._percent(46.0, 46.0), 100.0)
+
+
+class TestHeatmapHoverSharesOneRule(unittest.TestCase):
+    """build_heatmap refuses a bad hover, but by the same rule as the others."""
+
+    def _heatmap(self, hover):
+        return nic_reporting.build_heatmap('h', ['r'], ['c1', 'c2'], [[1.0, 2.0]], 90, hover=hover)
+
+    def test_a_none_cell_matches_what_the_shared_rule_produces(self):
+        shared, problem = normalize_hover([[None, 'x']], 1, 2)
+        self.assertEqual(problem, '')
+        self.assertEqual(self._heatmap([[None, 'x']])['hover'], shared)
+
+    def test_absent_hover_adds_no_key(self):
+        self.assertNotIn('hover', self._heatmap(None))
+
+    def test_a_bad_shape_is_refused_rather_than_dropped(self):
+        # Deliberately a different policy from the builder and the renderer:
+        # this function assembles the grid, so a wrong shape is an authoring
+        # mistake rather than untrusted input.
+        for bad in ([['a']], [['a', 'b'], ['c', 'd']], 'nope'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self._heatmap(bad)
 
 
 if __name__ == '__main__':

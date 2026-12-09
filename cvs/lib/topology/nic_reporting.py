@@ -5,6 +5,7 @@ so one threshold reads the same on every cluster and the colour ramp bands mean
 the same thing everywhere.
 """
 
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.transferbench_rundeck import build_node_record, make_meta, record_group
 
 GROUP = 'nic_bandwidth'
@@ -58,10 +59,14 @@ def build_heatmap(
         return None
     if len(values) != len(rows) or any(not isinstance(row, list) or len(row) != len(cols) for row in values):
         raise ValueError(f'heatmap {name!r} is {len(values)}x? but needs {len(rows)}x{len(cols)}')
-    if hover is not None and (
-        len(hover) != len(rows) or any(not isinstance(row, list) or len(row) != len(cols) for row in hover)
-    ):
-        raise ValueError(f'heatmap {name!r} hover is {len(hover)}x? but needs {len(rows)}x{len(cols)}')
+    # Same rule the dataset builder and the Run Deck renderer use, but a
+    # different policy: those two drop a bad hover, because they are handed
+    # whatever a suite published. This one is building the grid, so a wrong
+    # shape is an authoring mistake and is refused loudly, like the values
+    # check above.
+    hover, hover_problem = normalize_hover(hover, len(rows), len(cols))
+    if hover_problem:
+        raise ValueError(f'heatmap {name!r} {hover_problem}')
     heat = {
         'name': name,
         'unit': unit,
@@ -77,7 +82,7 @@ def build_heatmap(
     if col_label:
         heat['col_label'] = col_label
     if hover is not None:
-        heat['hover'] = [['' if cell is None else str(cell) for cell in row] for row in hover]
+        heat['hover'] = hover
     return heat
 
 
