@@ -3,6 +3,8 @@
 import argparse
 import contextlib
 import datetime
+import functools
+import importlib
 import importlib.metadata
 import itertools
 import json
@@ -21,10 +23,18 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 
 
+def _parse_task_options(text):
+    """The ``--task-options`` JSON object, parsed once; the config loader fills in every key."""
+    options = json.loads(text)
+    if not isinstance(options, dict):
+        raise argparse.ArgumentTypeError(f"--task-options must be a JSON object, got {text!r}")
+    return options
+
+
 def _parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
-    parser.add_argument("--backend", choices=["torchvision"], default="torchvision")
+    parser.add_argument("--backend", choices=["torchvision", "transformers", "mamba"], default="torchvision")
     parser.add_argument("--precision", choices=["BF16", "FP16", "FP32"], default="BF16")
     parser.add_argument("--batch-size", type=int, required=True)
     parser.add_argument("--image-size", type=int, default=224)
@@ -33,7 +43,7 @@ def _parse_args():
     parser.add_argument("--measure-steps", type=int, default=50)
     parser.add_argument(
         "--run-mode",
-        choices=["smoke", "perf", "train_5k", "train_to_accuracy"],
+        choices=["smoke", "perf", "train_5k", "finetune", "train_to_accuracy"],
         default="perf",
     )
     parser.add_argument("--phase", choices=["smoke", "performance", "accuracy"], default="performance")
@@ -48,6 +58,30 @@ def _parse_args():
     parser.add_argument("--zero-init-residual", action="store_true")
     parser.add_argument("--label-smoothing", type=float, default=0.0)
     parser.add_argument("--learning-rate", type=float, default=0.1)
+    parser.add_argument("--harness", choices=["native", "hf_trainer", "task"], default="native")
+    parser.add_argument(
+        "--task", choices=["classification", "detection", "segmentation", "vlm_sft"], default="classification"
+    )
+    parser.add_argument(
+        "--task-options",
+        type=_parse_task_options,
+        default="{}",
+        help="JSON object with every option of the harness and task, defaults included",
+    )
+    parser.add_argument(
+        "--model-id", default="", help="HuggingFace model id (hf_trainer, task, or a native HF backbone)"
+    )
+    parser.add_argument(
+        "--fsdp-strategy",
+        choices=["full_shard", "hybrid_shard"],
+        default="full_shard",
+        help="FSDP sharding strategy for the hf_trainer harness",
+    )
+    parser.add_argument(
+        "--pretrained",
+        action="store_true",
+        help="load pretrained weights; omit to train the same architecture from scratch",
+    )
     parser.add_argument("--workload", default="W1", help="scorecard workload id recorded in the artifact")
     parser.add_argument("--optimizer", choices=["sgd", "adamw"], default="sgd")
     parser.add_argument("--momentum", type=float, default=0.9)
@@ -59,7 +93,7 @@ def _parse_args():
     parser.add_argument("--gradient-accumulation-steps", type=int, default=1)
     parser.add_argument("--training-flops-per-image", type=float, required=True)
     parser.add_argument("--peak-tflops-per-gpu", type=float, required=True)
-    parser.add_argument("--data-mode", choices=["synthetic", "rocal"], default="synthetic")
+    parser.add_argument("--data-mode", choices=["synthetic", "rocal", "dataset"], default="synthetic")
     parser.add_argument("--dataset-path", default="")
     parser.add_argument("--rocal-device", choices=["cpu", "gpu"], default="gpu")
     parser.add_argument("--augmentation", choices=["standard", "heavy"], default="standard")
@@ -96,12 +130,74 @@ def _autocast(precision):
 # Arbitrary fixed base so runs are repeatable; each rank adds its own rank.
 _SEED_BASE = 2026
 
+# Sizing of every torch DataLoader the HF Trainer and task harnesses build.
+_LOADER_WORKERS = 8
+_PREFETCH_FACTOR = 4
+
+# Per-channel mean and std of inputs scaled to [0, 1]. "half" maps them to [-1, 1], the range the
+# HF ViT checkpoints were trained on.
+_INPUT_NORMALIZATION = {
+    "imagenet": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    "half": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+}
+
+# The data modes each harness can read; "dataset" is torchvision's ImageFolder or the task's own loader.
+_HARNESS_DATA_MODES = {
+    "native": ("synthetic", "rocal"),
+    "hf_trainer": ("dataset",),
+    "task": ("dataset",),
+}
+
+
+def _input_normalization(mode):
+    if mode not in _INPUT_NORMALIZATION:
+        raise ValueError(f"input_normalization must be one of {sorted(_INPUT_NORMALIZATION)}, got {mode!r}")
+    return _INPUT_NORMALIZATION[mode]
+
+
+def _eval_resize_shorter(image_size):
+    """256 for a 224 crop; small-image sets such as CIFAR keep the same 0.875 crop ratio."""
+    return round(image_size * 256 / 224)
+
+
+def _expected_backend(args):
+    if args.harness != "native":
+        return "transformers"
+    return "mamba" if args.model.startswith("vim_") else "transformers" if args.model_id else "torchvision"
+
+
+def _parse_milestones(spec):
+    return {int(value) for value in spec.split(",") if value.strip()}
+
 
 def _percentile(values, percentile):
     """Nearest-rank percentile; sorts a copy, so the input order does not matter."""
     ordered = sorted(values)
     index = min(len(ordered) - 1, math.ceil((percentile / 100.0) * len(ordered)) - 1)
     return ordered[max(index, 0)]
+
+
+def _step_time_metrics(critical_times_ms):
+    ordered = sorted(critical_times_ms)
+    return {
+        "step_time_mean_ms": statistics.fmean(ordered),
+        "step_time_p50_ms": _percentile(ordered, 50),
+        "step_time_p95_ms": _percentile(ordered, 95),
+    }
+
+
+def _loss_decreased(losses, minimum_points):
+    """Whether the least-squares slope of ``losses`` is negative over at least ``minimum_points``.
+
+    The same definition as ``utils.metrics.loss_decreased``; this file is staged alone and cannot import it.
+    """
+    if len(losses) < minimum_points or not all(math.isfinite(value) for value in losses):
+        return False
+    x_mean = (len(losses) - 1) / 2.0
+    y_mean = sum(losses) / len(losses)
+    denominator = sum((index - x_mean) ** 2 for index in range(len(losses)))
+    numerator = sum((index - x_mean) * (value - y_mean) for index, value in enumerate(losses))
+    return denominator > 0 and numerator / denominator < 0
 
 
 def _train_step(model, optimizer, loss_fn, image_batches, label_batches, precision, grad_norms=None):
@@ -175,11 +271,72 @@ def _require_measured_steps(losses, target_steps, args):
         )
 
 
-def _build_model(args, device):
-    from torchvision.models import get_model
+def _peak_memory_gib(device):
+    """Peak allocated and reserved GiB, the maximum over every rank."""
+    return (
+        _reduce_max(torch.cuda.max_memory_allocated(device) / 2**30, device),
+        _reduce_max(torch.cuda.max_memory_reserved(device) / 2**30, device),
+    )
 
-    extra = {"zero_init_residual": True} if args.zero_init_residual else {}
-    model = get_model(args.model, weights=None, num_classes=args.num_classes, **extra)
+
+def _data_loader_images_per_sec(fetch_times_ms, images_per_step, rank, world_size, device):
+    """Global batch over the slowest rank's mean fetch time; rank 0 gets the rate, the others None."""
+    # Every rank takes the same branch: a rank that raised alone would leave its peers in the gather.
+    timed = bool(fetch_times_ms) and min(fetch_times_ms) > 0
+    if _reduce_min(float(timed), device) <= 0:
+        raise RuntimeError("data loader benchmark: some rank timed no fetch, or a fetch of no measurable duration")
+    critical_times_ms = _gather_step_times(fetch_times_ms, rank, world_size, device)
+    if rank != 0:
+        return None
+    return images_per_step * 1000.0 / statistics.fmean(critical_times_ms)
+
+
+@functools.lru_cache(maxsize=None)
+def _vision_task_module(name):
+    """Import ``vision_tasks.<name>`` from the package beside this script."""
+    if __package__:
+        return importlib.import_module(f"{__package__}.vision_tasks.{name}")
+    # torchrun runs this file by path, which leaves its directory off sys.path.
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    return importlib.import_module(f"vision_tasks.{name}")
+
+
+class _LogitsOnly(torch.nn.Module):
+    """Present an HF image classifier as ``images -> logits`` for the native loop."""
+
+    def __init__(self, inner):
+        super().__init__()
+        self.inner = inner
+
+    def forward(self, images):
+        return self.inner(pixel_values=images).logits
+
+
+def _build_model(args, device):
+    if args.model.startswith("vim_"):
+        vim = _vision_task_module("vim")
+        pretrained_file = args.task_options["pretrained_file"]
+        checkpoint = vim.resolve_hf_file(args.model_id, pretrained_file) if args.pretrained and pretrained_file else ""
+        model = vim.build_vim(args.model, args.num_classes, args.image_size, checkpoint)
+    elif args.model_id:
+        from transformers import AutoConfig, AutoModelForImageClassification
+
+        if args.pretrained:
+            inner = AutoModelForImageClassification.from_pretrained(  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
+                args.model_id, num_labels=args.num_classes, ignore_mismatched_sizes=True
+            )
+        else:
+            inner = AutoModelForImageClassification.from_config(
+                AutoConfig.from_pretrained(args.model_id, num_labels=args.num_classes)  # nosec B615 # offline snapshot staged by cvs (HF_HUB_OFFLINE), no hub download
+            )
+        model = _LogitsOnly(inner)
+    else:
+        from torchvision.models import get_model
+
+        extra = {"zero_init_residual": True} if args.zero_init_residual else {}
+        model = get_model(args.model, weights=None, num_classes=args.num_classes, **extra)
     if args.channels_last:
         model = model.to(memory_format=torch.channels_last)
     return model.to(device)
@@ -288,8 +445,9 @@ def _build_rocal_loader(args, rank, world_size, split="train", batch_size=None):
     data_path = str(Path(args.dataset_path) / split)
     cpu = args.rocal_device == "cpu"
     batch_size = args.batch_size if batch_size is None else batch_size
-    mean = [0.485 * 255, 0.456 * 255, 0.406 * 255]
-    std = [0.229 * 255, 0.224 * 255, 0.225 * 255]
+    unit_mean, unit_std = _input_normalization(args.task_options["input_normalization"])
+    mean = [value * 255 for value in unit_mean]
+    std = [value * 255 for value in unit_std]
     pipe = Pipeline(
         batch_size=batch_size,
         num_threads=args.rocal_num_threads,
@@ -367,11 +525,9 @@ def _build_rocal_loader(args, rank, world_size, split="train", batch_size=None):
                 pad_last_batch=True,
                 last_batch_policy=types.LAST_BATCH_FILL,
             )
-            # 256 for a 224 crop; small-image sets such as CIFAR keep the same
-            # 0.875 crop ratio instead of being upscaled to ImageNet size.
             resized = fn.resize(
                 decoded,
-                resize_shorter=round(args.image_size * 256 / 224),
+                resize_shorter=_eval_resize_shorter(args.image_size),
                 scaling_mode=types.SCALING_MODE_NOT_SMALLER,
                 output_layout=types.NHWC,
                 output_dtype=types.UINT8,
@@ -526,14 +682,9 @@ def _measure_rocal_loader(loader, args, device, rank, world_size):
         )
         torch.cuda.synchronize(device)
         critical_times_ms.append((time.perf_counter() - start) * 1000.0)
-    critical_times_ms = _gather_step_times(critical_times_ms, rank, world_size, device)
-    if rank != 0:
-        return None
-    mean_ms = statistics.fmean(critical_times_ms)
     images_per_step = args.batch_size * args.gradient_accumulation_steps * world_size
-    return {
-        "data_loader_images_per_sec": images_per_step * 1000.0 / mean_ms,
-    }
+    rate = _data_loader_images_per_sec(critical_times_ms, images_per_step, rank, world_size, device)
+    return None if rate is None else {"data_loader_images_per_sec": rate}
 
 
 def _accuracy_from_totals(top1_correct, top5_correct, sample_count):
@@ -1061,19 +1212,68 @@ def _checkpoint_roundtrip(model, optimizer, scheduler, loss_fn, image_batches, l
     return metrics
 
 
+def _require_harness_contract(args):
+    """Refuse, before any expensive work, a backend, data mode or target the harness cannot honour."""
+    expected = _expected_backend(args)
+    if args.backend != expected:
+        raise ValueError(f"model {args.model!r} needs backend {expected!r}, got {args.backend!r}")
+    if args.data_mode not in _HARNESS_DATA_MODES[args.harness]:
+        raise ValueError(
+            f"harness {args.harness!r} reads data modes {list(_HARNESS_DATA_MODES[args.harness])}, got {args.data_mode!r}"
+        )
+    if args.harness == "native":
+        _require_reachable_stop_target(args)
+        return
+    targets = {
+        "--convergence-top1": args.convergence_top1,
+        "--convergence-eval-loss": args.convergence_eval_loss,
+        "--convergence-train-loss": args.convergence_train_loss,
+        "--target-top5": args.target_top5,
+    }
+    requested = [flag for flag, value in targets.items() if value is not None]
+    if args.stop_on_convergence:
+        requested.insert(0, "--stop-on-convergence")
+    if requested:
+        raise ValueError(f"harness {args.harness!r} has no convergence tracking; got {requested}")
+
+
+def _write_artifact(args, artifact):
+    """Rank 0's result file; the error text, empty on success, is shared through ``_finish``."""
+    try:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(json.dumps(artifact, indent=2))
+        print("PYTORCH_VISION_OK " + json.dumps(artifact["metrics"]), flush=True)
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return ""
+
+
+def _run_vision_harness(args, rank, world_size, device, local_rank):
+    """The HF Trainer and task harnesses drive their own loops and return rank 0's artifact."""
+    bench = sys.modules[__name__]
+    if args.harness == "task":
+        return _vision_task_module("base").run_task(bench, args, rank, world_size, device, local_rank)
+    return _vision_task_module("hf_trainer").run_hf_trainer(bench, args, rank, world_size, device)
+
+
 def main():
     args = _parse_args()
     local_rank = int(os.environ["LOCAL_RANK"])
     rank = int(os.environ["RANK"])
     world_size = int(os.environ["WORLD_SIZE"])
 
-    _require_reachable_stop_target(args)
+    _require_harness_contract(args)
     torch.cuda.set_device(local_rank)
     device = torch.device("cuda", local_rank)
     _start_distributed(device, local_rank, args.collective_timeout_seconds, args.startup_timeout_seconds)
 
     torch.manual_seed(_SEED_BASE)
     torch.cuda.manual_seed_all(_SEED_BASE)
+
+    if args.harness != "native":
+        artifact = _run_vision_harness(args, rank, world_size, device, local_rank)
+        _finish(rank, world_size, _write_artifact(args, artifact) if rank == 0 else "", args.collective_timeout_seconds)
+        return
 
     model = _build_model(args, device)
     model = DistributedDataParallel(model, device_ids=[local_rank], gradient_as_bucket_view=True)
@@ -1196,7 +1396,7 @@ def main():
 
     tracker, codecarbon = _start_codecarbon(args, rank, torch.cuda.device_count())
     window_start = time.perf_counter()
-    milestones = {int(value) for value in args.milestone_steps.split(",") if value.strip()}
+    milestones = _parse_milestones(args.milestone_steps)
     target_steps = args.measure_steps
     if args.max_epochs is not None:
         if rocal_loader is None:
@@ -1292,11 +1492,8 @@ def main():
     if not finite_tensor.item():
         raise RuntimeError("non-finite loss observed during the measured window")
 
-    allocated = torch.tensor(torch.cuda.max_memory_allocated(device) / 2**30, device=device)
-    reserved = torch.tensor(torch.cuda.max_memory_reserved(device) / 2**30, device=device)
+    allocated_gib, reserved_gib = _peak_memory_gib(device)
     processed_images = torch.tensor(local_images_processed, dtype=torch.int64, device=device)
-    dist.all_reduce(allocated, op=dist.ReduceOp.MAX)
-    dist.all_reduce(reserved, op=dist.ReduceOp.MAX)
     dist.all_reduce(processed_images, op=dist.ReduceOp.SUM)
 
     args.completed_steps = step
@@ -1322,22 +1519,12 @@ def main():
     artifact_error = ""
     if rank == 0:
         try:
-            ordered = sorted(critical_times)
-            mean_ms = statistics.fmean(critical_times)
             global_batch = args.batch_size * args.gradient_accumulation_steps * world_size
             total_images = int(processed_images.item())
             images_per_sec = total_images / measured_window_s
             images_per_sec_per_gpu = images_per_sec / world_size
             tflops_per_sec_per_gpu = images_per_sec_per_gpu * args.training_flops_per_image / 1e12
             loss_values = [point["loss"] for point in loss_time_series]
-            x_mean = (len(loss_values) - 1) / 2.0 if loss_values else 0.0
-            y_mean = statistics.fmean(loss_values) if loss_values else 0.0
-            slope_denominator = sum((index - x_mean) ** 2 for index in range(len(loss_values)))
-            slope = (
-                sum((index - x_mean) * (value - y_mean) for index, value in enumerate(loss_values)) / slope_denominator
-                if slope_denominator
-                else 0.0
-            )
             convergence = convergence_tracker.point()
             final_evaluation = evaluations[-1] if evaluations else {}
             milestone_metrics = _scorecard_milestone_metrics(milestone_losses)
@@ -1362,6 +1549,11 @@ def main():
                 "rocal_device": args.rocal_device,
                 "augmentation": args.augmentation,
                 "dataset_path": args.dataset_path,
+                "harness": "native",
+                "task": args.task,
+                "task_options": args.task_options,
+                "model_id": args.model_id,
+                "pretrained": bool(args.pretrained),
                 "torch_version": torch.__version__,
                 "hip_version": torch.version.hip,
                 "device": torch.cuda.get_device_name(device),
@@ -1394,11 +1586,9 @@ def main():
                     "images_per_sec_per_gpu": images_per_sec_per_gpu,
                     "tflops_per_sec_per_gpu": tflops_per_sec_per_gpu,
                     "mfu_pct": 100.0 * tflops_per_sec_per_gpu / args.peak_tflops_per_gpu,
-                    "step_time_mean_ms": mean_ms,
-                    "step_time_p50_ms": _percentile(ordered, 50),
-                    "step_time_p95_ms": _percentile(ordered, 95),
-                    "peak_memory_allocated_gb": allocated.item(),
-                    "peak_memory_reserved_gb": reserved.item(),
+                    **_step_time_metrics(critical_times),
+                    "peak_memory_allocated_gb": allocated_gib,
+                    "peak_memory_reserved_gb": reserved_gib,
                     **data_loader_metrics,
                     "learning_rate_initial": learning_rate_initial,
                     "learning_rate_final": learning_rate_final,
@@ -1407,7 +1597,7 @@ def main():
                     "final_loss": final_loss,
                     **milestone_metrics,
                     "loss_curve_points": len(loss_time_series),
-                    "loss_decreased": float(len(loss_time_series) >= args.loss_curve_minimum_points and slope < 0),
+                    "loss_decreased": float(_loss_decreased(loss_values, args.loss_curve_minimum_points)),
                     **final_evaluation,
                     **(
                         {
