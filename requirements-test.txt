@@ -1,4 +1,2 @@
 # Validate Run Deck JSON profiles in unit tests.
 jsonschema>=4.18
-# Drives the disaggregated proxy app in cvs/lib/inference/vllm_disagg_proxy.py (test-only; the proxy ships in the vLLM image).
-aiohttp>=3.9
