@@ -49,7 +49,7 @@ Training block
 - ``gpus_per_node``, ``warmup_steps``, ``steps``, ``seed``.
 - ``eval_enabled``, ``eval_every_steps`` (0 evaluates once, after training),
   ``eval_batches``: each evaluation forward reads one held-out window per
-  rank.
+  data-parallel rank.
 - ``milestone_steps``: steps whose loss is reported as ``loss_step_<N>``.
 - ``learning_rate``, ``min_learning_rate_ratio``, ``lr_schedule``
   (``constant`` or ``cosine``), ``lr_warmup_steps``, ``weight_decay``,
@@ -100,7 +100,10 @@ Sweep fields
 - ``seq_len`` and ``micro_batch_size``.
 - ``global_batch_size`` or ``gradient_accumulation_steps``: exactly one. A
   global batch fixes the tokens per step on any topology and must divide by
-  ``micro_batch_size x world_size``.
+  ``micro_batch_size x world_size / tensor_parallel``.
+- ``tensor_parallel``: ranks per tensor-parallel group (default 1, none). It
+  must divide ``training.gpus_per_node``, so a group never spans nodes.
+  Dense models only, in ``BF16`` or ``FP8``.
 - ``activation_checkpointing_every``: recompute every Nth decoder layer
   (1 = all, 0 = none).
 - ``master_weights``: ``fp32`` (default) or ``bf16``.

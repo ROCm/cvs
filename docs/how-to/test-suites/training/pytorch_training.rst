@@ -44,6 +44,12 @@ The shipped configs cover these scorecard workloads:
    * - W7
      - Llama-3.3-70B, BF16
      - SL8192, MBS3, GBS96
+   * - W8/W9
+     - Llama-3.1-405B, BF16 / FP8
+     - SL8192, MBS1, GA1; distributed only
+   * - W10
+     - Mixtral-8x22B (MoE), BF16
+     - SL4096, MBS1; distributed only
    * - W11
      - Qwen2.5-72B, BF16
      - SL2048, MBS16, GBS256
@@ -55,8 +61,9 @@ The shipped configs cover these scorecard workloads:
      - SL4096, MBS8, GBS640
 
 W4 and W5 (Llama-3.1-8B MXFP8 and MXFP4) need MI355X; the loader rejects MX
-precisions on any other GPU. W8-W10 (Llama-3.1-405B and Mixtral-8x22B) are not
-shipped yet.
+precisions on any other GPU. W8 and W9 need five MI325X nodes: at MBS1 they
+use about 254 and 261 GB of each GPU's 256 GiB. W10 needs two nodes, at about
+219 GB per GPU.
 
 Quick start
 ===========
@@ -166,6 +173,37 @@ such as Adam step counts and parameter groups, and spreads them over the
 ranks' files, so a multi-node reload from node-local disks needed files that
 only another node held. The replicated remainder is written on each node with
 ``torch.save``.
+
+Tensor parallelism
+==================
+
+A sweep's ``tensor_parallel: N`` splits every decoder layer over N GPUs of a
+node with ``torch.distributed.tensor.parallel``. The split follows the
+model's own HuggingFace plan (``config.base_model_tp_plan``): the q, k, v,
+gate, and up projections are column-parallel and the o and down projections
+row-parallel. Attention then runs on each rank's local heads, and each layer
+all-reduces twice in forward and twice in backward. Embeddings, norms, and
+the output head are replicated over the group. FP8 sweeps use torchao's
+float8 tensor-parallel styles.
+
+FSDP2 then shards every parameter over the ``world_size / N`` data-parallel
+ranks. The device mesh puts the tensor dimension innermost, so a group is N
+consecutive GPUs of one node and its all-reduces never cross the network.
+All ranks of a group read the same batch, so the global batch divides by
+``micro_batch_size x world_size / N``, and the tokens per step at a fixed
+global batch are the same at every N.
+
+Before the optimizer step, the gradients of the replicated parameters are
+averaged over the group. Without that, the replicas drifted apart by a few
+ULPs (units in the last place). FSDP reduces each rank's gradients over a
+different set of data-parallel ranks, and the two reductions round
+differently. DCP saves one copy of a replicated shard, so the checkpoint
+reload handed one rank its peer's copy and ``checkpoint_state_match`` was 0.
+
+Dense models only. The run stops while building the model for an MoE model,
+whose experts need expert parallelism, or when a head count or the MLP width
+does not divide by N. The config loader rejects an N that does not divide
+``gpus_per_node``, and MX precisions.
 
 Mixture-of-experts models
 =========================

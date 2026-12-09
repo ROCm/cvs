@@ -72,6 +72,19 @@ class TestSweepBatch(unittest.TestCase):
         self.assertEqual(sweep.accumulation_steps(32), 2)
         self.assertEqual(sweep.global_batch(32), 256)
 
+    def test_tensor_parallel_splits_the_batch_over_data_ranks(self):
+        sweep = TrainingSweep(**_sweep(tensor_parallel=4))
+        self.assertEqual(sweep.data_parallel(16), 4)
+        self.assertEqual(sweep.accumulation_steps(8), 16)
+        self.assertEqual(sweep.global_batch(16), 128)
+        with self.assertRaisesRegex(ValueError, "does not divide"):
+            sweep.data_parallel(6)
+
+    def test_tensor_parallel_rejects_mx_precisions(self):
+        with self.assertRaisesRegex(ValueError, "BF16 and FP8"):
+            TrainingSweep(**_sweep(tensor_parallel=2, precision="MXFP8"))
+        self.assertEqual(TrainingSweep(**_sweep(tensor_parallel=2, precision="FP8")).tensor_parallel, 2)
+
     def test_exactly_one_batch_field(self):
         with self.assertRaises(ValueError):
             TrainingSweep(**_sweep(gradient_accumulation_steps=2))
@@ -114,6 +127,14 @@ class TestVariantValidation(unittest.TestCase):
     def test_missing_peak_for_precision(self):
         with self.assertRaisesRegex(ValueError, "peak_tflops_per_gpu"):
             TrainingVariantConfig(**_raw(peak_tflops_per_gpu={"FP8": 2614.9}))
+
+    def test_tensor_parallel_stays_inside_a_node(self):
+        raw = _raw()
+        raw["training"]["sweeps"][0]["tensor_parallel"] = 3
+        with self.assertRaisesRegex(ValueError, "inside one node"):
+            TrainingVariantConfig(**raw)
+        raw["training"]["sweeps"][0]["tensor_parallel"] = 8
+        self.assertEqual(TrainingVariantConfig(**raw).training.sweeps[0].tensor_parallel, 8)
 
     def test_token_sweeps_need_data(self):
         with self.assertRaisesRegex(ValueError, "training.data"):

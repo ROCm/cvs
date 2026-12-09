@@ -152,6 +152,9 @@ class TrainingSweep(_Forbid):
     # Compute the loss over this many tokens at a time (0 = all at once).
     # The fp32 logits of a large-vocabulary batch otherwise need tens of GB.
     loss_chunk_tokens: int = Field(default=0, ge=0)
+    # Ranks per tensor-parallel group, inside one node; the batch is split
+    # over the world_size / tensor_parallel data-parallel ranks.
+    tensor_parallel: int = Field(default=1, ge=1)
     data_mode: Literal["tokens", "synthetic"] = "tokens"
     # Overrides the FLOPs/token derived from the model config.
     training_flops_per_token: Optional[float] = Field(default=None, gt=0)
@@ -166,22 +169,32 @@ class TrainingSweep(_Forbid):
             )
         if self.global_batch_size is not None and self.global_batch_size % self.micro_batch_size:
             raise ValueError(f"sweep {self.name!r} global_batch_size must be a multiple of micro_batch_size")
+        if self.tensor_parallel > 1 and self.precision in MI355X_ONLY_PRECISIONS:
+            raise ValueError(f"sweep {self.name!r}: tensor_parallel supports BF16 and FP8, not {self.precision}")
         return self
+
+    def data_parallel(self, world_size):
+        if world_size % self.tensor_parallel:
+            raise ValueError(
+                f"sweep {self.name!r}: tensor_parallel {self.tensor_parallel} does not divide {world_size} ranks"
+            )
+        return world_size // self.tensor_parallel
 
     def accumulation_steps(self, world_size):
         """GA for ``world_size`` ranks, or a ValueError when the batch does not divide."""
         if self.gradient_accumulation_steps is not None:
             return self.gradient_accumulation_steps
-        per_step = self.micro_batch_size * world_size
+        dp_size = self.data_parallel(world_size)
+        per_step = self.micro_batch_size * dp_size
         if self.global_batch_size % per_step:
             raise ValueError(
                 f"sweep {self.name!r}: global_batch_size {self.global_batch_size} is not a multiple of "
-                f"micro_batch_size {self.micro_batch_size} x {world_size} ranks"
+                f"micro_batch_size {self.micro_batch_size} x {dp_size} data-parallel ranks"
             )
         return self.global_batch_size // per_step
 
     def global_batch(self, world_size):
-        return self.micro_batch_size * world_size * self.accumulation_steps(world_size)
+        return self.micro_batch_size * self.data_parallel(world_size) * self.accumulation_steps(world_size)
 
 
 def validate_sweep_selector(sweep_names, enabled_names, sweep_labels=None):
@@ -309,6 +322,11 @@ class TrainingConfig(_Forbid):
         for sweep in self.enabled_sweeps():
             if sweep.precision not in self.peak_tflops_per_gpu:
                 raise ValueError(f"training.peak_tflops_per_gpu has no {sweep.precision} entry for {sweep.name!r}")
+            if self.gpus_per_node % sweep.tensor_parallel:
+                raise ValueError(
+                    f"sweep {sweep.name!r}: tensor_parallel {sweep.tensor_parallel} must divide "
+                    f"training.gpus_per_node {self.gpus_per_node} so each group stays inside one node"
+                )
         return self
 
     def enabled_sweeps(self):

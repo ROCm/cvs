@@ -49,6 +49,7 @@ def _ga_group(sweep):
         sweep.master_weights,
         sweep.attn_implementation,
         sweep.compile,
+        sweep.tensor_parallel,
         sweep.data_mode,
     )
 

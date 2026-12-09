@@ -366,6 +366,8 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
             str(training.grad_clip_norm),
             "--fsdp-strategy",
             training.fsdp_strategy,
+            "--tensor-parallel",
+            str(sweep.tensor_parallel),
             "--gpus-per-node",
             str(training.gpus_per_node),
             "--peak-tflops-per-gpu",
@@ -628,7 +630,6 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
                 raw = json.loads(text)
             except json.JSONDecodeError as exc:
                 raise RuntimeError(f"invalid result artifact on {host}: {self.result_path}") from exc
-            ga = self.sweep.accumulation_steps(self.world_size)
             expected = {
                 "workload": self.workload,
                 "model": self.sweep.model,
@@ -636,8 +637,9 @@ print("RDMA_RAILS " + " ".join(sorted(opened)))
                 "init": self.sweep.init,
                 "seq_len": self.sweep.seq_len,
                 "micro_batch_size": self.sweep.micro_batch_size,
-                "gradient_accumulation_steps": ga,
-                "global_batch_size": self.sweep.micro_batch_size * ga * self.world_size,
+                "gradient_accumulation_steps": self.sweep.accumulation_steps(self.world_size),
+                "global_batch_size": self.sweep.global_batch(self.world_size),
+                "tensor_parallel": self.sweep.tensor_parallel,
                 "world_size": self.world_size,
                 "num_nodes": self.num_nodes,
                 "phase": self.variant.training.phase,

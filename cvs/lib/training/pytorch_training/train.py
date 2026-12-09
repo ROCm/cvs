@@ -77,6 +77,7 @@ def _parse_args():
     p.add_argument("--adam-beta2", type=float, default=0.95)
     p.add_argument("--grad-clip-norm", type=float, default=1.0)
     p.add_argument("--fsdp-strategy", choices=["full_shard", "hybrid_shard"], default="full_shard")
+    p.add_argument("--tensor-parallel", type=int, default=1)
     p.add_argument("--gpus-per-node", type=int, required=True)
     p.add_argument("--peak-tflops-per-gpu", type=float, required=True)
     p.add_argument("--training-flops-per-token", type=float, default=0.0)
@@ -163,8 +164,18 @@ class SyntheticTokens:
         return rows[:, :-1], rows[:, 1:]
 
 
+def _data_parallel(rank, world_size, args):
+    """This rank's data-parallel index and the data-parallel width.
+
+    A tensor-parallel group is ``tensor_parallel`` consecutive ranks, and
+    every rank of a group must read the same batch.
+    """
+    return rank // args.tensor_parallel, world_size // args.tensor_parallel
+
+
 def _micro_batch_indices(step, micro, args, rank, world_size):
-    first = ((step * args.gradient_accumulation_steps + micro) * world_size + rank) * args.micro_batch_size
+    dp_rank, dp_size = _data_parallel(rank, world_size, args)
+    first = ((step * args.gradient_accumulation_steps + micro) * dp_size + dp_rank) * args.micro_batch_size
     return list(range(first, first + args.micro_batch_size))
 
 
@@ -317,6 +328,75 @@ def _register_expert_anchors(model):
             module.register_forward_hook(_touch_all_experts)
 
 
+_TP_LAYER_PREFIX = "layers.*."
+
+
+def tensor_parallel_plan(config, size):
+    """The model's own HF TP plan, keyed by module path inside one decoder layer.
+
+    Raises ValueError for a model this path cannot shard over ``size`` ranks:
+    MoE experts (those need expert parallelism), plan styles other than
+    colwise/rowwise, or head counts and MLP widths that do not divide.
+    """
+    if _expert_count(config):
+        raise ValueError("tensor_parallel > 1 supports dense models; MoE experts need expert parallelism")
+    plan = getattr(config, "base_model_tp_plan", None) or {}
+    if not plan:
+        raise ValueError(f"{type(config).__name__} declares no base_model_tp_plan")
+    layer_plan = {}
+    for pattern, style in plan.items():
+        if not pattern.startswith(_TP_LAYER_PREFIX) or style not in ("colwise", "rowwise"):
+            raise ValueError(f"unsupported tensor-parallel plan entry {pattern!r}: {style!r}")
+        layer_plan[pattern[len(_TP_LAYER_PREFIX) :]] = style
+    for name in ("num_attention_heads", "num_key_value_heads", "intermediate_size"):
+        value = getattr(config, name, None)
+        if value and value % size:
+            raise ValueError(f"{name}={value} is not divisible by tensor_parallel={size}")
+    return layer_plan
+
+
+def _replicate_inputs(module, inputs, mesh):
+    from torch.distributed.tensor import DTensor, Replicate
+
+    return tuple(
+        DTensor.from_local(x, mesh, [Replicate()], run_check=False) if isinstance(x, torch.Tensor) else x
+        for x in inputs
+    )
+
+
+def _local_outputs(module, outputs, mesh):
+    return outputs.to_local() if hasattr(outputs, "to_local") else outputs
+
+
+def _apply_tensor_parallel(model, config, tp_mesh, precision):
+    """Megatron-style TP of every decoder layer with torch.distributed.tensor.parallel.
+
+    Column-parallel q/k/v/gate/up feed row-parallel o/down, so attention runs
+    on the local heads and each layer all-reduces twice per pass. Every other
+    parameter (embeddings, norms, the output head) is replicated over the
+    group, which keeps the whole model on one (data, tensor) mesh for FSDP
+    and gradient clipping.
+    """
+    from torch.distributed.tensor import DTensor, distribute_module
+    from torch.distributed.tensor.parallel import ColwiseParallel, RowwiseParallel, parallelize_module
+
+    styles = {"colwise": ColwiseParallel, "rowwise": RowwiseParallel}
+    if precision == "FP8":
+        from torchao.float8.float8_tensor_parallel import Float8ColwiseParallel, Float8RowwiseParallel
+
+        styles = {"colwise": Float8ColwiseParallel, "rowwise": Float8RowwiseParallel}
+    plan = tensor_parallel_plan(config, tp_mesh.size())
+    for layer in _decoder_layers(model):
+        parallelize_module(layer, tp_mesh, {path: styles[style]() for path, style in plan.items()})
+    for name, module in model.named_modules():
+        own = list(module.parameters(recurse=False))
+        if not own or all(isinstance(p, DTensor) for p in own):
+            continue
+        if any(True for child in module.children() for _ in child.parameters()):
+            raise RuntimeError(f"cannot replicate {name}: it holds parameters beside parameterized children")
+        distribute_module(module, tp_mesh, input_fn=_replicate_inputs, output_fn=_local_outputs)
+
+
 def _init_random_weights(model, config):
     std = float(getattr(config, "initializer_range", 0.02) or 0.02)
     touched = set()
@@ -391,6 +471,10 @@ def build_model(args, device, mesh, rank):
     flops, total_params, active_params = training_flops_per_token(model, config, args.seq_len)
     precision_info = _apply_precision(model, args)
     _register_expert_anchors(model)
+    data_mesh = mesh
+    if args.tensor_parallel > 1:
+        _apply_tensor_parallel(model, config, mesh["tp"], args.precision)
+        data_mesh = mesh[tuple(name for name in mesh.mesh_dim_names if name != "tp")]
     _apply_activation_checkpointing(model, args.activation_checkpointing_every)
     policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
     for layer in _decoder_layers(model):
@@ -399,8 +483,8 @@ def build_model(args, device, mesh, rank):
             # compiled code for every layer and fuses the norm, rotary, and
             # gated-MLP elementwise kernels that eager HF code runs one by one.
             _compile_layer(layer)
-        fully_shard(layer, mesh=mesh, mp_policy=policy)
-    fully_shard(model, mesh=mesh, mp_policy=policy)
+        fully_shard(layer, mesh=data_mesh, mp_policy=policy)
+    fully_shard(model, mesh=data_mesh, mp_policy=policy)
     model.to_empty(device=device)
     with torch.no_grad():
         for name, buf in model.named_buffers():
@@ -425,10 +509,25 @@ def build_model(args, device, mesh, rank):
 def build_mesh(args, world_size):
     from torch.distributed.device_mesh import init_device_mesh
 
+    shape, names = mesh_layout(args, world_size)
+    return init_device_mesh("cuda", shape, mesh_dim_names=names)
+
+
+def mesh_layout(args, world_size):
+    """Device-mesh shape and dim names, data-parallel dims first.
+
+    "tp" is innermost, so a tensor-parallel group is consecutive local ranks
+    and its all-reduces never leave the node.
+    """
+    tp = args.tensor_parallel
     nodes = world_size // args.gpus_per_node
     if args.fsdp_strategy == "hybrid_shard" and nodes > 1:
-        return init_device_mesh("cuda", (nodes, args.gpus_per_node), mesh_dim_names=("replicate", "shard"))
-    return init_device_mesh("cuda", (world_size,), mesh_dim_names=("shard",))
+        shape, names = (nodes, args.gpus_per_node // tp), ("replicate", "shard")
+    else:
+        shape, names = (world_size // tp,), ("shard",)
+    if tp > 1:
+        shape, names = shape + (tp,), names + ("tp",)
+    return shape, names
 
 
 def build_optimizer(model, args):
@@ -482,6 +581,23 @@ def _cross_entropy(logits, labels, chunk_tokens=0):
     return total / (targets != -100).sum().clamp(min=1)
 
 
+def _sync_replicated_grads(model):
+    """Average the gradients of TP-replicated parameters over the TP group.
+
+    FSDP reduces each TP rank's gradients over a different set of data-parallel
+    ranks, which round differently, so the replicated weights (embeddings,
+    norms, output head) would drift apart by ULPs. DCP keeps one copy of a
+    replicated shard, and a reload would then hand a rank its peer's copy.
+    """
+    for param in model.parameters():
+        mesh = getattr(param, "device_mesh", None)
+        names = (mesh.mesh_dim_names or ()) if mesh is not None else ()
+        if param.grad is None or "tp" not in names:
+            continue
+        if param.placements[names.index("tp")].is_replicate():
+            dist.all_reduce(param.grad.to_local(), op=dist.ReduceOp.AVG, group=mesh.get_group("tp"))
+
+
 def train_step(model, optimizer, scheduler, data, step, args, rank, world_size, device):
     accumulated = torch.zeros((), dtype=torch.float32, device=device)
     for micro in range(args.gradient_accumulation_steps):
@@ -491,6 +607,8 @@ def train_step(model, optimizer, scheduler, data, step, args, rank, world_size, 
         del logits
         loss.backward()
         accumulated += loss.detach()
+    if args.tensor_parallel > 1:
+        _sync_replicated_grads(model)
     if args.grad_clip_norm > 0:
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip_norm)
         if hasattr(grad_norm, "full_tensor"):
@@ -504,26 +622,27 @@ def train_step(model, optimizer, scheduler, data, step, args, rank, world_size, 
     return float(accumulated.item()), float(grad_norm)
 
 
-def evaluation_windows(window_count, eval_batches, world_size):
+def evaluation_windows(window_count, eval_batches, dp_size):
     """Forward passes per rank over distinct held-out windows, one window each.
 
     Every rank must run the same number of forwards because FSDP all-gathers
     inside each one, so the window count is rounded down to a multiple of
-    the world size rather than repeating windows. With fewer windows than
-    ranks there is one pass, and the ranks past the last window repeat one
-    that evaluate() leaves out of the loss.
+    the data-parallel width rather than repeating windows. With fewer
+    windows than data-parallel ranks there is one pass, and the ranks past
+    the last window repeat one that evaluate() leaves out of the loss.
     """
     if window_count < 1:
         raise ValueError("held-out text has no full windows")
-    return max(1, min(eval_batches, window_count // world_size))
+    return max(1, min(eval_batches, window_count // dp_size))
 
 
 def evaluate(model, data, args, rank, world_size, device):
     model.eval()
+    dp_rank, dp_size = _data_parallel(rank, world_size, args)
     totals = torch.zeros(2, dtype=torch.float64, device=device)
     with torch.no_grad():
-        for batch in range(evaluation_windows(data.count, args.eval_batches, world_size)):
-            index = batch * world_size + rank
+        for batch in range(evaluation_windows(data.count, args.eval_batches, dp_size)):
+            index = batch * dp_size + dp_rank
             inputs, labels = data.batch([index % data.count], device, shuffle=False)
             logits = model(input_ids=inputs, use_cache=False).logits
             if index < data.count:
@@ -532,7 +651,8 @@ def evaluate(model, data, args, rank, world_size, device):
             del logits
     model.train()
     dist.all_reduce(totals)
-    return float(totals[0] / totals[1]), int(totals[1])
+    # Each tensor-parallel group scored its windows once per member.
+    return float(totals[0] / totals[1]), int(totals[1]) // args.tensor_parallel
 
 
 # ---------------------------------------------------------------- checkpoint
@@ -934,7 +1054,9 @@ def run(args, rank, local_rank, world_size, device):
         data = SyntheticTokens(model_info["vocab_size"], args.seq_len, args.seed)
         eval_data = None
 
-    tokens_per_step = args.micro_batch_size * args.seq_len * args.gradient_accumulation_steps * world_size
+    _, dp_size = _data_parallel(rank, world_size, args)
+    global_batch_size = args.micro_batch_size * args.gradient_accumulation_steps * dp_size
+    tokens_per_step = global_batch_size * args.seq_len
     milestones = [int(s) for s in args.milestone_steps.split(",") if s]
     loss_series, evaluations, step_times = [], [], []
     learning_rates = []
@@ -1060,13 +1182,15 @@ def run(args, rank, local_rank, world_size, device):
         "seq_len": args.seq_len,
         "micro_batch_size": args.micro_batch_size,
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
-        "global_batch_size": args.micro_batch_size * args.gradient_accumulation_steps * world_size,
+        "global_batch_size": global_batch_size,
         "world_size": world_size,
         "num_nodes": world_size // args.gpus_per_node,
         "phase": args.phase,
         "run_mode": args.run_mode,
         "data_mode": args.data_mode,
         "fsdp_strategy": args.fsdp_strategy,
+        "tensor_parallel": args.tensor_parallel,
+        "data_parallel": dp_size,
         "activation_checkpointing_every": args.activation_checkpointing_every,
         "master_weights": args.master_weights,
         "attn_implementation": args.attn_implementation,
