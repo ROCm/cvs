@@ -213,6 +213,51 @@ class TestMoriioRegistry(unittest.TestCase):
         self.assertEqual(registry.pair(), (None, None))
 
 
+class _FakeResponse:
+    def __init__(self, status, payload=b"", read_error=None):
+        self.status = status
+        self.content_type = "application/json"
+        self.released = False
+        self.reads = 0
+        self._payload = payload
+        self._read_error = read_error
+
+    async def read(self):
+        self.reads += 1
+        if self._read_error:
+            raise self._read_error
+        return self._payload
+
+    def release(self):
+        self.released = True
+
+
+class TestStreamableResponse(unittest.IsolatedAsyncioTestCase):
+    async def test_a_200_response_is_returned_unread(self):
+        response = _FakeResponse(200)
+        self.assertIs(await vllm_disagg_proxy.streamable_response(response), response)
+        self.assertEqual((response.reads, response.released), (0, False))
+
+    async def test_another_status_is_released_and_relayed_as_it_came(self):
+        for status in (400, 503):
+            with self.subTest(status=status):
+                response = _FakeResponse(status, b'{"error": "busy"}')
+                with self.assertRaises(vllm_disagg_proxy.UpstreamError) as raised:
+                    await vllm_disagg_proxy.streamable_response(response)
+                error = raised.exception
+                self.assertEqual(
+                    (error.status, error.payload, error.content_type),
+                    (status, b'{"error": "busy"}', "application/json"),
+                )
+                self.assertTrue(response.released)
+
+    async def test_the_response_is_released_when_its_body_cannot_be_read(self):
+        response = _FakeResponse(500, read_error=ConnectionResetError("reset"))
+        with self.assertRaises(ConnectionResetError):
+            await vllm_disagg_proxy.streamable_response(response)
+        self.assertTrue(response.released)
+
+
 class TestProxyScript(unittest.TestCase):
     def test_script_is_this_module_source_with_an_entry_point(self):
         script = vllm_disagg_proxy.proxy_script()

@@ -73,6 +73,17 @@ class Unavailable(Exception):
     """The instances are not all registered yet."""
 
 
+async def streamable_response(response):
+    """``response`` when it is a 200 to stream on; any other status is read, released and raised as UpstreamError."""
+    if response.status != 200:
+        try:
+            payload = await response.read()
+        finally:
+            response.release()
+        raise UpstreamError(response.status, payload, response.content_type)
+    return response
+
+
 def single_token_request(body):
     """The prefill request: one token, no stream, so the instance only fills the KV cache."""
     request = dict(body)
@@ -326,7 +337,7 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
             return json.loads(payload)
 
     async def open_decode(session, url, body, headers):
-        return await session.post(url, json=body, headers=headers)
+        return await streamable_response(await session.post(url, json=body, headers=headers))
 
     async def settled(task):
         try:
