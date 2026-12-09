@@ -23,13 +23,28 @@ PREFILL, DECODE = "10.0.0.1", "10.0.0.2"
 
 
 class ScriptedOrch(FakeOrch):
-    """Answers the probes ``wait_ready`` makes; ``healthy`` and ``ready`` steer the outcome."""
+    """Answers the probes ``wait_ready`` makes; ``healthy`` and ``ready`` steer the outcome.
 
-    def __init__(self, hosts, ready=True, healthy=True, launch_exit=0):
+    ``health`` is a ``(status, body)`` the proxy port answers with, over what ``healthy`` implies; a healthy
+    proxy answers with pid 4242. ``proxy_pid`` is the pid in the proxy pid file.
+    """
+
+    def __init__(self, hosts, ready=True, healthy=True, launch_exit=0, health=None, proxy_pid="4242"):
         super().__init__(hosts=hosts)
         self.ready = ready
         self.healthy = healthy
         self.launch_exit = launch_exit
+        self.health = health
+        self.proxy_pid = proxy_pid
+
+    def health_answer(self):
+        if self.health is not None:
+            status, body = self.health
+        elif self.healthy:
+            status, body = 200, json.dumps({"prefill": 200, "decode": 200, "pid": 4242})
+        else:
+            status, body = 0, ""
+        return f"{body}\n{status:03d}"
 
     def exec(self, cmd, hosts=None, **kwargs):
         self.commands.append((cmd, hosts))
@@ -42,8 +57,10 @@ class ScriptedOrch(FakeOrch):
             return {host: {"output": "", "exit_code": 1}}
         if "base64 -d" in cmd:
             return {host: {"output": "launched", "exit_code": self.launch_exit}}
-        if cmd.startswith("curl -s -o /dev/null"):
-            return {host: "200" if self.healthy else "000"}
+        if cmd.startswith("curl -s -w"):
+            return {host: self.health_answer()}
+        if cmd.startswith("cat ") and "proxy.pid" in cmd:
+            return {host: self.proxy_pid}
         if cmd.startswith("tail -30"):
             return {host: "proxy traceback"}
         return {}
@@ -392,8 +409,51 @@ class TestVllmDisaggJobLaunch(unittest.TestCase):
         job = new_job(orch)
         job.PROXY_HEALTH_POLLS = 2
         with mock.patch.object(vllm_disagg_job.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "not healthy: proxy traceback"):
+            with self.assertRaisesRegex(
+                RuntimeError, r"not healthy \(last /health answer: HTTP 000\): proxy traceback"
+            ):
                 job.wait_ready()
+
+    def test_a_role_that_is_down_is_named_in_the_error(self):
+        down = json.dumps({"prefill": 200, "decode": None, "pid": 4242})
+        orch = ScriptedOrch([PREFILL, DECODE], health=(503, down))
+        job = new_job(orch)
+        job.PROXY_HEALTH_POLLS = 2
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            with self.assertRaises(RuntimeError) as raised:
+                job.wait_ready()
+        self.assertIn('HTTP 503: {"prefill": 200, "decode": null, "pid": 4242}', str(raised.exception))
+        self.assertIn("proxy traceback", str(raised.exception))
+
+    def test_another_process_answering_the_port_is_not_the_proxy(self):
+        answers = {
+            "another pid": json.dumps({"prefill": 200, "decode": 200, "pid": 999}),
+            "no pid": "",
+            "not JSON": "ok",
+            "not a map": "[1, 2]",
+        }
+        for name, body in answers.items():
+            with self.subTest(answer=name):
+                orch = ScriptedOrch([PREFILL, DECODE], health=(200, body))
+                job = new_job(orch)
+                with mock.patch.object(vllm_disagg_job.time, "sleep"):
+                    with self.assertRaisesRegex(RuntimeError, "something other than the vllm disaggregated proxy"):
+                        job.wait_ready()
+                self.assertEqual(len(commands_for(orch, PREFILL, "curl -s -w")), 1)
+
+    def test_an_empty_pid_file_is_not_the_proxy(self):
+        orch = ScriptedOrch([PREFILL, DECODE], proxy_pid="")
+        job = new_job(orch)
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "proxy.pid is empty"):
+                job.wait_ready()
+
+    def test_the_proxy_runs_unbuffered_so_its_log_has_its_output(self):
+        orch = ScriptedOrch([PREFILL, DECODE])
+        job = new_job(orch)
+        with mock.patch.object(vllm_disagg_job.time, "sleep"):
+            job.wait_ready()
+        self.assertIn("python3 -u ", commands_for(orch, PREFILL, "base64 -d")[0])
 
     def test_stop_server_stops_the_proxy_then_both_roles(self):
         orch = FakeOrch(hosts=[PREFILL, DECODE])

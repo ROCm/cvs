@@ -39,6 +39,7 @@ import argparse
 import asyncio
 import itertools
 import json
+import os
 import threading
 import uuid
 from collections import namedtuple
@@ -438,7 +439,8 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
         elif connector == MORIIO:
             states["registered"] = all(instance is not None for instance in registry.pair())
             healthy = healthy and states["registered"]
-        return web.json_response(states, status=200 if healthy else 503)
+        # The pid lets the launcher tell this proxy from another process that holds the port.
+        return web.json_response({**states, "pid": os.getpid()}, status=200 if healthy else 503)
 
     app = web.Application(client_max_size=_MAX_REQUEST_BYTES)
     app.on_startup.append(on_startup)
