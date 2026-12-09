@@ -345,25 +345,6 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(stage.call_args.args[5], '/logs/proxy_router_node/proxy_router.log')
         return stage.call_args.args[3]
 
-    def _proxy_router_launch(self, cli):
-        obj = SglangDisaggPD(
-            sglang_config('disaggregated', server={'model': '/root/models/DeepSeek-R1-0528'}, hosts=['proxy0', 'n1']),
-            orch=_orch_with_token_file(),
-        )
-        obj._sglang_cli = cli
-
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
-            mock.patch(_DISAGG_SLEEP),
-        ):
-            obj.launch_proxy_router()
-
-        stage.assert_called_once()
-        self.assertEqual(stage.call_args.args[1], ['proxy0'])
-        self.assertEqual(stage.call_args.args[2], '/tmp/proxy_router_launch_script.sh')
-        self.assertEqual(stage.call_args.args[5], '/logs/proxy_router_node/proxy_router.log')
-        return stage.call_args.args[3]
-
     def test_proxy_router_launches_sgl_router_on_newer_images(self):
         self.assertEqual(
             self._proxy_router_launch(dict(sglang_common.SGLANG_CLI_LATEST)),
