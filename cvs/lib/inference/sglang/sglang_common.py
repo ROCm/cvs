@@ -39,7 +39,7 @@ CLIENT_POLL_TOTAL_S = 3600
 # A bare `amd-smi metric` reads every section, including --xgmi-err, and on MI200
 # and older GPUs that read resets the xGMI error counters.
 AMD_SMI_METRIC_CMD = "amd-smi metric --mem-usage --json"
-# The container env each env script exports by name, with the value it takes when unset.
+# The container env the multinode env scripts export by name, in this order, with the value each takes when unset.
 NETWORK_ENV_DEFAULTS = {
     "NCCL_DEBUG": "ERROR",
     "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
@@ -643,15 +643,10 @@ def hsa_force_fine_grain_pcie(env):
 def network_env_exports(env):
     """The NCCL, Gloo and HSA ``export`` lines the multinode env scripts start with."""
     values = {name: env.get(name, default) for name, default in NETWORK_ENV_DEFAULTS.items()}
-    return (
-        f"export NCCL_DEBUG={values['NCCL_DEBUG']}\n"
-        f"export NCCL_IB_HCA={values['NCCL_IB_HCA']}\n"
-        f"export NCCL_IB_GID_INDEX={values['NCCL_IB_GID_INDEX']}\n"
-        f"export NCCL_SOCKET_IFNAME={values['NCCL_SOCKET_IFNAME']}\n"
-        f"export GLOO_SOCKET_IFNAME={values['GLOO_SOCKET_IFNAME']}\n"
-        f"export GLOO_TCP_IFNAME={values['GLOO_SOCKET_IFNAME']}\n"
-        f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}\n"
-    )
+    lines = [f"export {name}={value}" for name, value in values.items()]
+    lines.append(f"export GLOO_TCP_IFNAME={values['GLOO_SOCKET_IFNAME']}")
+    lines.append(f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}")
+    return '\n'.join(lines) + '\n'
 
 
 def model_requires_hf_download(model):

@@ -100,17 +100,18 @@ class TestSglangCommonHelpers(unittest.TestCase):
         return cmds
 
     def test_env_scripts_use_main_defaults(self):
+        defaults = (
+            'export NCCL_DEBUG=ERROR\n'
+            'export NCCL_IB_HCA=rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7\n'
+            'export NCCL_IB_GID_INDEX=1\n'
+            'export NCCL_SOCKET_IFNAME=eno0\n'
+            'export GLOO_SOCKET_IFNAME=eno0\n'
+            'export GLOO_TCP_IFNAME=eno0\n'
+            'export HSA_FORCE_FINE_GRAIN_PCIE=1\n'
+        )
+        self.assertEqual(sglang_common.network_env_exports({}), defaults)
         body = SglangDistributed(sglang_config('distributed'), orch=_orch_with_token_file())._server_env_body()
-        for line in (
-            'export NCCL_DEBUG=ERROR\n',
-            'export NCCL_IB_HCA=rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7\n',
-            'export NCCL_IB_GID_INDEX=1\n',
-            'export NCCL_SOCKET_IFNAME=eno0\n',
-            'export GLOO_SOCKET_IFNAME=eno0\n',
-            'export GLOO_TCP_IFNAME=eno0\n',
-            'export HSA_FORCE_FINE_GRAIN_PCIE=1\n',
-        ):
-            self.assertIn(line, body)
+        self.assertIn(defaults, body)
         env = {'NCCL_IB_HCA': 'rdma9', 'GLOO_SOCKET_IFNAME': 'ens1', 'GLOO_TCP_IFNAME': 'ens2'}
         body = SglangDistributed(sglang_config('distributed', env=env), orch=_orch_with_token_file())._server_env_body()
         self.assertIn('export NCCL_IB_HCA=rdma9\n', body)
