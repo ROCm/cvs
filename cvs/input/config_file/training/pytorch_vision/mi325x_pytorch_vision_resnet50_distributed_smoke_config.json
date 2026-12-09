@@ -1,0 +1,126 @@
+{
+  "_format_note": "PyTorch Vision training config. The cluster file owns node access; this file owns the container and the training workload; the sibling *_threshold.json owns per-sweep metric gates. Run with: cvs run pytorch_vision_single|pytorch_vision_distributed --cluster_file <cluster>.json --config_file <this>.json --html <out>.html --self-contained-html",
+  "_training_comment": "training{} defines the workload. `workload` is the scorecard row id (W1 to W11; the how-to lists them) and is cross-checked against the result artifact. `distributed` must match the suite you invoke and the cluster node count. `run_mode` selects the profile (smoke|perf|train_5k|finetune|train_to_accuracy) and determines which rows are gated. `harness` selects the training loop (native, task or hf_trainer); `task_options` holds that harness's own knobs and is checked at load.",
+  "_sweeps_comment": "training.sweeps[] are full training runs. Each `name` is also its threshold cell key, so encode every material dimension (topology, precision, microbatch, GA, data mode, rocAL device, augmentation) to stop a result being compared against the wrong gate. `label` is the compact id used in pytest rows and log directory names. training.enabled_sweep_list selects which names execute.",
+  "schema_version": 1,
+  "framework": "pytorch_vision_training",
+  "gpu_name": "MI325X",
+  "_thresholds_comment": "Gating is threshold-driven and requires enforce_thresholds=true. A threshold entry with kind=info always passes and records the value. Calibrate on the target filesystem and fabric before enforcing numeric limits.",
+  "enforce_thresholds": true,
+  "threshold_json": "mi325x_pytorch_vision_resnet50_distributed_smoke_threshold.json",
+  "paths": {
+    "shared_fs": "/home/{user-id}",
+    "models_dir": "<changeme-imagenet-host-path>",
+    "log_dir": "{shared_fs}/LOGS",
+    "hf_token_file": "{shared_fs}/.hf_token"
+  },
+  "model": {
+    "id": "torchvision/resnet50",
+    "remote": 0
+  },
+  "_container_comment": "The container gets the ImageNet host path read-only and only the log directory writable (it holds the run's logs and results and checkpoint). Create paths.log_dir before the run, because Docker would otherwise create it owned by root. `name` is a prefix: the suite appends a per-run id so overlapping runs never share or remove each other's container. The orchestrator adds the GPU devices, the video group and its default capabilities itself, so they are not repeated here. `privileged` is off because the orchestrator also passes each host's /dev/infiniband devices, IPC_LOCK and an unlimited memlock, which is all RCCL over RDMA needs. `mount_host_ssh` is off because each node's torchrun is launched through the orchestrator, not over the container's sshd, so the image never receives the operator's `~/.ssh`.",
+  "container": {
+    "lifetime": "per_run",
+    "name": "cvs_pytorch_vision_w2_smoke",
+    "image": "cvs/pytorch-rocal:rocm7.2.4-py3.12-torch2.10-rocal2.5.0",
+    "runtime": {
+      "name": "docker",
+      "args": {
+        "network": "host",
+        "ipc": "host",
+        "privileged": false,
+        "volumes": [
+          "{paths.log_dir}:{paths.log_dir}",
+          "<changeme-imagenet-host-path>:/datasets/imagenet-1k:ro"
+        ],
+        "mount_host_ssh": false
+      }
+    }
+  },
+  "training": {
+    "workload": "W2",
+    "distributed": true,
+    "enabled": true,
+    "phase": "smoke",
+    "run_mode": "smoke",
+    "gpus_per_node": 8,
+    "steps": 5,
+    "warmup_steps": 2,
+    "eval_enabled": true,
+    "eval_steps": 2,
+    "milestone_steps": [
+      100,
+      500,
+      1000,
+      5000
+    ],
+    "num_classes": 1000,
+    "channels_last": true,
+    "learning_rate": 0.1,
+    "momentum": 0.9,
+    "weight_decay": 0.0001,
+    "timeout_s": 900,
+    "startup_retries": 3,
+    "omp_num_threads": 1,
+    "verify_dmesg": true,
+    "peak_tflops_per_gpu": 1307.4,
+    "checkpoint_enabled": true,
+    "checkpoint_keep_file": false,
+    "loss_curve": {
+      "enabled": true,
+      "sample_every_steps": 1,
+      "minimum_points": 2,
+      "require_decrease": false
+    },
+    "convergence": {
+      "enabled": false
+    },
+    "codecarbon": {
+      "enabled": true,
+      "required": true,
+      "version": "3.2.4",
+      "tracker": "amdsmi",
+      "measure_power_secs": 5
+    },
+    "env_vars": {
+      "NCCL_DEBUG": "WARN",
+      "RCCL_USE_AMD_SMI_LIB": "1",
+      "NCCL_IB_DISABLE": "0",
+      "NCCL_IB_HCA": "<changeme-ib-hca-list>",
+      "NCCL_IB_GID_INDEX": "<changeme-ib-gid-index>",
+      "NCCL_SOCKET_IFNAME": "<changeme-socket-ifname>",
+      "NCCL_CUMEM_ENABLE": "1",
+      "NCCL_DMABUF_ENABLE": "0"
+    },
+    "error_patterns": {
+      "NCCL ERROR": "NCCL ERROR|NCCL timeout|local work queue catastrophic error",
+      "GPU HW ERROR": "HW Exception by GPU|GPU Hang|Uncorrectable error|GPU Reset",
+      "Python error": "Traceback \\(most recent call last\\)|ModuleNotFoundError|Fatal Python error",
+      "Resource exhaustion": "Out of memory|RESOURCE_EXHAUSTED|std::bad_alloc",
+      "Process crash": "Segmentation fault|SIGSEGV|core dumped"
+    },
+    "sweeps": [
+      {
+        "name": "W2-SMOKE-DIST-RESNET50-ROCAL-GPU-STANDARD-BF16-R224-MBS64-GA1",
+        "label": "W2-Smoke-rocAL-GPU-standard",
+        "model": "resnet50",
+        "precision": "BF16",
+        "batch_size": 64,
+        "image_size": 224,
+        "gradient_accumulation_steps": 1,
+        "training_flops_per_image": 24600000000,
+        "data_mode": "rocal",
+        "dataset_path": "/datasets/imagenet-1k",
+        "rocal_device": "gpu",
+        "augmentation": "standard",
+        "rocal_num_threads": 8,
+        "loader_warmup_steps": 2,
+        "loader_benchmark_steps": 5
+      }
+    ],
+    "enabled_sweep_list": [
+      "W2-SMOKE-DIST-RESNET50-ROCAL-GPU-STANDARD-BF16-R224-MBS64-GA1"
+    ],
+    "master_port": 29500
+  }
+}
