@@ -380,6 +380,15 @@ class TestMoriioFlow(ProxyCase):
         self.assertEqual((len(prefill.requests), len(decode.requests)), (MORE_THAN_THE_DEFAULT_POOL,) * 2)
 
 
+class TestUpstreamConnections(ProxyCase):
+    async def test_the_proxy_leaves_the_connections_to_the_instances_unlimited(self):
+        # The benchmark client bounds the load. aiohttp's default of 100 connections, shared by both legs, would hold
+        # a Mooncake or MoRIIO run to about 50 requests in flight.
+        client = await self.start(NIXL, FakeInstance("prefill"), FakeInstance("decode"))
+
+        self.assertEqual(client.app["session"].connector.limit, 0)
+
+
 class TestHealthAndRelays(ProxyCase):
     async def health(self, client):
         async with client.get("/health") as response:

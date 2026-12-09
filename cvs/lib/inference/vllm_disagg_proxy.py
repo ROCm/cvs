@@ -258,7 +258,7 @@ def proxy_script():
 
 
 def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=None):
-    from aiohttp import ClientError, ClientSession, ClientTimeout, web
+    from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, web
 
     prefill_url = prefill_url.rstrip("/")
     decode_url = decode_url.rstrip("/")
@@ -269,7 +269,9 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
     requests_seen = itertools.count()
 
     async def on_startup(app):
-        app["session"] = ClientSession(timeout=ClientTimeout(total=None))
+        # The benchmark client bounds the load. aiohttp's default of 100 connections would also cap it, at about
+        # 50 requests in flight when both legs are open at once.
+        app["session"] = ClientSession(connector=TCPConnector(limit=0), timeout=ClientTimeout(total=None))
 
     async def on_cleanup(app):
         await app["session"].close()
