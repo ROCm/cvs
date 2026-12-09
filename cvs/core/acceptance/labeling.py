@@ -13,6 +13,7 @@ placeholder is an answer a site must give, never a change.
 '''
 
 import json
+import os
 
 from cvs.core.acceptance.generate import _fillable
 from cvs.core.acceptance.manifest import is_pending, strip_comments
@@ -47,6 +48,7 @@ def _enabled(data):
 
 def _mapping(block):
     return {
+        'kind': block.get('kind'),
         'test_suite_name': block.get('test_suite_name'),
         'tests': sorted(block.get('tests') or []),
         'config_file': block.get('config_file'),
@@ -76,17 +78,16 @@ def _requirements(manifest, canonical):
 
 
 def _fields(config, overrides):
-    """``{field path: (key, value)}`` for ``overrides`` matched against ``config``; None when a key matches nothing."""
-    fields = {}
-    for key, value in overrides.items():
-        try:
-            planned = match_overrides(config, {key: value})
-        except GenerationError:
-            return None
-        for _, matches, entry_value in planned:
-            for parts in matches:
-                fields[parts] = (key, entry_value)
-    return fields
+    """``{field path: (key, value)}`` as the generator applies ``overrides`` to ``config``; None when a key matches nothing.
+
+    The whole map is matched at once, so a dotted key wins over a flat key on the same field,
+    exactly as in the generated config.
+    """
+    try:
+        planned = match_overrides(config, overrides)
+    except GenerationError:
+        return None
+    return {parts: (key, value) for key, matches, value in planned for parts in matches}
 
 
 def _keys_as_fields(overrides):
@@ -118,30 +119,47 @@ def classify_override(canonical_value, supplied, shipped):
     return not _fillable(shipped)
 
 
+def _merged(blocks):
+    merged = {}
+    for block in blocks:
+        merged.update(strip_comments(block or {}))
+    return merged
+
+
 def _overrides(plan, canonical):
+    """Swapped configs, bar-changing overrides and threshold changes.
+
+    Overrides are compared per generated config: every planned suite that names a config writes
+    into the same file, so a suite the canonical manifest does not plan can still change a field
+    a canonical suite runs with. A config only such added suites use is not compared.
+    """
+    manifest = plan.manifest
     canonical_inputs = strip_comments(canonical.get('suite_inputs', {}))
     swapped, changing, thresholds = [], [], []
-    seen = set()
+    for suite in dict.fromkeys(run.suite for run in plan.active_runs):
+        expected = canonical_inputs.get(suite)
+        supplied_file = manifest.suite_inputs[suite].config_file
+        if expected is not None and expected.get('config_file') != supplied_file:
+            swapped.append({'suite': suite, 'canonical': expected.get('config_file'), 'supplied': supplied_file})
+    groups = {}
     for run in plan.active_runs:
-        if run.suite in seen or run.suite not in canonical_inputs:
+        groups.setdefault(os.path.realpath(run.inputs.config_path), []).append(run)
+    for path, runs in groups.items():
+        suites = list(dict.fromkeys(run.suite for run in runs))
+        planned_in_canonical = [suite for suite in suites if suite in canonical_inputs]
+        if not planned_in_canonical:
             continue
-        seen.add(run.suite)
-        expected = canonical_inputs[run.suite]
-        inputs = plan.manifest.suite_inputs[run.suite]
-        if expected.get('config_file') != inputs.config_file:
-            swapped.append(
-                {'suite': run.suite, 'canonical': expected.get('config_file'), 'supplied': inputs.config_file}
-            )
-        with open(inputs.config_path, encoding='utf-8') as handle:
+        with open(path, encoding='utf-8') as handle:
             config = json.load(handle)
-        canonical_overrides = expected.get('config_overrides') or {}
-        supplied_overrides = strip_comments(inputs.config_overrides)
+        canonical_overrides = _merged(canonical_inputs[s].get('config_overrides') for s in planned_in_canonical)
+        supplied_overrides = _merged(manifest.suite_inputs[s].config_overrides for s in suites)
         canonical_fields, supplied_fields = _fields(config, canonical_overrides), _fields(config, supplied_overrides)
         if canonical_fields is None or supplied_fields is None:
             canonical_fields, supplied_fields = (
                 _keys_as_fields(canonical_overrides),
                 _keys_as_fields(supplied_overrides),
             )
+        where = ', '.join(suites)
         for parts in list(canonical_fields) + [p for p in supplied_fields if p not in canonical_fields]:
             canonical_key, canonical_value = canonical_fields.get(parts, (None, _MISSING))
             supplied_key, supplied = supplied_fields.get(parts, (None, _MISSING))
@@ -149,7 +167,7 @@ def _overrides(plan, canonical):
             if classify_override(canonical_value, supplied, shipped):
                 changing.append(
                     {
-                        'suite': run.suite,
+                        'suite': where,
                         'key': supplied_key or canonical_key or format_path(parts),
                         'canonical': None if canonical_value is _MISSING else canonical_value,
                         'supplied': None if supplied is _MISSING else supplied,
@@ -157,7 +175,11 @@ def _overrides(plan, canonical):
                     }
                 )
         thresholds.extend(
-            _threshold_changes(run.suite, expected.get('threshold_overrides') or {}, inputs.threshold_overrides)
+            _threshold_changes(
+                where,
+                _merged(canonical_inputs[s].get('threshold_overrides') for s in planned_in_canonical),
+                _merged(manifest.suite_inputs[s].threshold_overrides for s in suites),
+            )
         )
     return swapped, changing, thresholds
 

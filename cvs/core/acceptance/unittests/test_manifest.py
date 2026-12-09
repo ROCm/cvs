@@ -207,6 +207,13 @@ class TestRejections(ManifestCase):
         self.assertEqual(len(ctx.exception.problems), 2)
         self.assertIn('manifest.json is not valid', str(ctx.exception))
 
+    def test_threshold_cells_must_be_objects(self):
+        data = base_manifest()
+        data['suite_inputs']['suite_a']['threshold_overrides'] = {'CELL': 2, '_note': 'x'}
+        self.assertIn('threshold_overrides.CELL: must map metrics to threshold specs', self.problems(data))
+        data['suite_inputs']['suite_a']['threshold_overrides'] = ['CELL']
+        self.assertIn('threshold_overrides: must be an object', self.problems(data))
+
     def test_suite_inputs_shape(self):
         data = base_manifest()
         data['suite_inputs']['suite_a']['config_override'] = {}

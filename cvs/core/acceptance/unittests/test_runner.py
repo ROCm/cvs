@@ -46,7 +46,7 @@ class RunnerCase(AcceptanceCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def fake_collect(self, *args):
+    def fake_collect(self, *args, env=None):
         self.cvs_calls.append(args)
         return 0, self.collected_output
 
@@ -205,10 +205,10 @@ class TestStops(RunnerCase):
     def test_dry_run_collects_the_selection(self):
         code, out, _ = self.run_accept()
         self.assertEqual(code, runner.EXIT_PASSED)
-        self.assertIn('Collected suite_a: 1 test(s)', out)
+        self.assertIn('Selected suite_a: test_a', out)
         collect = [call for call in self.cvs_calls if '--collect-only' in call]
         self.assertEqual(len(collect), 1)
-        self.assertIn('-ktest_a', collect[0])
+        self.assertFalse(any(arg.startswith('-k') for arg in collect[0]))
 
     def test_fact_detection_failure(self):
         with mock.patch('cvs.core.acceptance.facts.run_cvs', return_value=1):
@@ -243,7 +243,7 @@ class TestRun(RunnerCase):
         code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_PASSED)
         runs = [call for call in self.cvs_calls if call[0] == 'run' and '--collect-only' not in call]
-        self.assertEqual([call[1] for call in runs], ['suite_a'])
+        self.assertEqual([call[1:3] for call in runs], [('suite_a', 'test_a')])
         self.assertIn('passed      suite_a  (exit 0)', out)
         self.assertIn('passed    R-1  suite_a', out)
         self.assertIn('disabled: 1 (listed with their reasons in the summary)', out)

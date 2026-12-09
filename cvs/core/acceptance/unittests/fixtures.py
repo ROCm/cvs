@@ -65,5 +65,5 @@ class AcceptanceCase(unittest.TestCase):
             json.dump(data, handle)
         return path
 
-    def load(self, data, name='manifest.json'):
-        return mf.load_manifest(self.write_json(name, data), canonical_dir=self.canonical_dir, suites=SUITES)
+    def load(self, data, name='manifest.json', suites=SUITES):
+        return mf.load_manifest(self.write_json(name, data), canonical_dir=self.canonical_dir, suites=suites)

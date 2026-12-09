@@ -115,6 +115,12 @@ def _deviations(plan, judgement, generated, labeling):
         for req in manifest.requirements
         if not req.enabled
     ]
+    listed = {req.req_id for req in manifest.requirements}
+    disabled += [
+        {'REQ_ID': entry['REQ_ID'], 'reason': entry['reason'], 'canonical_enabled': True}
+        for entry in labeling.deviations.get('disabled_requirements', [])
+        if entry['REQ_ID'] not in listed
+    ]
     skipped = []
     for req in manifest.requirements:
         for test, reason in judgement.results[req.req_id].skip_reasons.items():
@@ -130,7 +136,7 @@ def _deviations(plan, judgement, generated, labeling):
     return deviations
 
 
-def _suite_runs(execution, attempt, collected):
+def _suite_runs(execution, attempt):
     runs = []
     for order, record in enumerate(execution.records, 1):
         run = record.run
@@ -142,7 +148,7 @@ def _suite_runs(execution, attempt, collected):
                 'installer': run.installer,
                 'tests': None if run.installer else run.tests,
                 'setup_tests': [] if run.installer else run.setup_tests,
-                'unplanned_tests': collected[run.name].unplanned if run.name in collected else [],
+                'selected': run.selected,
                 'status': record.status,
                 'reason': record.reason,
                 'exit_code': record.exit_code,
@@ -158,7 +164,7 @@ def _suite_runs(execution, attempt, collected):
     return runs
 
 
-def build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence=None, collected=None):
+def build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence=None):
     """The summary document of one attempt."""
     manifest = plan.manifest
     label = labeling.label
@@ -204,7 +210,7 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, labelin
             }
             for config in generated
         ],
-        'suite_runs': _suite_runs(execution, attempt, collected or {}),
+        'suite_runs': _suite_runs(execution, attempt),
         'evidence': evidence or {},
     }
 

@@ -82,11 +82,13 @@ class ExecuteCase(AcceptanceCase):
 class TestSuiteCommand(ExecuteCase):
     def test_suite_and_installer_commands(self):
         suite = self.plan.suites[0]
+        suite.selected = ['test_rvs_level_config']
         self.assertEqual(
             ex.suite_command(suite, self.attempt, 'cluster.json'),
             [
                 'run',
                 'rvs_cvs',
+                'test_rvs_level_config',
                 '--cluster_file',
                 os.path.abspath('cluster.json'),
                 '--config_file',
@@ -94,7 +96,6 @@ class TestSuiteCommand(ExecuteCase):
                 '--workspace',
                 os.path.join(self.attempt.path, 'suites', 'rvs_cvs'),
                 f'--junitxml={os.path.join(self.attempt.path, "junit", "rvs_cvs.xml")}',
-                '-ktest_rvs_level_config',
             ],
         )
         self.assertEqual(ex.suite_command(self.plan.installers[0], self.attempt, 'c.json')[-1], '--no-html')

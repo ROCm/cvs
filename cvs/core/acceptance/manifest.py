@@ -404,6 +404,11 @@ def _check_suite_inputs(data):
         for key in ('config_overrides', 'threshold_overrides'):
             if key in block and not isinstance(block[key], dict):
                 problems.append(f'{where}.{key}: must be an object')
+        thresholds = block.get('threshold_overrides')
+        if isinstance(thresholds, dict):
+            for cell, metrics in thresholds.items():
+                if not cell.startswith('_') and not isinstance(metrics, dict):
+                    problems.append(f'{where}.threshold_overrides.{cell}: must map metrics to threshold specs')
     return problems
 
 

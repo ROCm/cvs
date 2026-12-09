@@ -101,7 +101,7 @@ def run_acceptance(args):
             print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
             return EXIT_STOPPED
         say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
-        collected = check_selections(plan, attempt, args.cluster_file)
+        check_selections(plan, attempt, args.cluster_file)
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
@@ -139,7 +139,7 @@ def run_acceptance(args):
         finished.isoformat(timespec='seconds'),
         round((finished - started).total_seconds()),
     )
-    summary = build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence, collected)
+    summary = build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence)
     try:
         write_summary(attempt.summary_path, summary)
     except OSError as exc:
