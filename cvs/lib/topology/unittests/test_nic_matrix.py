@@ -247,6 +247,16 @@ class TestParseResults(unittest.TestCase):
         output = 'banner\nwarmup done\nExecutor: Rank 0 NIC 0 | 94.36 GB/s\ntrailing\nExecutor: Rank 1 NIC 0 | 93.69 GB/s\nbye\n'
         self.assertEqual(len(nic_matrix.parse_results(output, self.pairs)), 2)
 
+    def test_a_count_mismatch_names_the_first_pair_that_went_missing(self):
+        # On a rack-sized matrix the counts alone do not say which pair dropped.
+        pairs = nic_matrix.build_pairs(_inventory(['nodeA', 'nodeB'], nics_per_node=2))
+        output = '\n'.join(f'Executor: Rank {p["src_rank"]} NIC {p["src_nic_index"]} | 94.0 GB/s' for p in pairs[:-1])
+        with self.assertRaises(ValueError) as caught:
+            nic_matrix.parse_results(output, pairs)
+        message = str(caught.exception)
+        self.assertIn(f'{len(pairs) - 1} results for {len(pairs)} transfers', message)
+        self.assertIn('first mismatch at transfer', message)
+
     def test_a_short_read_is_an_error_not_a_partial_matrix(self):
         with self.assertRaises(ValueError):
             nic_matrix.parse_results('Executor: Rank 0 NIC 0 | 94.36 GB/s\n', self.pairs)
