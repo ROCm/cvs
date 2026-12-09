@@ -6,6 +6,29 @@ from cvs.lib.report.rundeck.runtime.cards import graded_heat_class, _heat_style,
 from cvs.lib.report.rundeck.runtime.theme import report_css
 
 
+# Hover cell values, kept beside the shape cases below because the two
+# classes of defect are different. Both gates now call one
+# ``normalize_hover``, so these mainly guard the renderer's use of it: before
+# that, the renderer coerced cells itself and printed the literal text "None"
+# where the dataset builder printed nothing.
+HOVER_CELL_CASES = ([[None, 'x']], [['', 'x']], [[0, 'x']], [[False, 'x']])
+
+# Hover grids of the wrong shape. Both gates reject these, and
+# test_status_matrix_builder imports this list to drive the same cases
+# through the builder. Every entry is wrong for a 1-row, 2-column grid,
+# which is what both files build.
+RAGGED_HOVERS = (
+    [],
+    [["a"]],
+    [["a", "b", "c"]],
+    [["a", "b"], ["c", "d"]],
+    [["a", "b"], "nope"],
+    ["a", "b"],
+    "not-a-grid",
+    {"a": 1},
+)
+
+
 def _dataset():
     return {
         "nodes": ["n1", "n2"],
@@ -225,6 +248,72 @@ class TestStatusMatrixCard(unittest.TestCase):
         html = self._graded_heatmap_html(95, "rainbow")
         self.assertIn("hm-pass", html)
         self.assertNotIn("hm-g", html)
+
+    def _hover_heatmap_html(self, hover):
+        heat = {
+            "name": "proximity",
+            "node": "n1",
+            "unit": "switches",
+            "rows": ["n1"],
+            "cols": ["n2", "n3"],
+            "values": [[3.0, 5.0]],
+        }
+        if hover is not None:
+            heat["hover"] = hover
+        return self.renderer.render_metric_charts({}, {}, {"metrics": [], "series": [], "heatmaps": [heat]})
+
+    def test_hover_text_reaches_the_rendered_cell(self):
+        html = self._hover_heatmap_html([["4.4 us (+2.3 vs baseline)", "6.7 us (+4.6 vs baseline)"]])
+        self.assertIn("title='n1 → n2: 4.4 us (+2.3 vs baseline)'", html)
+        self.assertIn("title='n1 → n3: 6.7 us (+4.6 vs baseline)'", html)
+
+    def test_heatmap_without_hover_renders_no_title_attribute(self):
+        # The regression guard for every deck that does not use hover: an
+        # absent key must leave the cell exactly as it was.
+        self.assertNotIn("title=", self._hover_heatmap_html(None))
+
+    def test_blank_hover_cell_renders_no_title_attribute(self):
+        html = self._hover_heatmap_html([["", "6.7 us"]])
+        self.assertNotIn("title='n1 → n2", html)
+        self.assertIn("title='n1 → n3: 6.7 us'", html)
+
+    def test_ragged_hover_is_ignored_and_the_heatmap_still_renders(self):
+        # The numbers are good data; a malformed optional annotation must not
+        # cost the measurement they came from. Checked here and not only in
+        # the dataset builder because a cluster grid published through _meta
+        # reaches this renderer unvalidated.
+        for ragged in RAGGED_HOVERS:
+            html = self._hover_heatmap_html(ragged)
+            self.assertIn("proximity", html, f'{ragged!r} should still render the heatmap')
+            self.assertNotIn("title=", html, f'{ragged!r} should not reach the cell')
+
+    def test_a_none_cell_renders_no_tooltip(self):
+        # Found in review: the renderer used to str() the cell, so a None
+        # became the literal tooltip "None" while the builder emitted ''.
+        html = self._hover_heatmap_html([[None, 'later']])
+        self.assertNotIn('None', html)
+        self.assertIn("title='n1 → n3: later'", html)
+
+    def test_cell_coercion_matches_the_dataset_builder(self):
+        # Both gates now call the same normalize_hover, so a cell value can
+        # no longer mean one thing on the _meta path and another on the
+        # per-node path. Asserted against the shared rule directly.
+        from cvs.lib.report.render.heatmap_hover import normalize_hover
+
+        for case in HOVER_CELL_CASES:
+            with self.subTest(case=case):
+                shared, problem = normalize_hover(case, 1, 2)
+                self.assertEqual(problem, '')
+                html = self._hover_heatmap_html(case)
+                for col, cell in enumerate(shared[0]):
+                    marker = f"title='n1 → n{col + 2}: {cell}'"
+                    self.assertEqual(marker in html, bool(cell), f'{case} cell {col} disagrees')
+
+    def test_hover_text_is_escaped_into_the_attribute(self):
+        html = self._hover_heatmap_html([["3 µs <b>'quoted'</b>", ""]])
+        self.assertNotIn("<b>", html)
+        self.assertNotIn("'quoted'", html)
+        self.assertIn("&#x27;quoted&#x27;", html)
 
     def test_theme_defines_every_graded_band(self):
         css = report_css()

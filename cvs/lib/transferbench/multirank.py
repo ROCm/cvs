@@ -10,6 +10,7 @@ import re
 import shlex
 
 from cvs.lib import globals
+from cvs.lib.env_lib import ENV_VAR_NAME_RE
 
 log = globals.log
 
@@ -20,8 +21,6 @@ DEFAULT_SOCKET_MASTER_PORT = 31337
 # layer that discards it.
 EXIT_SENTINEL = '__TB_SMOKE_EXIT__'
 EXIT_SENTINEL_RE = re.compile(re.escape(EXIT_SENTINEL) + r'\s*=\s*(?P<code>-?\d+)\s*$', re.MULTILINE)
-
-_ENV_VAR_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 # The sentinel is echoed inside double quotes and later matched as a regex, so
 # it is held to characters that are inert in both.
@@ -48,7 +47,7 @@ def validate_extra_env(extra_env):
 
     normalized = {}
     for key, value in extra_env.items():
-        if not isinstance(key, str) or not _ENV_VAR_NAME_RE.fullmatch(key):
+        if not isinstance(key, str) or not ENV_VAR_NAME_RE.fullmatch(key):
             raise ValueError(f'Invalid environment variable name in extra_env: {key!r}')
         if value is None:
             raise ValueError(f'extra_env[{key!r}] must not be null')
@@ -105,7 +104,7 @@ def render_env_assignments(env):
     """
     rendered = []
     for key, value in env.items():
-        if not isinstance(key, str) or not _ENV_VAR_NAME_RE.fullmatch(key):
+        if not isinstance(key, str) or not ENV_VAR_NAME_RE.fullmatch(key):
             raise ValueError(f'Invalid environment variable name: {key!r}')
         rendered.append(f'{key}={shlex.quote(str(value))}')
     return rendered

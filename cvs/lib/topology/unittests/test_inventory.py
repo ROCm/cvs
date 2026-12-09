@@ -24,6 +24,37 @@ class TestInventory(unittest.TestCase):
         self.assertEqual(result['ionic_1'], {'netdev': 'benic1', 'ipv4': '', 'cidr': ''})
         self.assertEqual(inventory.output_text({'output': 'hello'}), 'hello')
 
+    def test_gid_selection_per_nic(self):
+        roce_v2 = {
+            'gid': '0000:0000:0000:0000:0000:ffff:c000:0201',
+            'gid_type': 'RoCE v2',
+            'link_layer': 'Ethernet',
+        }
+        tables = {'a': {'ionic_0': {3: roce_v2}}}
+        indices, errors = inventory.infer_gid_indices(tables, {'a': ['ionic_0']})
+        self.assertEqual(indices['a']['ionic_0'], '3')
+        self.assertEqual(errors['a'], [])
+
+    def test_gid_selection_failure_names_the_override(self):
+        indices, errors = inventory.infer_gid_indices({}, {'a': ['ionic_0']})
+        self.assertEqual(indices['a'], {})
+        self.assertIn(settings.ENV_GID_INDEX, errors['a'][0])
+
+    def test_gid_override_skips_inference_entirely(self):
+        indices, errors = inventory.infer_gid_indices({}, {'a': ['ionic_0']}, '5')
+        self.assertEqual(indices['a']['ionic_0'], '5')
+        self.assertEqual(errors['a'], [])
+
+    def test_one_unreadable_nic_does_not_cost_the_others(self):
+        # Each NIC is resolved on its own, so a cluster whose NICs disagree
+        # still measures the ones that are readable.
+        roce_v2 = {'gid': '0000:0000:0000:0000:0000:ffff:c000:0201', 'gid_type': 'RoCE v2', 'link_layer': 'Ethernet'}
+        tables = {'a': {'ionic_0': {3: roce_v2}, 'ionic_1': {}}}
+        indices, errors = inventory.infer_gid_indices(tables, {'a': ['ionic_0', 'ionic_1']})
+        self.assertEqual(indices['a'], {'ionic_0': '3'})
+        self.assertEqual(len(errors['a']), 1)
+        self.assertIn('ionic_1', errors['a'][0])
+
     def test_nic_net_probe_and_parse(self):
         cmd = inventory.build_nic_net_cmd(['ionic_0'])
         self.assertIn('/sys/class/infiniband/ionic_0', cmd)

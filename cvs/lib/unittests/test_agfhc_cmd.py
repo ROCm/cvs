@@ -3,15 +3,24 @@ Copyright 2025 Advanced Micro Devices, Inc.
 All rights reserved.
 '''
 
+import os
+import shlex
+import subprocess
+import tempfile
 import unittest
 
+from cvs.lib.agfhc_results import REMOTE_TIMEOUT_MARKER
 from cvs.lib.agfhc_cmd import (
+    RECIPE_NAMES,
     agfhc_command,
     install_command,
     probe_is_writable,
+    recipe_timeout,
     resolve_agfhc_env,
     rootless_install,
+    stop_command,
     uses_output_dir,
+    validate_recipe_timeouts,
 )
 
 
@@ -105,6 +114,110 @@ class TestAgfhcCmd(unittest.TestCase):
         self.assertTrue(probe_is_writable('writable'))
         self.assertFalse(probe_is_writable('not-writable'))
         self.assertFalse(probe_is_writable(''))
+
+
+class TestRecipeTimeout(unittest.TestCase):
+    def test_default_when_not_configured(self):
+        self.assertEqual(recipe_timeout({}, 'hbm_lvl5', 100), 100)
+        self.assertEqual(recipe_timeout({'recipe_timeouts': {}}, 'hbm_lvl5', 100), 100)
+        self.assertEqual(recipe_timeout({'recipe_timeouts': None}, 'hbm_lvl5', 100), 100)
+
+    def test_configured_value_wins_for_its_recipe_only(self):
+        config = {'recipe_timeouts': {'hbm_lvl5': 7200}}
+        self.assertEqual(recipe_timeout(config, 'hbm_lvl5', 100), 7200)
+        self.assertEqual(recipe_timeout(config, 'minihpl', 100), 100)
+
+    def test_invalid_value_raises_naming_the_key(self):
+        for bad in (0, -5, 30, 20, 'abc', '3600', True, [1]):
+            with self.assertRaises(ValueError) as ctx:
+                recipe_timeout({'recipe_timeouts': {'hbm_lvl5': bad}}, 'hbm_lvl5', 100)
+            self.assertIn('agfhc.recipe_timeouts.hbm_lvl5', str(ctx.exception))
+
+
+class TestAgfhcCommandTimeout(unittest.TestCase):
+    def test_no_timeout_leaves_the_launch_unbounded(self):
+        cmd = agfhc_command('', '/opt/amd/agfhc', '-r all_lvl5')
+        self.assertNotIn('timeout -k', cmd)
+        self.assertIn('exec /opt/amd/agfhc/agfhc -r all_lvl5', cmd)
+
+    def test_bound_expires_before_the_transport_timeout(self):
+        cmd = agfhc_command('', '/opt/amd/agfhc', '-r all_lvl5', timeout=3600)
+        self.assertIn('timeout -k 10 3570 bash -c', cmd)
+        self.assertIn(REMOTE_TIMEOUT_MARKER, cmd)
+
+    def test_bound_runs_inside_the_sudo_shell_so_it_can_signal_root_tools(self):
+        cmd = agfhc_command('sudo -n ', '/opt/amd/agfhc', '-r all_lvl5', timeout=3600)
+        self.assertTrue(cmd.startswith('sudo -n bash -c '))
+        script = shlex.split(cmd)[-1]
+        self.assertTrue(script.index('timeout -k') > script.index('export TXB_PATH'))
+        self.assertNotIn('timeout -k', cmd.split('bash -c ', 1)[0])
+
+    def test_timeout_inside_the_margin_is_rejected(self):
+        with self.assertRaises(ValueError):
+            agfhc_command('', '/opt/amd/agfhc', '-v', timeout=30)
+
+    def test_expired_run_is_killed_and_reports_the_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            tool = os.path.join(root, 'agfhc')
+            with open(tool, 'w') as handle:
+                handle.write('#!/bin/bash\nsleep 60\n')
+            os.chmod(tool, 0o700)
+            cmd = agfhc_command('', root, '-r hbm', timeout=31)
+            result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertIn(f'{REMOTE_TIMEOUT_MARKER}1s rc=', result.stdout)
+
+
+class TestValidateRecipeTimeouts(unittest.TestCase):
+    def test_absent_or_empty_is_valid(self):
+        validate_recipe_timeouts({})
+        validate_recipe_timeouts({'recipe_timeouts': None})
+        validate_recipe_timeouts({'recipe_timeouts': {}})
+
+    def test_every_known_recipe_accepts_a_good_value(self):
+        validate_recipe_timeouts({'recipe_timeouts': {name: 43200 for name in RECIPE_NAMES}})
+
+    def test_unknown_recipe_name_is_rejected_and_named(self):
+        with self.assertRaises(ValueError) as ctx:
+            validate_recipe_timeouts({'recipe_timeouts': {'hbm_lvl_5': 3600}})
+        self.assertIn('hbm_lvl_5', str(ctx.exception))
+        self.assertIn('hbm_lvl5', str(ctx.exception))
+
+    def test_non_mapping_is_rejected(self):
+        for bad in ([], [3600], '3600', 3600, True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as ctx:
+                validate_recipe_timeouts({'recipe_timeouts': bad})
+            self.assertIn('agfhc.recipe_timeouts', str(ctx.exception))
+
+    def test_bad_value_for_any_recipe_is_rejected_naming_the_key(self):
+        for bad in (0, -5, 30, 'abc', '3600', True, [1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as ctx:
+                validate_recipe_timeouts({'recipe_timeouts': {'hbm_lvl5': 43200, 'all_perf': bad}})
+            self.assertIn('agfhc.recipe_timeouts.all_perf', str(ctx.exception))
+
+    def test_null_value_keeps_the_default(self):
+        validate_recipe_timeouts({'recipe_timeouts': {'all_perf': None}})
+
+    def test_comment_keys_are_ignored(self):
+        validate_recipe_timeouts({'recipe_timeouts': {'_comment': 'seconds per recipe', 'minihpl': 3600}})
+
+
+class TestStopCommand(unittest.TestCase):
+    def test_targets_the_configured_tool_path_without_matching_itself(self):
+        cmd = stop_command('', '/opt/amd/agfhc/')
+        self.assertTrue(cmd.startswith('bash -c '))
+        self.assertIn('[/]opt/amd/agfhc/agfhc', cmd)
+        self.assertNotIn('pgrep -f /opt/amd/agfhc/agfhc', cmd)
+
+    def test_kills_children_before_the_parent_and_rescans(self):
+        cmd = stop_command('', '/opt/amd/agfhc')
+        self.assertIn('pgrep -P', cmd)
+        self.assertIn('kill -9', cmd)
+        self.assertIn('for round in 1 2 3', cmd)
+
+    def test_sudo_prefix_and_regex_escaping(self):
+        cmd = stop_command('sudo -n ', '/home/first.last/agfhc')
+        self.assertTrue(cmd.startswith('sudo -n bash -c '))
+        self.assertIn(r'[/]home/first\.last/agfhc/agfhc', cmd)
 
 
 if __name__ == '__main__':

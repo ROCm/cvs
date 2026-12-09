@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 import warnings
@@ -6,6 +7,7 @@ from pathlib import Path
 
 from cvs.lib.training.pytorch_vision.utils.config_loader import (
     load_vision_variant,
+    resolve_node_thresholds,
     validate_sweep_selector,
 )
 from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS
@@ -161,6 +163,41 @@ class TestVisionConfigLoader(unittest.TestCase):
         config["training"]["sweeps"][0]["label"] = "cell-w1"
         with self.assertRaisesRegex(ValueError, "names and labels must be distinct"):
             self._load(config=config)
+
+    def test_the_log_bind_follows_a_non_default_log_dir(self):
+        from cvs.lib.utils.config_loader import substitute_config
+
+        config = _config()
+        config["paths"]["log_dir"] = "/shared/project/LOGS"
+        config["container"]["runtime"]["args"]["volumes"] = ["{paths.log_dir}:{paths.log_dir}"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "w1_config.json"
+        path.write_text(json.dumps(config))
+        (Path(tmp.name) / "w1_threshold.json").write_text(json.dumps(_thresholds()))
+        raw, _ = substitute_config(path, {"username": "tester"})
+        self.assertEqual(raw["container"]["runtime"]["args"]["volumes"], ["/shared/project/LOGS:/shared/project/LOGS"])
+
+    def test_threshold_tolerance_and_reference_are_checked_at_load(self):
+        bad_specs = (
+            {"kind": "within", "value": 100, "tolerance_pct": -1},
+            {"kind": "min_ratio", "value": 0.9, "reference": "training.images_per_sec_typo"},
+            {"kind": "min_ratio", "value": 0.9, "reference": "images_per_sec"},
+            {"kind": "within", "by_nodes": {"1": {"value": 100, "tolerance_pct": -1}}},
+        )
+        for spec in bad_specs:
+            with self.subTest(spec=spec):
+                thresholds = _thresholds()
+                thresholds["cell-w1"]["training.images_per_sec"] = spec
+                with self.assertRaises(ValueError):
+                    self._load(thresholds=thresholds)
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.images_per_sec"] = {
+            "kind": "min_ratio",
+            "value": 0.9,
+            "reference": "training.images_per_sec_per_gpu",
+        }
+        self.assertTrue(self._load(thresholds=thresholds))
 
     def test_sweep_label_must_be_one_safe_path_component(self):
         for label in ("../escape", "a/b", "a\\b", ".", "..", "", "bad\nlabel", "x" * 65):
@@ -369,11 +406,112 @@ class TestVisionConfigLoader(unittest.TestCase):
             variant = self._load(config=self._train_5k_config([100, 250, 500, 1000, 2500, 5000]))
         self.assertIn(250, variant.training.milestone_steps)
 
+    def test_rejects_missing_gated_threshold_when_enforced(self):
+        thresholds = _thresholds()
+        next(iter(thresholds.values())).pop("training.images_per_sec")
+        with self.assertRaisesRegex(ValueError, "missing gated-metric"):
+            self._load(thresholds=thresholds)
+
+    def test_rejects_unknown_metric_name(self):
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.top1_acuracy_pct"] = {"kind": "min", "value": 99}
+        with self.assertRaisesRegex(ValueError, r"cell-w1: unknown metric 'training.top1_acuracy_pct'"):
+            self._load(thresholds=thresholds)
+
+    def test_rejects_unknown_metric_name_even_when_record_only(self):
+        config = _config()
+        config["enforce_thresholds"] = False
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["images_per_sec"] = {"kind": "min", "value": 1}
+        with self.assertRaisesRegex(ValueError, "unknown metric 'images_per_sec'"):
+            self._load(config=config, thresholds=thresholds)
+
+    def test_rejects_malformed_specs_naming_cell_and_metric(self):
+        metric = "training.images_per_sec"
+        cases = {
+            "misspelled value": ({"kind": "min", "vaule": 5}, "unknown field"),
+            "missing value": ({"kind": "min"}, "needs"),
+            "string value": ({"kind": "max", "value": "5"}, "must be a number"),
+            "bool value": ({"kind": "max", "value": True}, "must be a number"),
+            "unknown kind": ({"kind": "minimum", "value": 5}, "unknown kind"),
+            "no kind": ({"value": 5}, "no kind"),
+            "within without tolerance": ({"kind": "within", "value": 5}, "tolerance_pct"),
+            "not an object": (5, "must be an object"),
+        }
+        for name, (spec, pattern) in cases.items():
+            with self.subTest(case=name):
+                thresholds = _thresholds()
+                thresholds["cell-w1"][metric] = spec
+                with self.assertRaisesRegex(ValueError, rf"cell-w1 {metric}: .*{pattern}"):
+                    self._load(thresholds=thresholds)
+
+    def test_warns_for_missing_threshold_when_record_only(self):
+        config = _config()
+        config["enforce_thresholds"] = False
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self._load(config=config, thresholds={"unused": {}})
+        self.assertTrue(any("record-only" in str(item.message) for item in caught))
+
     def test_rejects_unfilled_placeholder(self):
         config = _config()
         config["container"]["image"] = "<changeme>"
         with self.assertRaisesRegex(ValueError, "container.image"):
             self._load(config=config)
+
+    def test_shipped_samples_load_once_placeholders_are_filled(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for path in samples.glob("*_threshold.json"):
+            (root / path.name).write_text(path.read_text())
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        for path in configs:
+            raw = path.read_text()
+            filled = root / path.name
+            filled.write_text(re.sub(r"<changeme[^\"]*>", "/filled", raw))
+            nodes = 2 if '"distributed": true' in raw else 1
+            cluster = {"username": "tester", "node_dict": {f"10.0.0.{i}": {} for i in range(nodes)}}
+            with self.subTest(config=path.name):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    load_vision_variant(filled, cluster)
+
+    def test_the_shipped_smoke_container_receives_only_the_dataset_and_the_log_directory(self):
+        from unittest import mock
+
+        from cvs.core.orchestrators.container import ContainerOrchestrator
+        from cvs.core.orchestrators.factory import OrchestratorConfig
+
+        sample = (
+            Path(__file__).resolve().parents[4]
+            / "input"
+            / "config_file"
+            / "training"
+            / "pytorch_vision"
+            / "mi325x_pytorch_vision_resnet50_single_smoke_config.json"
+        )
+        container = json.loads(re.sub(r"<changeme[^\"]*>", "/imagenet", sample.read_text()))["container"]
+        config = OrchestratorConfig(
+            orchestrator="container",
+            node_dict={"10.0.0.1": {}},
+            username="tester",
+            priv_key_file="/dev/null",
+            password=None,
+            head_node_dict={"mgmt_ip": "10.0.0.1"},
+            container=container,
+        )
+        with (
+            mock.patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle"),
+            mock.patch("cvs.core.orchestrators.container.RuntimeFactory"),
+        ):
+            volumes = ContainerOrchestrator(mock.MagicMock(), config).get_volumes()
+        self.assertEqual(len(volumes), 2)
+        self.assertEqual([v for v in volumes if v.endswith(":ro")], ["/imagenet:/datasets/imagenet-1k:ro"])
+        self.assertFalse([v for v in volumes if ".ssh" in v or "host_ssh" in v])
+        self.assertFalse(container["runtime"]["args"]["privileged"])
 
     def test_rejects_the_removed_checkpoint_loss_tolerance_setting(self):
         config = _config()
@@ -392,6 +530,25 @@ class TestVisionConfigLoader(unittest.TestCase):
         config["paths"]["models_dir"] = "<changeme-imagenet-host-path>"
         with self.assertRaisesRegex(ValueError, r"paths\.models_dir"):
             self._load(config=config)
+
+    def test_shipped_samples_name_every_unfilled_field(self):
+        samples = Path(__file__).resolve().parents[4] / "input" / "config_file" / "training" / "pytorch_vision"
+        configs = sorted(samples.glob("*_config.json"))
+        self.assertTrue(configs)
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        for path in configs:
+            raw = path.read_text()
+            if "<changeme" not in raw:
+                continue
+            with self.subTest(config=path.name):
+                with self.assertRaises(ValueError) as caught:
+                    load_vision_variant(path, cluster)
+                message = str(caught.exception)
+                self.assertIn("<changeme", message)
+                self.assertIn("paths.models_dir", message)
+                if '"distributed": true' in raw:
+                    for field in ("NCCL_IB_HCA", "NCCL_IB_GID_INDEX", "NCCL_SOCKET_IFNAME"):
+                        self.assertIn(field, message)
 
     def _task_config(self, task="detection"):
         config = _config()
@@ -469,3 +626,105 @@ class TestSweepSelector(unittest.TestCase):
 
     def test_accepts_selected_subset(self):
         validate_sweep_selector(["w1", "w2"], ["w1"])
+
+
+class TestNodeThresholds(unittest.TestCase):
+    SPEC = {"kind": "min", "by_nodes": {"2": {"value": 4000}, "4": {"value": 3500}}}
+
+    def _resolve(self, spec, num_nodes):
+        cell = resolve_node_thresholds({"cell": {"training.images_per_sec_per_gpu": spec}}, num_nodes)["cell"]
+        return cell["training.images_per_sec_per_gpu"]
+
+    def test_picks_the_entry_for_the_node_count(self):
+        self.assertEqual(self._resolve(self.SPEC, 2), {"kind": "min", "value": 4000})
+        self.assertEqual(self._resolve(self.SPEC, 4), {"kind": "min", "value": 3500})
+
+    def test_uncalibrated_node_count_is_record_only(self):
+        self.assertEqual(self._resolve(self.SPEC, 5), {"kind": "info"})
+
+    def test_uncalibrated_node_count_keeps_a_top_level_value(self):
+        self.assertEqual(self._resolve({**self.SPEC, "value": 3000}, 5), {"kind": "min", "value": 3000})
+
+    def test_plain_specs_pass_through(self):
+        self.assertEqual(self._resolve({"kind": "max", "value": 1}, 4), {"kind": "max", "value": 1})
+
+    def test_rejects_malformed_by_nodes(self):
+        with self.assertRaisesRegex(ValueError, "by_nodes"):
+            self._resolve({"kind": "min", "by_nodes": {"two": {"value": 1}}}, 2)
+        with self.assertRaisesRegex(ValueError, "by_nodes"):
+            self._resolve({"kind": "min", "by_nodes": {"2": 4000}}, 2)
+
+    def test_rejects_a_negative_tolerance_in_a_node_override(self):
+        with self.assertRaisesRegex(ValueError, "tolerance_pct must not be negative"):
+            self._resolve({"kind": "within", "by_nodes": {"2": {"value": 100, "tolerance_pct": -1}}}, 2)
+
+    def test_rejects_node_counts_that_lookup_would_never_match(self):
+        for key in ("02", "0", "-2", "2.0", " 2", "\u0662"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "canonical node counts"):
+                self._resolve({"kind": "min", "by_nodes": {key: {"value": 300}}}, 2)
+
+    def test_a_configured_node_count_always_keeps_its_gate(self):
+        resolved = self._resolve({"kind": "min", "by_nodes": {"2": {"value": 300}}}, 2)
+        self.assertEqual(resolved["kind"], "min")
+        self.assertEqual(resolved["value"], 300)
+
+    def test_listed_topology_with_a_typo_is_an_error_not_record_only(self):
+        spec = {"kind": "min", "by_nodes": {"2": {"vaule": 4000}}}
+        with self.assertRaisesRegex(ValueError, r"by_nodes\[2\].*unknown field"):
+            self._resolve(spec, 2)
+
+    def test_listed_topology_without_a_value_fails_validation(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.images_per_sec"] = {"kind": "min", "by_nodes": {"2": {}}}
+        (root / "w1_config.json").write_text(json.dumps(_config()))
+        (root / "w1_threshold.json").write_text(json.dumps(thresholds))
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        with self.assertRaisesRegex(ValueError, "cell-w1 training.images_per_sec: .*needs"):
+            load_vision_variant(root / "w1_config.json", cluster)
+        # The same file on an uncalibrated topology is the documented record-only fallback.
+        cluster["node_dict"]["10.0.0.3"] = {}
+        variant = load_vision_variant(root / "w1_config.json", cluster)
+        self.assertEqual(variant.thresholds["cell-w1"]["training.images_per_sec"], {"kind": "info"})
+
+    def test_typo_in_an_unselected_topology_is_still_rejected(self):
+        spec = {"kind": "min", "by_nodes": {"2": {"value": 1}, "4": {"vaule": 1}}}
+        with self.assertRaisesRegex(ValueError, r"by_nodes\[4\]"):
+            self._resolve(spec, 2)
+
+    def test_a_misspelled_top_level_field_is_rejected_on_every_topology(self):
+        spec = {"kind": "min", "vaule": 300, "by_nodes": {"2": {"value": 400}}}
+        for nodes in (1, 2, 5):
+            with self.subTest(nodes=nodes), self.assertRaisesRegex(ValueError, "unknown field"):
+                self._resolve(spec, nodes)
+
+    def test_a_bad_top_level_type_is_rejected_before_the_record_only_fallback(self):
+        for spec in (
+            {"kind": "minimum", "by_nodes": {"2": {"value": 400}}},
+            {"kind": "min", "value": "fast", "by_nodes": {"2": {"value": 400}}},
+        ):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                self._resolve(spec, 1)
+
+    def test_a_valid_uncalibrated_topology_stays_record_only(self):
+        # No top-level value is required: it may legitimately come from by_nodes.
+        self.assertEqual(self._resolve({"kind": "min", "by_nodes": {"2": {"value": 400}}}, 1), {"kind": "info"})
+
+    def test_loader_resolves_for_the_cluster_size(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        thresholds = _thresholds()
+        thresholds["cell-w1"]["training.images_per_sec_per_gpu"] = self.SPEC
+        (root / "w1_config.json").write_text(json.dumps(_config()))
+        (root / "w1_threshold.json").write_text(json.dumps(thresholds))
+        cluster = {"username": "tester", "node_dict": {"10.0.0.1": {}, "10.0.0.2": {}}}
+        variant = load_vision_variant(root / "w1_config.json", cluster)
+        spec = variant.thresholds["cell-w1"]["training.images_per_sec_per_gpu"]
+        self.assertEqual(spec, {"kind": "min", "value": 4000})
+
+
+if __name__ == "__main__":
+    unittest.main()

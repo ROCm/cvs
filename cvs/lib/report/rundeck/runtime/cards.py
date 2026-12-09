@@ -15,6 +15,7 @@ from cvs.lib.report.formatting import fmt_num, link_or_text_html
 from cvs.lib.report.inference_payload import sweep_has_multi_shape_comparison
 from cvs.lib.report.render.cell_card import CellCardConfig, CellCardRenderer
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.loss_chart import SERIES_COLORS
 from cvs.lib.report.render.panel_shell import (
     paged_table_html,
@@ -80,6 +81,11 @@ def graded_heat_class(value, threshold):
     it would fall past all three bands and land on the healthy colour, which
     is the most misleading answer available. The same holds for a NaN
     threshold, and for the infinities.
+
+    The three upper bands split the threshold-to-100 span evenly, so the
+    cutpoints move with the threshold rather than being fixed percentages.
+    At the common threshold of 90: g1 below 90, g2 to 93.3, g3 to 96.7, g4
+    above. At a threshold of 60 the same bands are 60, 73.3 and 86.7 wide.
     """
     if not math.isfinite(value) or not math.isfinite(threshold):
         return None
@@ -822,16 +828,30 @@ class DeckCardRenderer:
             corner_html = f"<th class='hm-corner'>{corner}</th>"
         else:
             corner_html = "<th></th>"
+        # A second value per cell, when the data carries one. Rendered as the
+        # cell's tooltip rather than beside the number, because the grid is
+        # already as wide as the cluster. Absent hover emits no attribute at
+        # all, so a deck that does not use it is unchanged.
+        #
+        # Normalized through the shared rule and not re-derived here: this
+        # renderer is the only gate for a cluster grid published through
+        # ``_meta``, which build_status_matrix_datasets copies through
+        # verbatim, so the two must agree on both shape and cell values.
+        hover, _problem = normalize_hover(heat.get("hover"), len(rows), len(cols))
+        hover = hover or []
         header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
         for index, row_name in enumerate(rows):
             row_values = values[index] if index < len(values) and isinstance(values[index], list) else []
+            hover_row = hover[index] if index < len(hover) else []
             cells = []
-            for col_index, _col in enumerate(cols):
+            for col_index, col in enumerate(cols):
                 value = row_values[col_index] if col_index < len(row_values) else None
                 css, style = _heat_style(value, threshold, direction, lo, hi, heat.get("scale"))
                 shown = "—" if value is None else fmt_num(value)
-                cells.append(f"<td class='hm-cell {css}' style='{style}'>{html.escape(shown)}</td>")
+                note = str(hover_row[col_index]) if col_index < len(hover_row) else ""
+                title = f" title='{html.escape(f'{row_name} → {col}: {note}')}'" if note else ""
+                cells.append(f"<td class='hm-cell {css}' style='{style}'{title}>{html.escape(shown)}</td>")
             body.append(f"<tr><th>{html.escape(str(row_name))}</th>{''.join(cells)}</tr>")
         title = str(heat.get("name") or "heatmap")
         if heat.get("node"):

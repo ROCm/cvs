@@ -21,6 +21,8 @@ Rail validation has no configuration fields; CVS infers rails from LLDP neighbou
      - A NIC pair, NIC or node pair measuring below this percentage of the cluster median is flagged and fails the run.
    * - ``traffic_class``
      - ``auto`` or an integer from 0 to 255, passed to TransferBench as ``NIC_TRAFFIC_CLASS``. ``auto`` follows the cluster file's ``NCCL_IB_TC`` when set, so the measurement runs on the class the workload uses.
+   * - ``traceroute``
+     - ``true`` runs ``traceroute`` between NIC addresses alongside the latency measurement and records the hops in ``topology.json``. Off by default. These switches often do not answer traceroute, so it is recorded as supporting evidence and never decides a result.
    * - ``advanced.message_size``
      - Transfer size for the NIC bandwidth measurement. An integer byte count or a number with a ``K``, ``M`` or ``G`` suffix (powers of 1024), as TransferBench reads it. It must be greater than 0 and a multiple of 4 bytes.
    * - ``advanced.queue_pairs``
@@ -64,5 +66,11 @@ The topology suite reads these values on the CVS host. Leave them unset to use d
    * - ``CVS_TOPO_EXPECTED_NICS``
      - Positive integer
      - Backend NICs expected on every node, checked the same way. Unset, the count is detected and only compared across nodes.
+   * - ``CVS_TOPO_GID_INDEX``
+     - Non-negative integer
+     - RDMA GID index for the latency measurement. Unset, CVS picks each NIC's lowest RoCE v2 GID with an IPv4-mapped address, and names this variable for any NIC where it cannot.
+   * - ``CVS_TOPO_LAT_PORT``
+     - Port 1 to 65535
+     - Base TCP port the latency measurement's server side listens on. Default 18515.
 
 The resolved settings table in the report shows each value and its source: ``env`` when set, or ``auto (detected)`` for the expected counts.
