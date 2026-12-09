@@ -26,7 +26,7 @@ from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
 from cvs.core.acceptance.outcome import REQ_DISABLED, judge
 from cvs.core.acceptance.plan import build_plan
-from cvs.core.acceptance.report import REPORT_DIR, build_report, report_available
+from cvs.core.acceptance.report import REPORT_DIR, build_report, report_available, runs_without_deck
 from cvs.core.acceptance.summary import build_summary, write_summary
 from cvs.core.scheduler import is_managed_compute
 
@@ -83,7 +83,7 @@ def prepare(args):
     return cluster, manifest, plan, attempt
 
 
-def report(attempt):
+def report(attempt, execution):
     """Build the consolidated report; a report that fails is a warning, since the summary is already written."""
     try:
         folder, code = build_report(attempt)
@@ -96,6 +96,14 @@ def report(attempt):
         return
     if code == 0:
         say(f'Consolidated report: {folder}')
+        missing = runs_without_deck(attempt, execution)
+        if missing:
+            print(
+                f'WARNING: {", ".join(missing)} left no Run Deck, so the consolidated report does not show it; '
+                'the summary has its results',
+                file=sys.stderr,
+                flush=True,
+            )
     else:
         print(
             f'WARNING: cvs consolidate-report failed (exit {code}); the summary is complete',
@@ -171,7 +179,7 @@ def run_acceptance(args):
         print(f'ERROR: could not write {attempt.summary_path}: {exc}', file=sys.stderr, flush=True)
         return EXIT_INTERRUPTED if execution.interrupted else EXIT_FAILED
     if with_report:
-        report(attempt)
+        report(attempt, execution)
     say()
     say(PREVIEW_NOTICE)
     say(summary['display_verdict'])

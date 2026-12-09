@@ -316,11 +316,22 @@ class TestRun(RunnerCase):
         with (
             mock.patch('cvs.core.acceptance.runner.report_available', return_value=True),
             mock.patch('cvs.core.acceptance.runner.build_report', side_effect=build) as built,
+            mock.patch('cvs.core.acceptance.runner.runs_without_deck', return_value=[]),
         ):
             code, out, _ = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_PASSED)
         built.assert_called_once()
         self.assertIn('Consolidated report: ', out)
+
+    def test_a_run_without_a_run_deck_is_named(self):
+        with (
+            mock.patch('cvs.core.acceptance.runner.report_available', return_value=True),
+            mock.patch('cvs.core.acceptance.runner.build_report', return_value=(os.path.join(self.dir, 'r'), 0)),
+            mock.patch('cvs.core.acceptance.runner.runs_without_deck', return_value=['suite_a']),
+        ):
+            code, _, err = self.run_accept(dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED)
+        self.assertIn('suite_a left no Run Deck, so the consolidated report does not show it', err)
 
     def test_a_failed_report_keeps_the_result(self):
         for effect in ((os.path.join(self.dir, 'r'), 3), OSError('no cvs'), KeyboardInterrupt()):

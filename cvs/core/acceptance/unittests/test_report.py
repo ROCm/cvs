@@ -11,6 +11,51 @@ class FakeAttempt:
         self.path = path
 
 
+class FakeRun:
+    def __init__(self, name, installer=False):
+        self.name = name
+        self.installer = installer
+
+
+class FakeRecord:
+    def __init__(self, name, run_dir, installer=False, started=True):
+        self.run = FakeRun(name, installer)
+        self.run_dir = run_dir
+        self.started = started
+
+
+class FakeExecution:
+    def __init__(self, records):
+        self.records = records
+
+
+class FakeDeck:
+    def __init__(self, source):
+        self.source = source
+
+
+class TestRunsWithoutDeck(unittest.TestCase):
+    def test_runs_whose_folder_holds_no_deck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = {name: os.path.join(tmp, 'suites', name, 'cvs_runs', 'local-1') for name in ('a', 'b', 'c', 'i')}
+            decks = [
+                FakeDeck(os.path.join(dirs['a'], 'a_html', 'a_run_deck.json')),
+                FakeDeck(os.path.join(dirs['b'], 'b_2026-12-08T101500.zip')),
+            ]
+            execution = FakeExecution(
+                [
+                    FakeRecord('i', dirs['i'], installer=True),
+                    FakeRecord('a', dirs['a']),
+                    FakeRecord('b', dirs['b']),
+                    FakeRecord('c', dirs['c']),
+                    FakeRecord('d', None, started=False),
+                ]
+            )
+            with mock.patch.object(rp, 'discover', return_value=(decks, 3)) as found:
+                self.assertEqual(rp.runs_without_deck(FakeAttempt(tmp), execution), ['c'])
+            self.assertEqual(found.call_args[0][0], [rp.Path(tmp)])
+
+
 class TestReport(unittest.TestCase):
     def test_available_when_the_command_answers(self):
         with mock.patch.object(rp, 'capture_cvs', return_value=(0, 'usage')) as capture:

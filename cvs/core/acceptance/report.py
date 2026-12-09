@@ -12,8 +12,10 @@ the summary is the record, and a report that cannot be built does not change any
 '''
 
 import os
+from pathlib import Path
 
 from cvs.core.acceptance.launcher import capture_cvs, run_cvs
+from cvs.lib.report.consolidate.discovery import discover
 
 REPORT_DIR = 'report'
 
@@ -25,6 +27,24 @@ def report_available():
     except OSError:
         return False
     return code == 0
+
+
+def runs_without_deck(attempt, execution):
+    """The suite runs that started but left no Run Deck, which the consolidated report cannot show.
+
+    A suite that fails before it writes its Run Deck is missing from the report, whose overview
+    then reads as if everything shown passed; the summary still holds its results.
+    """
+    decks, _ = discover([Path(attempt.path)], [])
+    sources = [Path(deck.source).resolve() for deck in decks]
+    missing = []
+    for record in execution.records:
+        if record.run.installer or not record.started or not record.run_dir:
+            continue
+        run_dir = Path(record.run_dir).resolve()
+        if not any(run_dir == source.parent or run_dir in source.parents for source in sources):
+            missing.append(record.run.name)
+    return missing
 
 
 def build_report(attempt):
