@@ -635,6 +635,33 @@ class TestPreflightNodeSmokeReporting(unittest.TestCase):
         self.assertTrue("cluster: Host" in html_out or ">Host</td>" in html_out)
 
 
+class TestTier3RankLogsHtml(unittest.TestCase):
+    def _html(self, node_results):
+        from cvs.lib.preflight.report import PreflightReportGenerator
+
+        results = {"skipped": False, "node_results": node_results, "failed_nodes": ["node1"], "dump_path": "/d"}
+        return PreflightReportGenerator(None, {}, config_dict={})._generate_node_smoke_tier3_html(results)
+
+    def test_failed_node_rank_logs_are_in_the_report_and_escaped(self):
+        html_out = self._html(
+            {
+                "node1": {
+                    "status": "FAIL",
+                    "fail_reasons": ["Primus launcher exited with status 134"],
+                    "rank_log_dir": "/d/torchrun_logs/r",
+                    "rank_logs": {"/d/torchrun_logs/r/attempt_0/3/stderr.log": "abort <rccl>"},
+                }
+            }
+        )
+        self.assertIn("Per-rank torchrun logs on node1", html_out)
+        self.assertIn("/d/torchrun_logs/r/attempt_0/3/stderr.log", html_out)
+        self.assertIn("abort &lt;rccl&gt;", html_out)
+
+    def test_nodes_without_rank_logs_add_nothing(self):
+        html_out = self._html({"node1": {"status": "FAIL", "rank_logs": {}}, "node2": {"status": "PASS"}})
+        self.assertNotIn("Per-rank torchrun logs", html_out)
+
+
 class TestTier3WarnSummary(unittest.TestCase):
     def _summary(self, tier3_results):
         from cvs.lib.preflight.report import PreflightReportGenerator

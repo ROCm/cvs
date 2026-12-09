@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +21,7 @@ from cvs.lib.preflight.tier3_info import (
     build_preflight_info_flags,
     build_remote_preflight_info_command,
     parse_preflight_info_output,
+    rank_log_dir,
     resolve_tier3_setting,
 )
 from cvs.lib.preflight.remote_run import EXIT_MARKER, REMOTE_TIMEOUT_MARKER, RUN_TAG_ENV
@@ -99,6 +101,89 @@ class TestBuildPreflightInfoFlags(unittest.TestCase):
             self.assertIn(
                 "timeout -k 5 590 /home/testuser/Primus/runner/primus-cli direct -- preflight", self._remote_cmd(rank)
             )
+
+
+class TestPerRankLogCapture(unittest.TestCase):
+    def _cmd(self, node_rank, run_id="run123"):
+        return build_remote_preflight_info_command(
+            primus_dir="/home/testuser/Primus",
+            venv_activate="/home/testuser/envs/preflight/.venv/bin/activate",
+            node_rank=node_rank,
+            nnodes=2,
+            master_addr="node0",
+            master_port=1234,
+            gpus_per_node=8,
+            dump_path="/tmp/tier3 out",
+            preflight_flags="--host --gpu --network",
+            report_file_name="tier3_info",
+            run_id=run_id,
+            ssh_timeout=600,
+        )
+
+    def test_every_rank_redirects_and_tees_into_a_per_run_log_dir(self):
+        for rank in (0, 1):
+            cmd = self._cmd(rank)
+            self.assertIn("export PET_LOG_DIR='/tmp/tier3 out/torchrun_logs/run123' &&", cmd)
+            self.assertIn("export PET_REDIRECTS=3 &&", cmd)
+            self.assertIn("export PET_TEE=3 &&", cmd)
+
+    def test_rank_log_dir_is_per_run(self):
+        self.assertEqual(rank_log_dir("/d/", "abc"), "/d/torchrun_logs/abc")
+
+    def test_parse_extracts_rank_logs_and_keeps_them_out_of_the_status_parse(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"
+            f"\n{EXIT_MARKER}=134\n"
+            "---CVS_TIER3_RANK_LOG_BEGIN /d/torchrun_logs/r/attempt_0/3/stderr.log---\n"
+            "[Primus:Preflight] FAIL: copied finding\n"
+            "terminate called after throwing an instance\n"
+            "\n"
+            "---CVS_TIER3_RANK_LOG_END---\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(
+            parsed["rank_logs"],
+            {
+                "/d/torchrun_logs/r/attempt_0/3/stderr.log": (
+                    "[Primus:Preflight] FAIL: copied finding\nterminate called after throwing an instance"
+                )
+            },
+        )
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertEqual(parsed["host_statuses"], {})
+        self.assertNotIn("copied finding", parsed["fail_reasons"])
+        self.assertTrue(any("signal 6" in reason for reason in parsed["fail_reasons"]))
+
+    def test_parse_without_rank_logs_returns_empty_dict(self):
+        parsed = parse_preflight_info_output("[Primus:Preflight] checks=host host=node0 status=OK\n")
+        self.assertEqual(parsed["rank_logs"], {})
+
+    def test_failed_node_reports_its_rank_logs_and_log_dir(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+            "node1": (
+                "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n"
+                f"\n{EXIT_MARKER}=134\n"
+                "---CVS_TIER3_RANK_LOG_BEGIN /d/attempt_0/5/stderr.log---\n"
+                "RCCL teardown abort\n\n"
+                "---CVS_TIER3_RANK_LOG_END---\n"
+            ),
+        }
+        cfg = {
+            "tier3_info": {"connectivity_mode": "run", "auto_setup": False, "dump_path": "/d"},
+            "node_smoke": {"primus_dir": "/p", "venv_activate": "/v/bin/activate"},
+        }
+
+        with patch.object(Tier3InfoCheck, "log_error") as log_error, patch.object(Tier3InfoCheck, "log_warning"):
+            results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], cfg).run()
+
+        failed = results["node_results"]["node1"]
+        self.assertEqual(failed["rank_logs"], {"/d/attempt_0/5/stderr.log": "RCCL teardown abort"})
+        self.assertTrue(failed["rank_log_dir"].startswith("/d/torchrun_logs/"))
+        self.assertEqual(results["node_results"]["node0"]["rank_logs"], {})
+        self.assertTrue(any("RCCL teardown abort" in call.args[0] for call in log_error.call_args_list))
 
 
 class TestParsePreflightInfoOutput(unittest.TestCase):
@@ -726,12 +811,14 @@ _WRITE_REPORT = "printf '# Primus Preflight Report\\n' > @REPORT@\n"
 class TestComposedTier3Command(unittest.TestCase):
     """Runs the command build_remote_preflight_info_command composes, against a fake primus-cli."""
 
-    def _launch(self, cli_body, node_rank, ssh_timeout=300):
+    def _launch(self, cli_body, node_rank, ssh_timeout=300, seed=None):
         with tempfile.TemporaryDirectory() as root:
             primus = os.path.join(root, "Primus")
             os.makedirs(os.path.join(primus, "runner"))
             dump = os.path.join(root, "out")
             os.makedirs(dump)
+            if seed:
+                seed(os.path.join(dump, "torchrun_logs"))
             report = os.path.join(dump, "tier3_info.md")
             cli = os.path.join(primus, "runner", "primus-cli")
             with open(cli, "w") as f:
@@ -770,6 +857,57 @@ class TestComposedTier3Command(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn(_REPORT_BEGIN, proc.stdout)
         self.assertIsNone(parse_preflight_info_output(proc.stdout)["report_markdown"])
+
+    _CRASHING_RANK = (
+        'mkdir -p "$PET_LOG_DIR/attempt_0/1"\n'
+        'printf "line1\\nterminate called\\n" > "$PET_LOG_DIR/attempt_0/1/stderr.log"\n'
+        'echo "$PET_REDIRECTS $PET_TEE"\n'
+        "exit 134\n"
+    )
+
+    def test_failed_launch_dumps_per_rank_logs_and_parses_them(self):
+        for rank in (0, 1):
+            proc = self._launch(_STATUS_OK + self._CRASHING_RANK, rank)
+            self.assertEqual(proc.returncode, 134)
+            self.assertIn("3 3", proc.stdout)
+            parsed = parse_preflight_info_output(proc.stdout)
+            self.assertEqual(parsed["status"], "FAIL")
+            self.assertEqual(list(parsed["rank_logs"].values()), ["line1\nterminate called"])
+            (path,) = parsed["rank_logs"]
+            self.assertTrue(path.endswith("/torchrun_logs/run123/attempt_0/1/stderr.log"))
+
+    def test_failed_launch_skips_empty_rank_logs(self):
+        body = (
+            'mkdir -p "$PET_LOG_DIR/attempt_0/0" "$PET_LOG_DIR/attempt_0/1"\n'
+            ': > "$PET_LOG_DIR/attempt_0/0/stdout.log"\n'
+            'echo boom > "$PET_LOG_DIR/attempt_0/1/stderr.log"\n'
+            "exit 134\n"
+        )
+        parsed = parse_preflight_info_output(self._launch(_STATUS_OK + body, 0).stdout)
+        self.assertEqual(list(parsed["rank_logs"].values()), ["boom"])
+
+    def test_launch_removes_only_log_dirs_older_than_the_retention_window(self):
+        def seed(root):
+            for name, age_days in (("old_run", 30), ("recent_run", 1)):
+                os.makedirs(os.path.join(root, name))
+                stamp = time.time() - age_days * 86400
+                os.utime(os.path.join(root, name), (stamp, stamp))
+
+        proc = self._launch('ls "$(dirname "$PET_LOG_DIR")"\n', 0, seed=seed)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("recent_run", proc.stdout)
+        self.assertNotIn("old_run", proc.stdout)
+
+    def test_launch_with_no_log_root_yet_still_runs(self):
+        proc = self._launch(_SHOW_ENV, 0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("run_tag=run123", proc.stdout)
+
+    def test_passing_launch_does_not_dump_rank_logs(self):
+        body = 'mkdir -p "$PET_LOG_DIR/attempt_0/0"\necho ok > "$PET_LOG_DIR/attempt_0/0/stdout.log"\n'
+        proc = self._launch(_STATUS_OK + body, 0)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("CVS_TIER3_RANK_LOG", proc.stdout)
 
     def test_launcher_gets_the_run_tag_and_distributed_environment(self):
         for rank in (0, 1):
