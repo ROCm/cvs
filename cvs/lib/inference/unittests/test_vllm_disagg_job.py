@@ -6,7 +6,7 @@ from unittest import mock
 
 from cvs.lib.inference import vllm_disagg_job
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
-from cvs.lib.inference.utils.vllm_config_loader import load_variant
+from cvs.lib.inference.utils.vllm_config_loader import CONNECTOR_BY_BACKEND, load_variant
 from cvs.lib.inference.vllm_disagg_job import ScopedOrch, VllmDisaggJob, is_disaggregated
 from cvs.lib.inference.vllm_topology import EffectiveVllmTopology, resolve_vllm_topology
 from cvs.unittests.support import write_filled_config
@@ -20,6 +20,7 @@ SHIPPED = (
     / "mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json"
 )
 PREFILL, DECODE = "10.0.0.1", "10.0.0.2"
+BACKEND_OF = {connector: backend for backend, connector in CONNECTOR_BY_BACKEND.items()}
 
 
 class ScriptedOrch(FakeOrch):
@@ -71,7 +72,7 @@ def load_config(connector=None, **server_overrides):
         config = load_variant(write_filled_config(SHIPPED, tmp), {"username": "u"}, warn=False)
     config.server_params.engine_args = {**config.server_params.engine_args, **server_overrides}
     if connector is not None:
-        config.server_params.kv_connector = connector
+        config.server_params.kv_transfer_backend = BACKEND_OF[connector]
     topology = resolve_vllm_topology("disaggregated", config, [PREFILL, DECODE])
     config.bind_effective_topology(topology, suite="disaggregated")
     return config
@@ -167,7 +168,7 @@ class TestKvTransferConfig(unittest.TestCase):
 
     def test_nixl_sets_only_the_connector_and_role(self):
         server = load_config().server_params
-        self.assertEqual(server.kv_connector, "NixlConnector")
+        self.assertEqual(server.kv_transfer_backend, "nixl")
         self.assertEqual(
             vllm_disagg_job.kv_transfer_config(server, "decode", PREFILL),
             {"kv_connector": "NixlConnector", "kv_role": "kv_consumer"},

@@ -314,7 +314,7 @@ MoRI check
 The stage fails when a node cannot import ``mori``, and the later stages are skipped, so the servers are never launched. The failure names the node and what needs ``mori``, and says the image must ship the ``amd_mori`` package. The check runs when either of these applies; otherwise the stage skips:
 
 - wide-EP is on in ``vllm_distributed`` or ``vllm_disagg_distributed`` and ``engine_args.all2all_backend`` is a MoRI backend, such as ``mori_high_throughput``;
-- ``vllm_disagg_distributed`` has ``server_params.kv_connector`` set to ``MoRIIOConnector``, with or without wide-EP.
+- ``vllm_disagg_distributed`` has ``server_params.kv_transfer_backend`` set to ``mori`` (``MoRIIOConnector``), with or without wide-EP.
 
 Use an image that ships ``amd_mori``.
 
@@ -662,18 +662,14 @@ SGLang uses for its disaggregated keys.
    * - Key
      - Default
      - Description
-   * - ``server_params.prefill_nnodes``
+   * - ``server_params.kv_transfer_backend``
      - null
-     - Hosts in the prefill group, taken from the front of the host list. Null splits
-       the hosts in half and needs an even host count. It must leave at least one host
-       for each role. Other suites reject it.
-   * - ``server_params.kv_connector``
-     - ``MoRIIOConnector``
-     - KV-cache transfer connector for both roles: ``MoRIIOConnector``,
-       ``MooncakeConnector`` or ``NixlConnector``. CVS writes each role's
-       ``kv_transfer_config`` from this key, so ``kv_transfer_config`` in any
-       ``engine_args`` field is rejected. ``MooncakeConnector`` is not in the
-       supported image, so the shipped config does not use it.
+     - KV-cache transfer backend for both roles, required for a disaggregated run:
+       ``nixl`` (NixlConnector), ``mori`` (MoRIIOConnector) or ``mooncake``
+       (MooncakeConnector). CVS writes each role's ``kv_transfer_config`` from this
+       key, so ``kv_transfer_config`` in any ``engine_args`` field is rejected. The
+       shipped config sets ``nixl``. ``mooncake`` is not in the supported image, so the
+       shipped config does not use it.
    * - ``server_params.kv_connector_extra_config``
      - ``{}``
      - Connector options, written under ``kv_connector_extra_config``. With
@@ -708,7 +704,7 @@ SGLang uses for its disaggregated keys.
 
 The suite checks the connector settings before it starts a container: with
 MoRIIOConnector, the CVS proxy registers one host per role, so each role runs on one
-host; MooncakeConnector and NixlConnector allow several. CVS checks that the ports of the connector ``kv_connector`` names differ from each
+host; MooncakeConnector and NixlConnector allow several. CVS checks that the ports of the connector ``kv_transfer_backend`` names differ from each
 other and from ``server_params.port``, ``prefill_port`` and ``decode_port``. Ports that belong
 to the other connectors are not checked, so update them if you switch connectors. A role with
 more than one host follows the multi-host rules in :ref:`vllm-backends`, and

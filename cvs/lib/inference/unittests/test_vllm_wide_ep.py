@@ -106,8 +106,8 @@ class TestMoriFailures(unittest.TestCase):
         bad = {"output": "ModuleNotFoundError", "exit_code": 1}
         default = vllm_wide_ep.mori_failures({"node-a": bad})
         self.assertIn("for the MoRI all2all backend", default[0])
-        named = vllm_wide_ep.mori_failures({"node-a": bad}, "server_params.kv_connector MoRIIOConnector")
-        self.assertIn("for server_params.kv_connector MoRIIOConnector", named[0])
+        named = vllm_wide_ep.mori_failures({"node-a": bad}, "server_params.kv_transfer_backend mori")
+        self.assertIn("for server_params.kv_transfer_backend mori", named[0])
         self.assertNotIn("all2all", named[0])
 
     def test_missing_exit_code_fails_the_node(self):

@@ -1,10 +1,10 @@
 '''Disaggregated prefill/decode vLLM benchmark suite.
 
-The orchestrator hosts split in two: the first `server_params.prefill_nnodes`
-hosts (half of them when it is null) serve the prefill instance and the rest
-serve the decode instance. A proxy on the first prefill host takes the client
-requests, runs each prompt on the prefill instance and hands the KV cache to the
-decode instance over the `server_params.kv_connector` connector.
+The orchestrator hosts split in half: the first half serves the prefill instance
+and the second half serves the decode instance. A proxy on the first prefill host
+takes the client requests, runs each prompt on the prefill instance and hands the
+KV cache to the decode instance over the connector that
+`server_params.kv_transfer_backend` names.
 
 Run:
   cvs run vllm_disagg_distributed \\

@@ -10,10 +10,10 @@ import pytest
 
 from cvs.lib.inference.utils.vllm_config_loader import load_variant
 from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
-from cvs.unittests.support import write_filled_config
 from cvs.lib.report import benchmark_metric_registry as registry
 from cvs.lib.report.render.perf_metric_table import is_benchmark_metrics_extra
 from cvs.tests.inference.vllm import conftest as vllm_conftest
+from cvs.unittests.support import write_filled_config
 
 
 class _FakeStash(dict):
@@ -148,17 +148,17 @@ SHIPPED_DISAGGREGATED = (
 )
 
 
-def disaggregated_variant(kv_connector):
+def disaggregated_variant(kv_transfer_backend):
     with tempfile.TemporaryDirectory() as tmp:
         variant = load_variant(write_filled_config(SHIPPED_DISAGGREGATED, tmp), {"username": "u"}, warn=False)
-    variant.server_params.kv_connector = kv_connector
+    variant.server_params.kv_transfer_backend = kv_transfer_backend
     return variant
 
 
 class TestDisaggregatedConnectorCheck(unittest.TestCase):
     """The fixture runs the variant's own connector check, so these tests keep it real."""
 
-    def targets(self, kv_connector, decode_hosts):
+    def targets(self, kv_transfer_backend, decode_hosts):
         topology = EffectiveDisaggTopology(
             prefill=EffectiveVllmTopology("distributed", ("node-a",), 1),
             decode=EffectiveVllmTopology("distributed", decode_hosts, 1),
@@ -168,18 +168,18 @@ class TestDisaggregatedConnectorCheck(unittest.TestCase):
             mock.patch.object(vllm_conftest, "bind_runtime_provenance"),
         ):
             return vllm_conftest.vllm_targets.__wrapped__(
-                SimpleNamespace(hosts=[]), disaggregated_variant(kv_connector), "disaggregated"
+                SimpleNamespace(hosts=[]), disaggregated_variant(kv_transfer_backend), "disaggregated"
             )
 
     def test_moriio_with_a_role_on_several_hosts_stops_the_run(self):
         with self.assertRaisesRegex(pytest.fail.Exception, "MoRIIOConnector serves one host per role.*decode role"):
-            self.targets("MoRIIOConnector", ("node-b", "node-c"))
+            self.targets("mori", ("node-b", "node-c"))
 
     def test_moriio_with_one_host_per_role_passes(self):
-        self.assertEqual(self.targets("MoRIIOConnector", ("node-b",)), (("node-a",), ("node-b",)))
+        self.assertEqual(self.targets("mori", ("node-b",)), (("node-a",), ("node-b",)))
 
     def test_nixl_serves_roles_on_several_hosts(self):
-        self.assertEqual(self.targets("NixlConnector", ("node-b", "node-c")), (("node-a",), ("node-b", "node-c")))
+        self.assertEqual(self.targets("nixl", ("node-b", "node-c")), (("node-a",), ("node-b", "node-c")))
 
 
 if __name__ == '__main__':

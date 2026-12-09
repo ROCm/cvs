@@ -3,7 +3,7 @@ import types
 import unittest
 
 from cvs.lib.inference import vllm_disagg_proxy
-from cvs.lib.inference.utils.vllm_config_loader import DISAGG_KV_CONNECTORS
+from cvs.lib.inference.utils.vllm_config_loader import CONNECTOR_BY_BACKEND
 
 PREFILL = {
     "zmq_address": "host:10.0.0.1,handshake:6301,notify:61005",
@@ -330,7 +330,7 @@ class TestProxyScript(unittest.TestCase):
         self.assertNotIn("import cvs", vllm_disagg_proxy.proxy_script())
 
     def test_proxy_speaks_the_connectors_the_config_allows(self):
-        self.assertEqual(set(vllm_disagg_proxy.CONNECTORS), set(DISAGG_KV_CONNECTORS))
+        self.assertEqual(set(vllm_disagg_proxy.CONNECTORS), set(CONNECTOR_BY_BACKEND.values()))
 
 
 if __name__ == "__main__":

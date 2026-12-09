@@ -8,8 +8,7 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import MORIIO_CONNECTOR, load_variant
-from cvs.parsers.schemas import container_ib_hcas
+from cvs.lib.inference.utils.vllm_config_loader import MORIIO_CONNECTOR, connector_of, load_variant
 from cvs.lib.inference.utils.vllm_metrics import (
     METRIC_REGISTRY,
     VLLM_RESULTS_COLUMNS,
@@ -31,15 +30,15 @@ from cvs.lib.inference.vllm_wide_ep import (
     wide_ep_gpu_failures,
     wide_ep_uses_mori,
 )
+from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
+from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
 from cvs.lib.utils.gpu import (
     agg_readings,
     capture_gpu_metrics,
     start_gpu_poller,
     stop_and_collect_gpu_poller,
 )
-from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
-from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
-
+from cvs.parsers.schemas import container_ib_hcas
 
 log = globals.log
 
@@ -110,8 +109,8 @@ def _mori_needed_by(variant_config):
     needed_by = []
     if wide_ep_enabled(variant_config) and wide_ep_uses_mori(variant_config):
         needed_by.append("the MoRI all2all backend")
-    if is_disaggregated(variant_config) and variant_config.server_params.kv_connector == MORIIO_CONNECTOR:
-        needed_by.append(f"server_params.kv_connector {MORIIO_CONNECTOR}")
+    if is_disaggregated(variant_config) and connector_of(variant_config.server_params) == MORIIO_CONNECTOR:
+        needed_by.append("server_params.kv_transfer_backend mori")
     return needed_by
 
 

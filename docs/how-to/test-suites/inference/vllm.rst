@@ -346,10 +346,10 @@ continues and logs a warning.
 Disaggregated prefill and decode
 ================================
 
-``vllm_disagg_distributed`` serves prefill and decode on separate hosts. The first
-``server_params.prefill_nnodes`` cluster hosts run one prefill instance and the rest run
-one decode instance. When ``prefill_nnodes`` is ``null``, the hosts split in half,
-which needs an even host count. Each instance is configured like a ``vllm_distributed``
+``vllm_disagg_distributed`` serves prefill and decode on separate hosts. The first half
+of the cluster hosts runs one prefill instance and the second half runs one decode
+instance, so the host count must be even. ``server_params.prefill_nnodes`` is refused for
+vLLM. Each instance is configured like a ``vllm_distributed``
 service, so a role with more than one host needs ``server_params.pp`` greater than 1
 (or data parallelism) and ``container.env.NCCL_SOCKET_IFNAME``, as in
 :ref:`vllm-multinode-requirements`.
@@ -358,16 +358,16 @@ A proxy on the first prefill host listens on ``server_params.port``. It runs eac
 request on the prefill instance and sends it on to the decode instance together with
 the KV-cache transfer parameters the prefill instance returned. The benchmark client and
 the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
-named by ``server_params.kv_connector``: ``NixlConnector`` (the shipped default, which
-needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`` (which
-needs ``amd_mori`` in the image). ``MooncakeConnector`` is not in the supported image,
-so use it only with an image that ships ``mooncake-transfer-engine``.
+that ``server_params.kv_transfer_backend`` names: ``nixl`` for ``NixlConnector`` (the
+shipped default, which needs the ROCm NIXL package with UCX in the container image),
+``mori`` for ``MoRIIOConnector`` (which needs ``amd_mori`` in the image), or ``mooncake``
+for ``MooncakeConnector``, which needs an image that ships ``mooncake-transfer-engine``.
 
 Copy and edit the DeepSeek-R1-0528 pair as described in :ref:`vllm-set-up-config`, and
 start it with the command in :ref:`vllm-run-tests`.
 
 ``server_params.engine_args`` applies to both instances and must not set
-``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_connector``.
+``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_transfer_backend``.
 The disaggregated keys sit in ``server_params`` beside the shared fields.
 ``server_params.prefill_port`` and ``decode_port`` give each role its own port,
 ``prefill_engine_args`` and ``decode_engine_args`` add role-specific options, for example

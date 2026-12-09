@@ -19,7 +19,12 @@ import shlex
 import time
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import MOONCAKE_CONNECTOR, MORIIO_CONNECTOR, NIXL_CONNECTOR
+from cvs.lib.inference.utils.vllm_config_loader import (
+    MOONCAKE_CONNECTOR,
+    MORIIO_CONNECTOR,
+    NIXL_CONNECTOR,
+    connector_of,
+)
 from cvs.lib.inference.vllm_disagg_proxy import proxy_script
 from cvs.lib.inference.vllm_job import VllmJob
 from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
@@ -36,9 +41,10 @@ def is_disaggregated(variant):
 
 
 def kv_transfer_config(server, role, proxy_host):
-    """The ``--kv-transfer-config`` of one role for ``server.kv_connector``; ``proxy_host`` is the proxy's host."""
+    """The ``--kv-transfer-config`` of one role for the connector ``server`` names; ``proxy_host`` is the proxy's host."""
+    connector = connector_of(server)
     extra = dict(server.kv_connector_extra_config)
-    if server.kv_connector == MORIIO_CONNECTOR:
+    if connector == MORIIO_CONNECTOR:
         extra.update(
             proxy_ip=proxy_host,
             proxy_ping_port=str(server.proxy_ping_port),
@@ -46,17 +52,18 @@ def kv_transfer_config(server, role, proxy_host):
             handshake_port=str(server.handshake_port),
             notify_port=str(server.notify_port),
         )
-    config = {"kv_connector": server.kv_connector, "kv_role": KV_ROLES[role]}
+    config = {"kv_connector": connector, "kv_role": KV_ROLES[role]}
     if extra:
         config["kv_connector_extra_config"] = extra
     return config
 
 
 def role_env(server, role):
-    """The server environment one role needs for ``server.kv_connector``."""
-    if server.kv_connector == MOONCAKE_CONNECTOR and role == "prefill":
+    """The server environment one role needs for the connector ``server`` names."""
+    connector = connector_of(server)
+    if connector == MOONCAKE_CONNECTOR and role == "prefill":
         return {"VLLM_MOONCAKE_BOOTSTRAP_PORT": str(server.bootstrap_port)}
-    if server.kv_connector == NIXL_CONNECTOR:
+    if connector == NIXL_CONNECTOR:
         return {"VLLM_NIXL_SIDE_CHANNEL_PORT": str(server.side_channel_port)}
     return {}
 
@@ -88,7 +95,7 @@ class _RoleJob(VllmJob):
 
     def _launch_env(self, host):
         # The other role connects to this address, so it must be the host's own and not vLLM's localhost default.
-        if self.variant.server_params.kv_connector == NIXL_CONNECTOR:
+        if connector_of(self.variant.server_params) == NIXL_CONNECTOR:
             return {"VLLM_NIXL_SIDE_CHANNEL_HOST": host}
         return {}
 
@@ -133,7 +140,7 @@ class VllmDisaggJob:
             "ib_hcas": ib_hcas,
         }
         server = variant.server_params
-        self.connector = server.kv_connector
+        self.connector = connector_of(server)
         self.bootstrap_port = server.bootstrap_port
         self.ping_port = server.proxy_ping_port
         self.prefill = self._role_job("prefill", topology.prefill, log_subdir, common)

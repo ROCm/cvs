@@ -61,13 +61,13 @@
       },
       "_comment": "Docker runtime and launch arguments applied on every participating node."
     },
-    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_connector names (NixlConnector needs the ROCm NIXL package with UCX; MoRIIOConnector needs amd_mori; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
+    "_comment_image": "Use a compatible ROCm vLLM image with support for this checkpoint, the KV connector that server_params.kv_transfer_backend names (NixlConnector needs the ROCm NIXL package with UCX; MoRIIOConnector needs amd_mori; MooncakeConnector needs mooncake-transfer-engine) and the selected backends; options and checkpoint support are version dependent.",
     "_comment_gpu_arch": "These backend settings follow the MI325X (gfx942) distributed config; revalidate them before using another GPU architecture."
   },
   "server_params": {
-    "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in prefill_engine_args or decode_engine_args. CVS writes each role's kv_transfer_config from kv_connector, so do not set kv_transfer_config in engine_args.",
-    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_connector is NixlConnector, MoRIIOConnector or MooncakeConnector. NixlConnector serves each instance's side channel from side_channel_port. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
-    "_comment_roles": "The first half of the cluster hosts serves prefill and the second half serves decode; set prefill_nnodes for an uneven split. tp, pp, dp and ep apply to each instance, so tp is the GPU count of one role and the cell keys carry it.",
+    "_comment": "Shared by the prefill and decode instances; every other vllm serve option goes in engine_args, in snake_case. Each role's own options go in prefill_engine_args or decode_engine_args. CVS writes each role's kv_transfer_config from kv_transfer_backend, so do not set kv_transfer_config in engine_args.",
+    "_comment_disaggregation": "port is the proxy the benchmark client and accuracy tasks use; prefill_port and decode_port are each instance's vllm serve port. kv_transfer_backend is nixl (NixlConnector), mori (MoRIIOConnector) or mooncake (MooncakeConnector). NixlConnector serves each instance's side channel from side_channel_port. MoRIIOConnector registers the instances with the proxy on proxy_ping_port and uses handshake_port and notify_port on every node as first ports; it serves one host per role. MooncakeConnector reads bootstrap_port, the prefill instance's bootstrap server port. Connector options such as read_mode, backend or host_ip (MoRIIOConnector) and num_workers (MooncakeConnector) go in kv_connector_extra_config.",
+    "_comment_roles": "The first half of the cluster hosts serves prefill and the second half serves decode, so the host count must be even. tp, pp, dp and ep apply to each instance, so tp is the GPU count of one role and the cell keys carry it.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
     "model": "<changeme>",
     "tp": 8,
@@ -79,8 +79,8 @@
       "trust_remote_code": true,
       "gpu_memory_utilization": 0.50
     },
-    "_comment_kv_connector": "NixlConnector is the shipped default. Switch to MoRIIOConnector only on images that ship amd_mori.",
-    "kv_connector": "NixlConnector",
+    "_comment_kv_transfer_backend": "nixl is the shipped default. Switch to mori only on images that ship amd_mori.",
+    "kv_transfer_backend": "nixl",
     "kv_connector_extra_config": {},
     "prefill_port": 8100,
     "decode_port": 8200,
