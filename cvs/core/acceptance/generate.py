@@ -20,7 +20,7 @@ import json
 import os
 import re
 
-from cvs.core.acceptance.launcher import run_cvs
+from cvs.core.acceptance.launcher import generator_environment, run_cvs
 from cvs.core.acceptance.manifest import is_pending, resolve_config_file
 from cvs.input.generate.suite_config_json import (
     THRESHOLD_KEY,
@@ -316,6 +316,7 @@ def generate_configs(plan, attempt, facts):
             result.override_file,
             '--output',
             result.output,
+            env=generator_environment(),
         )
         if result.exit_code not in GENERATOR_OK:
             raise GenerateError(

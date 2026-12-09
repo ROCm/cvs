@@ -58,8 +58,14 @@ class TestLauncher(unittest.TestCase):
     def test_command_and_exit_code(self):
         process = self.popen([2])
         self.assertEqual(launcher.run_cvs('generate', 'x', 3), 2)
-        launcher.subprocess.Popen.assert_called_once_with(['/v/bin/cvs', 'generate', 'x', '3'])
+        launcher.subprocess.Popen.assert_called_once_with(['/v/bin/cvs', 'generate', 'x', '3'], env=None)
         process.send_signal.assert_not_called()
+
+    def test_generator_environment_sets_cvs_beta(self):
+        with mock.patch.dict(os.environ, {'CVS_BETA': '', 'KEEP': 'yes'}):
+            env = launcher.generator_environment()
+            self.assertEqual(os.environ['CVS_BETA'], '')
+        self.assertEqual((env['CVS_BETA'], env['KEEP']), ('1', 'yes'))
 
     def test_ctrl_c_lets_the_child_stop_on_its_own(self):
         process = self.popen([KeyboardInterrupt, 0])

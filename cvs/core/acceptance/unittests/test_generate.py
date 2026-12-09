@@ -21,7 +21,9 @@ class FakeFacts:
 def in_process_generator(calls):
     """Stand in for the cvs process by calling the real generator in this process."""
 
-    def run(*args):
+    def run(*args, env=None):
+        if (env or {}).get('CVS_BETA') != '1':
+            raise AssertionError('cvs generate must run with CVS_BETA=1')
         calls.append(args)
         value = {flag: args[args.index(flag) + 1] for flag in ('--base_json', '--detected_config', '--override_config')}
         try:
@@ -183,11 +185,11 @@ class TestGenerateConfigs(GenerateCase):
 
     def test_generator_failure_stops(self):
         with self.assertRaises(gen.GenerateError) as ctx:
-            self.generate(runner=lambda *args: 1)
+            self.generate(runner=lambda *args, env=None: 1)
         self.assertIn('failed for b_config.json (exit 1)', str(ctx.exception))
 
     def test_exit_two_is_not_a_failure(self):
-        _, generated, _ = self.generate(runner=lambda *args: 2)
+        _, generated, _ = self.generate(runner=lambda *args, env=None: 2)
         self.assertEqual([g.exit_code for g in generated], [2, 2])
 
     def test_two_spellings_of_one_field_stop_cleanly(self):

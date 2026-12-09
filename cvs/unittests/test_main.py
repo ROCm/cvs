@@ -73,6 +73,13 @@ class TestMain(unittest.TestCase):
         plugin_names = [plugin.get_name() for plugin in plugins]
         self.assertEqual(plugin_names, self.expected_ordered_plugins)
 
+    def test_accept_is_shown_only_with_cvs_preview(self):
+        plugins = main.discover_plugins()
+        for value, shown in (("", False), ("1", True)):
+            with self.subTest(CVS_PREVIEW=value), patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": value}):
+                names = [plugin.get_name() for plugin in main.visible_plugins(plugins, "cvs")]
+                self.assertEqual("accept" in names, shown)
+
     @patch("cvs.main.pkgutil.iter_modules")
     def test_partial_loading_of_plugins(self, mock_iter_modules):
         """Test plugin loading with partial import errors"""

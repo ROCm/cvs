@@ -42,9 +42,9 @@ class RunnerCase(AcceptanceCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def fake_cvs(self, *args):
+    def fake_cvs(self, *args, env=None):
         if args[:2] == ('generate', 'suite_config_json'):
-            return self.generator(*args)
+            return self.generator(*args, env=env)
         self.cvs_calls.append(args)
         if args[:2] == ('generate', 'detected_config_json'):
             with open(args[args.index('-o') + 1], 'w', encoding='utf-8') as handle:
@@ -195,14 +195,14 @@ class TestStops(RunnerCase):
 
 
 class TestRun(RunnerCase):
-    def fake_cvs(self, *args):
+    def fake_cvs(self, *args, env=None):
         if args[0] == 'run':
             self.cvs_calls.append(args)
             junit = next(a for a in args if a.startswith('--junitxml=')).split('=', 1)[1]
             with open(junit, 'w', encoding='utf-8') as handle:
                 handle.write(junit_xml([('test_a', self.outcome, 'boom')]))
             return self.exit_code
-        return super().fake_cvs(*args)
+        return super().fake_cvs(*args, env=env)
 
     def setUp(self):
         self.exit_code = 0

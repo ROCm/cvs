@@ -38,13 +38,21 @@ def cvs_command(*args):
     return [cvs_executable(), *[str(arg) for arg in args]]
 
 
-def run_cvs(*args):
+def generator_environment():
+    """This environment with CVS_BETA set, for the ``cvs generate`` steps.
+
+    The generators cvs accept calls may be beta commands, which cvs hides unless CVS_BETA is set.
+    """
+    return {**os.environ, 'CVS_BETA': '1'}
+
+
+def run_cvs(*args, env=None):
     """Run ``cvs <args>`` with the console passed through and return its exit code.
 
     On Ctrl-C the child is given time to stop on its own, so a suite can still write its
     results, then KeyboardInterrupt is raised again for the caller to record.
     """
-    process = subprocess.Popen(cvs_command(*args))  # nosec B603 - fixed executable, argument list
+    process = subprocess.Popen(cvs_command(*args), env=env)  # nosec B603 - fixed executable, argument list
     try:
         return process.wait()
     except KeyboardInterrupt:

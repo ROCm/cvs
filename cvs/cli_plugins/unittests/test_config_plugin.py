@@ -4,12 +4,14 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 import cvs.main as main
 from cvs.cli_plugins.config_plugin import ConfigPlugin
 from cvs.unittests.support import TMP
 
 
+@mock.patch.dict(os.environ, {"CVS_PREVIEW": "1"})
 class TestConfigPlugin(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -110,6 +112,15 @@ class TestConfigPlugin(unittest.TestCase):
         output = captured.getvalue()
         self.assertIn("mi325x_acceptance_manifest_v1.json", output)
         self.assertNotIn("host_config.json", output)
+
+    def test_acceptance_manifests_hidden_without_cvs_preview(self):
+        captured = io.StringIO()
+        with mock.patch.dict(os.environ, {"CVS_PREVIEW": ""}), redirect_stdout(captured):
+            self.plugin.run(argparse.Namespace(config_command="list-dirs", path=""))
+            self.plugin.run(argparse.Namespace(config_command="list", path="acceptance_manifest"))
+        output = captured.getvalue()
+        self.assertNotIn("acceptance_manifest", output)
+        self.assertNotIn("mi325x_acceptance_manifest_v1.json", output)
 
     def test_copy_with_a_root_prefix(self):
         for path, name in (
