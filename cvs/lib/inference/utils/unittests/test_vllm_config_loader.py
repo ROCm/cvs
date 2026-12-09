@@ -148,13 +148,6 @@ class TestVllmConfigModel(unittest.TestCase):
             "benchmark_params.scaling_baseline_output_throughput": {
                 "benchmark_params": {"num_prompts": 320, "scaling_baseline_output_throughput": 900.0}
             },
-            "server_params.prefill_nnodes": {"server_params": {"model": "m", "tp": 8, "prefill_nnodes": 1}},
-            "server_params.prefill_engine_args": {
-                "server_params": {"model": "m", "tp": 8, "prefill_engine_args": {"max_num_seqs": 64}}
-            },
-            "server_params.decode_engine_args": {
-                "server_params": {"model": "m", "tp": 8, "decode_engine_args": {"max_num_seqs": 256}}
-            },
             "server_params.kv_transfer_backend": {
                 "server_params": {"model": "m", "tp": 8, "kv_transfer_backend": "nixl"}
             },
@@ -191,10 +184,10 @@ class TestVllmConfigModel(unittest.TestCase):
             accuracy={"quant_parity": {"enabled": True}},
             thresholds={CELL: {"mfu": {"kind": "min", "value": 1}}},
         )
-        raw["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        raw["benchmark_params"]["scaling_baseline_output_throughput"] = 900.0
         lines = problems(raw)
         self.assertEqual(len(lines), 1)
-        for name in ("server_params.long_context", "accuracy.quant_parity", "mfu"):
+        for name in ("benchmark_params.scaling_baseline_output_throughput", "accuracy.quant_parity", "mfu"):
             self.assertIn(name, lines[0])
 
     def test_vllm_wide_ep_layout(self):
@@ -396,11 +389,13 @@ class TestDisaggregationKeys(unittest.TestCase):
     def test_moriio_serves_one_host_per_role(self):
         bound_disagg_config(["a"], ["b"]).check_disaggregation_connector()
         for prefill, decode, named in ((["a", "b"], ["c"], "prefill"), (["a"], ["b", "c"], "decode")):
-            with self.subTest(named=named):
-                with self.assertRaisesRegex(
+            with (
+                self.subTest(named=named),
+                self.assertRaisesRegex(
                     ValueError, f"the {named} role spans several hosts.*MooncakeConnector or NixlConnector"
-                ):
-                    bound_disagg_config(prefill, decode).check_disaggregation_connector()
+                ),
+            ):
+                bound_disagg_config(prefill, decode).check_disaggregation_connector()
         with self.assertRaisesRegex(ValueError, "the prefill and decode role spans"):
             bound_disagg_config(["a", "b"], ["c", "d"]).check_disaggregation_connector()
 

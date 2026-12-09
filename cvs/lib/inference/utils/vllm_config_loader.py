@@ -19,10 +19,10 @@ from cvs.lib.inference.utils.serving_flags import refuse_false
 from cvs.lib.inference.utils.vllm_metrics import validate_threshold_spec
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
+    HARNESS_SERVER_FLAGS,
     OLD_KEY_DROPPED,
     OLD_KEY_UNMAPPED,
     UNIFIED_GATED_METRICS,
-    HARNESS_SERVER_FLAGS,
     FlagMap,
     InferenceVariantConfig,
     OldKey,
@@ -65,9 +65,6 @@ _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
 _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations", "client_poll_wait_s"})
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
-    "server_params.prefill_nnodes",
-    "server_params.prefill_engine_args",
-    "server_params.decode_engine_args",
     "server_params.kv_transfer_backend",
     "benchmark_params.scaling_baseline_output_throughput",
     "accuracy.custom_eval",
@@ -298,7 +295,11 @@ VllmServerParams = create_model(
     # NixlConnector: first handshake port of each instance's side channel; data-parallel rank N listens on it plus N.
     side_channel_port=(int, 5600),
 )
-DISAGG_SERVER_FIELDS = frozenset(VllmServerParams.model_fields) - frozenset(ServingServerParams.model_fields)
+# The role maps live in the shared server schema, so they are named here to trigger the disaggregation checks.
+DISAGG_SERVER_FIELDS = (frozenset(VllmServerParams.model_fields) - frozenset(ServingServerParams.model_fields)) | {
+    "prefill_engine_args",
+    "decode_engine_args",
+}
 
 VllmConfig = create_model(
     "VllmConfig",
