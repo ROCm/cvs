@@ -82,7 +82,7 @@ Every run creates a new folder in the workspace, `accept-<timestamp>`, so an ear
 - The generated configs, the override file each was generated with, and the facts used.
 - Each suite's own run folder with its report and bundle, and its JUnit results.
 - `acceptance_compliance_summary.json`, the result.
-- `report/`, the consolidated report of this attempt's suite runs, built with `cvs consolidate-report` after the summary when this CVS has that command (the run says at the start if it does not). If the report cannot be built, the run warns and the result stands.
+- `report/`, the consolidated report of this attempt's suite runs, built with `cvs consolidate-report` after the summary when this CVS has that command (the run says at the start if it does not). If the report cannot be built, the run warns and the result stands. When a suite runs with two configs, the report may show them as two runs of the same suite; the summary judges each requirement from the run of its own config.
 
 The summary gives one result per requirement, in the guide's order. A requirement is:
 
