@@ -570,7 +570,10 @@ Troubleshooting
        cancels the decode request and returns the error. If the KV-cache
        transfer fails after the prefill instance answers, the decode instance
        waits until vLLM's connector gives up. Check the prefill and decode
-       logs under ``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``.
+       logs under ``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``, and
+       the proxy log under ``<log_dir>/vllm/proxy``. A prefill failure after
+       decode has answered reaches the client only as decode's response, so the
+       proxy log is the only place it is recorded.
 
 Related resources
 =================
