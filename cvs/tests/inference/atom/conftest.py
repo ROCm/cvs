@@ -17,7 +17,7 @@ from cvs.lib.inference.utils.inference_suite_lifecycle import (
 )
 from cvs.lib.inference.atom.atom_config_loader import (
     atom_container_block,
-    load_variant,
+    load_legacy_variant,
     resolved_atom_image_pin,
 )
 from cvs.lib.inference.atom.atom_dmesg import capture_dmesg_timestamp
@@ -112,7 +112,7 @@ def variant_config(pytestconfig, cluster_dict, config_profile):
     config_file = pytestconfig.getoption("config_file")
     if not config_file:
         pytest.fail("--config_file is required")
-    return load_variant(config_file, cluster_dict, profile=config_profile)
+    return load_legacy_variant(config_file, cluster_dict, profile=config_profile)
 
 
 @pytest.fixture(scope="module")

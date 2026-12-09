@@ -2222,7 +2222,7 @@ def _expand_old_key_rows(config, table, rules, check_dotted):
     }
 
 
-def _write_old_key_value(converted, old_name, row, value, label, prefix):
+def _write_old_key_value(converted, old_name, row, value, label, prefix, written):
     new_name = prefix + ".".join(row.new_path)
     node = converted
     for depth, part in enumerate(row.new_path[:-1], start=1):
@@ -2232,11 +2232,13 @@ def _write_old_key_value(converted, old_name, row, value, label, prefix):
     key = row.new_path[-1]
     if key in node and row.conflict == "fail":
         if node[key] != value:
+            other = written.get(row.new_path, new_name)
             raise ValueError(
-                f"Conflicting {label} options: {old_name} and {new_name} must have the same value when both are provided"
+                f"Conflicting {label} options: {old_name} and {other} must have the same value when both are provided"
             )
         return
     node[key] = value
+    written[row.new_path] = old_name
 
 
 def _drop_emptied_parents(config, parts):
@@ -2303,13 +2305,14 @@ def resolve_old_keys(
                     _drop_emptied_parents(converted, parts[:-1])
 
     changes = []
+    written = {}
     for parts, row in rows.items():
         old_name = prefix + ".".join(parts)
         present = _get_config_path(config, parts) is not _MISSING
         if row is OLD_KEY_DROPPED:
             changes.append(f"{old_name} (dropped)")
             continue
-        _write_old_key_value(converted, old_name, row, values[parts], label, prefix)
+        _write_old_key_value(converted, old_name, row, values[parts], label, prefix, written)
         if present:
             changes.append(f"{old_name} -> {prefix}{'.'.join(row.new_path)}")
     return converted, message.replace("{keys}", ", ".join(changes))
