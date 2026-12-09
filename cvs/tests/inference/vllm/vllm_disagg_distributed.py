@@ -71,7 +71,11 @@ def test_model_fetch(orch, variant_config, lifecycle, request):
 
 
 def test_launch_prefill_servers(orch, variant_config, vllm_targets, lifecycle, request):
-    """Launch the prefill instance of the first sweep cell on the prefill hosts."""
+    """Launch the prefill instance of the first sweep cell on the prefill hosts.
+
+    ``vllm_targets`` is requested so the topology is resolved and bound to ``variant_config``
+    before the launch, even when this stage runs alone; the value itself is not used here.
+    """
     return _common.launch_prefill_servers(orch, variant_config, lifecycle, request)
 
 
