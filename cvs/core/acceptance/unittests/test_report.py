@@ -18,6 +18,8 @@ class TestReport(unittest.TestCase):
         capture.assert_called_once_with('consolidate-report', '--help')
         with mock.patch.object(rp, 'capture_cvs', return_value=(2, "invalid choice: 'consolidate-report'")):
             self.assertFalse(rp.report_available())
+        with mock.patch.object(rp, 'capture_cvs', side_effect=FileNotFoundError('no cvs')):
+            self.assertFalse(rp.report_available())
 
     def test_build_report_on_the_attempt_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
