@@ -19,6 +19,7 @@ from cvs.lib.inference.unittests.fake_orch import FakeOrch
 from cvs.parsers.schemas import keep_sweep_cells
 from cvs.lib.inference.utils.serving_flags import merged_container
 from cvs.lib.inference.utils.vllm_config_loader import (
+    DISAGG_SERVER_FIELDS,
     VllmConfig,
     load_variant,
     resolve_old_vllm_keys,
@@ -344,6 +345,12 @@ class TestDisaggregationKeys(unittest.TestCase):
             "nixl side channel clashes with the proxy": disagg_config(
                 kv_transfer_backend="nixl", side_channel_port=8888
             ),
+            "mooncake bootstrap port clashes with a role port": disagg_config(
+                kv_transfer_backend="mooncake", bootstrap_port=8100
+            ),
+            "mooncake bootstrap port clashes with the proxy": disagg_config(
+                kv_transfer_backend="mooncake", bootstrap_port=8888
+            ),
             "moriio managed option": disagg_config(kv_connector_extra_config={"proxy_ip": "10.0.0.1"}),
             "moriio ports clash": disagg_config(handshake_port=8100),
             "moriio ping port clashes with the proxy": disagg_config(proxy_ping_port=8888),
@@ -361,6 +368,17 @@ class TestDisaggregationKeys(unittest.TestCase):
 
     def test_side_channel_port_only_matters_for_nixl(self):
         self.assertEqual(problems(disagg_config(side_channel_port=8100)), [])
+
+    def test_bootstrap_port_only_matters_for_mooncake(self):
+        self.assertEqual(problems(disagg_config(bootstrap_port=8100)), [])
+
+    def test_the_suite_check_runs_the_port_checks_the_load_check_skipped(self):
+        config = validate(new_config())
+        self.assertFalse(DISAGG_SERVER_FIELDS & set(config.server_params.model_fields_set))
+        config.server_params.kv_transfer_backend = "nixl"
+        config.server_params.port = config.server_params.prefill_port
+        with self.assertRaisesRegex(ValueError, "server_params.port .* must differ"):
+            config.check_disaggregation_connector()
 
     def test_mooncake_may_set_the_options_moriio_manages(self):
         raw = disagg_config(

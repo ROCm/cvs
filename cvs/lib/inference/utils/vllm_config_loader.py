@@ -143,9 +143,10 @@ def _check_disaggregation(self):
         }
         if len(set(moriio_ports.values())) != len(moriio_ports):
             raise ValueError(f"MoRIIOConnector needs different ports for {', '.join(moriio_ports)}")
-    if connector == NIXL_CONNECTOR and server.side_channel_port in ports:
+    extra_port = {NIXL_CONNECTOR: "side_channel_port", MOONCAKE_CONNECTOR: "bootstrap_port"}.get(connector)
+    if extra_port and getattr(server, extra_port) in ports:
         raise ValueError(
-            "server_params.side_channel_port must differ from server_params.port, server_params.prefill_port "
+            f"server_params.{extra_port} must differ from server_params.port, server_params.prefill_port "
             "and server_params.decode_port"
         )
 
@@ -213,14 +214,17 @@ class _VllmVariant(InferenceVariantConfig):
         self._suite = suite
 
     def check_disaggregation_connector(self):
-        """Fail when the engine args carry their own ``kv_transfer_config``, or when the connector cannot serve the hosts.
+        """Fail when the disaggregation settings clash, the engine args carry their own ``kv_transfer_config``, or the
+        connector cannot serve the hosts.
 
         The suite builds each role's ``kv_transfer_config`` from ``server_params.kv_transfer_backend``.
         Run by the disaggregated suite rather than at load, because the
-        connector only matters once the suite has resolved the hosts.
+        connector only matters once the suite has resolved the hosts. The port and role-argument checks run again
+        here so that every disaggregated run gets them, whichever keys the config sets.
         """
         server = self.server_params
         check_kv_transfer_backend(server)
+        _check_disaggregation(self)
         for where, args in (
             ("server_params.engine_args", server.engine_args),
             ("server_params.prefill_engine_args", server.prefill_engine_args),
