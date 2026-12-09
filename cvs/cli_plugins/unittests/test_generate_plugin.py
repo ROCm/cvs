@@ -114,6 +114,15 @@ class TestShippedGenerators(unittest.TestCase):
             names = set(_discover_generators())
         self.assertLessEqual({"cluster_json", "rack_cluster_json", "heatmap"}, names)
 
+    def test_config_generators_are_beta(self):
+        with patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": ""}):
+            hidden = set(_discover_generators())
+        with patch.dict(os.environ, {"CVS_BETA": "1", "CVS_PREVIEW": ""}):
+            shown = set(_discover_generators())
+        for name in ("detected_config_json", "suite_config_json"):
+            self.assertNotIn(name, hidden)
+            self.assertIn(name, shown)
+
 
 if __name__ == "__main__":
     unittest.main()
