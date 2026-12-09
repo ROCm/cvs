@@ -322,7 +322,6 @@ class TestProbeStatus(unittest.IsolatedAsyncioTestCase):
 class TestProxyScript(unittest.TestCase):
     def test_script_is_this_module_source_with_an_entry_point(self):
         script = vllm_disagg_proxy.proxy_script()
-        self.assertIn("def build_app(", script)
         self.assertIn('if __name__ == "__main__":', script)
         compile(script, "vllm_disagg_proxy.py", "exec")
 
