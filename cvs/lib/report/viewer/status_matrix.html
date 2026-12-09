@@ -85,6 +85,7 @@ th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-
 .hm-table { font-variant-numeric: tabular-nums; }
 .hm-table td, .hm-table th { text-align: center; border: 1px solid var(--border); padding: 0.3rem 0.45rem; white-space: nowrap; }
 .hm-table td { font-size: 0.75rem; }
+.hm-table th.hm-corner { font-size: 0.66rem; font-style: italic; white-space: nowrap; text-align: right; }
 .hm-pass { background: rgba(61,214,140,0.35); }
 .hm-fail { background: rgba(255,92,106,0.35); }
 .hm-g1 { background: rgba(255,92,106,0.35); }
@@ -688,7 +689,11 @@ function renderHeatmaps(matrix) {
     const heatTitle = (heat.group && heat.group !== heatName ? heat.group + " · " : "") + heatName + " · " + heat.node;
     let html = "<div class='chart-block'><h3>" + esc(heatTitle) + "</h3>"
       + (note ? "<p class='chart-note'>" + esc(note) + "</p>" : "");
-    html += "<div class='hm-wrap'><table class='hm-table'><thead><tr><th>" + esc(heat.row_label && heat.col_label ? heat.row_label + " \\ " + heat.col_label : "") + "</th>";
+    const corner = [heat.row_label, heat.col_label].filter(Boolean).join(" \\ ");
+    // Matches the Python renderer: whichever labels are present are shown, so a
+    // heatmap carrying only one axis label renders the same in both reports.
+    html += "<div class='hm-wrap'><table class='hm-table'><thead><tr>"
+      + (corner ? "<th class='hm-corner'>" + esc(corner) + "</th>" : "<th></th>");
     cols.forEach(col => { html += "<th>" + esc(col) + "</th>"; });
     html += "</tr></thead><tbody>";
     rows.forEach((rowName, index) => {
