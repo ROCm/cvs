@@ -291,12 +291,12 @@ def disagg_config(engine_args=None, **server_extra):
     return raw
 
 
-def bound_disagg_config(prefill_hosts, decode_hosts, **server_extra):
+def bound_disagg_config(prefill_hosts, decode_hosts, pipeline_parallel_size=1, **server_extra):
     config = validate(disagg_config(**server_extra))
     config.bind_effective_topology(
         EffectiveDisaggTopology(
-            prefill=EffectiveVllmTopology("distributed", tuple(prefill_hosts), 1),
-            decode=EffectiveVllmTopology("distributed", tuple(decode_hosts), 1),
+            prefill=EffectiveVllmTopology("distributed", tuple(prefill_hosts), pipeline_parallel_size),
+            decode=EffectiveVllmTopology("distributed", tuple(decode_hosts), pipeline_parallel_size),
         ),
         suite="disaggregated",
     )
