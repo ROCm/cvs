@@ -163,6 +163,27 @@ class TestRunRecordRows(unittest.TestCase):
         )
         self.assertEqual(provenance["run_nodes"], ",".join(nodes))
 
+    def test_prefill_and_decode_nodes_follow_the_node_set(self):
+        provenance = {"run_nodes": "node-a,node-b", "prefill_nodes": "node-a", "decode_nodes": "node-b"}
+        self.assertEqual(
+            run_record_rows(provenance),
+            [
+                ("Node set", "2: node-a, node-b", False),
+                ("Prefill nodes", "node-a", False),
+                ("Decode nodes", "node-b", False),
+            ],
+        )
+
+    def test_role_nodes_are_capped_like_the_node_set(self):
+        nodes = [f"node-{index:02d}" for index in range(10)]
+        rows = {label: value for label, value, _link in run_record_rows({"decode_nodes": ",".join(nodes)})}
+        self.assertEqual(rows, {"Decode nodes": f"{', '.join(nodes[:8])}, … +2 more"})
+
+    def test_no_role_rows_without_role_nodes(self):
+        labels = [label for label, _value, _link in run_record_rows(self._PROV)]
+        self.assertNotIn("Prefill nodes", labels)
+        self.assertNotIn("Decode nodes", labels)
+
     def test_zero_elapsed_still_shown(self):
         self.assertIn(("Elapsed", "0 s", False), run_record_rows({"run_elapsed_s": "0"}))
 

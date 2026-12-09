@@ -1,9 +1,16 @@
 '''Unit tests for vLLM pytest-html metric hooks.'''
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
+from cvs.lib.inference.utils.vllm_config_loader import load_variant
+from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
+from cvs.unittests.support import write_filled_config
 from cvs.lib.report import benchmark_metric_registry as registry
 from cvs.lib.report.render.perf_metric_table import is_benchmark_metrics_extra
 from cvs.tests.inference.vllm import conftest as vllm_conftest
@@ -45,6 +52,22 @@ class TestVllmMetricReportHook(unittest.TestCase):
             targets = vllm_conftest.vllm_targets.__wrapped__(orch, variant, "single")
         self.assertEqual(targets, (("node-a",),))
         bind.assert_called_once_with(run_nodes="node-a")
+
+    def test_disaggregated_targets_record_the_prefill_and_decode_nodes(self):
+        topology = EffectiveDisaggTopology(
+            prefill=EffectiveVllmTopology("distributed", ("node-a",), 1),
+            decode=EffectiveVllmTopology("distributed", ("node-b", "node-c"), 1),
+        )
+        variant = SimpleNamespace(bind_effective_topology=mock.Mock(), check_disaggregation_connector=mock.Mock())
+        with (
+            mock.patch.object(vllm_conftest, "resolve_vllm_topology", return_value=topology),
+            mock.patch.object(vllm_conftest, "bind_runtime_provenance") as bind,
+        ):
+            targets = vllm_conftest.vllm_targets.__wrapped__(SimpleNamespace(hosts=[]), variant, "disaggregated")
+        self.assertEqual(targets, (("node-a",), ("node-b", "node-c")))
+        bind.assert_called_once_with(
+            run_nodes="node-a,node-b,node-c", prefill_nodes="node-a", decode_nodes="node-b,node-c"
+        )
 
     def test_collection_order_keeps_teardown_last(self):
         names = [
@@ -113,6 +136,50 @@ class TestVllmMetricReportHook(unittest.TestCase):
             dict(report.user_properties)[registry.BENCHMARK_METRIC_ROWS_USER_PROPERTY],
             rows,
         )
+
+
+SHIPPED_DISAGGREGATED = (
+    Path(__file__).resolve().parents[4]
+    / "input"
+    / "config_file"
+    / "inference"
+    / "vllm"
+    / "mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json"
+)
+
+
+def disaggregated_variant(kv_connector):
+    with tempfile.TemporaryDirectory() as tmp:
+        variant = load_variant(write_filled_config(SHIPPED_DISAGGREGATED, tmp), {"username": "u"}, warn=False)
+    variant.server_params.kv_connector = kv_connector
+    return variant
+
+
+class TestDisaggregatedConnectorCheck(unittest.TestCase):
+    """The fixture runs the variant's own connector check, so these tests keep it real."""
+
+    def targets(self, kv_connector, decode_hosts):
+        topology = EffectiveDisaggTopology(
+            prefill=EffectiveVllmTopology("distributed", ("node-a",), 1),
+            decode=EffectiveVllmTopology("distributed", decode_hosts, 1),
+        )
+        with (
+            mock.patch.object(vllm_conftest, "resolve_vllm_topology", return_value=topology),
+            mock.patch.object(vllm_conftest, "bind_runtime_provenance"),
+        ):
+            return vllm_conftest.vllm_targets.__wrapped__(
+                SimpleNamespace(hosts=[]), disaggregated_variant(kv_connector), "disaggregated"
+            )
+
+    def test_moriio_with_a_role_on_several_hosts_stops_the_run(self):
+        with self.assertRaisesRegex(pytest.fail.Exception, "MoRIIOConnector serves one host per role.*decode role"):
+            self.targets("MoRIIOConnector", ("node-b", "node-c"))
+
+    def test_moriio_with_one_host_per_role_passes(self):
+        self.assertEqual(self.targets("MoRIIOConnector", ("node-b",)), (("node-a",), ("node-b",)))
+
+    def test_nixl_serves_roles_on_several_hosts(self):
+        self.assertEqual(self.targets("NixlConnector", ("node-b", "node-c")), (("node-a",), ("node-b", "node-c")))
 
 
 if __name__ == '__main__':

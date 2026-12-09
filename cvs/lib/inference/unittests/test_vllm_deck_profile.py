@@ -92,6 +92,9 @@ class TestVllmDeckProfile(unittest.TestCase):
             "container_launch",
             "topology_discovery",
             "model_fetch",
+            "prefill_launch",
+            "decode_launch",
+            "proxy_router_launch",
             "openai_smoke",
             "server_ready",
             "teardown",
@@ -103,7 +106,11 @@ class TestVllmDeckProfile(unittest.TestCase):
         class _FakeConfig:
             pass
 
-        for stem in ("vllm_single", "vllm_distributed"):
+        for stem, suite_id in (
+            ("vllm_single", "vllm"),
+            ("vllm_distributed", "vllm"),
+            ("vllm_disagg_distributed", "vllm_disagg_distributed"),
+        ):
             with self.subTest(stem=stem):
                 cfg = _FakeConfig()
                 cfg._suite_name = stem
@@ -111,15 +118,19 @@ class TestVllmDeckProfile(unittest.TestCase):
                 self.assertTrue(try_auto_register_suite_report(cfg))
                 profile = get_resolved_profile(cfg)
                 self.assertIsInstance(profile, dict)
-                self.assertEqual(profile["suite_id"], "vllm")
-                self.assertEqual(resolve_suite_report_config(cfg).suite_id, "vllm")
+                self.assertEqual(profile["suite_id"], suite_id)
+                self.assertEqual(resolve_suite_report_config(cfg).suite_id, suite_id)
 
-    def test_split_suite_stems_reuse_vllm_profile(self):
-        for stem in ("vllm_single", "vllm_distributed"):
+    def test_split_suite_stems_resolve_their_profiles(self):
+        for stem, suite_id in (
+            ("vllm_single", "vllm"),
+            ("vllm_distributed", "vllm"),
+            ("vllm_disagg_distributed", "vllm_disagg_distributed"),
+        ):
             with self.subTest(stem=stem):
                 profile = load_json_profile(stem)
                 self.assertIsNotNone(profile)
-                self.assertEqual(profile["suite_id"], "vllm")
+                self.assertEqual(profile["suite_id"], suite_id)
 
     def test_distributed_cell_uses_bound_threshold_key(self):
         root = Path(__file__).resolve().parents[3]

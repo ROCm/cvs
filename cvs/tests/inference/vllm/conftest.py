@@ -33,19 +33,29 @@ from cvs.tests.inference.vllm._shared import validate_vllm_execution_mode
 
 log = globals.log
 VLLM_INFERENCE_TEST = 'test_vllm_inference'
+_SUITE_MODES = {
+    "vllm_single": "single",
+    "vllm_distributed": "distributed",
+    "vllm_disagg_distributed": "disaggregated",
+}
 # Any test missing here sorts after test_teardown and runs against a torn-down container.
 STAGE_RANK = {
     "test_launch_container": 0,
     "test_support_matrix_gate": 1,
     "test_setup_sshd": 2,
     "test_wide_ep_mori": 3,
+    "test_disagg_mori": 3,
     "test_discover_topology": 4,
     "test_model_fetch": 5,
-    "test_openai_compatible_smoke": 6,
-    VLLM_INFERENCE_TEST: 7,
-    "test_accuracy_eval": 8,
-    "test_print_results_table": 9,
-    "test_teardown": 10,
+    "test_launch_prefill_servers": 6,
+    "test_launch_decode_servers": 7,
+    "test_poll_for_server_ready": 8,
+    "test_launch_proxy_router": 9,
+    "test_openai_compatible_smoke": 10,
+    VLLM_INFERENCE_TEST: 11,
+    "test_accuracy_eval": 12,
+    "test_print_results_table": 13,
+    "test_teardown": 14,
 }
 
 
@@ -121,6 +131,8 @@ class _Lifecycle:
         self.live_server_job = None
         self.model_load_s = None
         self.model_load_memory_mb = None
+        self.launch_started = None
+        self.launch_gpu_before = {}
 
     def record(self, nodeid, label, value, unit="s"):
         self.report.setdefault(nodeid, []).append((label, value, unit))
@@ -162,22 +174,26 @@ def orch(cluster_dict, variant_config, lifecycle, vllm_mode):
 @pytest.fixture(scope="module")
 def vllm_mode(request):
     stem = request.module.__name__.rsplit(".", 1)[-1]
-    if stem == "vllm_single":
-        return "single"
-    if stem == "vllm_distributed":
-        return "distributed"
-    pytest.fail(f"vLLM suite must be vllm_single or vllm_distributed, got {stem!r}")
+    if stem not in _SUITE_MODES:
+        pytest.fail(f"vLLM suite must be one of {', '.join(_SUITE_MODES)}, got {stem!r}")
+    return _SUITE_MODES[stem]
 
 
 @pytest.fixture(scope="module")
 def vllm_targets(orch, variant_config, vllm_mode):
     try:
         topology = resolve_vllm_topology(vllm_mode, variant_config, orch.hosts)
+        variant_config.bind_effective_topology(topology, suite=vllm_mode)
+        if vllm_mode == "disaggregated":
+            variant_config.check_disaggregation_connector()
     except ValueError as exc:
         pytest.fail(str(exc))
 
-    variant_config.bind_effective_topology(topology, suite=vllm_mode)
-    bind_runtime_provenance(run_nodes=",".join(topology.hosts))
+    provenance = {"run_nodes": ",".join(topology.hosts)}
+    if vllm_mode == "disaggregated":
+        provenance["prefill_nodes"] = ",".join(topology.prefill.hosts)
+        provenance["decode_nodes"] = ",".join(topology.decode.hosts)
+    bind_runtime_provenance(**provenance)
     return topology.target_groups
 
 
