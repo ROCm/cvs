@@ -123,12 +123,13 @@ class TestPerRankLogCapture(unittest.TestCase):
     def test_every_rank_redirects_and_tees_into_a_per_run_log_dir(self):
         for rank in (0, 1):
             cmd = self._cmd(rank)
-            self.assertIn("export PET_LOG_DIR='/tmp/tier3 out/torchrun_logs/run123' &&", cmd)
+            self.assertIn(f"export PET_LOG_DIR='/tmp/tier3 out/torchrun_logs/run123/node{rank}' &&", cmd)
             self.assertIn("export PET_REDIRECTS=3 &&", cmd)
             self.assertIn("export PET_TEE=3 &&", cmd)
 
-    def test_rank_log_dir_is_per_run(self):
-        self.assertEqual(rank_log_dir("/d/", "abc"), "/d/torchrun_logs/abc")
+    def test_rank_log_dir_is_per_run_and_per_node(self):
+        self.assertEqual(rank_log_dir("/d/", "abc", 0), "/d/torchrun_logs/abc/node0")
+        self.assertEqual(rank_log_dir("/d/", "abc", 3), "/d/torchrun_logs/abc/node3")
 
     def test_parse_extracts_rank_logs_and_keeps_them_out_of_the_status_parse(self):
         output = (
@@ -182,6 +183,8 @@ class TestPerRankLogCapture(unittest.TestCase):
         failed = results["node_results"]["node1"]
         self.assertEqual(failed["rank_logs"], {"/d/attempt_0/5/stderr.log": "RCCL teardown abort"})
         self.assertTrue(failed["rank_log_dir"].startswith("/d/torchrun_logs/"))
+        self.assertTrue(failed["rank_log_dir"].endswith("/node1"))
+        self.assertTrue(results["node_results"]["node0"]["rank_log_dir"].endswith("/node0"))
         self.assertEqual(results["node_results"]["node0"]["rank_logs"], {})
         self.assertTrue(any("RCCL teardown abort" in call.args[0] for call in log_error.call_args_list))
 
@@ -811,12 +814,12 @@ _WRITE_REPORT = "printf '# Primus Preflight Report\\n' > @REPORT@\n"
 class TestComposedTier3Command(unittest.TestCase):
     """Runs the command build_remote_preflight_info_command composes, against a fake primus-cli."""
 
-    def _launch(self, cli_body, node_rank, ssh_timeout=300, seed=None):
+    def _launch(self, cli_body, node_rank, ssh_timeout=300, seed=None, shared_dump=None):
         with tempfile.TemporaryDirectory() as root:
             primus = os.path.join(root, "Primus")
             os.makedirs(os.path.join(primus, "runner"))
-            dump = os.path.join(root, "out")
-            os.makedirs(dump)
+            dump = shared_dump or os.path.join(root, "out")
+            os.makedirs(dump, exist_ok=True)
             if seed:
                 seed(os.path.join(dump, "torchrun_logs"))
             report = os.path.join(dump, "tier3_info.md")
@@ -874,7 +877,31 @@ class TestComposedTier3Command(unittest.TestCase):
             self.assertEqual(parsed["status"], "FAIL")
             self.assertEqual(list(parsed["rank_logs"].values()), ["line1\nterminate called"])
             (path,) = parsed["rank_logs"]
-            self.assertTrue(path.endswith("/torchrun_logs/run123/attempt_0/1/stderr.log"))
+            self.assertTrue(path.endswith(f"/torchrun_logs/run123/node{rank}/attempt_0/1/stderr.log"))
+
+    _NODE_WRITES_OWN_LOGS = (
+        'mkdir -p "$PET_LOG_DIR/none_$NODE_RANK/attempt_0/0"\n'
+        'echo "output of node $NODE_RANK" > "$PET_LOG_DIR/none_$NODE_RANK/attempt_0/0/stdout.log"\n'
+    )
+
+    def test_nodes_sharing_a_dump_path_each_report_only_their_own_rank_logs(self):
+        with tempfile.TemporaryDirectory() as shared:
+            body = _STATUS_OK + self._NODE_WRITES_OWN_LOGS + "exit 134\n"
+            outputs = [self._launch(body, rank, shared_dump=shared).stdout for rank in (0, 1)]
+        for rank, output in enumerate(outputs):
+            logs = parse_preflight_info_output(output)["rank_logs"]
+            self.assertEqual(list(logs.values()), [f"output of node {rank}"])
+            (path,) = logs
+            self.assertIn(f"/run123/node{rank}/", path)
+
+    def test_failing_node_does_not_report_a_healthy_nodes_rank_logs(self):
+        with tempfile.TemporaryDirectory() as shared:
+            healthy = self._launch(_STATUS_OK + self._NODE_WRITES_OWN_LOGS, 0, shared_dump=shared)
+            failing = self._launch(_STATUS_OK + self._NODE_WRITES_OWN_LOGS + "exit 134\n", 1, shared_dump=shared)
+        self.assertEqual(healthy.returncode, 0)
+        self.assertEqual(parse_preflight_info_output(healthy.stdout)["rank_logs"], {})
+        self.assertNotIn("output of node 0", failing.stdout)
+        self.assertEqual(list(parse_preflight_info_output(failing.stdout)["rank_logs"].values()), ["output of node 1"])
 
     def test_failed_launch_skips_empty_rank_logs(self):
         body = (
@@ -893,7 +920,7 @@ class TestComposedTier3Command(unittest.TestCase):
                 stamp = time.time() - age_days * 86400
                 os.utime(os.path.join(root, name), (stamp, stamp))
 
-        proc = self._launch('ls "$(dirname "$PET_LOG_DIR")"\n', 0, seed=seed)
+        proc = self._launch('ls "$(dirname "$(dirname "$PET_LOG_DIR")")"\n', 0, seed=seed)
         self.assertEqual(proc.returncode, 0)
         self.assertIn("recent_run", proc.stdout)
         self.assertNotIn("old_run", proc.stdout)

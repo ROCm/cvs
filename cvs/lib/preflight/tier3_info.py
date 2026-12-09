@@ -48,6 +48,9 @@ LEGACY_TIER3_INFO_SECTION = "tier3_info"
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
 
+# The dump is parsed back out of the SSH output by these line-start sentinels. A rank log that has
+# one of them alone at the start of a line ends its own body there; the node still fails on its exit
+# status, so a log cut short loses text, not the verdict.
 _RANK_LOG_BEGIN = "---CVS_TIER3_RANK_LOG_BEGIN"
 _RANK_LOG_END = "---CVS_TIER3_RANK_LOG_END---"
 _RANK_LOG_RE = re.compile(
@@ -165,8 +168,10 @@ def build_remote_preflight_info_command(
         f"export MASTER_PORT={master_port}",
         f"export GPUS_PER_NODE={gpus_per_node}",
         # torchrun reads PET_<FLAG> as the default of its own flag, so this reaches the torchrun
-        # that primus-cli starts. --tee keeps every rank's output on the SSH session as well.
-        f"export PET_LOG_DIR={shlex.quote(rank_log_dir(effective_dump, run_id))}",
+        # that primus-cli starts. Redirects keep every rank in its own file. --tee 3 echoes only the
+        # ranks that --local-ranks-filter selects; the other ranks reach the SSH session only through
+        # their files, which the failure dump reads.
+        f"export PET_LOG_DIR={shlex.quote(rank_log_dir(effective_dump, run_id, node_rank))}",
         "export PET_REDIRECTS=3",
         "export PET_TEE=3",
     ]
@@ -186,7 +191,7 @@ def build_remote_preflight_info_command(
 
     bounded = bounded_run(run_cmd, ssh_timeout)
     head = f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}"
-    rank_logs = _rank_log_dump(rank_log_dir(effective_dump, run_id))
+    rank_logs = _rank_log_dump(rank_log_dir(effective_dump, run_id, node_rank))
     if node_rank == 0:
         body = f"{head}; {rank_logs}; {report_cat}; exit $rc"
     else:
@@ -195,9 +200,13 @@ def build_remote_preflight_info_command(
     return body
 
 
-def rank_log_dir(dump_path, run_id):
-    """Directory torchrun writes this launch's per-rank stdout/stderr files into."""
-    return f"{str(dump_path).rstrip('/')}/{_RANK_LOG_SUBDIR}/{run_id}"
+def rank_log_dir(dump_path, run_id, node_rank):
+    """Directory torchrun on one node writes this launch's per-rank stdout/stderr files into.
+
+    The dump path is often shared and every node gets the same ``run_id``, so the node rank keeps a
+    node's failure dump to its own files and keeps local rank numbers from colliding across nodes.
+    """
+    return f"{str(dump_path).rstrip('/')}/{_RANK_LOG_SUBDIR}/{run_id}/node{int(node_rank)}"
 
 
 def _prune_old_rank_logs(dump_path):
@@ -205,6 +214,10 @@ def _prune_old_rank_logs(dump_path):
 
     Every launch adds a directory under the dump path and nothing else removes it. The dump path
     is often shared between nodes, so concurrent prunes are expected and their errors ignored.
+
+    A run directory's mtime is fixed when the launch creates its node directories; writes to the
+    logs inside do not change it. A live run is therefore no older than ``ssh_timeout`` by that
+    clock, and only a run directory past the retention window is removed.
     """
     root_q = shlex.quote(f"{str(dump_path).rstrip('/')}/{_RANK_LOG_SUBDIR}")
     return (
@@ -515,7 +528,7 @@ class Tier3InfoCheck(PreflightCheck):
                 "node_rank": host_ranks[host],
                 "host_statuses": parsed.get("host_statuses") or {},
                 "checks": parsed.get("checks") or [],
-                "rank_log_dir": rank_log_dir(self.dump_path, run_id),
+                "rank_log_dir": rank_log_dir(self.dump_path, run_id, host_ranks[host]),
                 "rank_logs": parsed.get("rank_logs") or {},
             }
             if parsed.get("report_markdown"):
