@@ -122,6 +122,8 @@ def _check_disaggregation(self):
         role_args = getattr(server, f"{name}_engine_args")
         check_flags(role_args, section, reserved)
         _refuse_false(role_args, section)
+    # Only the ports of the connector kv_connector names are checked: the other connectors' ports keep their
+    # defaults and are never opened, so checking them would reject valid configs.
     if server.kv_connector == MORIIO_CONNECTOR:
         managed = sorted(_MORIIO_MANAGED_EXTRA_CONFIG & set(server.kv_connector_extra_config))
         if managed:
