@@ -75,6 +75,8 @@ class TestKeepPeak(unittest.TestCase):
     def test_readable_bw_replaces_unreadable(self):
         merged = ia.keep_peak({'n1': {0: {'bw': 'garbage'}}}, {'n1': {0: {'bw': '12'}}})
         self.assertEqual(merged, {'n1': {0: {'bw': '12'}}})
+        merged = ia.keep_peak({'n1': {0: {'bw': 'nan'}}}, {'n1': {0: {'bw': '12'}}})
+        self.assertEqual(merged, {'n1': {0: {'bw': '12'}}})
 
     def test_unreadable_kept_when_nothing_else(self):
         self.assertEqual(ia.keep_peak({}, {'n1': {0: {'bw': None}}}), {'n1': {0: {'bw': None}}})

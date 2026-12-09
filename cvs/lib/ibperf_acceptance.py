@@ -60,6 +60,8 @@ def keep_peak(best, per_node):
         for instance, result in instances.items():
             current = node_best.get(instance)
             new_bw, current_bw = _bw(result), _bw(current)
+            # Negating >= lets a finite value replace an unreadable current value (NaN).
+            # The finite check prevents an unreadable new value from replacing a readable one.
             if current is None or (math.isfinite(new_bw) and not (current_bw >= new_bw)):
                 node_best[instance] = result
     return merged
