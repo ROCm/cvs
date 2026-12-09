@@ -493,6 +493,86 @@ def _sample_pairs(pairs, rail_by_endpoint):
     return kept
 
 
+def _measure_proximity(
+    orch, usable, rails, rail_by_endpoint, binary_by_node, config_dict, cluster_dict, env_overrides, topology_state
+):
+    """Resolve GID indices, measure every pair, and collect optional traces.
+
+    Returns ``(latency_by_pair, problems)``. Everything here is the part of
+    the stage that talks to the cluster; the caller keeps the verdict.
+    """
+    devices = {nic['nic'] for nics in usable.values() for nic in nics}
+    gid_by_node, gid_errors = topo_inventory.infer_gid_indices(
+        proximity_runner.collect_gid_tables(orch, devices),
+        {node: [nic['nic'] for nic in nics] for node, nics in usable.items()},
+        env_overrides.get('GID_INDEX'),
+    )
+    for node, errors in sorted(gid_errors.items()):
+        for error in errors:
+            log.warning('%s', error)
+
+    pairs = _proximity_pairs(usable, rail_by_endpoint, config_dict['coverage'], _switch_by_node(rails))
+    tclass = nic_matrix.resolve_traffic_class(config_dict['traffic_class'], cluster_dict.get('env_vars'))
+    latencies, problems = proximity_runner.run_latency(
+        orch,
+        pairs,
+        binary_by_node,
+        gid_by_node,
+        _rendezvous_by_node(orch),
+        traffic_class=tclass,
+        tclass_supported=proximity_runner.probe_tclass_support(orch, binary_by_node),
+        base_port=env_overrides.get('LAT_PORT'),
+    )
+    for problem in problems:
+        log.warning('reduced coverage: %s', problem)
+
+    if config_dict['traceroute']:
+        traced, dropped = proximity_runner.select_traceroute_pairs(pairs)
+        if dropped:
+            log.warning(
+                'traceroute covers %d of %d node pairs; the rest were left out to bound the run',
+                len(traced),
+                len(traced) + dropped,
+            )
+        topology_state['proximity_traceroutes'] = proximity_runner.collect_traceroutes(
+            orch, traced, _ipv4_by_endpoint(topology_state.get('nic_ipv4'))
+        )
+    return latencies, problems
+
+
+def _publish_proximity(topology_state, result, nodes, node_failures, skipped_by_node, config_dict):
+    """Record the proximity result, whatever brought the stage to an end.
+
+    Called from a ``finally``, so it never raises: the deck and
+    ``topology.json`` are the only record of which nodes went untested, and a
+    run that skipped or fell over is exactly when that record matters. A
+    stage that ended before inferring anything still publishes, naming the
+    nodes it never reached.
+    """
+    try:
+        if result is None:
+            result = topo_proximity.infer({}, {}, nodes=nodes)
+        topology_state['proximity'] = {
+            'result': result,
+            'node_failures': node_failures,
+            'skipped_by_node': skipped_by_node,
+        }
+        topology_state['proximity_json'] = topo_proximity.to_topology_json(
+            result,
+            node_failures=node_failures,
+            meta={
+                'coverage': config_dict['coverage'],
+                'traceroute': config_dict['traceroute'],
+                'message_bytes': proximity_runner.MESSAGE_BYTES,
+                'iterations': proximity_runner.ITERATIONS,
+                'signal': proximity_runner.SIGNAL_COLUMN,
+                'skipped': {node: why for node, why in sorted(skipped_by_node.items())},
+            },
+        )
+    except Exception as exc:
+        log.warning('the proximity results could not be recorded (%s): %s', type(exc).__name__, exc)
+
+
 def test_proximity(orch, topology_state, config_dict, cluster_dict, env_overrides, lifecycle):
     """Estimate how many switches separate node pairs, and group close nodes."""
     globals.error_list = []
@@ -580,43 +660,17 @@ def test_proximity(orch, topology_state, config_dict, cluster_dict, env_override
                     record_failure(node, why)
 
             rail_by_endpoint = _rail_by_endpoint(rails)
-            ipv4_by_endpoint = _ipv4_by_endpoint(topology_state.get('nic_ipv4'))
-            devices = {nic['nic'] for nics in usable.values() for nic in nics}
-            gid_by_node, gid_errors = topo_inventory.infer_gid_indices(
-                proximity_runner.collect_gid_tables(orch, devices),
-                {node: [nic['nic'] for nic in nics] for node, nics in usable.items()},
-                env_overrides.get('GID_INDEX'),
-            )
-            for node, errors in sorted(gid_errors.items()):
-                for error in errors:
-                    log.warning('%s', error)
-
-            pairs = _proximity_pairs(usable, rail_by_endpoint, config_dict['coverage'], _switch_by_node(rails))
-            tclass = nic_matrix.resolve_traffic_class(config_dict['traffic_class'], cluster_dict.get('env_vars'))
-            latencies, problems = proximity_runner.run_latency(
+            latencies, problems = _measure_proximity(
                 orch,
-                pairs,
+                usable,
+                rails,
+                rail_by_endpoint,
                 binary_by_node,
-                gid_by_node,
-                _rendezvous_by_node(orch),
-                traffic_class=tclass,
-                tclass_supported=proximity_runner.probe_tclass_support(orch, binary_by_node),
-                base_port=env_overrides.get('LAT_PORT'),
+                config_dict,
+                cluster_dict,
+                env_overrides,
+                topology_state,
             )
-            for problem in problems:
-                log.warning('reduced coverage: %s', problem)
-            if config_dict['traceroute']:
-                traced, dropped = proximity_runner.select_traceroute_pairs(pairs)
-                if dropped:
-                    log.warning(
-                        'traceroute covers %d of %d node pairs; the rest were left out to bound the run',
-                        len(traced),
-                        len(traced) + dropped,
-                    )
-                topology_state['proximity_traceroutes'] = proximity_runner.collect_traceroutes(
-                    orch, traced, ipv4_by_endpoint
-                )
-
             result = topo_proximity.infer(latencies, rail_by_endpoint, nodes=sorted(usable))
             measured = {node for pair in (result['node_hops'] or {}) for node in pair}
             detail = '; '.join(problems) if problems else 'it contributed no measurable NIC pair'
@@ -633,28 +687,7 @@ def test_proximity(orch, topology_state, config_dict, cluster_dict, env_override
             # Published on every exit, including the skips above: the deck and
             # topology.json are the only record of which nodes went untested,
             # and a run that stopped early is when that record matters most.
-            try:
-                if result is None:
-                    result = topo_proximity.infer({}, {}, nodes=nodes)
-                topology_state['proximity'] = {
-                    'result': result,
-                    'node_failures': node_failures,
-                    'skipped_by_node': skipped_by_node,
-                }
-                topology_state['proximity_json'] = topo_proximity.to_topology_json(
-                    result,
-                    node_failures=node_failures,
-                    meta={
-                        'coverage': config_dict['coverage'],
-                        'traceroute': config_dict['traceroute'],
-                        'message_bytes': proximity_runner.MESSAGE_BYTES,
-                        'iterations': proximity_runner.ITERATIONS,
-                        'signal': proximity_runner.SIGNAL_COLUMN,
-                        'skipped': {node: why for node, why in sorted(skipped_by_node.items())},
-                    },
-                )
-            except Exception as exc:
-                log.warning('the proximity results could not be recorded: %s', exc)
+            _publish_proximity(topology_state, result, nodes, node_failures, skipped_by_node, config_dict)
     update_test_result()
 
 
