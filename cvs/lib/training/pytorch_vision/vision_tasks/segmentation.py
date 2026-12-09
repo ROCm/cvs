@@ -1,7 +1,5 @@
 """Semantic segmentation: SegFormer on ADE20K."""
 
-from __future__ import annotations
-
 import random
 from pathlib import Path
 

@@ -5,8 +5,6 @@ reconstruct the artifact the native path emits. That keeps these scorecard rows 
 comparable with the native workloads rather than introducing a second set of definitions.
 """
 
-from __future__ import annotations
-
 import math
 import time
 from pathlib import Path
