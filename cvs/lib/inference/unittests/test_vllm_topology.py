@@ -5,12 +5,11 @@ from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.lib.inference.vllm_topology import build_vllm_targets, resolve_vllm_topology, scope_vllm_cluster
 
 
-def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1, prefill_nnodes=None, disaggregation=False):
+def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1, disaggregation=False):
     return SimpleNamespace(
         server_params=SimpleNamespace(
             pp=int(pp),
             dp=dp,
-            prefill_nnodes=prefill_nnodes,
             model_fields_set={"prefill_port"} if disaggregation else set(),
         ),
         vllm=SimpleNamespace(distributed_executor_backend="ray" if ray else "mp"),
@@ -111,27 +110,14 @@ class TestVllmDisaggregatedTopology(unittest.TestCase):
         self.assertEqual(targets, (("node0", "node1"), ("node2", "node3")))
         self.assertEqual(pp, 2)
 
-    def test_prefill_nnodes_sets_an_uneven_split(self):
-        variant = _variant(pp="2", env={"NCCL_SOCKET_IFNAME": "eno0"}, prefill_nnodes=1)
-        topology = resolve_vllm_topology("disaggregated", variant, ["node0", "node1", "node2"])
-        self.assertEqual(topology.prefill.hosts, ("node0",))
-        self.assertEqual(topology.decode.hosts, ("node1", "node2"))
-        self.assertEqual(topology.decode.mode, "distributed")
-
     def test_requires_two_hosts(self):
         with self.assertRaisesRegex(ValueError, "at least two hosts"):
             resolve_vllm_topology("disaggregated", _variant(), ["node0"])
 
-    def test_odd_host_count_needs_prefill_nnodes(self):
+    def test_odd_host_count_is_refused(self):
         variant = _variant(pp="2", env={"NCCL_SOCKET_IFNAME": "eno0"})
-        with self.assertRaisesRegex(ValueError, "prefill_nnodes"):
+        with self.assertRaisesRegex(ValueError, "splits 3 hosts evenly"):
             resolve_vllm_topology("disaggregated", variant, ["node0", "node1", "node2"])
-
-    def test_prefill_nnodes_must_leave_a_host_for_each_role(self):
-        for nnodes in (0, 2, 5):
-            with self.subTest(nnodes=nnodes):
-                with self.assertRaisesRegex(ValueError, "must leave at least one"):
-                    resolve_vllm_topology("disaggregated", _variant(prefill_nnodes=nnodes), ["node0", "node1"])
 
     def test_role_errors_name_the_role_and_host_count(self):
         with self.assertRaisesRegex(ValueError, r"prefill group of 2 hosts: .*server_params.pp>1"):
@@ -139,9 +125,8 @@ class TestVllmDisaggregatedTopology(unittest.TestCase):
 
     def test_other_suites_reject_disaggregation_fields(self):
         for mode in ("single", "distributed"):
-            with self.subTest(mode=mode, field="prefill_nnodes"):
-                with self.assertRaisesRegex(ValueError, "prefill_nnodes"):
-                    resolve_vllm_topology(mode, _variant(prefill_nnodes=1), ["node0"])
-            with self.subTest(mode=mode, field="prefill_port"):
-                with self.assertRaisesRegex(ValueError, "apply only to the vllm_disagg_distributed suite"):
-                    resolve_vllm_topology(mode, _variant(disaggregation=True), ["node0"])
+            with (
+                self.subTest(mode=mode, field="prefill_port"),
+                self.assertRaisesRegex(ValueError, "apply only to the vllm_disagg_distributed suite"),
+            ):
+                resolve_vllm_topology(mode, _variant(disaggregation=True), ["node0"])

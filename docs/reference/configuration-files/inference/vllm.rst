@@ -585,10 +585,10 @@ option goes in ``engine_args``, in snake case.
        ``pipeline_parallel_size``, ``data_parallel_size``,
        ``enable_expert_parallel``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``kv_transfer_backend``
+   * - ``prefill_nnodes``
      - null
-     - A shared key vLLM does not run yet, since vLLM picks its transfer with ``kv_connector``. Any value other than
-       the default fails at load with a not-implemented error naming vLLM and the field.
+     - Shared key vLLM does not run yet. The hosts split evenly between prefill and decode. Any value other than the
+       default fails at load with a not-implemented error naming vLLM and the field.
 
 ``server_params.nnodes`` is refused, as CVS derives the node count from the
 cluster.

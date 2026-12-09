@@ -83,22 +83,15 @@ def scope_vllm_cluster(mode, cluster):
 def _resolve_disaggregated_topology(variant, hosts):
     if len(hosts) < 2:
         raise ValueError("vllm_disagg_distributed requires at least two hosts: one prefill group and one decode group")
-    prefill_nnodes = variant.server_params.prefill_nnodes
-    if prefill_nnodes is None:
-        if len(hosts) % 2:
-            raise ValueError(
-                f"vllm_disagg_distributed splits {len(hosts)} hosts evenly between prefill and decode only when "
-                "the host count is even; set server_params.prefill_nnodes for an uneven split"
-            )
-        prefill_nnodes = len(hosts) // 2
-    elif not 1 <= prefill_nnodes < len(hosts):
+    if len(hosts) % 2:
         raise ValueError(
-            f"server_params.prefill_nnodes ({prefill_nnodes}) must leave at least one of the {len(hosts)} hosts "
-            "for each of prefill and decode"
+            f"vllm_disagg_distributed splits {len(hosts)} hosts evenly between prefill and decode, "
+            "so the host count must be even"
         )
+    half = len(hosts) // 2
 
     groups = {}
-    for role, role_hosts in (("prefill", hosts[:prefill_nnodes]), ("decode", hosts[prefill_nnodes:])):
+    for role, role_hosts in (("prefill", hosts[:half]), ("decode", hosts[half:])):
         try:
             groups[role] = _resolve_group("distributed", variant, role_hosts)
         except ValueError as exc:
@@ -107,8 +100,6 @@ def _resolve_disaggregated_topology(variant, hosts):
 
 
 def _reject_disaggregation_fields(variant):
-    if getattr(variant.server_params, "prefill_nnodes", None) is not None:
-        raise ValueError("server_params.prefill_nnodes applies only to the vllm_disagg_distributed suite")
     explicit = set(getattr(variant.server_params, "model_fields_set", ()))
     disagg = sorted(explicit & DISAGG_SERVER_FIELDS)
     if disagg:

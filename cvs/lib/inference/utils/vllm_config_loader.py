@@ -20,10 +20,10 @@ from cvs.lib.inference.utils.vllm_metrics import validate_threshold_spec
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
 from cvs.parsers.schemas import (
     HARNESS_SERVER_FLAGS,
+    KV_TRANSFER_BACKENDS,
     OLD_KEY_DROPPED,
     OLD_KEY_UNMAPPED,
     UNIFIED_GATED_METRICS,
-    FlagMap,
     InferenceVariantConfig,
     OldKey,
     ServingBenchmarkParams,
@@ -31,6 +31,7 @@ from cvs.parsers.schemas import (
     _Forbid,
     check_container_network_env,
     check_flags,
+    check_kv_transfer_backend,
     check_not_implemented,
     not_implemented_names,
     old_accuracy_rule,
@@ -55,8 +56,8 @@ _HARNESS_SERVER_FLAGS = frozenset(
 MOONCAKE_CONNECTOR = "MooncakeConnector"
 MORIIO_CONNECTOR = "MoRIIOConnector"
 NIXL_CONNECTOR = "NixlConnector"
-# The KV connectors the disaggregated suite's proxy speaks.
-DISAGG_KV_CONNECTORS = (MOONCAKE_CONNECTOR, MORIIO_CONNECTOR, NIXL_CONNECTOR)
+# The shared kv_transfer_backend name of each connector class the disaggregated suite's proxy speaks.
+CONNECTOR_BY_BACKEND = {"mooncake": MOONCAKE_CONNECTOR, "mori": MORIIO_CONNECTOR, "nixl": NIXL_CONNECTOR}
 # kv_connector_extra_config keys CVS sets for MoRIIO from the host list and the disaggregation ports.
 _MORIIO_MANAGED_EXTRA_CONFIG = frozenset({"proxy_ip", "proxy_ping_port", "http_port", "handshake_port", "notify_port"})
 # Client flags that take false: the job always sends --ignore-eos unless told not to.
@@ -65,7 +66,7 @@ _BOOLEAN_CLIENT_FLAGS = frozenset({"ignore_eos", "trust_remote_code"})
 _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations", "client_poll_wait_s"})
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
-    "server_params.kv_transfer_backend",
+    "server_params.prefill_nnodes",
     "benchmark_params.scaling_baseline_output_throughput",
     "accuracy.custom_eval",
     "accuracy.quant_parity",
@@ -122,9 +123,10 @@ def _check_disaggregation(self):
         role_args = getattr(server, f"{name}_engine_args")
         check_flags(role_args, section, reserved)
         _refuse_false(role_args, section)
-    # Only the ports of the connector kv_connector names are checked: the other connectors' ports keep their
+    # Only the ports of the connector kv_transfer_backend names are checked: the other connectors' ports keep their
     # defaults and are never opened, so checking them would reject valid configs.
-    if server.kv_connector == MORIIO_CONNECTOR:
+    connector = CONNECTOR_BY_BACKEND.get(server.kv_transfer_backend)
+    if connector == MORIIO_CONNECTOR:
         managed = sorted(_MORIIO_MANAGED_EXTRA_CONFIG & set(server.kv_connector_extra_config))
         if managed:
             raise ValueError(
@@ -141,7 +143,7 @@ def _check_disaggregation(self):
         }
         if len(set(moriio_ports.values())) != len(moriio_ports):
             raise ValueError(f"MoRIIOConnector needs different ports for {', '.join(moriio_ports)}")
-    if server.kv_connector == NIXL_CONNECTOR and server.side_channel_port in ports:
+    if connector == NIXL_CONNECTOR and server.side_channel_port in ports:
         raise ValueError(
             "server_params.side_channel_port must differ from server_params.port, server_params.prefill_port "
             "and server_params.decode_port"
@@ -213,11 +215,12 @@ class _VllmVariant(InferenceVariantConfig):
     def check_disaggregation_connector(self):
         """Fail when the engine args carry their own ``kv_transfer_config``, or when the connector cannot serve the hosts.
 
-        The suite builds each role's ``kv_transfer_config`` from ``server_params.kv_connector``.
+        The suite builds each role's ``kv_transfer_config`` from ``server_params.kv_transfer_backend``.
         Run by the disaggregated suite rather than at load, because the
         connector only matters once the suite has resolved the hosts.
         """
         server = self.server_params
+        check_kv_transfer_backend(server)
         for where, args in (
             ("server_params.engine_args", server.engine_args),
             ("server_params.prefill_engine_args", server.prefill_engine_args),
@@ -226,10 +229,10 @@ class _VllmVariant(InferenceVariantConfig):
             if "kv_transfer_config" in args:
                 raise ValueError(
                     f"{where} sets kv_transfer_config, which the disaggregated suite builds from "
-                    f"server_params.kv_connector ({', '.join(DISAGG_KV_CONNECTORS)}). Remove it from {where}"
+                    f"server_params.kv_transfer_backend ({', '.join(KV_TRANSFER_BACKENDS)}). Remove it from {where}"
                 )
         topology = self._effective_topology
-        if server.kv_connector == MORIIO_CONNECTOR and topology is not None:
+        if CONNECTOR_BY_BACKEND.get(server.kv_transfer_backend) == MORIIO_CONNECTOR and topology is not None:
             spanning = [name for name in ("prefill", "decode") if len(getattr(topology, name).hosts) > 1]
             if spanning:
                 raise ValueError(
@@ -276,16 +279,11 @@ VllmBlock = create_model(
 VllmServerParams = create_model(
     "VllmServerParams",
     __base__=ServingServerParams,
-    # Disaggregated only: the connector both roles use, and the ports and engine args of each role.
-    kv_connector=(Literal[MOONCAKE_CONNECTOR, MORIIO_CONNECTOR, NIXL_CONNECTOR], MORIIO_CONNECTOR),
     # Connector options, written under kv_transfer_config.kv_connector_extra_config on both roles.
     kv_connector_extra_config=(dict, Field(default_factory=dict)),
     # vllm serve port of each instance; server_params.port is the proxy.
     prefill_port=(int, 8100),
     decode_port=(int, 8200),
-    # vllm serve flags for each role, over server_params.engine_args.
-    prefill_engine_args=(FlagMap, Field(default_factory=dict)),
-    decode_engine_args=(FlagMap, Field(default_factory=dict)),
     # MooncakeConnector: bootstrap server port of the prefill instance.
     bootstrap_port=(int, 8998),
     # MoRIIOConnector: the proxy's registration port, and the first handshake and notify ports of each instance.
@@ -295,10 +293,11 @@ VllmServerParams = create_model(
     # NixlConnector: first handshake port of each instance's side channel; data-parallel rank N listens on it plus N.
     side_channel_port=(int, 5600),
 )
-# The role maps live in the shared server schema, so they are named here to trigger the disaggregation checks.
+# The role maps and transfer backend are shared server fields, so they are named here as disaggregation fields.
 DISAGG_SERVER_FIELDS = (frozenset(VllmServerParams.model_fields) - frozenset(ServingServerParams.model_fields)) | {
     "prefill_engine_args",
     "decode_engine_args",
+    "kv_transfer_backend",
 }
 
 VllmConfig = create_model(
