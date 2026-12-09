@@ -4,14 +4,26 @@ import re
 import warnings
 from collections import Counter
 
-from pydantic import Field, TypeAdapter, ValidationError, create_model, field_validator, model_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    create_model,
+    field_validator,
+    model_validator,
+)
 
 from cvs.lib.training.pytorch_vision.utils.metrics import (
     GATED_METRICS,
+    HARNESSES,
     METRIC_PREFIX,
     METRIC_UNITS,
     QUALITY_METRICS,
+    TASKS,
     TRAIN_5K_LOSS_STEPS,
+    unproducible_metrics,
 )
 from cvs.lib.utils.config_loader import BaseVariantConfig, _Forbid, substitute_config
 from cvs.lib.utils.placeholders import find_placeholders
@@ -20,6 +32,13 @@ from cvs.parsers.schemas import FiniteNumber, _printable_key
 
 _ALLOWED_GPU_NAMES = ("MI300X", "MI325X", "MI355X")
 
+RUN_MODES = (
+    "smoke",
+    "perf",
+    "train_5k",
+    "finetune",
+    "train_to_accuracy",
+)
 LONG_RUN_MODES = {"train_to_accuracy"}
 
 
@@ -79,8 +98,8 @@ ScalingBaselineConfig = create_model(
     },
     images_per_sec_total=(float, Field(default=0.0, ge=0)),
     num_nodes=(int, Field(default=1, gt=0)),
-    # Scale parity: the quality metric (top1_accuracy_pct) and its value on the
-    # reference run.
+    # Scale parity: the quality metric (top1_accuracy_pct, map_50_95_pct,
+    # miou_pct, vlm_benchmark_score_pct, ...) and its value on the reference run.
     accuracy_metric=(str, None),
     accuracy_value=(float, None),
 )
@@ -199,8 +218,104 @@ DatasetStagingConfig = create_model(
 )
 
 
+_INPUT_NORMALIZATION = (str, Field(default="imagenet", pattern=r"^(imagenet|half)$"))
+_POSITIVE_INT = (StrictInt, Field(gt=0))
+
+# ``task_options`` holds the knobs one harness and task read in the container. Each
+# model lists exactly those keys, so a misspelled key or value fails at load, and the
+# validated dict, with every default filled in, is what the container receives.
+NativeTaskOptions = create_model(
+    "NativeTaskOptions",
+    __base__=_Forbid,
+    # A Vision Mamba checkpoint under the model cache, loaded when the sweep sets pretrained.
+    pretrained_file=(str, None),
+    # "half" scales pixels to [-1, 1] (mean and std 0.5), as HF ViT checkpoints expect.
+    input_normalization=_INPUT_NORMALIZATION,
+)
+HfTrainerTaskOptions = create_model(
+    "HfTrainerTaskOptions",
+    __base__=_Forbid,
+    input_normalization=_INPUT_NORMALIZATION,
+)
+_TASK_HARNESS_OPTIONS = {
+    "strategy": (str, Field(default="ddp", pattern=r"^(ddp|fsdp)$")),
+    "find_unused_parameters": (StrictBool, False),
+    "activation_checkpointing": (StrictBool, False),
+    "loader_workers": (StrictInt, Field(default=8, gt=0)),
+    "reduce_every_microbatch": (StrictBool, False),
+    "max_grad_norm": (float, Field(default=1.0, gt=0)),
+}
+DetectionTaskOptions = create_model(
+    "DetectionTaskOptions",
+    __base__=_Forbid,
+    **_TASK_HARNESS_OPTIONS,
+    # Pads image sides up to a multiple of this, so batches reuse a few shapes.
+    pad_multiple=(StrictInt, Field(default=1, gt=0)),
+    eval_batch_size=(StrictInt, Field(default=4, gt=0)),
+)
+SegmentationTaskOptions = create_model("SegmentationTaskOptions", __base__=_Forbid, **_TASK_HARNESS_OPTIONS)
+VlmTaskOptions = create_model(
+    "VlmTaskOptions",
+    __base__=_Forbid,
+    **_TASK_HARNESS_OPTIONS,
+    eval_batch_size=(StrictInt, Field(default=4, gt=0)),
+    # The image-processor pixel budget per image; 28x28 is one Qwen2.5-VL patch.
+    min_pixels=(StrictInt, Field(default=128 * 28 * 28, gt=0)),
+    max_pixels=(StrictInt, Field(default=512 * 28 * 28, gt=0)),
+    max_new_tokens=(StrictInt, Field(default=16, gt=0)),
+    eval_loss_samples=(StrictInt, Field(default=256, gt=0)),
+)
+_TASK_OPTIONS_MODELS = {
+    ("native", "classification"): NativeTaskOptions,
+    ("hf_trainer", "classification"): HfTrainerTaskOptions,
+    ("task", "detection"): DetectionTaskOptions,
+    ("task", "segmentation"): SegmentationTaskOptions,
+    ("task", "vlm_sft"): VlmTaskOptions,
+}
+# Tasks whose model declares the transformer layers FSDP wraps one by one.
+_FSDP_TASKS = {"vlm_sft"}
+
+# Training settings a harness does not read. A non-default value would be silently
+# ignored, so the loader rejects it and names the field.
+_IGNORED_BY_HARNESS = {
+    "native": ("fsdp_strategy",),
+    "task": (
+        "momentum",
+        "lr_schedule",
+        "channels_last",
+        "eval_every_epochs",
+        "eval_steps",
+        "label_smoothing",
+        "zero_init_residual",
+        "max_epochs",
+        "convergence",
+    ),
+    "hf_trainer": (
+        "momentum",
+        "lr_schedule",
+        "channels_last",
+        "eval_every_epochs",
+        "eval_steps",
+        "label_smoothing",
+        "zero_init_residual",
+        "max_epochs",
+        "max_duration_seconds",
+        "convergence",
+    ),
+}
+
+
+def expected_backend(harness, sweep):
+    """The model backend a sweep runs on; any other configured value is an error."""
+    if harness != "native":
+        return "transformers"
+    if sweep.model.startswith("vim_"):
+        return "mamba"
+    return "transformers" if sweep.model_id else "torchvision"
+
+
 def _sweep_validate_data(self):
-    if self.data_mode == "rocal" and not self.dataset_path:
+    if self.data_mode in {"rocal", "dataset"} and not self.dataset_path:
         raise ValueError(f"{self.data_mode} sweeps require dataset_path")
     return self
 
@@ -211,18 +326,26 @@ VisionSweep = create_model(
     __validators__={
         "_validate_data": model_validator(mode="after")(_sweep_validate_data),
     },
+    # Hugging Face model id: the model the task and hf_trainer harnesses load, and a
+    # transformers backbone on the native harness.
+    model_id=(str, ''),
+    # Load pretrained weights, or train the same architecture from scratch.
+    pretrained=(StrictBool, False),
     name=(str, ...),
     # The label is a path component (results, checkpoints) and a poller identifier: one
     # safe component, no separators, no dot components, no control characters.
     label=(str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")),
     model=(str, ...),
-    backend=(str, Field(default='torchvision', pattern=r"^torchvision$")),
+    # torchvision models, HF backbones (transformers), or Vision Mamba (mamba).
+    backend=(str, Field(default='torchvision', pattern=r"^(torchvision|transformers|mamba)$")),
     precision=(str, Field(default='BF16', pattern=r"^(BF16|FP16|FP32)$")),
     batch_size=(int, Field(gt=0)),
     image_size=(int, Field(default=224, gt=0)),
     gradient_accumulation_steps=(int, Field(default=1, ge=1)),
     training_flops_per_image=(float, Field(gt=0)),
-    data_mode=(str, Field(default='synthetic', pattern=r"^(synthetic|rocal)$")),
+    # "dataset" is read through a torch DataLoader rather than rocAL: COCO, ADE20K
+    # and ChartQA by the task harness, an ImageFolder by the hf_trainer harness.
+    data_mode=(str, Field(default='synthetic', pattern=r"^(synthetic|rocal|dataset)$")),
     dataset_path=(str, ''),
     rocal_device=(str, Field(default='gpu', pattern=r"^(cpu|gpu)$")),
     augmentation=(str, Field(default='standard', pattern=r"^(standard|heavy)$")),
@@ -287,6 +410,8 @@ def _training_validate_sweeps(self):
             for candidate in selected
             if candidate.gradient_accumulation_steps == 1
             and candidate.model == sweep.model
+            and candidate.model_id == sweep.model_id
+            and candidate.pretrained == sweep.pretrained
             and candidate.backend == sweep.backend
             and candidate.precision == sweep.precision
             and candidate.image_size == sweep.image_size
@@ -302,9 +427,9 @@ def _training_validate_sweeps(self):
             )
     if self.zero_init_residual:
         for sweep in selected:
-            if not sweep.model.startswith("resnet"):
+            if sweep.model_id or not sweep.model.startswith("resnet"):
                 raise ValueError(
-                    f"training.zero_init_residual applies to torchvision ResNets; "
+                    f"training.zero_init_residual applies to torchvision ResNets on the native harness; "
                     f"sweep {sweep.name!r} uses model {sweep.model!r}"
                 )
     for name, pattern in self.error_patterns.items():
@@ -344,6 +469,7 @@ def _training_validate_sweeps(self):
         raise ValueError("trainer=image requires image_script to be an absolute path inside the container")
     if self.trainer == "staged" and self.image_script:
         raise ValueError("image_script is only used when trainer=image")
+    _validate_harness(self)
     if self.run_mode == "train_5k" and self.steps < 5000:
         raise ValueError("train_5k requires training.steps>=5000")
     if self.run_mode == "train_5k":
@@ -359,6 +485,7 @@ def _training_validate_sweeps(self):
         "smoke": "smoke",
         "perf": "performance",
         "train_5k": "accuracy",
+        "finetune": "accuracy",
         "train_to_accuracy": "accuracy",
     }[self.run_mode]
     if self.phase != expected_phase:
@@ -377,14 +504,84 @@ def _training_validate_sweeps(self):
     real_data = any(sweep.data_mode != "synthetic" for sweep in self.enabled_sweeps())
     if self.run_mode != "perf" and real_data and not self.eval_enabled:
         raise ValueError(f"{self.run_mode} requires training.eval_enabled=true")
-    # The benchmark measures epochs only with a rocAL loader; reject here, before any GPU is allocated.
+    # Epoch accounting comes from the rocAL loader of the native harness; reject here,
+    # before any GPU is allocated.
     if self.max_epochs is not None:
-        for sweep in self.enabled_sweeps():
-            if sweep.data_mode == "synthetic":
+        for sweep in self.sweeps:
+            if self.harness != "native" or sweep.data_mode != "rocal":
                 raise ValueError(
-                    f"training.max_epochs is epoch-based and needs rocAL data; enabled sweep {sweep.label!r} is synthetic"
+                    f"training.max_epochs needs the native harness with rocAL data; sweep {sweep.label!r} "
+                    f"runs harness {self.harness!r} with data_mode {sweep.data_mode!r}"
                 )
+    if self.host_libibverbs is not None:
+        if not self.distributed:
+            raise ValueError("training.host_libibverbs applies to distributed runs only")
+        if not self.host_libibverbs.startswith("/"):
+            raise ValueError("training.host_libibverbs must be an absolute path inside the container")
     return self
+
+
+def _validate_harness(self):
+    """Reject combinations the selected harness cannot honour, naming each field."""
+    if (self.harness == "task") != (self.task != "classification"):
+        raise ValueError("training.task other than classification requires harness=task, and only then")
+    options_model = _TASK_OPTIONS_MODELS[(self.harness, self.task)]
+    try:
+        self.task_options = options_model.model_validate(self.task_options).model_dump()
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"task_options.{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
+        )
+        raise ValueError(f"harness {self.harness!r} task {self.task!r}: {problems}") from None
+    options = self.task_options
+    if self.harness == "task":
+        if options["strategy"] == "fsdp" and self.task not in _FSDP_TASKS:
+            raise ValueError(f"task_options.strategy 'fsdp' is supported for {sorted(_FSDP_TASKS)}, not {self.task!r}")
+        if options["activation_checkpointing"] and options["strategy"] != "fsdp":
+            raise ValueError("task_options.activation_checkpointing requires strategy 'fsdp'")
+    if self.task == "vlm_sft" and options["min_pixels"] > options["max_pixels"]:
+        raise ValueError("task_options.min_pixels must not exceed max_pixels")
+    fields = type(self).model_fields
+    ignored = [
+        name
+        for name in _IGNORED_BY_HARNESS[self.harness]
+        if getattr(self, name) != fields[name].get_default(call_default_factory=True)
+    ]
+    if ignored:
+        raise ValueError(f"harness {self.harness!r} does not read {ignored}; remove them or use their defaults")
+    if self.harness != "native":
+        if self.optimizer != "adamw":
+            raise ValueError(f"harness {self.harness!r} trains with AdamW; set training.optimizer to 'adamw'")
+        if self.trainer == "image":
+            raise ValueError(f"trainer=image runs one script; harness {self.harness!r} needs the staged task modules")
+    for sweep in self.sweeps:
+        backend = expected_backend(self.harness, sweep)
+        if sweep.backend != backend:
+            raise ValueError(f"sweep {sweep.name!r} on harness {self.harness} requires backend {backend!r}")
+        if self.harness != "native":
+            if not sweep.model_id:
+                raise ValueError(f"{self.harness} harness requires sweep.model_id; sweep {sweep.name!r} has none")
+            if sweep.precision != "BF16":
+                raise ValueError(
+                    f"harness {self.harness!r} trains in BF16; sweep {sweep.name!r} sets {sweep.precision}"
+                )
+            if sweep.data_mode != "dataset":
+                raise ValueError(
+                    f"harness {self.harness!r} reads data_mode 'dataset'; sweep {sweep.name!r} sets {sweep.data_mode!r}"
+                )
+        elif sweep.data_mode == "dataset":
+            raise ValueError(f"sweep {sweep.name!r}: data_mode 'dataset' is read by the task and hf_trainer harnesses")
+        if self.harness == "native" and sweep.pretrained:
+            if backend == "torchvision":
+                raise ValueError(f"sweep {sweep.name!r}: pretrained weights are not loaded for torchvision models")
+            if backend == "mamba" and not options["pretrained_file"]:
+                raise ValueError(
+                    f"sweep {sweep.name!r}: a pretrained Vision Mamba sweep needs task_options.pretrained_file"
+                )
+        if self.trainer == "image" and backend == "mamba":
+            raise ValueError(
+                f"trainer=image runs one script; sweep {sweep.name!r} needs the staged Vision Mamba module"
+            )
 
 
 def _training_require_dmesg(cls, value):
@@ -416,7 +613,10 @@ VisionTrainingConfig = create_model(
     enabled=(bool, True),
     allow_long_run=(bool, False),
     phase=(str, Field(default='performance', pattern=r"^(smoke|performance|accuracy)$")),
-    run_mode=(str, Field(default='perf', pattern=r"^(smoke|perf|train_5k|train_to_accuracy)$")),
+    # finetune is a run of arbitrary length, usually from pretrained weights: the
+    # accuracy phase (eval, loss curve, convergence) without train_5k's 5000-step
+    # floor. No shipped config uses it yet.
+    run_mode=(str, Field(default='perf', pattern=rf"^({'|'.join(RUN_MODES)})$")),
     gpus_per_node=(int, Field(default=8, gt=0)),
     warmup_steps=(int, Field(default=10, ge=0)),
     steps=(int, Field(default=50, ge=1)),
@@ -436,6 +636,11 @@ VisionTrainingConfig = create_model(
     label_smoothing=(float, Field(default=0.0, ge=0, lt=1)),
     learning_rate=(float, Field(default=0.1, gt=0)),
     optimizer=(str, Field(default='sgd', pattern=r"^(sgd|adamw)$")),
+    # "native" drives our own DDP loop; "hf_trainer" hands the loop to
+    # Hugging Face Trainer with FSDP and reconstructs the same metric contract
+    # from callbacks; "task" runs a detection, segmentation or multimodal SFT
+    # loop. Both need an image carrying transformers.
+    harness=(str, Field(default='native', pattern=rf"^({'|'.join(HARNESSES)})$")),
     # staged copies this repo's benchmark into the container. image runs a
     # script the container already has, at image_script, and does not copy ours.
     # That script has to accept this suite's arguments and print the same
@@ -443,9 +648,21 @@ VisionTrainingConfig = create_model(
     # stays on staged.
     trainer=(str, Field(default='staged', pattern=r"^(staged|image)$")),
     image_script=(str, ''),
+    task=(str, Field(default='classification', pattern=rf"^({'|'.join(TASKS)})$")),
+    # Checked against the harness and task's own options model; see _TASK_OPTIONS_MODELS.
+    task_options=(dict, Field(default_factory=dict)),
     # Where checkpoints are written. Defaults to the run's log dir; large
     # models need a filesystem with room for a full sharded checkpoint.
     checkpoint_dir=(str, None),
+    # The task and hf_trainer harnesses' FSDP sharding. full_shard spreads
+    # parameters over every rank; hybrid_shard shards within a node and
+    # replicates across nodes, which suits models small enough that cross-node
+    # all-gather dominates.
+    fsdp_strategy=(str, Field(default='full_shard', pattern=r"^(full_shard|hybrid_shard)$")),
+    # The host's libibverbs, bind-mounted at this container path, replaces the
+    # image's copy before the RDMA check. For fabrics whose kernel driver needs a
+    # newer libibverbs than the image ships; unset uses the image's library.
+    host_libibverbs=(str, None),
     # Sweeps read the same shards back to back, so a sweep's position decides
     # how warm the page cache is when it runs. Repeating every sweep in a
     # reshuffled order and reporting medians keeps that out of the comparison.
@@ -545,6 +762,16 @@ def _variant_validate_dataset_staging(self):
     return self
 
 
+def _variant_validate_host_libibverbs(self):
+    # The copy rewrites the image's library in the container; only a container this
+    # run launches, and then deletes, may be changed that way.
+    if self.training.host_libibverbs is not None and self.container.lifetime != "per_run":
+        raise ValueError(
+            f"training.host_libibverbs requires container.lifetime='per_run', got {self.container.lifetime!r}"
+        )
+    return self
+
+
 def _variant_validate_threshold_coverage(self):
     spec_problems = []
     for cell, specs in sorted(self.thresholds.items()):
@@ -573,8 +800,24 @@ def _variant_validate_threshold_coverage(self):
     if extra_cells:
         problems.append(f"threshold keys matching no sweep cell: {extra_cells}")
 
+    training = self.training
+    unproducible = unproducible_metrics(training.harness, training.task)
+    for cell, specs in sorted(self.thresholds.items()):
+        named = sorted(metric for metric in specs if metric[len(METRIC_PREFIX) :] in unproducible)
+        if named:
+            spec_problems.append(f"{cell}: harness {training.harness!r} task {training.task!r} never reports {named}")
+    for sweep in training.sweeps:
+        baseline = sweep.scaling_baseline or training.scaling_baseline
+        if baseline.accuracy_metric in unproducible:
+            spec_problems.append(
+                f"{sweep.name}: scaling_baseline.accuracy_metric {baseline.accuracy_metric!r} is not reported "
+                f"by task {training.task!r}"
+            )
+    if spec_problems:
+        raise ValueError("invalid threshold specs: " + "; ".join(spec_problems))
+
     missing_metrics = {}
-    required_names = set(GATED_METRICS)
+    required_names = set(GATED_METRICS) - unproducible
     if self.training.run_mode == "train_to_accuracy":
         required_names.update(
             {
@@ -624,6 +867,7 @@ VisionVariantConfig = create_model(
     __validators__={
         "_uppercase_gpu_name": field_validator('gpu_name')(classmethod(_variant_uppercase_gpu_name)),
         "_validate_dataset_staging": model_validator(mode="after")(_variant_validate_dataset_staging),
+        "_validate_host_libibverbs": model_validator(mode="after")(_variant_validate_host_libibverbs),
         "_validate_threshold_coverage": model_validator(mode="after")(_variant_validate_threshold_coverage),
     },
     framework=(str, Field(pattern=r"^(pytorch_vision_training)$")),

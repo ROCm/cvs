@@ -96,6 +96,8 @@ def _mode(variant_config):
 def _ga_group(sweep, gpus_per_node):
     return (
         sweep.model,
+        sweep.model_id,
+        sweep.pretrained,
         sweep.backend,
         sweep.precision,
         sweep.image_size,
@@ -143,6 +145,8 @@ def _refresh_ga_overhead(variant_config, training_results):
 def _precision_group(sweep):
     return (
         sweep.model,
+        sweep.model_id,
+        sweep.pretrained,
         sweep.backend,
         sweep.image_size,
         sweep.batch_size,
@@ -181,6 +185,8 @@ def _refresh_precision_parity(variant_config, training_results, loss_series, gra
 def _pipeline_group(sweep):
     return (
         sweep.model,
+        sweep.model_id,
+        sweep.pretrained,
         sweep.backend,
         sweep.precision,
         sweep.image_size,
@@ -349,10 +355,25 @@ def _aggregate_metric(metric, values):
 _EVERY_REPEAT = ("training.steps_to_target", "training.time_to_target_seconds")
 
 
+def _sweep_actuals(sweep_name, host_results):
+    """The host and readings that stand for a sweep.
+
+    Each host parses the rank-zero artifact from the shared log directory, so on a
+    distributed run every host must report the same readings. A host that differs read
+    another run's file, and gating only the first host would hide it.
+    """
+    (host, actuals), *others = host_results.items()
+    differing = sorted(other for other, readings in others if readings != actuals)
+    if differing:
+        raise RuntimeError(f"{sweep_name}: hosts {differing} report different readings from {host}")
+    return host, actuals
+
+
 def _missing_convergence_evidence(host_results):
-    """Whether a repeat's first host lacks the evidence the convergence stage requires."""
-    actuals = next(iter(host_results.values()), None) or {}
-    return any(key not in actuals for key in _EVERY_REPEAT)
+    """Whether any host of a repeat lacks the evidence the convergence stage requires."""
+    return not host_results or any(
+        key not in (actuals or {}) for actuals in host_results.values() for key in _EVERY_REPEAT
+    )
 
 
 def _is_record_only(spec):
@@ -410,8 +431,10 @@ def _missing_required_readings(variant_config, sweep_name, host_results):
         for name in required_metrics_for_run(
             training.run_mode,
             variant_config.sweep(sweep_name).data_mode,
-            training.codecarbon.required,
-            _comparisons_for(variant_config, sweep_name),
+            harness=training.harness,
+            task=training.task,
+            codecarbon_required=training.codecarbon.required,
+            comparisons=_comparisons_for(variant_config, sweep_name),
         )
     }
     needed = (required | _gated_readings(variant_config, sweep_name)) - _DERIVED_READINGS
@@ -544,7 +567,10 @@ def real_data_smoke(
         pytest.skip("a prior lifecycle stage failed")
     sweep = variant_config.sweep(sweep_name)
     if variant_config.training.run_mode != "smoke" or sweep.data_mode != "rocal":
-        pytest.skip("real-data smoke stage applies to rocAL smoke profiles")
+        pytest.skip(
+            f"this stage covers rocAL smoke profiles; a {variant_config.training.run_mode} sweep with "
+            f"data_mode {sweep.data_mode!r} runs in test_training"
+        )
     start = time.monotonic()
     job = _execute_sweep(orch, variant_config, sweep_name, training_results, loss_series, lifecycle)
     lifecycle.record(request.node.nodeid, "real_data_smoke", time.monotonic() - start)
@@ -588,7 +614,7 @@ def rocal_overhead_comparisons(variant_config, training_results):
     for sweep in sweeps:
         if sweep.name not in training_results or sweep.data_mode != "rocal":
             continue
-        _host, actuals = next(iter(training_results[sweep.name].items()))
+        _host, actuals = _sweep_actuals(sweep.name, training_results[sweep.name])
         if sweep.rocal_device == "gpu" and sweep.augmentation == "heavy":
             if "training.augmentation_overhead_pct" not in actuals:
                 pytest.fail(f"{sweep.name} has no matching GPU-standard augmentation baseline")
@@ -615,9 +641,7 @@ def metric(  # noqa: PLR0913
     if sweep_name not in training_results:
         pytest.skip(f"no results recorded for {sweep_name}")
 
-    # Single-node suite: exactly one host reports a sweep. A multi-host suite would
-    # have to gate every host's readings here, not only the first one.
-    host, actuals = next(iter(training_results[sweep_name].items()))
+    host, actuals = _sweep_actuals(sweep_name, training_results[sweep_name])
     label = variant_config.sweep(sweep_name).label
     cell = variant_config.cell_key(sweep_name)
     cell_thresholds = variant_config.thresholds.get(cell) or {}
@@ -625,8 +649,10 @@ def metric(  # noqa: PLR0913
     required = required_metrics_for_run(
         variant_config.training.run_mode,
         variant_config.sweep(sweep_name).data_mode,
-        variant_config.training.codecarbon.required,
-        _comparisons_for(variant_config, sweep_name),
+        harness=variant_config.training.harness,
+        task=variant_config.training.task,
+        codecarbon_required=variant_config.training.codecarbon.required,
+        comparisons=_comparisons_for(variant_config, sweep_name),
     )
     lifecycle.record(request.node.nodeid, "metric_evaluation", 0.0)
 
@@ -689,7 +715,7 @@ def loss_curve(  # noqa: PLR0913
         pytest.skip("loss-curve checks do not apply to performance-only phases")
     if sweep_name not in training_results:
         pytest.skip(f"no results recorded for {sweep_name}")
-    _host, actuals = next(iter(training_results[sweep_name].items()))
+    _host, actuals = _sweep_actuals(sweep_name, training_results[sweep_name])
     points = actuals.get("training.loss_curve_points")
     decreased = actuals.get("training.loss_decreased")
     if points is None or decreased is None:
@@ -737,7 +763,7 @@ def convergence(sweep_name, variant_config, training_results):
         pytest.skip("convergence target is not configured")
     if sweep_name not in training_results:
         pytest.skip(f"no results recorded for {sweep_name}")
-    _host, actuals = next(iter(training_results[sweep_name].items()))
+    _host, actuals = _sweep_actuals(sweep_name, training_results[sweep_name])
     if "training.steps_to_target" not in actuals or "training.time_to_target_seconds" not in actuals:
         pytest.fail("configured convergence target was not reached")
 

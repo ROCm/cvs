@@ -16,15 +16,17 @@ ARTIFACT_METRICS = (
     ("checkpoint_save_seconds", "s"),
     ("checkpoint_load_seconds", "s"),
     ("checkpoint_state_match", "bool"),
-    ("checkpoint_loss_delta", "-"),
     ("checkpoint_resume_model_max_abs_delta", "-"),
-    ("checkpoint_resume_optimizer_max_abs_delta", "-"),
     ("first_loss", "-"),
     ("final_loss", "-"),
 )
 # Readings only a validated CodeCarbon payload may supply (see parse_codecarbon_metrics).
 TRACKER_OWNED_METRICS = frozenset({"energy_kwh", "images_per_kwh", "codecarbon_tracking_active"})
+# The two resume-step readings come from the native loop alone: it trains one more step from
+# the restored checkpoint. The task and HF Trainer harnesses report only the state match.
 OPTIONAL_ARTIFACT_METRICS = (
+    ("checkpoint_loss_delta", "-"),
+    ("checkpoint_resume_optimizer_max_abs_delta", "-"),
     ("data_loader_images_per_sec", "images/s"),
     ("scaling_efficiency_pct", "%"),
     ("peak_memory_used_gb", "GiB"),
@@ -49,6 +51,13 @@ OPTIONAL_ARTIFACT_METRICS = (
     ("energy_kwh", "kWh"),
     ("images_per_kwh", "images/kWh"),
     ("codecarbon_tracking_active", "bool"),
+    ("map_50_95_pct", "%"),
+    ("map_50_pct", "%"),
+    ("miou_pct", "%"),
+    ("pixel_accuracy_pct", "%"),
+    ("vlm_benchmark_score_pct", "%"),
+    ("multimodal_samples_per_sec", "samples/s"),
+    ("tokens_per_sec", "tokens/s"),
 )
 DERIVED_METRICS = (
     ("gradient_accumulation_overhead_pct", "%"),
@@ -58,11 +67,30 @@ DERIVED_METRICS = (
     ("precision_parity_loss_delta_pct", "%"),
     ("precision_parity_grad_norm_delta_pct", "%"),
 )
-# Scale parity compares one of these.
-QUALITY_METRICS = {
-    "top1_accuracy_pct",
-    "top5_accuracy_pct",
+HARNESSES = ("native", "hf_trainer", "task")
+TASKS = ("classification", "detection", "segmentation", "vlm_sft")
+# Readings each task's evaluation reports.
+TASK_QUALITY_METRICS = {
+    "classification": {
+        "top1_accuracy_pct",
+        "top5_accuracy_pct",
+        "eval_label_classes_observed",
+        "eval_label_min_per_class",
+        "eval_label_max_per_class",
+    },
+    "detection": {"map_50_95_pct", "map_50_pct"},
+    "segmentation": {"miou_pct", "pixel_accuracy_pct"},
+    "vlm_sft": {"vlm_benchmark_score_pct"},
 }
+# The label histogram checks the evaluation split; it is not a quality score.
+_EVAL_LABEL_METRICS = {"eval_label_classes_observed", "eval_label_min_per_class", "eval_label_max_per_class"}
+# Scale parity compares one of these.
+QUALITY_METRICS = set().union(*TASK_QUALITY_METRICS.values()) - _EVAL_LABEL_METRICS
+# Only the VLM task counts tokens and multimodal samples.
+VLM_THROUGHPUT_METRICS = {"multimodal_samples_per_sec", "tokens_per_sec"}
+# Only the native harness resumes training from the checkpoint and compares a step
+# on both copies; the task and HF Trainer harnesses check the saved state alone.
+RESUME_STEP_METRICS = {"checkpoint_loss_delta", "checkpoint_resume_optimizer_max_abs_delta"}
 METRICS = ARTIFACT_METRICS + OPTIONAL_ARTIFACT_METRICS + DERIVED_METRICS
 
 METRIC_UNITS = dict(METRICS)
@@ -78,6 +106,8 @@ METRIC_TIERS = {
         "data_loader_images_per_sec",
         "scaling_efficiency_pct",
         "images_per_kwh",
+        "multimodal_samples_per_sec",
+        "tokens_per_sec",
     ),
     "convergence": (
         "first_loss",
@@ -85,6 +115,11 @@ METRIC_TIERS = {
         "loss_decreased",
         "top1_accuracy_pct",
         "top5_accuracy_pct",
+        "map_50_95_pct",
+        "map_50_pct",
+        "miou_pct",
+        "pixel_accuracy_pct",
+        "vlm_benchmark_score_pct",
         "eval_loss",
         "steps_to_target",
         "time_to_target_seconds",
@@ -250,15 +285,6 @@ def parse_codecarbon_metrics(payload, expected_gpus):
     return metrics
 
 
-_QUALITY = {
-    "top1_accuracy_pct",
-    "top5_accuracy_pct",
-    "eval_label_classes_observed",
-    "eval_label_min_per_class",
-    "eval_label_max_per_class",
-}
-
-
 # Steps whose training loss a train_5k run must report.
 TRAIN_5K_LOSS_STEPS = (100, 500, 1000, 5000)
 
@@ -267,7 +293,25 @@ TRAIN_5K_LOSS_STEPS = (100, 500, 1000, 5000)
 BASELINE_DEPENDENT_METRICS = {"gradient_accumulation_overhead_pct"}
 
 
-def required_metrics_for_run(run_mode, data_mode, codecarbon_required=False, comparisons=()):
+def unproducible_metrics(harness, task):
+    """Readings no run of this harness and task can report.
+
+    A threshold spec or scale-parity reference naming one of them could never be
+    satisfied, so the config loader rejects it before any GPU time is spent.
+    """
+    if harness not in HARNESSES or task not in TASKS:
+        raise ValueError(f"unknown harness/task {harness!r}/{task!r}")
+    absent = set().union(*(names for name, names in TASK_QUALITY_METRICS.items() if name != task))
+    if task != "vlm_sft":
+        absent |= VLM_THROUGHPUT_METRICS
+    else:
+        absent.add("data_loader_images_per_sec")
+    if harness != "native":
+        absent |= RESUME_STEP_METRICS
+    return absent
+
+
+def required_metrics_for_run(run_mode, data_mode, *, harness, task, codecarbon_required=False, comparisons=()):
     """Return metrics whose absence is a structural failure for this run.
 
     ``comparisons`` names the baseline-dependent metrics this sweep has a baseline
@@ -278,10 +322,12 @@ def required_metrics_for_run(run_mode, data_mode, codecarbon_required=False, com
     """
     required = set(GATED_METRICS) - BASELINE_DEPENDENT_METRICS
     required.update(set(comparisons) & BASELINE_DEPENDENT_METRICS)
-    if data_mode == "rocal":
+    if data_mode != "synthetic":
         required.add("data_loader_images_per_sec")
+    if task == "vlm_sft":
+        required |= VLM_THROUGHPUT_METRICS
     if run_mode != "perf" and data_mode != "synthetic":
-        required.update({"eval_loss", "eval_sample_count", "eval_completed", *_QUALITY})
+        required.update({"eval_loss", "eval_sample_count", "eval_completed", *TASK_QUALITY_METRICS[task]})
     if run_mode not in {"smoke", "perf"}:
         required.update(
             {
@@ -308,7 +354,7 @@ def required_metrics_for_run(run_mode, data_mode, codecarbon_required=False, com
                 "images_per_kwh",
             }
         )
-    return required
+    return required - unproducible_metrics(harness, task)
 
 
 def to_training_metrics(raw):

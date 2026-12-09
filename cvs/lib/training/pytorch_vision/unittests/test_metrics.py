@@ -12,7 +12,10 @@ from cvs.lib.training.pytorch_vision.utils.metrics import (
     throughput_overhead_pct,
     tier_metric_specs,
     to_training_metrics,
+    unproducible_metrics,
 )
+
+NATIVE = {"harness": "native", "task": "classification"}
 
 
 class TestTrainingMetrics(unittest.TestCase):
@@ -132,8 +135,8 @@ class TestTrainingMetrics(unittest.TestCase):
         self.assertTrue(loss_decreased([5.0, 4.5, 4.0]))
 
     def test_required_metrics_are_mode_aware(self):
-        perf = required_metrics_for_run("perf", "synthetic")
-        training = required_metrics_for_run("train_5k", "rocal", codecarbon_required=True)
+        perf = required_metrics_for_run("perf", "synthetic", **NATIVE)
+        training = required_metrics_for_run("train_5k", "rocal", **NATIVE, codecarbon_required=True)
         self.assertNotIn("top1_accuracy_pct", perf)
         self.assertIn("top1_accuracy_pct", training)
         self.assertIn("data_loader_images_per_sec", training)
@@ -141,24 +144,81 @@ class TestTrainingMetrics(unittest.TestCase):
 
     def test_requesting_codecarbon_does_not_require_its_readings(self):
         energy = {"codecarbon_tracking_active", "energy_kwh", "images_per_kwh"}
-        self.assertFalse(energy & required_metrics_for_run("train_5k", "rocal"))
-        self.assertFalse(energy & required_metrics_for_run("train_5k", "rocal", codecarbon_required=False))
-        self.assertTrue(energy <= required_metrics_for_run("train_5k", "rocal", codecarbon_required=True))
+        self.assertFalse(energy & required_metrics_for_run("train_5k", "rocal", **NATIVE))
+        self.assertFalse(energy & required_metrics_for_run("train_5k", "rocal", **NATIVE, codecarbon_required=False))
+        self.assertTrue(energy <= required_metrics_for_run("train_5k", "rocal", **NATIVE, codecarbon_required=True))
 
     def test_a_comparison_is_required_only_when_its_baseline_is_part_of_the_run(self):
-        alone = required_metrics_for_run("smoke", "rocal")
-        compared = required_metrics_for_run("perf", "rocal", comparisons={"gradient_accumulation_overhead_pct"})
+        alone = required_metrics_for_run("smoke", "rocal", **NATIVE)
+        compared = required_metrics_for_run(
+            "perf", "rocal", **NATIVE, comparisons={"gradient_accumulation_overhead_pct"}
+        )
         self.assertNotIn("gradient_accumulation_overhead_pct", alone)
         self.assertIn("gradient_accumulation_overhead_pct", compared)
         self.assertIn("images_per_sec", alone)
 
     def test_unknown_comparisons_do_not_become_requirements(self):
-        self.assertNotIn("images_per_kwh", required_metrics_for_run("smoke", "rocal", comparisons={"images_per_kwh"}))
+        self.assertNotIn(
+            "images_per_kwh", required_metrics_for_run("smoke", "rocal", **NATIVE, comparisons={"images_per_kwh"})
+        )
 
     def test_synthetic_smoke_requires_no_evaluation(self):
-        required = required_metrics_for_run("smoke", "synthetic")
+        required = required_metrics_for_run("smoke", "synthetic", **NATIVE)
         self.assertNotIn("eval_completed", required)
         self.assertNotIn("top1_accuracy_pct", required)
+
+    def test_required_metrics_follow_the_task(self):
+        detection = required_metrics_for_run("finetune", "dataset", harness="task", task="detection")
+        segmentation = required_metrics_for_run("smoke", "dataset", harness="task", task="segmentation")
+        vlm = required_metrics_for_run("finetune", "dataset", harness="task", task="vlm_sft")
+        self.assertIn("map_50_95_pct", detection)
+        self.assertNotIn("top1_accuracy_pct", detection)
+        self.assertIn("miou_pct", segmentation)
+        self.assertIn("vlm_benchmark_score_pct", vlm)
+        self.assertIn("tokens_per_sec", vlm)
+        self.assertNotIn("data_loader_images_per_sec", vlm)
+        self.assertIn("loss_decreased", detection)
+
+    def test_only_the_native_harness_must_report_resume_step_deltas(self):
+        resume = {"checkpoint_loss_delta", "checkpoint_resume_optimizer_max_abs_delta"}
+        self.assertTrue(resume <= required_metrics_for_run("smoke", "rocal", **NATIVE))
+        for harness, task in (("task", "detection"), ("hf_trainer", "classification")):
+            required = required_metrics_for_run("smoke", "dataset", harness=harness, task=task)
+            with self.subTest(harness=harness):
+                self.assertFalse(resume & required)
+                self.assertIn("checkpoint_state_match", required)
+                self.assertIn("checkpoint_resume_model_max_abs_delta", required)
+                self.assertIn("data_loader_images_per_sec", required)
+
+    def test_an_artifact_without_the_resume_step_readings_parses(self):
+        for name in ("checkpoint_loss_delta", "checkpoint_resume_optimizer_max_abs_delta"):
+            self.raw["metrics"].pop(name, None)
+        actual = to_training_metrics(self.raw)
+        self.assertNotIn("training.checkpoint_loss_delta", actual)
+
+    def test_only_the_native_harness_must_report_the_resume_step_readings(self):
+        resume = {"checkpoint_loss_delta", "checkpoint_resume_optimizer_max_abs_delta"}
+        native = required_metrics_for_run("smoke", "rocal", **NATIVE)
+        self.assertTrue(resume <= native)
+        for harness, task in (("task", "detection"), ("hf_trainer", "classification")):
+            with self.subTest(harness=harness):
+                self.assertFalse(resume & required_metrics_for_run("smoke", "dataset", harness=harness, task=task))
+
+    def test_unproducible_metrics_name_other_tasks_readings(self):
+        detection = unproducible_metrics("task", "detection")
+        self.assertIn("top1_accuracy_pct", detection)
+        self.assertIn("tokens_per_sec", detection)
+        self.assertNotIn("map_50_95_pct", detection)
+        self.assertIn("data_loader_images_per_sec", unproducible_metrics("task", "vlm_sft"))
+        self.assertFalse(
+            {"top1_accuracy_pct", "checkpoint_loss_delta"} & unproducible_metrics("native", "classification")
+        )
+        with self.assertRaisesRegex(ValueError, "unknown harness/task"):
+            unproducible_metrics("native", "classifcation")
+
+    def test_harness_and_task_must_be_named(self):
+        with self.assertRaises(TypeError):
+            required_metrics_for_run("smoke", "rocal")
 
     def test_codecarbon_detection_and_parsing(self):
         payload = {
@@ -222,6 +282,7 @@ class TestTierMetricSpecs(unittest.TestCase):
     CELL = {
         "training.images_per_sec_per_gpu": {"kind": "min", "value": 3000},
         "training.top1_accuracy_pct": {"kind": "min", "value": 75},
+        "training.vlm_benchmark_score_pct": {"kind": "min", "value": 70},
         "training.step_time_p95_ms": {"kind": "max", "value": 90},
         "training.checkpoint_save_seconds": {"kind": "max", "value": 30},
         "training.mfu_pct": {"kind": "info"},
@@ -231,7 +292,7 @@ class TestTierMetricSpecs(unittest.TestCase):
         self.assertEqual(set(tier_metric_specs(self.CELL, "throughput")), {"training.images_per_sec_per_gpu"})
         self.assertEqual(
             set(tier_metric_specs(self.CELL, "convergence")),
-            {"training.top1_accuracy_pct"},
+            {"training.top1_accuracy_pct", "training.vlm_benchmark_score_pct"},
         )
         self.assertEqual(set(tier_metric_specs(self.CELL, "stability")), {"training.step_time_p95_ms"})
         self.assertEqual(set(tier_metric_specs(self.CELL, "record")), {"training.checkpoint_save_seconds"})
