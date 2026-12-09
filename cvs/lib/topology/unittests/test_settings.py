@@ -16,11 +16,14 @@ class TestTopologySettings(unittest.TestCase):
         self.assertEqual(settings.load_topology_config({'_comment': 'ignored'}), section)
 
     def test_invalid_fields_name_path(self):
-        # traceroute stays unknown until the proximity check needs it.
-        for key, value in {'unknown': 1, 'traceroute': True}.items():
-            with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
-                settings.load_topology_config({key: value})
-        for key, value in {'coverage': 'sideways', 'flag_below_pct_of_median': 0, 'traffic_class': 256}.items():
+        with self.assertRaisesRegex(settings.TopologySettingsError, 'unknown'):
+            settings.load_topology_config({'unknown': 1})
+        for key, value in {
+            'coverage': 'sideways',
+            'flag_below_pct_of_median': 0,
+            'traffic_class': 256,
+            'traceroute': 'yes',
+        }.items():
             with self.subTest(key=key), self.assertRaisesRegex(settings.TopologySettingsError, key):
                 settings.load_topology_config({key: value})
         for key, value in {'message_size': '6', 'queue_pairs': 0, 'warmup_iterations': -1, 'timeout': 0}.items():

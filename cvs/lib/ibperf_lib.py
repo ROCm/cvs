@@ -1007,6 +1007,21 @@ def get_ib_bw_pps(
     return res_dict
 
 
+LAT_RESULT_KEYS = ('t_min', 't_max', 't_typical', 't_avg', 't_stdev', 't_99_pct', 't_99_9_pct')
+
+
+def lat_result_pattern(msg_size):
+    """Regex matching one perftest latency row: the size, the iterations, then seven times.
+
+    Shared so a second reader of perftest latency output matches the same text this
+    suite has been reading off real hardware, instead of a second regex written from
+    a recollection of the format.
+    """
+    return r"{}\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)".format(
+        msg_size
+    )
+
+
 def get_ib_lat_numb(
     phdl,
     msg_size,
@@ -1036,10 +1051,8 @@ def get_ib_lat_numb(
         if re.search(PERFTEST_ERR_PATTERN, out_dict[node], re.I):
             fail_test(f'IB Test failed - Error patterns seen on node {node}')
 
-    pattern = r"{}\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)".format(
-        msg_size
-    )
-    keys = ('t_min', 't_max', 't_typical', 't_avg', 't_stdev', 't_99_pct', 't_99_9_pct')
+    pattern = lat_result_pattern(msg_size)
+    keys = LAT_RESULT_KEYS
     pending = list(required_nodes)
     running = set(pending if running is None else running)
 

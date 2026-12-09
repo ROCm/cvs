@@ -34,6 +34,7 @@ DEFAULT_CONFIG = {
     'coverage': 'auto',
     'flag_below_pct_of_median': 90,
     'traffic_class': 'auto',
+    'traceroute': False,
     'advanced': {
         'message_size': '64M',
         'queue_pairs': 4,
@@ -118,6 +119,7 @@ def load_topology_config(section):
         'coverage': lambda v: v in ('full', 'quick', 'auto'),
         'flag_below_pct_of_median': lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 100,
         'traffic_class': lambda v: v == 'auto' or (type(v) is int and 0 <= v <= 255),
+        'traceroute': lambda v: isinstance(v, bool),
         # TransferBench takes the byte count as argv and rejects a value that
         # is not a positive multiple of 4; 0 makes it sweep a range instead.
         'advanced.message_size': lambda v: (message_size_bytes(v) or 0) > 0 and message_size_bytes(v) % 4 == 0,
