@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import shlex
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -79,19 +80,20 @@ class TestRvsPayloadSudo(unittest.TestCase):
         cmd = rvs._build_rvs_cmd('/opt/rocm/extras-10/bin', '-g', sudo_prefix='sudo -n ', ld_path='/opt/rocm/lib')
         self.assertEqual(
             cmd,
-            'sudo -n env LD_LIBRARY_PATH="/opt/rocm/lib:$LD_LIBRARY_PATH" '
-            'PATH="/opt/rocm/extras-10/bin:$PATH" /opt/rocm/extras-10/bin/rvs -g',
+            'sudo -n env LD_LIBRARY_PATH=/opt/rocm/lib' + '"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" '
+            'PATH=/opt/rocm/extras-10/bin:"$PATH" /opt/rocm/extras-10/bin/rvs -g',
         )
 
     def test_build_rvs_cmd_sets_path_without_sudo_or_ld_path(self):
         cmd = rvs._build_rvs_cmd('/opt/rocm/extras-10/bin', '-g')
-        self.assertEqual(cmd, 'PATH="/opt/rocm/extras-10/bin:$PATH" /opt/rocm/extras-10/bin/rvs -g')
+        self.assertEqual(cmd, 'PATH=/opt/rocm/extras-10/bin:"$PATH" /opt/rocm/extras-10/bin/rvs -g')
 
     def test_build_rvs_cmd_sets_ld_path_and_path_without_sudo(self):
         cmd = rvs._build_rvs_cmd('/opt/rocm/extras-10/bin', '-g', ld_path='/opt/rocm/lib')
         self.assertEqual(
             cmd,
-            'LD_LIBRARY_PATH="/opt/rocm/lib:$LD_LIBRARY_PATH" PATH="/opt/rocm/extras-10/bin:$PATH" '
+            'LD_LIBRARY_PATH=/opt/rocm/lib'
+            + '"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" PATH=/opt/rocm/extras-10/bin:"$PATH" '
             '/opt/rocm/extras-10/bin/rvs -g',
         )
 
@@ -100,6 +102,15 @@ class TestRvsPayloadSudo(unittest.TestCase):
         self.assertEqual(rvs._rvs_ld_path(config), '/home/u/lib:/opt/rocm/lib')
         self.assertEqual(rvs._rvs_ld_path({'rocm_runtime_lib_path': '/home/u/lib'}), '/home/u/lib')
         self.assertEqual(rvs._rvs_ld_path({}), '')
+
+    def test_build_rvs_cmd_quotes_config_supplied_paths(self):
+        cmd = rvs._build_rvs_cmd(
+            '/home/u/my rvs/bin', '-g', sudo_prefix='sudo -n ', ld_path='/home/u/$(touch /tmp/x):/opt/rocm/lib'
+        )
+        tokens = shlex.split(cmd)
+        self.assertIn('/home/u/my rvs/bin/rvs', tokens)
+        self.assertIn('PATH=/home/u/my rvs/bin:$PATH', tokens)
+        self.assertIn("LD_LIBRARY_PATH='/home/u/$(touch /tmp/x):/opt/rocm/lib'", cmd)
 
     def test_build_rvs_cmd_omits_sudo_when_prefix_empty(self):
         cmd = rvs._build_rvs_cmd('/opt/rocm/bin', '-g', sudo_prefix='', ld_path='/opt/rocm/lib')
@@ -167,12 +178,16 @@ class TestInstallRvsTarballSources(unittest.TestCase):
         self.assertEqual(root, '/opt/rocm/extras-10')
         cmd = self._install_command(orch)
         self.assertIn(
-            'wget -q https://stable.repo.amd.com/rocm/extras/rvs/tarball/amdrocm10-rvs-1.7.112-1077-Linux.tar.gz', cmd
+            'wget -q -O amdrocm10-rvs-1.7.112-1077-Linux.tar.gz '
+            'https://stable.repo.amd.com/rocm/extras/rvs/tarball/amdrocm10-rvs-1.7.112-1077-Linux.tar.gz',
+            cmd,
         )
         self.assertIn('sudo -n mkdir -p /opt/rocm/extras-10', cmd)
         self.assertIn('tar -xzf amdrocm10-rvs-1.7.112-1077-Linux.tar.gz -C /opt/rocm/extras-10', cmd)
         self.assertIn(
-            'LD_LIBRARY_PATH=/opt/rocm/extras-10/lib:/opt/rocm/core-10.0/lib:/opt/rocm/core-10.0/lib/llvm/lib:', cmd
+            'LD_LIBRARY_PATH=/opt/rocm/extras-10/lib:/opt/rocm/core-10.0/lib:/opt/rocm/core-10.0/lib/llvm/lib'
+            '"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
+            cmd,
         )
         self.assertFalse(any('curl' in c for c in orch.commands))
         self.assertEqual(config['path'], '/opt/rocm/extras-10/bin')
@@ -185,7 +200,10 @@ class TestInstallRvsTarballSources(unittest.TestCase):
         with patch.object(install_rvs, 'fail_test'):
             self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
         cmd = self._install_command(orch)
-        self.assertIn('wget -q https://mirror.example/rvs/amdrocm10-rvs-9.9.9-1-Linux.tar.gz', cmd)
+        self.assertIn(
+            'wget -q -O amdrocm10-rvs-9.9.9-1-Linux.tar.gz https://mirror.example/rvs/amdrocm10-rvs-9.9.9-1-Linux.tar.gz',
+            cmd,
+        )
         self.assertIn('rm -f amdrocm10-rvs-*.tar.gz', cmd)
 
     def test_rocm10_without_sudo_extracts_under_git_install_path(self):
@@ -203,6 +221,79 @@ class TestInstallRvsTarballSources(unittest.TestCase):
         self.assertIn('rvs.tarball_url', fail_test.call_args.args[0])
         self.assertEqual(root, '/opt/rocm/core-11.0')
         self.assertFalse(any('wget' in c for c in orch.commands))
+
+    def test_url_with_special_characters_stays_one_argument(self):
+        orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:0'})])
+        config = _rvs_config()
+        url = 'https://mirror.example/rvs/amd rvs&1.tar.gz?token=a&b=1;id'
+        config['tarball_url'] = url
+        with patch.object(install_rvs, 'fail_test') as fail_test:
+            self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
+        fail_test.assert_not_called()
+        tokens = shlex.split(self._install_command(orch))
+        self.assertEqual(tokens[tokens.index('-O') + 1], 'amd rvs&1.tar.gz')
+        self.assertEqual(tokens[tokens.index('-O') + 2], url)
+        self.assertEqual(tokens[tokens.index('-xzf') + 1], 'amd rvs&1.tar.gz')
+        self.assertNotIn('id', tokens)
+
+    def test_git_install_path_with_a_space_stays_one_argument(self):
+        orch = _router([('wget', {'host1': 'RVS_INSTALL_STATUS:0'})])
+        with patch.object(install_rvs, 'fail_test'):
+            install_rvs._install_rvs_tarball(
+                orch, _rvs_config(), '/opt/rocm/core-10.0', f'{TMP}/my install', '', rocm_major=10
+            )
+        tokens = shlex.split(self._install_command(orch))
+        self.assertEqual(tokens[tokens.index('cd') + 1], f'{TMP}/my install')
+        self.assertEqual(tokens[tokens.index('-C') + 1], f'{TMP}/my install')
+        self.assertIn(f'{TMP}/my install/bin/rvs;', tokens)
+
+    def test_runtime_lib_path_cannot_run_commands(self):
+        orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:0'})])
+        config = _rvs_config()
+        config['rocm_runtime_lib_path'] = '/home/u/$(touch /tmp/x)'
+        with patch.object(install_rvs, 'fail_test'):
+            self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
+        self.assertIn("LD_LIBRARY_PATH='/home/u/$(touch /tmp/x):", self._install_command(orch))
+
+    def test_matching_checksum_is_verified_between_download_and_extract(self):
+        orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:0'})])
+        config = _rvs_config()
+        config['tarball_sha256'] = 'ab' * 32
+        with patch.object(install_rvs, 'fail_test') as fail_test:
+            self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
+        fail_test.assert_not_called()
+        cmd = self._install_command(orch)
+        self.assertIn(f"echo '{'ab' * 32}  amdrocm10-rvs-1.7.112-1077-Linux.tar.gz' | sha256sum -c -", cmd)
+        self.assertLess(cmd.index('wget'), cmd.index('sha256sum'))
+        self.assertLess(cmd.index('sha256sum'), cmd.index('tar -xzf'))
+
+    def test_checksum_mismatch_fails_the_install_on_that_node(self):
+        orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:1'})])
+        config = _rvs_config()
+        config['tarball_sha256'] = 'ab' * 32
+        with patch.object(install_rvs, 'fail_test') as fail_test:
+            self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
+        self.assertIn('host1', fail_test.call_args.args[0])
+
+    def test_unset_checksum_warns_and_skips_verification(self):
+        orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:0'})])
+        with self.assertLogs(install_rvs.log.name, level='WARNING') as logs, patch.object(install_rvs, 'fail_test'):
+            self._install(orch, _rvs_config(), '/opt/rocm/core-10.0', rocm_major=10)
+        self.assertIn('rvs.tarball_sha256 is not set', ' '.join(logs.output))
+        self.assertNotIn('sha256sum', self._install_command(orch))
+
+    def test_malformed_checksum_is_rejected_before_downloading(self):
+        for value in ('abc', 'zz' * 32, 'ab' * 32 + '; id'):
+            with self.subTest(value=value):
+                orch = _router([_SUDO_OK])
+                config = _rvs_config()
+                config['tarball_sha256'] = value
+                with patch.object(install_rvs, 'fail_test') as fail_test:
+                    root = self._install(orch, config, '/opt/rocm/core-10.0', rocm_major=10)
+                fail_test.assert_called_once()
+                self.assertIn('tarball_sha256', fail_test.call_args.args[0])
+                self.assertEqual(root, '/opt/rocm/core-10.0')
+                self.assertFalse(any('wget' in c for c in orch.commands))
 
     def test_failed_install_reports_the_node(self):
         orch = _router([_SUDO_OK, ('wget', {'host1': 'RVS_INSTALL_STATUS:1'})])
@@ -226,7 +317,10 @@ class TestInstallRvsTarballSources(unittest.TestCase):
         self.assertEqual(root, '/opt/rocm/extras-7')
         self.assertTrue(any('curl -sSL https://repo.amd.com/rocm/rvs/tarball/' in c for c in orch.commands))
         cmd = self._install_command(orch)
-        self.assertIn('wget -q https://repo.amd.com/rocm/rvs/tarball/amdrocm7-rvs-1.2.3-1-Linux.tar.gz', cmd)
+        self.assertIn(
+            'wget -q -O amdrocm7-rvs-1.2.3-1-Linux.tar.gz https://repo.amd.com/rocm/rvs/tarball/amdrocm7-rvs-1.2.3-1-Linux.tar.gz',
+            cmd,
+        )
         self.assertIn('-C /opt/rocm/extras-7', cmd)
         self.assertIn('/install/lib:/install/lib/rocm_sysdeps', cmd)
         self.assertEqual(config['path'], '/opt/rocm/extras-7/bin')
@@ -269,6 +363,18 @@ class TestTryAptInstallRvs(unittest.TestCase):
         self.assertIn('sudo -n apt-get install -y amdrocm10-rvs', orch.commands)
         self.assertFalse(any('rocm-validation-suite' in c for c in orch.commands))
         self.assertEqual(config['path'], '/opt/rocm/extras-10/bin')
+
+    def test_keyring_download_is_checked_before_and_after_dearmor(self):
+        orch = self._new_repo_orch()
+        install_rvs._try_apt_install_rvs(orch, _rvs_config(), '/opt/rocm/core-10.0', 'sudo -n ', 10)
+        register = next(c for c in orch.commands if 'RVS_REPO_STATUS' in c)
+        download = register.index('wget -q -O "$key"')
+        dearmor = register.index('gpg --dearmor')
+        validate = register.index('gpg --no-default-keyring --keyring /etc/apt/keyrings/amdrocm.gpg --list-keys')
+        self.assertLess(download, dearmor)
+        self.assertLess(dearmor, validate)
+        self.assertNotIn('wget -qO-', register)
+        self.assertIn('rm -f "$key"', register)
 
     def test_rocm10_on_an_unsupported_distribution_falls_back_without_installing(self):
         orch = self._new_repo_orch(distro='rhel9')
@@ -329,7 +435,7 @@ class TestTryAptInstallRvs(unittest.TestCase):
         self.assertTrue(installed)
         self.assertEqual(root, '/opt/rocm')
         self.assertIn('apt-get install -y rocm-validation-suite', orch.commands)
-        self.assertFalse(any('stable.repo.amd.com' in c for c in orch.commands))
+        self.assertFalse(any(install_rvs._NEW_REPO_URL in c for c in orch.commands))
 
     def test_apt_permission_errors_count_as_a_failed_install(self):
         for output in (
@@ -447,3 +553,19 @@ class TestTarballSudoPrefix(unittest.TestCase):
         self.assertNotIn('sudo', install_cmd)
         self.assertIn(f'-C {TMP}/install', install_cmd)
         self.assertEqual(config['path'], f'{TMP}/install/bin')
+
+
+class TestInstallRvsMixedRocmMajors(unittest.TestCase):
+    def test_nodes_on_different_majors_fail_the_install_before_any_install_step(self):
+        orch = _router([('.info/version', {'n1': '10.0.0\n', 'n2': '7.2.0\n'})])
+        config = _rvs_config()
+        config['rocm_path'] = '/opt/rocm'
+        with (
+            patch.object(install_rvs, 'fail_test') as fail_test,
+            patch.object(install_rvs, 'update_test_result', side_effect=RuntimeError('stop')),
+            self.assertRaises(RuntimeError),
+        ):
+            install_rvs.test_install_rvs(orch, config)
+        fail_test.assert_called_once()
+        self.assertIn('different ROCm major versions', fail_test.call_args.args[0])
+        self.assertFalse(any('wget' in c or 'apt-get' in c for c in orch.commands))

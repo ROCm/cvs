@@ -14,6 +14,7 @@ that ROCm's libraries. Keeping them here stops the two suites from disagreeing.
 import posixpath
 import re
 import shlex
+from collections import Counter
 
 from cvs.lib import globals
 from cvs.lib.utils.placeholders import is_placeholder
@@ -75,6 +76,11 @@ def detect_rocm_path(orch, config_rocm_path):
     return ROCM_ROOT
 
 
+def _count_summary(values):
+    """``value xN`` pairs, most common first, so an error on a large cluster stays short."""
+    return ', '.join(f'{value} x{count}' for value, count in Counter(values).most_common())
+
+
 def detect_rocm_major(orch, rocm_path):
     """
     ROCm major version of the install at ``rocm_path``.
@@ -82,6 +88,9 @@ def detect_rocm_major(orch, rocm_path):
     Reads it from a ``core-X.Y`` directory name, else from ``.info/version``. An install
     whose version cannot be read counts as ``LEGACY_ROCM_MAJOR``, so the pre-ROCm-10 behavior
     stays the default.
+
+    Raises:
+        RvsEnvError: nodes report different ROCm major versions
     """
     match = _CORE_DIR_RE.search(rocm_path)
     if match:
@@ -101,7 +110,10 @@ def detect_rocm_major(orch, rocm_path):
         log.warning(f'Could not read the ROCm version under {rocm_path}; assuming ROCm {LEGACY_ROCM_MAJOR}')
         return LEGACY_ROCM_MAJOR
     if len(set(majors)) > 1:
-        log.warning(f'Nodes report different ROCm major versions {sorted(set(majors))}; using {majors[0]}')
+        raise RvsEnvError(
+            f'Nodes report different ROCm major versions ({_count_summary(majors)}); '
+            'align the nodes to one ROCm major, or set rocm_path, before installing or running RVS'
+        )
     return majors[0]
 
 
@@ -153,7 +165,7 @@ def resolve_rvs_bin_dir(orch, configured_path, rocm_path, rocm_major, extra_dirs
 
     resolved = sorted(set(found.values()))
     if len(resolved) > 1:
-        raise RvsEnvError(f'Nodes have rvs in different directories: {found}')
+        raise RvsEnvError(f'Nodes have rvs in different directories: {_count_summary(found.values())}')
     bin_dir = resolved[0]
 
     if configured_path and bin_dir != configured_path:
@@ -173,8 +185,8 @@ def align_conf_paths(orch, bin_dir, config_dict):
     The configured directory is kept when it already has ``gst_single.conf`` on every node, so
     a user's explicit choice wins. ``config_dict`` is updated in place.
     """
-    default_dir = config_dict['config_path_default']
-    if _has_gst_conf(orch, default_dir):
+    default_dir = config_dict.get('config_path_default') or ''
+    if default_dir and _has_gst_conf(orch, default_dir):
         return
 
     install_root = posixpath.dirname(bin_dir.rstrip('/'))
@@ -182,18 +194,29 @@ def align_conf_paths(orch, bin_dir, config_dict):
     if candidate == default_dir or not _has_gst_conf(orch, candidate):
         return
 
-    log.info(f'RVS configs are under {candidate}, not {default_dir}; using them')
-    mi300x_dir = config_dict['config_path_mi300x']
-    if mi300x_dir.startswith(default_dir):
-        config_dict['config_path_mi300x'] = candidate + mi300x_dir[len(default_dir) :]
-    else:
-        config_dict['config_path_mi300x'] = f'{candidate}/MI300X'
+    log.info(f'RVS configs are under {candidate}, not {default_dir or "(unset)"}; using them')
+    mi300x_dir = config_dict.get('config_path_mi300x') or ''
+    if mi300x_dir:
+        if default_dir and mi300x_dir.startswith(default_dir):
+            config_dict['config_path_mi300x'] = candidate + mi300x_dir[len(default_dir) :]
+        else:
+            config_dict['config_path_mi300x'] = f'{candidate}/MI300X'
     config_dict['config_path_default'] = candidate
 
 
 def _has_gst_conf(orch, conf_dir):
     out_dict = orch.exec(f'test -f {shlex.quote(conf_dir)}/gst_single.conf', detailed=True, timeout=30)
     return bool(out_dict) and all(info.get('exit_code') == 0 for info in out_dict.values())
+
+
+def ld_library_path_assignment(ld_path):
+    """
+    Shell word ``LD_LIBRARY_PATH=<ld_path>[:<existing>]`` safe to put after ``env`` or ``export``.
+
+    ``ld_path`` is quoted so config-supplied directories cannot expand or split; the existing
+    value is appended only when it is set, which avoids a trailing ``:`` (the current directory).
+    """
+    return f'LD_LIBRARY_PATH={shlex.quote(ld_path)}"${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"'
 
 
 def build_rvs_ld_path(bin_dir, rocm_path, user_override=''):
@@ -225,10 +248,7 @@ def verify_rvs_runtime(orch, bin_dir, ld_path):
     Raises:
         RvsEnvError: naming each node and the libraries it cannot load
     """
-    cmd = (
-        f'LD_LIBRARY_PATH="{ld_path}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" ldd {shlex.quote(bin_dir)}/rvs 2>&1; '
-        f'echo "{_LDD_STATUS_MARK}$?"'
-    )
+    cmd = f'{ld_library_path_assignment(ld_path)} ldd {shlex.quote(f"{bin_dir}/rvs")} 2>&1; echo "{_LDD_STATUS_MARK}$?"'
     out_dict = orch.exec(cmd, timeout=60)
 
     problems = {}

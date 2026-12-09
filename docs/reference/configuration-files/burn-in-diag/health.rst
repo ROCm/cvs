@@ -291,6 +291,9 @@ RVS configuration parameters and their defaults are listed below.
        |br| ``rocm/extras/rvs/tarball/``
        |br| ``amdrocm10-rvs-1.7.112-1077-Linux.tar.gz``
      - RVS tarball that ``install_rvs`` downloads on ROCm 10 and newer when the package install is not used. Older ROCm ignores it.
+   * - ``tarball_sha256``
+     - ``""``
+     - Optional SHA-256 of the tarball in ``tarball_url``, as 64 hexadecimal characters. ``install_rvs`` checks it before extracting the tarball and fails the install on a mismatch. When empty, the tarball is not verified.
    * - ``rocm_runtime_lib_path``
      - ``""``
      - Optional colon-separated directories placed first in ``LD_LIBRARY_PATH`` for ``rvs``. The tests already add the ``lib`` directory of the RVS install and the ``lib`` and ``lib/llvm/lib`` directories of the detected ROCm.

@@ -66,9 +66,13 @@ class TestDetectRocmMajor(unittest.TestCase):
     def test_unreadable_version_counts_as_legacy(self):
         self.assertEqual(rvs_env.detect_rocm_major(_orch({NODE_A: ''}), '/opt/rocm'), rvs_env.LEGACY_ROCM_MAJOR)
 
-    def test_nodes_that_disagree_use_the_first(self):
-        orch = _orch({NODE_A: '10.0.0\n', NODE_B: '7.2.0\n'})
-        self.assertEqual(rvs_env.detect_rocm_major(orch, '/opt/rocm'), 10)
+    def test_nodes_that_disagree_fail_with_a_count_per_major(self):
+        orch = _orch({NODE_A: '10.0.0\n', NODE_B: '7.2.0\n', '10.0.0.13': '7.1.0\n'})
+        with self.assertRaises(RvsEnvError) as ctx:
+            rvs_env.detect_rocm_major(orch, '/opt/rocm')
+        message = str(ctx.exception)
+        self.assertIn('7 x2, 10 x1', message)
+        self.assertNotIn(NODE_A, message)
 
 
 class TestRvsBinCandidates(unittest.TestCase):
@@ -139,6 +143,16 @@ class TestResolveRvsBinDir(unittest.TestCase):
             rvs_env.resolve_rvs_bin_dir(orch, '', '/opt/rocm/core-10.0', 10)
         self.assertIn('different directories', str(ctx.exception))
 
+    def test_differing_directories_are_summarised_not_listed_per_node(self):
+        outputs = {f'10.0.1.{index}': 'RVS_BIN_DIR:/opt/rocm/extras-10/bin\n' for index in range(40)}
+        outputs['10.0.2.1'] = 'RVS_BIN_DIR:/opt/rocm/bin\n'
+        with self.assertRaises(RvsEnvError) as ctx:
+            rvs_env.resolve_rvs_bin_dir(_orch(outputs), '', '/opt/rocm/core-10.0', 10)
+        message = str(ctx.exception)
+        self.assertIn('/opt/rocm/extras-10/bin x40', message)
+        self.assertIn('/opt/rocm/bin x1', message)
+        self.assertNotIn('10.0.1.', message)
+
     def test_no_nodes_fail(self):
         with self.assertRaises(RvsEnvError):
             rvs_env.resolve_rvs_bin_dir(_orch({}), '', '/opt/rocm', 7)
@@ -184,8 +198,15 @@ class TestVerifyRvsRuntime(unittest.TestCase):
     def test_clean_ldd_passes(self):
         orch = _orch({NODE_A: '\tlibrocm_smi64.so.1 => /opt/rocm/lib/librocm_smi64.so.1\nRVS_LDD_STATUS:0\n'})
         rvs_env.verify_rvs_runtime(orch, '/opt/rocm/extras-10/bin', '/opt/rocm/lib')
-        self.assertIn('LD_LIBRARY_PATH="/opt/rocm/lib', orch.commands[0])
+        self.assertIn('LD_LIBRARY_PATH=/opt/rocm/lib"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"', orch.commands[0])
         self.assertIn('ldd /opt/rocm/extras-10/bin/rvs', orch.commands[0])
+
+    def test_config_supplied_directories_cannot_expand_or_split(self):
+        orch = _orch({NODE_A: 'RVS_LDD_STATUS:0\n'})
+        rvs_env.verify_rvs_runtime(orch, '/home/u/my rvs/bin', '/home/u/$(id):/opt/rocm/lib')
+        cmd = orch.commands[0]
+        self.assertIn("LD_LIBRARY_PATH='/home/u/$(id):/opt/rocm/lib'", cmd)
+        self.assertIn("ldd '/home/u/my rvs/bin/rvs'", cmd)
 
     def test_unresolved_libraries_are_named_per_node(self):
         orch = _orch(
@@ -240,6 +261,24 @@ class TestAlignConfPaths(unittest.TestCase):
         config = self._config()
         rvs_env.align_conf_paths(self._orch_with_confs([]), '/opt/rocm/extras-10/bin', config)
         self.assertEqual(config, self._config())
+
+    def test_config_without_an_mi300x_directory_is_supported(self):
+        config = {'config_path_default': '/opt/rocm/share/rocm-validation-suite/conf'}
+        orch = self._orch_with_confs(['/opt/rocm/extras-10/share/rocm-validation-suite/conf'])
+        rvs_env.align_conf_paths(orch, '/opt/rocm/extras-10/bin', config)
+        self.assertEqual(config['config_path_default'], '/opt/rocm/extras-10/share/rocm-validation-suite/conf')
+        self.assertNotIn('config_path_mi300x', config)
+
+    def test_config_without_a_default_directory_is_supported(self):
+        config = {}
+        orch = self._orch_with_confs(['/opt/rocm/extras-10/share/rocm-validation-suite/conf'])
+        rvs_env.align_conf_paths(orch, '/opt/rocm/extras-10/bin', config)
+        self.assertEqual(config, {'config_path_default': '/opt/rocm/extras-10/share/rocm-validation-suite/conf'})
+
+    def test_empty_config_with_no_confs_anywhere_is_left_alone(self):
+        config = {}
+        rvs_env.align_conf_paths(self._orch_with_confs([]), '/opt/rocm/extras-10/bin', config)
+        self.assertEqual(config, {})
 
     def test_a_node_missing_the_conf_counts_as_missing(self):
         config = self._config()
