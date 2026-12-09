@@ -67,6 +67,12 @@ uses the packaged copy.
   cvs config copy inference/vllm/mi325x_vllm_llama33-70b_fp8_distributed_threshold.json \
     --output /tmp/cvs/mi325x_vllm_llama33-70b_fp8_distributed_threshold.json
 
+  # Disaggregated prefill and decode (DeepSeek-R1-0528)
+  cvs config copy inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json \
+    --output /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+  cvs config copy inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json \
+    --output /tmp/cvs/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json
+
 Copy a cluster file. Use the container template, since the vLLM suite always
 runs inside a container:
 
@@ -152,6 +158,8 @@ and NIC lines, and also replace:
   through ``rdma7``. This value is not a ``<changeme>``; a wrong name fails
   HCA preflight.
 
+The **disaggregated** file has the same placeholders as the distributed file.
+
 .. _vllm-thresholds-first-run:
 
 Threshold file
@@ -188,6 +196,15 @@ Use ``vllm_distributed`` to run one service across the cluster file:
     --cluster_file /tmp/cvs/cluster.json \
     --config_file /tmp/cvs/mi3xx_vllm_llama33-70b_fp8_distributed.json
 
+Use ``vllm_disagg_distributed`` to serve prefill and decode on separate hosts (see
+:ref:`vllm-disaggregated`):
+
+.. code:: bash
+
+  cvs run vllm_disagg_distributed \
+    --cluster_file /tmp/cvs/cluster.json \
+    --config_file /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+
 .. note::
 
   ``cvs run`` writes the pytest HTML report described in
@@ -221,14 +238,16 @@ row. The row names correspond to the test functions:
    * - ``test_setup_sshd``
      - Always skipped. vLLM uses the host network and does not need an
        inter-container sshd.
-   * - ``test_wide_ep_mori``
-     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that
-       every node's container can import ``mori``. Skipped unless wide-EP uses a
-       MoRI all-to-all backend or ``vllm_disagg_distributed`` uses the
-       ``MoRIIOConnector`` KV connector. See :ref:`vllm-wide-ep-run`.
+   * - ``test_wide_ep_mori``, ``test_disagg_mori``
+     - ``test_wide_ep_mori`` is in ``vllm_distributed`` only and ``test_disagg_mori``
+       in ``vllm_disagg_distributed`` only. Check that every node's container can
+       import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or
+       ``vllm_disagg_distributed`` uses the ``MoRIIOConnector`` KV connector. See
+       :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU
-       count on every node, on one host too.
+       count on every node, on one host too. ``vllm_disagg_distributed`` always
+       checks the GPU count of each role's hosts.
    * - ``test_model_fetch``
      - Verify that ``paths.models_dir`` (``/models`` in the packaged file)
        contains bytes inside the container.
@@ -341,23 +360,11 @@ the KV-cache transfer parameters the prefill instance returned. The benchmark cl
 the accuracy tasks talk to the proxy. The instances move the KV cache with the connector
 named by ``server_params.kv_connector``: ``NixlConnector`` (the shipped default, which
 needs the ROCm NIXL package with UCX in the container image), ``MoRIIOConnector`` (which
-needs ``amd_mori``, and vLLM v0.34.0 or newer for DeepSeek-V4). ``MooncakeConnector``
-is not in the supported image, so use it only with an image that ships
-``mooncake-transfer-engine``.
+needs ``amd_mori`` in the image). ``MooncakeConnector`` is not in the supported image,
+so use it only with an image that ships ``mooncake-transfer-engine``.
 
-Copy the DeepSeek-R1-0528 pair and replace the placeholders as for the distributed
-file:
-
-.. code:: bash
-
-  cvs config copy inference/vllm/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json \
-    --output /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
-  cvs config copy inference/vllm/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json \
-    --output /tmp/cvs/mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json
-
-  cvs run vllm_disagg_distributed \
-    --cluster_file /tmp/cvs/cluster.json \
-    --config_file /tmp/cvs/mi3xx_vllm_deepseek-r1-0528_fp8_disaggregated.json
+Copy and edit the DeepSeek-R1-0528 pair as described in :ref:`vllm-set-up-config`, and
+start it with the command in :ref:`vllm-run-tests`.
 
 ``server_params.engine_args`` applies to both instances and must not set
 ``kv_transfer_config``; CVS writes it for each role from ``server_params.kv_connector``.
@@ -366,8 +373,8 @@ The disaggregated keys sit in ``server_params`` beside the shared fields.
 ``prefill_engine_args`` and ``decode_engine_args`` add role-specific options, for example
 a larger ``max_num_seqs`` on decode. Field meanings are in
 :doc:`/reference/configuration-files/inference/vllm`. The shipped file is
-a starting point whose engine arguments were not validated on hardware; tune them for your
-image and fabric. The threshold file holds zeros, like the other shipped vLLM files.
+a starting point; tune its engine arguments for your image and fabric. The threshold
+file holds zeros, like the other shipped vLLM files.
 
 The report has the same rows as ``vllm_distributed``. Server logs are under
 ``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``, and the proxy log is under
@@ -544,7 +551,7 @@ Troubleshooting
        ``vllm.distributed_executor_backend`` to ``"mp"``, and
        ``server_params.tp`` to a multiple of ``server_params.dp``. See
        :ref:`vllm-wide-ep-run`.
-   * - ``wide-EP mori check failed``
+   * - ``mori check failed``
      - The container on the named node cannot import ``mori``. The message
        ends with the import error. Use an image that includes ``amd_mori``.
    * - ``wide-EP GPU count check failed``
@@ -553,6 +560,11 @@ Troubleshooting
        hosts with enough GPUs. ``could not read the GPU
        count`` means ``python3`` or ``torch`` did not load in the container;
        the message ends with that output.
+   * - ``disaggregated GPU count check failed``
+     - A node in the prefill or decode group reports fewer GPUs than ``tp``
+       times ``pp`` divided by that group's host count. Each line starts with
+       the group and gives the count the node reported. Lower ``tp`` or ``pp``,
+       or run on hosts with enough GPUs.
    * - A ``vllm_disagg_distributed`` request through the proxy waits a long time
      - The proxy sets no timeout of its own. If the prefill request fails, it
        cancels the decode request and returns the error. If the KV-cache

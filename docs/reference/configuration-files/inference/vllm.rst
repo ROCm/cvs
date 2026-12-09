@@ -43,11 +43,11 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - ``test_setup_sshd``
      - Always skipped for vLLM (see note below).
    * - 3
-     - ``test_wide_ep_mori``
-     - ``vllm_distributed`` and ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` uses ``kv_connector`` ``MoRIIOConnector``. See :ref:`vllm-wide-ep`.
+     - ``test_wide_ep_mori``, ``test_disagg_mori``
+     - ``test_wide_ep_mori`` is in ``vllm_distributed`` only and ``test_disagg_mori`` in ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` uses ``kv_connector`` ``MoRIIOConnector``. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
-     - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node.
+     - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node. ``vllm_disagg_distributed`` always checks the GPU count of each role's hosts.
    * - 5
      - ``test_model_fetch``
      - Stage model weights.
@@ -680,9 +680,10 @@ SGLang uses for its disaggregated keys.
        supported image, so the shipped config does not use it.
    * - ``server_params.kv_connector_extra_config``
      - ``{}``
-     - Connector options, written under ``kv_connector_extra_config``. MoRIIOConnector
-       manages ``proxy_ip``, ``proxy_ping_port``, ``http_port``, ``handshake_port`` and
-       ``notify_port`` itself, so set those with the flat keys instead.
+     - Connector options, written under ``kv_connector_extra_config``. With
+       MoRIIOConnector, CVS sets ``proxy_ip``, ``proxy_ping_port``, ``http_port``,
+       ``handshake_port`` and ``notify_port`` automatically, so set the ports with the
+       flat keys in this table instead.
    * - ``server_params.prefill_port``, ``server_params.decode_port``
      - ``8100``, ``8200``
      - ``vllm serve`` port of each instance. The two ports and ``server_params.port``
@@ -709,9 +710,9 @@ SGLang uses for its disaggregated keys.
        that instance's host. Data-parallel rank N listens on this port plus N. It
        must differ from ``server_params.port`` and the role ports.
 
-The suite checks the connector settings before it starts a container: MoRIIOConnector
-requires each role to run on one host, while MooncakeConnector and NixlConnector allow
-several. CVS checks that the ports of the connector ``kv_connector`` names differ from each
+The suite checks the connector settings before it starts a container: with
+MoRIIOConnector, the CVS proxy registers one host per role, so each role runs on one
+host; MooncakeConnector and NixlConnector allow several. CVS checks that the ports of the connector ``kv_connector`` names differ from each
 other and from ``server_params.port``, ``prefill_port`` and ``decode_port``. Ports that belong
 to the other connectors are not checked, so update them if you switch connectors. A role with
 more than one host follows the multi-host rules in :ref:`vllm-backends`, and
@@ -1322,10 +1323,12 @@ Common error messages and their causes and fixes are listed below.
      - Wide-EP runs on ``mp`` without pipeline parallelism.
    * - ``tp must be a multiple of dp``
      - ``tp`` is the group's total GPU count and each of the ``dp`` ranks gets ``tp`` ÷ ``dp`` of them. Set ``tp`` to a multiple of ``dp``.
-   * - ``wide-EP mori check failed``
+   * - ``mori check failed``
      - A node's container cannot import ``mori``. The message ends with that node's import error. Use an image that ships ``amd_mori``.
    * - ``wide-EP GPU count check failed``
      - A node reports fewer GPUs than ``tp`` divided by the host count. The message gives the count the node reported. Lower ``tp``, or run on hosts with enough GPUs. ``could not read the GPU count`` means ``python3`` or ``torch`` did not load in the container, and the message ends with that output.
+   * - ``disaggregated GPU count check failed``
+     - A node in the prefill or decode group reports fewer GPUs than ``tp`` times ``pp`` divided by that group's host count. Each line starts with the group and gives the count the node reported. Lower ``tp`` or ``pp``, or run on hosts with enough GPUs.
    * - ``vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters``
      - Set the socket interface. If you set any of the three socket variables, set all of them. A legacy ``ib_netdev`` also satisfies this check.
    * - ``ib_discovery preflight: requested HCA devices <missing> not found on <host>``
