@@ -53,6 +53,14 @@ MAX_TIERS = 4
 FLAG_ABOVE_PCT_OF_BASELINE = 10.0
 
 SWITCHES_PER_TIER_STEP = 2
+
+# The per-switch figure is a tier step halved, and a tier step is two switch
+# crossings plus the cable either side of them. Stated wherever the number is
+# shown, so a reader never takes it for a switch's own latency.
+PER_SWITCH_NOTE = (
+    'average over the measured tiers; includes cable delay either side of the switch, '
+    'so it is not a pure switch latency'
+)
 UNKNOWN = None
 
 
@@ -479,10 +487,7 @@ def to_topology_json(result, meta=None, node_failures=None):
         'baseline_us': result.get('baseline_us'),
         'tier_threshold_us': result.get('tier_threshold_us'),
         'per_switch_us': result.get('per_switch_us'),
-        'per_switch_note': (
-            'average over the measured tiers; includes cable delay either side of the switch, '
-            'so it is not a pure switch latency'
-        ),
+        'per_switch_note': PER_SWITCH_NOTE,
         'tiers': [
             {
                 'tier': index,
