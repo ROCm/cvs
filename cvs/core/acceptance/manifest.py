@@ -127,11 +127,16 @@ def resolve_config_file(value, manifest_dir):
     return os.path.join(manifest_dir, value)
 
 
-def known_suites():
-    """Every suite name ``cvs list`` knows."""
+def suite_modules():
+    """``{suite name: test module}`` for every suite ``cvs list`` knows."""
     from cvs.cli_plugins.list_plugin import ListPlugin
 
-    return {suite for suites in ListPlugin.discover_tests().values() for suite in suites}
+    return {suite: module for suites in ListPlugin.discover_tests().values() for suite, module in suites.items()}
+
+
+def known_suites():
+    """Every suite name ``cvs list`` knows."""
+    return set(suite_modules())
 
 
 class Requirement:

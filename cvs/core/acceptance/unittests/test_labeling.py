@@ -199,6 +199,40 @@ class TestLabels(LabelingCase):
         self.assertEqual(result.label, lb.CUSTOMER_ACCEPTANCE)
         self.assertEqual(result.deviations['threshold_overrides'][0]['metric'], 'm')
 
+    def test_thresholds_merge_by_metric_and_null_is_a_value(self):
+        def two_suites(data, second):
+            data['acceptance_check_list'].append({'REQ_ID': 'R-4', 'enabled': True})
+            data['guide_requirements']['R-4'] = requirement('suite_b', ['test_b'])
+            data['suite_inputs']['suite_a']['threshold_overrides'] = {'CELL': {'m': {'kind': 'min', 'value': 0.5}}}
+            data['suite_inputs']['suite_b'] = {'config_file': 'c.json', 'threshold_overrides': second}
+
+        hidden = self.label(lambda data: two_suites(data, {'CELL': {}}))
+        self.assertEqual(hidden.label, lb.CUSTOMER_ACCEPTANCE)
+        self.assertEqual(hidden.deviations['threshold_overrides'][0]['supplied'], {'kind': 'min', 'value': 0.5})
+
+        def null_metric(data):
+            data['suite_inputs']['suite_a']['threshold_overrides'] = {'CELL': {'m': None}}
+
+        self.assertEqual(self.label(null_metric).deviations['threshold_overrides'][0]['metric'], 'm')
+
+    def test_a_supplied_pending_value_is_not_a_change(self):
+        self.assertEqual(
+            self.label(overrides={'x.level': 5, 'x.speed': '<amd-pending: later>'}).label, lb.AMD_ACCEPTANCE
+        )
+
+    def test_an_unmatched_canonical_key_does_not_spoil_the_others(self):
+        def swap(data):
+            data['suite_inputs']['suite_a']['config_file'] = 'other.json'
+
+        self.write_json(
+            'other.json',
+            {'threshold_json': 'c_threshold.json', 'x': {k: v for k, v in CONFIG['x'].items() if k != 'image'}},
+        )
+        result = self.label(swap, overrides={'x.level': 5, 'x.path': '/opt/x'})
+        self.assertEqual(result.label, lb.MODIFIED_ACCEPTANCE)
+        self.assertEqual(result.deviations['bar_changing_overrides'], [])
+        self.assertEqual(len(result.deviations['swapped_configs']), 1)
+
     def test_bkc_change(self):
         def change(data):
             data['bkc']['rocm_version'] = '6.3.0'

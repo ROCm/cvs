@@ -3,7 +3,7 @@ import unittest
 
 from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.core.acceptance import manifest as mf
-from cvs.core.acceptance.plan import SETUP_TESTS, build_plan
+from cvs.core.acceptance.plan import SETUP_TESTS, build_plan, runs_whole
 from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest, requirement
 
 
@@ -101,6 +101,49 @@ class TestBuildPlan(AcceptanceCase):
                 source = handle.read()
             for test in tests:
                 self.assertIn(f'def {test}(', source, f'{suite}: {test}')
+
+    def test_workload_suites_run_whole(self):
+        for suite in ('jaxmaxtext_single', 'torchtitan_single', 'megatron_distributed', 'vllm_single', 'aorta_single'):
+            self.assertTrue(runs_whole(suite), suite)
+        for suite in ('host_configs_cvs', 'preflight_checks', 'rccl_perf', 'suite_a'):
+            self.assertFalse(runs_whole(suite), suite)
+
+    def test_prerequisites_companions_and_legacy_names(self):
+        self.write_json('p_config.json', {'p': {'level': 1}})
+        data = base_manifest()
+        data['guide_requirements']['R-1'] = requirement(
+            'preflight_checks', ['test_node_smoke_tier2', 'test_tier3_info']
+        )
+        data['suite_inputs'] = {'preflight_checks': {'config_file': 'p_config.json'}}
+        run = build_plan(self.load(data, suites=SUITES | {'preflight_checks'})).suites[0]
+        self.assertEqual(run.tests, ['test_node_smoke_tier2', 'test_node_smoke_tier3'])
+        self.assertEqual(run.setup_tests, ['test_generate_preflight_report', 'test_node_smoke_tier1'])
+        self.assertEqual(
+            run.selection,
+            [
+                'test_node_smoke_tier2',
+                'test_node_smoke_tier2_check',
+                'test_node_smoke_tier3',
+                'test_node_smoke_tier3_check',
+                'test_generate_preflight_report',
+                'test_node_smoke_tier1',
+                'test_node_smoke_tier1_check',
+            ],
+        )
+
+    def test_the_suites_own_config_keeps_the_bare_name(self):
+        self.write_json('single.json', {'a': {'level': 1}})
+        data = multi_suite_manifest()
+        data['guide_requirements']['R-1']['config_file'] = 'single.json'
+        names = [run.name for run in build_plan(self.load(data)).suites]
+        self.assertEqual(names, ['suite_a__single', 'rvs_cvs', 'suite_a', 'rccl_perf'])
+
+    def test_a_suite_with_no_config_stops_cleanly(self):
+        data = multi_suite_manifest()
+        data['suite_inputs']['suite_a'] = {'config_overrides': {}}
+        with self.assertRaises(mf.ManifestError) as ctx:
+            build_plan(self.load(data))
+        self.assertIn('suite_inputs.suite_a: needs a config_file (for R-1)', str(ctx.exception))
 
     def test_training_suites_always_run_whole(self):
         data = multi_suite_manifest()

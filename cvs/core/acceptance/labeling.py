@@ -78,20 +78,28 @@ def _requirements(manifest, canonical):
 
 
 def _fields(config, overrides):
-    """``{field path: (key, value)}`` as the generator applies ``overrides`` to ``config``; None when a key matches nothing.
+    """``{field path: (key, value)}`` as the generator applies ``overrides`` to ``config``.
 
     The whole map is matched at once, so a dotted key wins over a flat key on the same field,
-    exactly as in the generated config.
+    exactly as in the generated config. When a key matches nothing (a canonical key on a
+    swapped config), the other keys are still matched one by one and only that key is
+    compared by its spelling.
     """
     try:
         planned = match_overrides(config, overrides)
     except GenerationError:
-        return None
+        fields = {}
+        for key, value in overrides.items():
+            try:
+                single = match_overrides(config, {key: value})
+            except GenerationError:
+                fields[(key,)] = (key, value)
+                continue
+            for spec, matches, entry_value in single:
+                for parts in matches:
+                    fields.setdefault(parts, (spec, entry_value))
+        return fields
     return {parts: (key, value) for key, matches, value in planned for parts in matches}
-
-
-def _keys_as_fields(overrides):
-    return {(key,): (key, value) for key, value in overrides.items()}
 
 
 def _shipped(config, parts):
@@ -126,6 +134,16 @@ def _merged(blocks):
     return merged
 
 
+def _merged_thresholds(blocks):
+    """Threshold overrides merged cell by metric, as the generator merges them into the threshold copy."""
+    merged = {}
+    for block in blocks:
+        for cell, metrics in strip_comments(block or {}).items():
+            if isinstance(metrics, dict):
+                merged.setdefault(cell, {}).update(metrics)
+    return merged
+
+
 def _overrides(plan, canonical):
     """Swapped configs, bar-changing overrides and threshold changes.
 
@@ -152,13 +170,12 @@ def _overrides(plan, canonical):
         with open(path, encoding='utf-8') as handle:
             config = json.load(handle)
         canonical_overrides = _merged(canonical_inputs[s].get('config_overrides') for s in planned_in_canonical)
-        supplied_overrides = _merged(manifest.suite_inputs[s].config_overrides for s in suites)
+        supplied_overrides = {
+            key: value
+            for key, value in _merged(manifest.suite_inputs[s].config_overrides for s in suites).items()
+            if not is_pending(value)
+        }
         canonical_fields, supplied_fields = _fields(config, canonical_overrides), _fields(config, supplied_overrides)
-        if canonical_fields is None or supplied_fields is None:
-            canonical_fields, supplied_fields = (
-                _keys_as_fields(canonical_overrides),
-                _keys_as_fields(supplied_overrides),
-            )
         where = ', '.join(suites)
         for parts in list(canonical_fields) + [p for p in supplied_fields if p not in canonical_fields]:
             canonical_key, canonical_value = canonical_fields.get(parts, (None, _MISSING))
@@ -177,27 +194,27 @@ def _overrides(plan, canonical):
         thresholds.extend(
             _threshold_changes(
                 where,
-                _merged(canonical_inputs[s].get('threshold_overrides') for s in planned_in_canonical),
-                _merged(manifest.suite_inputs[s].threshold_overrides for s in suites),
+                _merged_thresholds(canonical_inputs[s].get('threshold_overrides') for s in planned_in_canonical),
+                _merged_thresholds(manifest.suite_inputs[s].threshold_overrides for s in suites),
             )
         )
     return swapped, changing, thresholds
 
 
 def _threshold_changes(suite, canonical, supplied):
-    canonical, supplied = strip_comments(canonical), strip_comments(supplied)
     changes = []
     for cell in list(canonical) + [c for c in supplied if c not in canonical]:
-        expected, given = canonical.get(cell) or {}, supplied.get(cell) or {}
+        expected, given = canonical.get(cell, {}), supplied.get(cell, {})
         for metric in list(expected) + [m for m in given if m not in expected]:
-            if expected.get(metric) != given.get(metric):
+            canonical_spec, supplied_spec = expected.get(metric, _MISSING), given.get(metric, _MISSING)
+            if canonical_spec != supplied_spec:
                 changes.append(
                     {
                         'suite': suite,
                         'cell': cell,
                         'metric': metric,
-                        'canonical': expected.get(metric),
-                        'supplied': given.get(metric),
+                        'canonical': None if canonical_spec is _MISSING else canonical_spec,
+                        'supplied': None if supplied_spec is _MISSING else supplied_spec,
                     }
                 )
     return changes

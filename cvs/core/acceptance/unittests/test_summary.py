@@ -188,6 +188,11 @@ class TestBuildSummary(SummaryCase):
         )
         self.assertEqual((coverage['suite_a']['suite'], coverage['suite_a']['config']), ('suite_a', 'a_config.json'))
 
+    def test_disabled_requirement_sits_with_the_run_of_its_config(self):
+        coverage = self.summarize(FakeCvsRun())['suite_coverage']
+        self.assertEqual(coverage['suite_not_written_yet']['requirements'], {'R-4': 'disabled'})
+        self.assertNotIn('R-4', coverage['suite_a']['requirements'])
+
     def test_deviations(self):
         cases = {'suite_a': [('test_a', 'passed', None), ('test_b', 'skipped', 'needs level 0')]}
         deviations = self.summarize(FakeCvsRun(cases=cases))['deviations']

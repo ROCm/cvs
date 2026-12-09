@@ -16,7 +16,7 @@ import os
 import re
 from datetime import datetime
 
-from cvs.core.acceptance.launcher import run_cvs
+from cvs.core.acceptance.launcher import pytest_environment, run_cvs
 
 BUNDLE_RE = re.compile(r'_\d{4}-\d{2}-\d{2}T\d{6}\.zip$')
 PASSED, FAILED, NOT_RUN, SKIPPED, INTERRUPTED = 'passed', 'failed', 'not_run', 'skipped', 'interrupted'
@@ -106,7 +106,7 @@ def _run(record, attempt, cluster_file, position, total):
     os.makedirs(os.path.dirname(junit), exist_ok=True)
     record.started_at = _now()
     try:
-        record.exit_code = run_cvs(*suite_command(run, attempt, cluster_file))
+        record.exit_code = run_cvs(*suite_command(run, attempt, cluster_file), env=pytest_environment())
         record.status = PASSED if record.exit_code == 0 else FAILED
     except OSError as exc:
         record.status = FAILED

@@ -88,8 +88,13 @@ def _suite_coverage(plan, judgement, records, attempt):
     for req in plan.manifest.requirements:
         if req.enabled or not req.suite:
             continue
+        inputs = plan.manifest.suite_inputs.get(req.suite)
+        config = req.block.get('config_file') or (inputs.config_file if inputs else None)
+        same_config = next(
+            (r.name for r in plan.suites if r.suite == req.suite and r.inputs.config_file == config), None
+        )
         entry = coverage.setdefault(
-            first_run.get(req.suite, req.suite),
+            same_config or first_run.get(req.suite, req.suite),
             {
                 'suite': req.suite,
                 'config': None,
