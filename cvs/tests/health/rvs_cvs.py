@@ -14,9 +14,20 @@ from packaging import version
 
 from cvs.lib import globals, rvs_rundeck
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
+from cvs.lib.rvs_env import (
+    RvsEnvError,
+    align_conf_paths,
+    build_rvs_ld_path,
+    detect_rocm_major,
+    detect_rocm_path,
+    resolve_rvs_bin_dir,
+    verify_rvs_runtime,
+)
 from cvs.lib.utils_lib import *
 
 log = globals.log
+
+_RESOLVED_LD_KEY = 'resolved_ld_library_path'
 
 
 def _payload_sudo_prefix(orch):
@@ -103,13 +114,45 @@ def rvs_res_dict():
     return {}
 
 
+def _rvs_ld_path(config_dict):
+    """LD_LIBRARY_PATH prefix for rvs: the one resolved by ``rvs_runtime``, else the configured override."""
+    return config_dict.get(_RESOLVED_LD_KEY) or config_dict.get('rocm_runtime_lib_path') or ''
+
+
+@pytest.fixture(scope="module", autouse=True)
+def rvs_runtime(orch, config_dict):
+    """
+    Locate rvs and the libraries it must load, once per module, before any test runs it.
+
+    Finds the directory that holds ``rvs`` for the installed ROCm (the configured ``path``
+    first), builds the matching LD_LIBRARY_PATH, and checks on every node that the binary
+    resolves all its shared libraries. ``config_dict`` is updated so every command built from
+    it uses the resolved directory and library path.
+    """
+    rocm_path = detect_rocm_path(orch, config_dict.get('rocm_path', ''))
+    rocm_major = detect_rocm_major(orch, rocm_path)
+    try:
+        git_install_path = (config_dict.get('git_install_path') or '').rstrip('/')
+        extra_dirs = [f'{git_install_path}/bin'] if git_install_path else []
+        bin_dir = resolve_rvs_bin_dir(orch, config_dict.get('path'), rocm_path, rocm_major, extra_dirs)
+        ld_path = build_rvs_ld_path(bin_dir, rocm_path, config_dict.get('rocm_runtime_lib_path') or '')
+        verify_rvs_runtime(orch, bin_dir, ld_path)
+    except RvsEnvError as exc:
+        pytest.fail(f'RVS is not usable on the cluster: {exc}', pytrace=False)
+
+    config_dict['path'] = bin_dir
+    config_dict[_RESOLVED_LD_KEY] = ld_path
+    align_conf_paths(orch, bin_dir, config_dict)
+    log.info(f'RVS runtime: ROCm {rocm_major} at {rocm_path}, rvs in {bin_dir}, LD_LIBRARY_PATH={ld_path}')
+
+
 @pytest.fixture(scope="module")
-def rvs_version(orch, config_dict):
+def rvs_version(orch, config_dict, rvs_runtime):
     """
     Detect RVS version from all nodes.
     Returns the minimum version across all nodes.
     """
-    return get_rvs_version(orch, config_dict['path'], config_dict.get('rocm_runtime_lib_path') or '')
+    return get_rvs_version(orch, config_dict['path'], _rvs_ld_path(config_dict))
 
 
 def get_rvs_version(orch, rvs_path, ld_path=None):
@@ -376,20 +419,20 @@ def determine_rvs_config_path(orch, config_dict, config_file):
 
 def _build_rvs_cmd(rvs_path, rvs_args, *, sudo_prefix='', ld_path=None):
     """
-    Build a fully-formed RVS command string, optionally injecting LD_LIBRARY_PATH.
+    Build a fully-formed RVS command string with PATH and, when given, LD_LIBRARY_PATH set.
 
     Why this helper exists:
-      RVS binaries packaged under /opt/rocm/extras-7 are often built against a newer
-      ROCm runtime than the one that /opt/rocm symlinks to. Prepending the user's
-      ROCm install (typically ~/install/lib + rocm_sysdeps + llvm/lib) to
-      LD_LIBRARY_PATH makes the dynamic loader pick up the matching libs (amd_smi,
-      rocm_smi, hsa, libdrm shims) instead of the system ones. Privileged tests
-      pass _payload_sudo_prefix() ('' inside a container, 'sudo -n ' on bare metal).
-      sudo strips LD_LIBRARY_PATH, so the assignment goes through `env` when that
-      prefix is set.
+      RVS binaries packaged under /opt/rocm/extras-N are built against the ROCm runtime
+      of that major version, which can differ from the one /opt/rocm symlinks to.
+      Prepending the matching ROCm lib directories to LD_LIBRARY_PATH makes the dynamic
+      loader pick up the right libs (amd_smi, rocm_smi, hsa, libdrm shims) instead of the
+      system ones, and putting the rvs directory on PATH lets rvs find its sibling tools.
+      Privileged tests pass _payload_sudo_prefix() ('' inside a container, 'sudo -n ' on
+      bare metal). sudo strips both variables, so they go through `env` when that prefix
+      is set.
 
     Args:
-      rvs_path: Directory containing the rvs binary (e.g. '/opt/rocm/extras-7/bin').
+      rvs_path: Directory containing the rvs binary (e.g. '/opt/rocm/extras-10/bin').
       rvs_args: Args to rvs (e.g. '-c /path/to.conf', '-r 4').
       sudo_prefix: From _payload_sudo_prefix(); empty when the command must not sudo.
       ld_path: Optional LD_LIBRARY_PATH prefix; falsy values mean "don't override".
@@ -398,14 +441,14 @@ def _build_rvs_cmd(rvs_path, rvs_args, *, sudo_prefix='', ld_path=None):
       str: Shell command suitable for orch.exec(...).
     """
     bin_path = f'{rvs_path}/rvs'
+    env_assignments = []
     if ld_path:
-        ld_expr = f'{ld_path}:$LD_LIBRARY_PATH'
-        if sudo_prefix:
-            return f'{sudo_prefix}env LD_LIBRARY_PATH="{ld_expr}" {bin_path} {rvs_args}'
-        return f'LD_LIBRARY_PATH="{ld_expr}" {bin_path} {rvs_args}'
+        env_assignments.append(f'LD_LIBRARY_PATH="{ld_path}:$LD_LIBRARY_PATH"')
+    env_assignments.append(f'PATH="{rvs_path}:$PATH"')
+    assignments = ' '.join(env_assignments)
     if sudo_prefix:
-        return f'{sudo_prefix}{bin_path} {rvs_args}'
-    return f'{bin_path} {rvs_args}'
+        return f'{sudo_prefix}env {assignments} {bin_path} {rvs_args}'
+    return f'{assignments} {bin_path} {rvs_args}'
 
 
 def parse_rvs_test_results(test_config, out_dict):
@@ -503,10 +546,7 @@ def execute_rvs_test(
     # TEMP-FIX  end
 
     if config_path is not None:
-        # Optional LD_LIBRARY_PATH override so RVS loads a matching ROCm runtime
-        # (e.g. an unpacked tarball under ~/install) instead of whatever
-        # /opt/rocm currently symlinks to. See _build_rvs_cmd for rationale.
-        ld_path = config_dict.get('rocm_runtime_lib_path') or ''
+        ld_path = _rvs_ld_path(config_dict)
 
         # PEQT requires elevated permissions when passwordless sudo exists.
         sudo_prefix = _payload_sudo_prefix(orch) if test_name == 'peqt_single' else ''
@@ -611,9 +651,7 @@ def test_rvs_level_config(orch, config_dict, rvs_version, rvs_test_level, rvs_re
     rvs_path = config_dict['path']
     timeout = test_config.get('timeout', 7200)
 
-    # Optional LD_LIBRARY_PATH override so RVS loads a matching ROCm runtime
-    # instead of whatever /opt/rocm currently symlinks to. Empty/unset = no override.
-    ld_path = config_dict.get('rocm_runtime_lib_path') or ''
+    ld_path = _rvs_ld_path(config_dict)
 
     # Run RVS with level configuration
     # The -r option runs all modules with predefined configuration for that level
@@ -652,7 +690,7 @@ def test_rvs_gpu_enumeration(orch, config_dict, rvs_res_dict, cluster_dict, rvs_
     log.info('Testcase Run RVS GPU Enumeration Test')
 
     rvs_path = config_dict['path']
-    ld_path = config_dict.get('rocm_runtime_lib_path') or ''
+    ld_path = _rvs_ld_path(config_dict)
 
     with timed_stage(lifecycle, "gpu_enumeration"):
         out_dict = orch.exec(_build_rvs_cmd(rvs_path, '-g', ld_path=ld_path), timeout=60)
