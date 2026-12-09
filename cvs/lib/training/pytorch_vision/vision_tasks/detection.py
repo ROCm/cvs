@@ -1,7 +1,5 @@
 """Object detection: DETR on COCO."""
 
-from __future__ import annotations
-
 import contextlib
 import io
 import random
