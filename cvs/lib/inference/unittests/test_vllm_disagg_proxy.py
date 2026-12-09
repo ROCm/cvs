@@ -1,3 +1,5 @@
+import asyncio
+import types
 import unittest
 
 from cvs.lib.inference import vllm_disagg_proxy
@@ -256,6 +258,65 @@ class TestStreamableResponse(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionResetError):
             await vllm_disagg_proxy.streamable_response(response)
         self.assertTrue(response.released)
+
+
+class _Unreachable(Exception):
+    pass
+
+
+class _FakeGet:
+    def __init__(self, status, error, hang, log):
+        self._status = status
+        self._error = error
+        self._hang = hang
+        self._log = log
+
+    async def __aenter__(self):
+        if self._error:
+            raise self._error
+        if self._hang:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self._log.append("cancelled")
+                raise
+        return types.SimpleNamespace(status=self._status)
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class _FakeSession:
+    def __init__(self, status=200, error=None, hang=False):
+        self.log = []
+        self._args = (status, error, hang, self.log)
+
+    def get(self, url):
+        self.log.append(url)
+        return _FakeGet(*self._args)
+
+
+class TestProbeStatus(unittest.IsolatedAsyncioTestCase):
+    async def test_returns_the_status_the_instance_answered(self):
+        for status in (200, 503):
+            with self.subTest(status=status):
+                session = _FakeSession(status=status)
+                self.assertEqual(await vllm_disagg_proxy.probe_status(session, "http://p/health", ()), status)
+                self.assertEqual(session.log, ["http://p/health"])
+
+    async def test_a_listed_failure_gives_none(self):
+        session = _FakeSession(error=_Unreachable())
+        self.assertIsNone(await vllm_disagg_proxy.probe_status(session, "http://p/health", (_Unreachable,)))
+
+    async def test_an_unlisted_failure_is_raised(self):
+        session = _FakeSession(error=KeyError("x"))
+        with self.assertRaises(KeyError):
+            await vllm_disagg_proxy.probe_status(session, "http://p/health", (_Unreachable,))
+
+    async def test_a_hung_instance_gives_none_and_the_request_is_cancelled(self):
+        session = _FakeSession(hang=True)
+        self.assertIsNone(await vllm_disagg_proxy.probe_status(session, "http://p/health", (), timeout=0.01))
+        self.assertEqual(session.log, ["http://p/health", "cancelled"])
 
 
 class TestProxyScript(unittest.TestCase):
