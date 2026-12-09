@@ -8,8 +8,6 @@ Nothing here imports benchmark.py: its helpers arrive through the ``bench`` argu
 the job stages them into one directory with no other part of the repository.
 """
 
-from __future__ import annotations
-
 import contextlib
 import functools
 
