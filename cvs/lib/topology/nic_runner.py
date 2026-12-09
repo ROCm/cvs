@@ -2,13 +2,14 @@
 
 from cvs.lib import globals
 from cvs.lib.topology import nic_matrix
-from cvs.lib.topology.settings import DEFAULT_CONFIG
+from cvs.lib.topology.settings import DEFAULT_CONFIG, message_size_bytes
 from cvs.lib.transferbench import multirank, staging, tool
 
-# Far above any real transfer, and low enough that the derived timeout's
-# arithmetic stays in range. The suite schema sets no upper bound on
-# message_size, so this clamps the estimate rather than rejecting the config.
-MAX_MESSAGE_BYTES = 1024**4
+# Clamps the *estimate* only; it is not a limit on the transfer itself. Far
+# above any real message and low enough that the timeout arithmetic stays in
+# range. The suite schema sets no upper bound on message_size, so an absurd
+# value is clamped here rather than rejected at load.
+_ESTIMATE_SIZE_CAP = 1024**4
 
 log = globals.log
 
@@ -78,13 +79,6 @@ def run_settings(config, cluster_dict=None, env_overrides=None, inventory=None):
     }
 
 
-def _bytes_from_size(text):
-    """Byte count for a validated message_size like ``64M``."""
-    units = {'K': 1024, 'M': 1024**2, 'G': 1024**3}
-    text = str(text).strip()
-    return int(text[:-1]) * units[text[-1].upper()] if text[-1].upper() in units else int(text)
-
-
 def _duration(seconds):
     """Seconds, with a human scale beside them once they stop being readable.
 
@@ -116,8 +110,8 @@ def work_estimate(pair_count, settings=None):
         # Clamped, not rejected: an unclamped 400-digit byte count raises
         # OverflowError in the division below and takes the run down, instead
         # of landing on the cap resolve_timeout applies.
-        size = min(_bytes_from_size(settings.get('message_size', _BASELINE['message_size'])), MAX_MESSAGE_BYTES)
-        base_size = _bytes_from_size(_BASELINE['message_size'])
+        size = min(message_size_bytes(settings.get('message_size', _BASELINE['message_size'])), _ESTIMATE_SIZE_CAP)
+        base_size = message_size_bytes(_BASELINE['message_size'])
         factor = (passes / base_passes) * (size / base_size)
     return int(pair_count * SECONDS_PER_PAIR_ALLOWANCE * max(factor, 1.0))
 
@@ -239,7 +233,7 @@ def run_matrix(orch, inventory, settings, switch_by_node=None, ib_port=None):
     # Resolved here as well as inside build_pairs so the downgrade reaches the
     # report: a run that measured reference nodes must not be described as a
     # full matrix just because that is what the config asked for.
-    _effective, coverage_note = nic_matrix.resolve_coverage(settings['coverage'], len(node_by_rank))
+    _, coverage_note = nic_matrix.resolve_coverage(settings['coverage'], len(node_by_rank))
     pairs = nic_matrix.build_pairs(
         ranked_inventory,
         coverage=settings['coverage'],
