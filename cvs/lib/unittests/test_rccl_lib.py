@@ -1804,6 +1804,32 @@ class TestRcclLib(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'mpi_extra_args'):
                 rccl_lib.normalize_mpi_extra_args(value)
 
+    def test_render_mpi_extra_args_quotes_shell_metacharacters(self):
+        rendered = rccl_lib.render_mpi_extra_args(
+            ['--mca btl_tcp_if_exclude lo,docker0', '--mca key "value with space"', '--mca x; echo injected|sh']
+        )
+        self.assertEqual(
+            shlex.split(' '.join(rendered)),
+            [
+                '--mca',
+                'btl_tcp_if_exclude',
+                'lo,docker0',
+                '--mca',
+                'key',
+                'value with space',
+                '--mca',
+                'x;',
+                'echo',
+                'injected|sh',
+            ],
+        )
+        self.assertIn("'value with space'", rendered)
+        self.assertIn("'x;'", rendered)
+        self.assertIn("'injected|sh'", rendered)
+        self.assertEqual(rccl_lib.render_mpi_extra_args(None), [])
+        with self.assertRaisesRegex(ValueError, 'mpi_params.mpi_extra_args.*invalid shell quoting'):
+            rccl_lib.render_mpi_extra_args(['--mca "unterminated'])
+
     def test_launch_output_tail(self):
         output = '\n'.join(f'line{i}' for i in range(1, 31)) + '\n\n'
         self.assertEqual(rccl_lib.launch_output_tail(output), '\n'.join(f'line{i}' for i in range(11, 31)))
@@ -1845,6 +1871,19 @@ class TestRcclLib(unittest.TestCase):
         self.assertLess(args.index('--report-bindings'), args.index('bash'))
         self.assertTrue(cmd.endswith('bash -c all_reduce_perf'))
 
+    def test_mpirun_command_quotes_extra_arg_shell_syntax(self):
+        cmd = self._mpirun(extra_args=['--mca x; echo injected|sh', '--mca key "$(echo injected)"']).command(
+            'all_reduce_perf'
+        )
+        self.assertIn("--mca 'x;' echo 'injected|sh'", cmd)
+        self.assertIn("--mca key '$(echo injected)'", cmd)
+        args = shlex.split(cmd)
+        self.assertEqual(args[args.index('x;') : args.index('x;') + 3], ['x;', 'echo', 'injected|sh'])
+        self.assertIn('$(echo injected)', args)
+        shell = shlex.shlex(cmd, posix=True, punctuation_chars=';&|')
+        shell.whitespace_split = True
+        self.assertFalse({';', '&', '|'} & set(shell))
+
     def test_mpirun_command_without_extra_args_is_unchanged(self):
         without_field = self._mpirun(extra_args=None).command('all_reduce_perf')
         empty_list = self._mpirun(extra_args=[]).command('all_reduce_perf')
@@ -1858,10 +1897,12 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('--mca plm_rsh_args "-p 2224 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"', cmd)
 
     def test_mpirun_prepare_rejects_invalid_extra_args_before_hostfile(self):
-        orch = self._mpirun_orch()
-        with self.assertRaisesRegex(ValueError, 'mpi_extra_args'):
-            self._mpirun(orch=orch, extra_args='--x').prepare()
-        orch.exec_on_head.assert_not_called()
+        for value in ('--x', ['--mca "unterminated']):
+            with self.subTest(value=value):
+                orch = self._mpirun_orch()
+                with self.assertRaisesRegex(ValueError, 'mpi_extra_args'):
+                    self._mpirun(orch=orch, extra_args=value).prepare()
+                orch.exec_on_head.assert_not_called()
 
     def test_rccl_job_forwards_mpi_extra_args_to_mpirun(self):
         with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
@@ -2326,24 +2367,25 @@ class TestRcclLib(unittest.TestCase):
 
     def test_invalid_mpi_extra_args_records_launch_verdict(self):
         for method in ('run_perf', 'run_regression'):
-            with self.subTest(method=method):
-                orch = self._mpirun_orch()
-                with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
-                    job = rccl_lib.RcclJob(
-                        orch,
-                        'all_reduce_perf',
-                        '/dev/null',
-                        {'mpi_pml': 'ob1', 'mpi_extra_args': 'bad'},
-                        {},
-                        {'rccl_result_file': '/shared/rccl.json'},
-                        ['head'],
-                        ['head'],
-                    )
-                with patch.object(job, '_prepare_result_directory'), patch.object(job.openmpi, 'prepare'):
-                    self.assertEqual(getattr(job, method)(), [])
-                self.assertEqual([(v['check'], v['status']) for v in job.verdicts], [('launch', 'fail')])
-                self.assertIn('mpi_extra_args', job.verdicts[0]['message'])
-                orch.exec_on_head.assert_not_called()
+            for value in ('bad', ['--mca "unterminated']):
+                with self.subTest(method=method, value=value):
+                    orch = self._mpirun_orch()
+                    with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
+                        job = rccl_lib.RcclJob(
+                            orch,
+                            'all_reduce_perf',
+                            '/dev/null',
+                            {'mpi_pml': 'ob1', 'mpi_extra_args': value},
+                            {},
+                            {'rccl_result_file': '/shared/rccl.json'},
+                            ['head'],
+                            ['head'],
+                        )
+                    with patch.object(job, '_prepare_result_directory'), patch.object(job.openmpi, 'prepare'):
+                        self.assertEqual(getattr(job, method)(), [])
+                    self.assertEqual([(v['check'], v['status']) for v in job.verdicts], [('launch', 'fail')])
+                    self.assertIn('mpi_extra_args', job.verdicts[0]['message'])
+                    orch.exec_on_head.assert_not_called()
 
     def test_execute_catches_launch_command_failure_before_cmd_is_bound(self):
         orch = _FakeOrch()

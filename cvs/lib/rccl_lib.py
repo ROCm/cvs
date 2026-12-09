@@ -437,6 +437,17 @@ def normalize_mpi_extra_args(value):
     return [arg.strip() for arg in value if arg.strip()]
 
 
+def render_mpi_extra_args(value):
+    """Parse each extra-args entry into words and quote them for the launcher shell."""
+    rendered = []
+    for entry in normalize_mpi_extra_args(value):
+        try:
+            rendered.extend(shlex.quote(word) for word in shlex.split(entry))
+        except ValueError as error:
+            raise ValueError(f'mpi_params.mpi_extra_args contains invalid shell quoting: {error}') from error
+    return rendered
+
+
 def launch_output_tail(output, max_lines=LAUNCH_OUTPUT_TAIL_LINES, max_chars=LAUNCH_OUTPUT_TAIL_CHARS):
     """Return at most max_chars of the last output lines, plus '...' when truncated."""
     lines = [line.rstrip() for line in str(output or '').splitlines()]
@@ -557,6 +568,7 @@ class MpiRun:
         self.global_ranks = global_ranks
         self.head_node = head_node
         self.extra_args = extra_args
+        self._rendered_extra_args = []
         self.hosts_file_path = ''
         self.hosts_file_cleanup_pending = False
 
@@ -571,7 +583,7 @@ class MpiRun:
         mktemp creates the file exclusively with a random name and mode 0600, so
         another user on a shared head node cannot pre-place or redirect it.
         """
-        normalize_mpi_extra_args(self.extra_args)
+        self._rendered_extra_args = render_mpi_extra_args(self.extra_args)
         if self.hosts_file_cleanup_pending:
             self.cleanup()
             if self.hosts_file_path:
@@ -646,7 +658,7 @@ class MpiRun:
             )
         mpirun_args.extend(f'-x {key}={value}' for key, value in mpi_init['env'].items())
         mpirun_args.extend(f'--mca {key} {value}' for key, value in mpi_init['mca'].items())
-        mpirun_args.extend(normalize_mpi_extra_args(self.extra_args))
+        mpirun_args.extend(self._rendered_extra_args)
         mpirun_args.append(rank_cmd)
         return ' '.join(mpirun_args)
 

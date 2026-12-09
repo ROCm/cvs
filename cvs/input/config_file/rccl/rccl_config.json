@@ -13,7 +13,7 @@
             "_comment_ucx_tls": "When user requested UCX either leave this parameter value blank for auto assignment or assign values e.g. rc,self,sm,tcp..",
             "net_dev_list": "",
             "_comment_net_dev_list": "Leave empty for auto-detection from backend NICs, or set explicitly e.g. bnxt_re0:1,bnxt_re1:1,..",
-            "_comment_mpi_extra_args": "Optional list of extra mpirun arguments, appended after the CVS-generated --mca/-x settings and before the rank command. Each entry is inserted as written, so one entry may hold a flag and its value, e.g. [\"--mca btl_tcp_if_exclude lo,docker0\"]. Do not repeat MCA keys CVS sets (pml, btl, btl_tcp_if_include, oob_tcp_if_include); use mpi_pml and mpi_oob_port. Bare metal and container only; ignored with a warning under SLURM/Spur managed compute.",
+            "_comment_mpi_extra_args": "Optional list of extra mpirun arguments, appended after the CVS-generated --mca/-x settings and before the rank command. Each entry is parsed into shell words and safely quoted, so one entry may hold a flag and its value, e.g. [\"--mca btl_tcp_if_exclude lo,docker0\"]. Do not repeat MCA keys CVS sets (pml, btl, btl_tcp_if_include, oob_tcp_if_include); use mpi_pml and mpi_oob_port. Bare metal and container only; ignored with a warning under SLURM/Spur managed compute.",
             "mpi_extra_args": []
         },
         "_comment_env_script": "RCCL/NCCL/HSA/plugin tuning only. MPI/PMIx/ORTE (OMPI_MCA_*, OPAL_PREFIX, PMIX_MCA_gds, ORTE tmpdir) are set by rccl_lib from mpi_params.",

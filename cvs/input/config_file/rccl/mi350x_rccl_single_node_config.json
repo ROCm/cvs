@@ -10,7 +10,7 @@
             "mpi_dir": "<changeme>",
             "_comment_mpi_oob_port": "TCP interface used for MPI bootstrap, e.g. the management interface.",
             "mpi_oob_port": "<changeme>",
-            "_comment_mpi_extra_args": "Optional list of extra mpirun arguments, appended after the CVS-generated --mca/-x settings and before the rank command. Each entry is inserted as written, so one entry may hold a flag and its value, e.g. [\"--mca btl_tcp_if_exclude lo,docker0\"]. Do not repeat MCA keys CVS sets (pml, btl, btl_tcp_if_include, oob_tcp_if_include); use mpi_pml and mpi_oob_port. Bare metal and container only; ignored with a warning under SLURM/Spur managed compute.",
+            "_comment_mpi_extra_args": "Optional list of extra mpirun arguments, appended after the CVS-generated --mca/-x settings and before the rank command. Each entry is parsed into shell words and safely quoted, so one entry may hold a flag and its value, e.g. [\"--mca btl_tcp_if_exclude lo,docker0\"]. Do not repeat MCA keys CVS sets (pml, btl, btl_tcp_if_include, oob_tcp_if_include); use mpi_pml and mpi_oob_port. Bare metal and container only; ignored with a warning under SLURM/Spur managed compute.",
             "mpi_extra_args": []
         },
         "_comment_env_script": "RCCL/HSA tuning script for this platform, or \"none\" to run with rccl-tests defaults.",
