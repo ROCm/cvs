@@ -28,8 +28,7 @@ See :doc:`/how-to/test-suites/burn-in-diag/platform` for more information on run
           "_example_rocm_version": "7.0.2",
           "bios_version": "<changeme>",
           "_example_bios_version": "20171212",
-          "pci_realloc": "<changeme>",
-          "_example_pci_realloc": "off",
+          "pci_realloc": "off",
           "online_memory": "<changeme>",
           "_example_online_memory": "1.3T",
           "gpu_count": "<changeme>",
@@ -115,8 +114,8 @@ The following parameters are available in the platform configuration file. Set e
      - ``20171212``
      - BIOS version
    * - ``pci_realloc``
-     - Off
-     - PCI reallocation
+     - ``off``
+     - Expected ``pci=realloc`` value. It must agree with the ``pci=realloc=`` token in ``host.kernel_params``; the host readiness test fails with a configuration error if they differ
    * - ``online_memory``
      - 1.3T
      - Available system RAM
@@ -187,3 +186,78 @@ The following parameters are available in the platform configuration file. Set e
      - ``""`` (report-only)
      - Expected ``ifoe`` kernel module version from ``modinfo ifoe``. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record the detected version; set a value to require an exact match
 
+.. _platform-host-readiness-config:
+
+Host readiness parameters
+=========================
+
+Each host readiness section is a key of ``host``, next to the other fields of this file. The ``kernel_params`` section configures the test described in :ref:`platform-host-readiness`. It ships with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test, and a section name that is mistyped is a missing section, so its test is skipped with ``kernel_params is not configured``. A section that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key.
+
+.. dropdown:: ``host.kernel_params``
+
+  .. code:: json
+
+    "kernel_params":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "drift": "warn",
+        "required": ["pci=realloc=off", "iommu=pt", "numa_balancing=disable"],
+        "required_intel": ["intel_iommu=on"],
+        "required_amd": [],
+        "optional": ["pci=bfsort", "modprobe.blacklist=amdgpu"],
+        "forbidden": []
+    }
+
+Common fields
+-------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``enabled``
+     - ``true``
+     - ``false`` skips the section's test. Must be a JSON boolean
+   * - ``on_mismatch``
+     - ``"fail"``
+     - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes. It does not apply to ``optional`` tokens, which only ever warn
+   * - ``drift``
+     - ``"warn"``
+     - ``kernel_params`` only. How a difference from the other nodes in the cluster is reported: ``warn``, ``fail`` or ``off``
+
+``kernel_params``
+-----------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``required``
+     - ``pci=realloc=off``, ``iommu=pt``, ``numa_balancing=disable``
+     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter, and options given on separate arguments (``pci=realloc=off pci=bfsort``) are combined. When the same parameter or option is given more than once, the last one applies and a warning is recorded, so ``pci=realloc=off pci=realloc=on`` does not satisfy ``pci=realloc=off``. A ``numa_balancing`` token (``disable`` or ``0``, ``enable`` or ``1``) is judged from ``/proc/sys/kernel/numa_balancing``, whether it is listed here or in ``required_intel`` or ``required_amd``: a node in the wrong state fails, and a node in the right state without the token on its command line, for example one tuned with ``sysctl``, passes with a warning
+   * - ``required_intel``
+     - ``["intel_iommu=on"]``
+     - Extra required tokens, applied only on Intel CPUs. If the CPU vendor cannot be read from ``/proc/cpuinfo`` or is neither Intel nor AMD, a node fails with an error while either vendor list is not empty; set both to ``[]`` to skip them
+   * - ``required_amd``
+     - ``[]``
+     - Extra required tokens, applied only on AMD CPUs, for example ``["amd_iommu=pgtbl_v2"]``
+   * - ``optional``
+     - ``pci=bfsort``, ``modprobe.blacklist=amdgpu``
+     - Tokens that should be on the kernel command line. A missing one is recorded as a warning and never fails the node, whatever ``on_mismatch`` says. Tokens are matched the same way as in ``required``, and a ``numa_balancing`` token is judged from ``/proc/sys/kernel/numa_balancing``. A token listed in both ``required`` and ``optional`` is required
+   * - ``forbidden``
+     - ``[]``
+     - Tokens that must not be present. A ``numa_balancing=enable`` or ``numa_balancing=disable`` token is judged from ``/proc/sys/kernel/numa_balancing`` and fails a node in that state
+   * - ``drift_ignore``
+     - ``BOOT_IMAGE``, ``BOOTIF``, ``ip``, ``root``, ``resume`` and other per-node keys
+     - Command line keys left out of the drift comparison. Setting it replaces the list
+
+The default ``required`` and ``optional`` lists are the AMD host readiness list of kernel parameters for GPU nodes. Remove a token your platform does not need, or move it between the lists. If you change the ``pci=realloc=`` token in ``required``, set ``host.pci_realloc`` to the same value.
+
+When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``required`` asks for it, a node whose ``amdgpu`` driver is not loaded (``initstate`` is not ``live``) is an error in both ``fail`` and ``warn`` mode: the blacklist is only safe when something loads the driver after boot.

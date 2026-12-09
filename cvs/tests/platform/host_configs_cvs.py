@@ -11,6 +11,7 @@ import time
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, linux_utils
+from cvs.lib.platform import host_readiness_base, host_readiness_checks
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.rocm_plib import *
 from cvs.lib.utils_lib import *
@@ -738,3 +739,71 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     _fail_messages(reset_messages)
     _capture_host_rundeck(host_res_dict, cluster_dict, host_configs_rundeck.DMESG_RESET, reset_records)
     update_test_result()
+
+
+def _report_host_readiness(check, results):
+    """Log one line per finding, then the node count. Return the nodes that failed."""
+    for node, result in sorted(results.items()):
+        for error in result['errors']:
+            log.error('Node %s %s: %s', node, check.label, error)
+        for warning in result['warnings']:
+            log.warning('Node %s %s: %s', node, check.label, warning)
+    passed, total, warned = host_readiness_base.count_summary(results)
+    suffix = f' ({warned} with warnings)' if warned else ''
+    log.info('%s results: %d/%d nodes pass%s', check.label, passed, total, suffix)
+    return sorted(node for node, result in results.items() if result['status'] == host_readiness_base.STATUS_FAIL)
+
+
+def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """Run one host readiness check and record its per-node results.
+
+    A missing or disabled section skips the test. A malformed section fails only this test.
+    A node that fails never stops the other nodes or the other checks.
+    """
+    globals.error_list = []
+    section = host_readiness_checks.section_of(check_id)
+    nodes = [str(host) for host in orch.hosts]
+    log.info('Testcase %s', check_id)
+    check = None
+    try:
+        settings, skip_reason = host_readiness_base.section_settings(config_dict, section)
+        if settings is not None:
+            check = host_readiness_checks.build_check(check_id, orch, settings)
+            check.validate_host_config(config_dict)
+    except ValueError as exc:
+        message = str(exc)
+        _capture_host_rundeck(
+            host_res_dict, cluster_dict, check_id, host_configs_rundeck.config_error_records(nodes, check_id, message)
+        )
+        fail_test(message)
+        update_test_result()
+        return
+    if settings is None:
+        _capture_host_rundeck(
+            host_res_dict, cluster_dict, check_id, host_configs_rundeck.skip_records(nodes, skip_reason)
+        )
+        pytest.skip(skip_reason)
+
+    with timed_stage(lifecycle, check_id):
+        results = check.run()
+    failed = _report_host_readiness(check, results)
+    _capture_host_rundeck(
+        host_res_dict, cluster_dict, check_id, host_configs_rundeck.eval_host_readiness(check_id, results)
+    )
+    if not results:
+        fail_test(f'{check.label}: no node returned output')
+    elif failed:
+        fail_test(f'Check failed on {len(failed)} node(s): {", ".join(failed)}')
+    update_test_result()
+
+
+def test_host_kernel_params(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify the kernel command line carries the required parameters on every node.
+
+    Match is per parameter. Required, optional and forbidden tokens come from ``host.kernel_params``,
+    and each node is also compared with its peers (``drift``).
+    """
+    _run_host_readiness(
+        host_configs_rundeck.HOST_KERNEL_PARAMS, orch, config_dict, host_res_dict, cluster_dict, lifecycle
+    )

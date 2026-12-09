@@ -98,6 +98,11 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("chip-na", html)
         self.assertIn("group not on node", html)
 
+    def test_na_cell_shows_its_skip_reason(self):
+        html = DeckCardRenderer._status_cell_html({"status": "na", "items_summary": "env is disabled"})
+        self.assertIn("env is disabled", html)
+        self.assertNotIn("group not on node", html)
+
     def test_empty_dataset_message(self):
         html = self.renderer.render_status_matrix({}, {}, {"nodes": [], "groups": [], "grid": {}})
         self.assertIn("No node results", html)

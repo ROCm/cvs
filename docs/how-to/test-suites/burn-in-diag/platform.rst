@@ -35,6 +35,8 @@ Set up config
    - ``nic_link_interfaces``
    - ``backend_nic_count``
 
+3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list of kernel parameters, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. See :ref:`platform-host-readiness`.
+
 For the complete field reference and expected-value format, see :doc:`/reference/configuration-files/burn-in-diag/platform`.
 
 .. _platform-run-tests:
@@ -69,6 +71,7 @@ You can list all available host check test cases using the CLI:
     - test_check_pci_acs
     - test_check_dmesg_driver_errors
     - test_check_ifoe_sw_details
+    - test_host_kernel_params
 
 Run the platform host check suite:
 
@@ -79,7 +82,47 @@ Run the platform host check suite:
     --config_file ~/cvs_workspace/platform/host_config.json \
     --capture=tee-sys -vvv -s
 
+To run only the host readiness checks, name them:
+
+.. code:: bash
+
+  cvs run host_configs_cvs \
+    test_host_kernel_params \
+    --cluster_file ~/cvs_workspace/cluster.json \
+    --config_file ~/cvs_workspace/platform/host_config.json \
+    --capture=tee-sys -vvv -s
+
 Run on managed compute
 ~~~~~~~~~~~~~~~~~~~~~~
 
 See :doc:`/how-to/run-on-managed-compute` for guidance on running these platform tests on managed compute.
+
+.. _platform-host-readiness:
+
+Host readiness checks
+=====================
+
+The host readiness tests check that each node is configured for a GPU workload. Each test runs one read-only probe per node and reports every node, so one failing node never stops the others.
+
+.. list-table::
+   :widths: 3 7
+   :header-rows: 1
+
+   * - Test
+     - What it checks
+   * - ``test_host_kernel_params``
+     - The kernel command line has the required parameters, such as ``iommu=pt``, and none of the forbidden ones.
+
+A test is skipped, and its Run Deck cells show n/a with the reason, when its section, such as ``kernel_params``, is missing or ``enabled`` is ``false``. A mistyped section name counts as missing. A malformed section, or one set to ``null``, fails only its own test and names the field.
+
+How a result is decided
+~~~~~~~~~~~~~~~~~~~~~~~
+
+- **Mismatch**: the node differs from the configured value. ``on_mismatch`` decides whether it fails the node (``fail``) or is recorded as a warning (``warn``).
+- **Optional**: a token in the ``optional`` list is missing. It is always a warning and never fails the node.
+- **Error**: the node cannot be read, is unreachable, or its probe timed out. An error always fails the node.
+- **Drift**: the node differs from the other nodes in the cluster. ``drift`` is ``warn`` (default), ``fail`` or ``off``. A cluster of one node is not compared.
+
+A warning does not fail a test. The Run Deck cell stays green and shows the first warning.
+
+For every ``host.kernel_params`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.

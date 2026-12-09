@@ -3100,6 +3100,105 @@ class PreflightConfigFile(BaseModel):
         return self
 
 
+# =============================================================================
+# Host readiness (host_configs_cvs) configuration
+# =============================================================================
+
+
+HOST_KERNEL_REQUIRED_DEFAULT = [
+    "pci=realloc=off",
+    "iommu=pt",
+    "numa_balancing=disable",
+]
+HOST_KERNEL_OPTIONAL_DEFAULT = [
+    "pci=bfsort",
+    "modprobe.blacklist=amdgpu",
+]
+HOST_KERNEL_REQUIRED_INTEL_DEFAULT = ["intel_iommu=on"]
+HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
+    "BOOT_IMAGE",
+    "BOOTIF",
+    "ip",
+    "root",
+    "rootflags",
+    "resume",
+    "resume_offset",
+    "initrd",
+    "rd.luks.uuid",
+    "rd.lvm.lv",
+    "rd.md.uuid",
+    "cryptdevice",
+    "ostree",
+]
+
+
+_HostReadinessSection = create_model(
+    "_HostReadinessSection",
+    __base__=_Forbid,
+    enabled=(StrictBool, Field(default=True, description="Run this check; false reports its test as skipped")),
+    on_mismatch=(
+        Literal["fail", "warn"],
+        Field(
+            default="fail",
+            description="fail makes a configuration gap a node failure; warn records it as a warning",
+        ),
+    ),
+)
+
+_HostDriftSection = create_model(
+    "_HostDriftSection",
+    __base__=_HostReadinessSection,
+    drift=(
+        Literal["warn", "fail", "off"],
+        Field(
+            default="warn",
+            description="How a difference from the other nodes is reported; off disables the comparison",
+        ),
+    ),
+)
+
+
+def _check_tokens(cls, tokens):
+    for token in tokens:
+        if not token or any(ch.isspace() for ch in token) or token.startswith("="):
+            raise ValueError(f"'{token}' is not a kernel parameter token")
+    return tokens
+
+
+HostKernelParamsConfig = create_model(
+    "HostKernelParamsConfig",
+    __base__=_HostDriftSection,
+    __validators__={
+        "_check_tokens": field_validator("required", "required_intel", "required_amd", "optional", "forbidden")(
+            _check_tokens
+        )
+    },
+    required=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_DEFAULT))),
+    required_intel=(List[str], Field(default_factory=lambda: list(HOST_KERNEL_REQUIRED_INTEL_DEFAULT))),
+    required_amd=(List[str], Field(default_factory=list)),
+    optional=(
+        List[str],
+        Field(
+            default_factory=lambda: list(HOST_KERNEL_OPTIONAL_DEFAULT),
+            description="Tokens that should be on the command line; a missing one is a warning and never fails the node",
+        ),
+    ),
+    forbidden=(List[str], Field(default_factory=list)),
+    drift_ignore=(
+        List[str],
+        Field(
+            default_factory=lambda: list(HOST_KERNEL_DRIFT_IGNORE_DEFAULT),
+            description="Command line keys that legitimately differ per node and are left out of the drift comparison",
+        ),
+    ),
+)
+
+
+HOST_READINESS_SECTION_MODELS = {
+    "kernel_params": HostKernelParamsConfig,
+}
+
+
 def validate_config_file(
     config_path: Union[str, Path], config_type: str = "auto"
 ) -> Union[

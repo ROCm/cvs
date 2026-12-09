@@ -30,7 +30,8 @@
       "dmesg_driver",
       "dmesg_reset",
       "ifoe_fw",
-      "ifoe_kmod"
+      "ifoe_kmod",
+      "host_kernel_params"
     ]
   }
 }

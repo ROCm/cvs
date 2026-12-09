@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Platform `host_configs_cvs` adds the `test_host_kernel_params` host readiness test. It reads a new optional `host.kernel_params` section in the platform config, and a missing or disabled section skips its test. Existing configs run unchanged. See the platform configuration reference.
 - PyTorch Vision training suite `pytorch_vision_single` runs ResNet-50 on one node, with configs under `cvs/input/config_file/training/pytorch_vision/`. A threshold spec can set a bound per node count with `by_nodes`.
 - The GPU metric poll records `gpu.max_used_vram`, the largest single-device used memory per poll (see `cvs/lib/utils/docs/gpu-metrics.md`), for suites that report per-GPU peak memory.
 - Container runs accept `runtime.args.exclude_default_caps` and `runtime.args.exclude_default_security_opts`, which drop entries from the built-in `cap_add` and `security_opt` defaults for hosts whose container policy denies them (for example `SYS_ADMIN`). Entries you list in `cap_add` and `security_opt` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects `--privileged` also needs `privileged: false`.

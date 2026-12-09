@@ -901,6 +901,52 @@ class TestIfoeKmod(unittest.TestCase):
         self.assertEqual(messages, ['IFoE kmod version could not be read on node n1'])
 
 
+class TestHostReadinessRecords(unittest.TestCase):
+    def _result(self, status='PASS', errors=(), warnings=()):
+        return {'status': status, 'errors': list(errors), 'warnings': list(warnings), 'details': {}}
+
+    def test_the_checks_follow_the_documented_column_order(self):
+        self.assertEqual(
+            host_configs_rundeck.CHECK_IDS[-1:],
+            ('host_kernel_params',),
+        )
+
+    def test_clean_pass(self):
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': self._result()})
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual((records['n1']['items_summary'], records['n1']['items']), ('', []))
+
+    def test_a_warning_keeps_the_pass_status_and_is_the_line(self):
+        result = self._result(warnings=['first', 'second'])
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': result})
+        self.assertEqual(records['n1']['status'], 'pass')
+        self.assertEqual(records['n1']['items_summary'], 'warning: first (+1 more)')
+
+    def test_a_failed_node_lists_one_item_per_error(self):
+        result = self._result('FAIL', errors=['e1', 'e2'], warnings=['w'])
+        record = host_configs_rundeck.eval_host_readiness('host_kernel_params', {'n1': result})['n1']
+        self.assertEqual(record['status'], 'fail')
+        self.assertEqual(record['items_summary'], 'e1 (+1 more)')
+        self.assertEqual(
+            record['items'],
+            [
+                {'name': 'host_kernel_params', 'status': 'fail', 'message': 'e1'},
+                {'name': 'host_kernel_params', 'status': 'fail', 'message': 'e2'},
+            ],
+        )
+
+    def test_skip_records_mark_every_node_not_applicable_with_the_reason(self):
+        records = host_configs_rundeck.skip_records(['n1', 'n2'], 'env is disabled')
+        self.assertEqual({node: record['status'] for node, record in records.items()}, {'n1': 'na', 'n2': 'na'})
+        self.assertEqual(records['n1']['items_summary'], 'env is disabled')
+
+    def test_records_merge_into_the_deck_results(self):
+        res = {}
+        records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': self._result()})
+        host_configs_rundeck.record_group(res, 'host_os_tuning', records)
+        self.assertEqual(res['groups']['host_os_tuning']['nodes']['n1']['status'], 'pass')
+
+
 class TestHostFactParsers(unittest.TestCase):
     def test_parse_rocm_version(self):
         self.assertEqual(host_configs_rundeck.parse_rocm_version('AMDSMI Tool: 26 | ROCm version: 7.0.2 | x'), '7.0.2')

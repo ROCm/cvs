@@ -35,7 +35,6 @@ AMBIGUOUS_FACTS = frozenset(
     {
         'nic_link_interfaces',
         'preflight.connectivity_check.rdma.interfaces',
-        'pci_realloc',
         'NCCL_IB_HCA',
         'MORI_RDMA_DEVICES',
         'NCCL_SOCKET_IFNAME',
