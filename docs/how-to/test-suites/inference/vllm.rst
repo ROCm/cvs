@@ -553,6 +553,12 @@ Troubleshooting
        hosts with enough GPUs. ``could not read the GPU
        count`` means ``python3`` or ``torch`` did not load in the container;
        the message ends with that output.
+   * - A ``vllm_disagg_distributed`` request through the proxy waits a long time
+     - The proxy sets no timeout of its own. If the prefill request fails, it
+       cancels the decode request and returns the error. If the KV-cache
+       transfer fails after the prefill instance answers, the decode instance
+       waits until vLLM's connector gives up. Check the prefill and decode
+       logs under ``<log_dir>/vllm/prefill`` and ``<log_dir>/vllm/decode``.
 
 Related resources
 =================
