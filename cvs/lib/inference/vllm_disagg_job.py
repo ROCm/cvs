@@ -14,6 +14,7 @@ The job offers the interface ``VllmJob`` has for the suite stages, so
 '''
 
 import base64
+import json
 import shlex
 import time
 
@@ -261,6 +262,7 @@ class VllmDisaggJob:
         encoded = base64.b64encode(proxy_script().encode("utf-8")).decode("ascii")
         args = [
             "python3",
+            "-u",
             self.proxy_script_path,
             "--connector",
             self.connector,
@@ -290,17 +292,47 @@ class VllmDisaggJob:
 
     def _wait_proxy_healthy(self):
         health_url = f"http://127.0.0.1:{self.port_no}/health"
-        status_format = "%{http_code}"
-        probe = f"curl -s -o /dev/null -w {shlex.quote(status_format)} {shlex.quote(health_url)}"
+        status_format = "\\n%{http_code}"
+        probe = f"curl -s -w {shlex.quote(status_format)} {shlex.quote(health_url)}"
+        answer = "no answer"
         for _ in range(self.PROXY_HEALTH_POLLS):
             out = self.orch.exec(probe, hosts=[self.head], print_console=False)
-            if any(str(text).strip().endswith("200") for text in (out or {}).values()):
-                log.info("disaggregated proxy healthy on %s:%s", self.head, self.port_no)
-                return
+            for text in (out or {}).values():
+                body, _sep, code = str(text).strip().rpartition("\n")
+                body, code = body.strip(), code.strip()
+                answer = f"HTTP {code}: {body}" if body else f"HTTP {code}"
+                if code == "200":
+                    self._require_own_proxy(body)
+                    log.info("disaggregated proxy healthy on %s:%s", self.head, self.port_no)
+                    return
             time.sleep(self.PROXY_HEALTH_WAIT_S)
+        raise RuntimeError(
+            f"vllm disaggregated proxy on {self.head}:{self.port_no} is not healthy "
+            f"(last /health answer: {answer}): {self._proxy_log_tail()}"
+        )
+
+    def _require_own_proxy(self, body):
+        """Fail unless the /health answer came from the proxy this job launched.
+
+        The proxy reports its pid in the answer; ``proxy_pid_file`` holds the pid the launch recorded. When another
+        process holds the port, the proxy exits on bind and that process answers instead.
+        """
+        out = self.orch.exec(f"cat {shlex.quote(self.proxy_pid_file)}", hosts=[self.head], print_console=False)
+        expected = " ".join(str(text).strip() for text in (out or {}).values())
+        try:
+            answered = json.loads(body).get("pid")
+        except (ValueError, AttributeError):
+            answered = None
+        if answered is None or str(answered) != expected:
+            raise RuntimeError(
+                f"something other than the vllm disaggregated proxy answers /health on {self.head}:{self.port_no} "
+                f"(proxy.pid is {expected or 'empty'}, the answer was {body[:500]!r}); is the port in use? "
+                f"{self._proxy_log_tail()}"
+            )
+
+    def _proxy_log_tail(self):
         tail = self.orch.exec(f"tail -30 {shlex.quote(self.proxy_log)}", hosts=[self.head], print_console=False)
-        detail = " | ".join(str(text).strip()[-500:] for text in (tail or {}).values())
-        raise RuntimeError(f"vllm disaggregated proxy on {self.head}:{self.port_no} is not healthy: {detail}")
+        return " | ".join(str(text).strip()[-500:] for text in (tail or {}).values())
 
     def _stop_proxy(self):
         pid = shlex.quote(self.proxy_pid_file)
