@@ -57,7 +57,9 @@ _CLIENT_WAIT_FLAGS = frozenset({"client_initial_wait_s", "client_poll_iterations
 # Shared fields vLLM does not run yet, in the order the error names them.
 _NOT_IMPLEMENTED_FIELDS = (
     "server_params.prefill_nnodes",
-    "server_params.long_context",
+    "server_params.prefill_engine_args",
+    "server_params.decode_engine_args",
+    "server_params.kv_transfer_backend",
     "benchmark_params.scaling_baseline_output_throughput",
     "accuracy.custom_eval",
     "accuracy.quant_parity",

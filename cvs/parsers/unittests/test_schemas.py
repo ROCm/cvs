@@ -11,11 +11,13 @@ from pydantic import ValidationError
 from cvs.lib.benchmark.aorta.aorta_config_loader import AortaVariantConfig
 from cvs.lib.benchmark.aorta.unittests.fixtures import variant_dict
 from cvs.parsers.schemas import (
+    KV_TRANSFER_BACKENDS,
     InferenceVariantConfig,
     ClusterConfigFile,
     _ForbidWithHfId,
     PreflightConfigFile,
     check_container_network_env,
+    check_kv_transfer_backend,
     check_not_implemented,
     container_ib_hcas,
     container_sets_sockets,
@@ -662,7 +664,9 @@ class TestNotImplemented(unittest.TestCase):
             "server_params.dp",
             "server_params.ep",
             "server_params.prefill_nnodes",
-            "server_params.long_context",
+            "server_params.prefill_engine_args",
+            "server_params.decode_engine_args",
+            "server_params.kv_transfer_backend",
             "benchmark_params.scaling_baseline_output_throughput",
             "accuracy.custom_eval",
             "accuracy.quant_parity",
@@ -678,17 +682,27 @@ class TestNotImplemented(unittest.TestCase):
         raw = inference_config(
             accuracy={"custom_eval": [{"id": "niah", "type": "niah", "isl": 1024}], "mtp_quality": {"enabled": True}}
         )
-        raw["server_params"].update({"ep": True, "prefill_nnodes": 2, "long_context": {"max_prefill_tokens": 8}})
+        raw["server_params"].update(
+            {
+                "ep": True,
+                "prefill_nnodes": 2,
+                "prefill_engine_args": {"max_prefill_tokens": 8},
+                "decode_engine_args": {"max_running_requests": 8},
+                "kv_transfer_backend": "nixl",
+            }
+        )
         config = InferenceVariantConfig.model_validate(raw)
         fields = (
             "server_params.ep",
             "server_params.prefill_nnodes",
-            "server_params.long_context",
+            "server_params.prefill_engine_args",
+            "server_params.decode_engine_args",
+            "server_params.kv_transfer_backend",
             "accuracy.custom_eval",
             "accuracy.mtp_quality",
             "server_params.engine_args.speculative_config",
         )
-        self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:5]))
+        self.assertEqual(not_implemented_names(config, fields=fields), list(fields[:7]))
 
     def test_client_fields_off_default_named(self):
         raw = inference_config()
@@ -727,6 +741,74 @@ class TestNotImplemented(unittest.TestCase):
             not_implemented_names(config, fields=("server_params.dpp",))
         with self.assertRaisesRegex(ValueError, "no accuracy threshold section niah"):
             not_implemented_names(config, threshold_sections=("niah",))
+
+
+class TestDisaggregatedFields(unittest.TestCase):
+    def load(self, **server):
+        raw = inference_config()
+        raw["server_params"].update(server)
+        return InferenceVariantConfig.model_validate(raw).server_params
+
+    def test_defaults(self):
+        server = self.load()
+        self.assertEqual((server.prefill_engine_args, server.decode_engine_args), ({}, {}))
+        self.assertIsNone(server.kv_transfer_backend)
+        self.assertEqual(KV_TRANSFER_BACKENDS, ("mooncake", "mori", "nixl"))
+
+    def test_backend_names(self):
+        for backend in KV_TRANSFER_BACKENDS:
+            with self.subTest(backend=backend):
+                server = self.load(kv_transfer_backend=backend)
+                self.assertEqual(server.kv_transfer_backend, backend)
+                check_kv_transfer_backend(server)
+        for backend in ("ucx", "Mori", "", 1):
+            with self.subTest(backend=backend):
+                with self.assertRaisesRegex(ValidationError, r"server_params\.kv_transfer_backend"):
+                    self.load(kv_transfer_backend=backend)
+
+    def test_missing_backend_fails_the_disaggregated_check(self):
+        with self.assertRaisesRegex(
+            ValueError, r"^disaggregated runs need server_params\.kv_transfer_backend: one of mooncake, mori, nixl$"
+        ):
+            check_kv_transfer_backend(self.load())
+
+    def test_role_maps_refuse_shared_fields_and_harness_flags(self):
+        names = (
+            "tp",
+            "port",
+            "nnodes",
+            "engine_args",
+            "kv_transfer_backend",
+            "prefill_nnodes",
+            "node_rank",
+            "master_addr",
+        )
+        for role in ("prefill_engine_args", "decode_engine_args"):
+            for name in names:
+                with self.subTest(role=role, name=name):
+                    with self.assertRaisesRegex(
+                        ValidationError, rf"server_params\.{role} cannot set harness fields: \['{name}'\]"
+                    ):
+                        self.load(**{role: {name: 1}})
+
+    def test_role_maps_follow_the_flag_map_rules(self):
+        for role in ("prefill_engine_args", "decode_engine_args"):
+            with self.subTest(role=role):
+                self.assertEqual(getattr(self.load(**{role: {"_comment": "x", "a_b": 1}}), role), {"a_b": 1})
+                with self.assertRaisesRegex(ValidationError, "flag names must be snake_case"):
+                    self.load(**{role: {"max-prefill-tokens": 8}})
+                with self.assertRaisesRegex(ValidationError, "lists may hold scalar values only"):
+                    self.load(**{role: {"a": [[1]]}})
+
+    def test_engine_args_refuse_the_new_fields(self):
+        for name in ("prefill_engine_args", "decode_engine_args", "kv_transfer_backend"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValidationError, rf"engine_args cannot set harness fields: \['{name}'\]"):
+                    self.load(engine_args={name: 1})
+
+    def test_long_context_block_is_gone(self):
+        with self.assertRaisesRegex(ValidationError, r"server_params\.long_context\s+Extra inputs are not permitted"):
+            self.load(long_context={"chunked_prefill_size": 8192})
 
 
 class TestContainerNetworkEnv(unittest.TestCase):

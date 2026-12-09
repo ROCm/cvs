@@ -1576,17 +1576,25 @@ ServingContainerSpec = create_model(
     runtime=(ServingRuntimeSpec, Field(default_factory=ServingRuntimeSpec)),
 )
 
-LongContextFlags = create_model(
-    "LongContextFlags",
-    __base__=_Forbid,
-    chunked_prefill_size=(Optional[PositiveInt], None),
-    max_prefill_tokens=(Optional[PositiveInt], None),
-)
+# Libraries that move the KV cache between prefill and decode, in SGLang's names.
+KV_TRANSFER_BACKENDS = ("mooncake", "mori", "nixl")
+_ROLE_ENGINE_ARGS = ("prefill_engine_args", "decode_engine_args")
 
 
 def _check_engine_args(self):
-    check_flags(self.engine_args, "engine_args", set(type(self).model_fields) | HARNESS_SERVER_FLAGS)
+    reserved = set(type(self).model_fields) | HARNESS_SERVER_FLAGS
+    check_flags(self.engine_args, "engine_args", reserved)
+    for name in _ROLE_ENGINE_ARGS:
+        check_flags(getattr(self, name), f"server_params.{name}", reserved)
     return self
+
+
+def check_kv_transfer_backend(server):
+    """Fail a disaggregated run's ``server_params`` that names no KV-transfer backend."""
+    if server.kv_transfer_backend is None:
+        raise ValueError(
+            "disaggregated runs need server_params.kv_transfer_backend: one of " + ", ".join(KV_TRANSFER_BACKENDS)
+        )
 
 
 def _check_dp_divides_tp(self):
@@ -1617,9 +1625,13 @@ ServingServerParams = create_model(
     # Disaggregated only; null splits nnodes in half.
     prefill_nnodes=(Optional[PositiveInt], None),
     max_model_length=(Optional[PositiveInt], None),
-    long_context=(LongContextFlags, Field(default_factory=LongContextFlags)),
     # Native server flags in snake_case; true writes a bare flag.
     engine_args=(FlagMap, Field(default_factory=dict)),
+    # Disaggregated only: flags for one role, merged over engine_args, the role's value winning.
+    prefill_engine_args=(FlagMap, Field(default_factory=dict)),
+    decode_engine_args=(FlagMap, Field(default_factory=dict)),
+    # Disaggregated only, and required there.
+    kv_transfer_backend=(Optional[Literal[KV_TRANSFER_BACKENDS]], None),
 )
 
 
@@ -1993,9 +2005,9 @@ _NOT_IMPLEMENTED_FIELDS = {
     "server_params.dp": lambda config: config.server_params.dp != 1,
     "server_params.ep": lambda config: config.server_params.ep,
     "server_params.prefill_nnodes": lambda config: config.server_params.prefill_nnodes is not None,
-    "server_params.long_context": lambda config: any(
-        value is not None for value in config.server_params.long_context.model_dump().values()
-    ),
+    "server_params.prefill_engine_args": lambda config: bool(config.server_params.prefill_engine_args),
+    "server_params.decode_engine_args": lambda config: bool(config.server_params.decode_engine_args),
+    "server_params.kv_transfer_backend": lambda config: config.server_params.kv_transfer_backend is not None,
     "benchmark_params.scaling_baseline_output_throughput": lambda config: (
         config.benchmark_params.scaling_baseline_output_throughput is not None
     ),

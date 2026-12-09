@@ -51,6 +51,7 @@ from cvs.parsers.schemas import (
     InferenceVariantConfig,
     OldKey,
     _Forbid,
+    check_kv_transfer_backend,
     check_not_implemented,
     not_implemented_names,
     old_timeout_rule,
@@ -67,6 +68,9 @@ _NOT_IMPLEMENTED_FIELDS = (
     ("server_params.dp", ("distributed",)),
     ("server_params.ep", ("distributed",)),
     ("server_params.prefill_nnodes", ()),
+    ("server_params.prefill_engine_args", ("disaggregated",)),
+    ("server_params.decode_engine_args", ("disaggregated",)),
+    ("server_params.kv_transfer_backend", ("disaggregated",)),
     ("benchmark_params.seed", ()),
     ("benchmark_params.request_rate", ()),
     ("benchmark_params.burstiness", ()),
@@ -100,6 +104,11 @@ _LM_EVAL_FIELDS = frozenset(
 )
 _LM_EVAL_BENCH_IDS = ("lm_eval_hellaswag", "lm_eval_gsm8k")
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
+# The prefill flags SGLang's disaggregated controller reads; any other role flag is not run yet.
+_LONG_CONTEXT_FLAGS = ("chunked_prefill_size", "max_prefill_tokens")
+_BACKEND_FLAG = "disaggregation_transfer_backend"
+# SGLang's own backend when a 0.3.x config names none.
+_OLD_DEFAULT_BACKEND = "mooncake"
 
 SglangBlock = create_model(
     "SglangBlock",
@@ -171,9 +180,36 @@ def _check_node_count(config, mode):
 
 
 def _long_context_on(config):
-    """Long-context mode, which a NIAH entry or a ``long_context`` setting turns on."""
-    long_context = config.server_params.long_context.model_dump().values()
-    return bool(config.accuracy.custom_eval) or any(value is not None for value in long_context)
+    """Long-context mode, which a NIAH entry or a long-context prefill flag turns on."""
+    prefill = config.server_params.prefill_engine_args
+    return bool(config.accuracy.custom_eval) or any(name in prefill for name in _LONG_CONTEXT_FLAGS)
+
+
+def _role_flags_not_implemented(server):
+    names = [
+        f"server_params.prefill_engine_args.{name}"
+        for name in server.prefill_engine_args
+        if name not in _LONG_CONTEXT_FLAGS
+    ]
+    names.extend(f"server_params.decode_engine_args.{name}" for name in server.decode_engine_args)
+    return names
+
+
+def _check_disaggregated(config):
+    server = config.server_params
+    check_kv_transfer_backend(server)
+    if _BACKEND_FLAG in server.engine_args:
+        raise ValueError(f"engine_args cannot set {_BACKEND_FLAG}; set server_params.kv_transfer_backend")
+    check_not_implemented("SGLang", _role_flags_not_implemented(server))
+    for name in _LONG_CONTEXT_FLAGS:
+        value = server.prefill_engine_args.get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+            raise ValueError(f"server_params.prefill_engine_args.{name} must be a positive integer")
+    if _long_context_on(config) and "chunked_prefill_size" not in server.prefill_engine_args:
+        # The disaggregated controller defaults the context length to 131072.
+        raise ValueError(
+            "SGLang long-context runs and NIAH need server_params.prefill_engine_args.chunked_prefill_size"
+        )
 
 
 def _mode_check(mode):
@@ -187,14 +223,8 @@ def _mode_check(mode):
             validate_wide_ep_layout(_legacy_server_params(self), nnodes=server.nnodes)
         elif server.dp != 1:
             raise ValueError("SGLang runs server_params.dp above 1 only with server_params.ep true")
-        if _long_context_on(self):
-            # The disaggregated controller defaults the context length to 131072.
-            needed = [("server_params.long_context.chunked_prefill_size", server.long_context.chunked_prefill_size)]
-            if mode != "disaggregated":
-                needed.insert(0, ("server_params.max_model_length", server.max_model_length))
-            missing = [name for name, value in needed if value is None]
-            if missing:
-                raise ValueError(f"SGLang long-context runs and NIAH need {', '.join(missing)}")
+        if mode == "disaggregated":
+            _check_disaggregated(self)
         settings = {tuple(getattr(entry, name) for name in _NIAH_SETTINGS) for entry in self.accuracy.custom_eval}
         if len(settings) > 1:
             raise ValueError(f"SGLang runs every NIAH entry with one {', '.join(_NIAH_SETTINGS)}; set them alike")
@@ -432,10 +462,27 @@ def _parse_add_flags(raw):
     }
 
 
-def _engine_args_rule(config):
-    """Move ``add_flags`` and the old server flag keys into one ``engine_args`` map."""
-    server = _server(config)
-    moved = dict(_parse_add_flags(server["add_flags"])) if "add_flags" in server else {}
+def _old_backend(server):
+    return _parse_add_flags(server["add_flags"]).get(_BACKEND_FLAG) if "add_flags" in server else None
+
+
+def _engine_args_rule(mode):
+    """Move ``add_flags`` and the old server flag keys into one ``engine_args`` map.
+
+    In disaggregated mode the backend flag moves to ``kv_transfer_backend`` instead (``_backend_rule``).
+    """
+
+    def rule(config):
+        server = _server(config)
+        moved = dict(_parse_add_flags(server["add_flags"])) if "add_flags" in server else {}
+        if mode == "disaggregated":
+            moved.pop(_BACKEND_FLAG, None)
+        return _engine_args_rows(server, moved)
+
+    return rule
+
+
+def _engine_args_rows(server, moved):
     old_keys = [key for key, _flag in _OLD_FLAG_KEYS if key in server]
     flag_keys = list(_OLD_FLAG_KEYS)
     if "deepep_mode" in server and _wide_ep_on(server):
@@ -487,19 +534,46 @@ def _wide_ep_rule(config):
     return rows
 
 
-def _long_context_rule(config):
-    """The long-context keys move only with ``lng_ctx_activate`` true; otherwise they drop."""
-    server = _server(config)
-    active = long_context_requested(server.get("lng_ctx_activate"))
-    rows = {"server_params.lng_ctx_activate": OLD_KEY_DROPPED} if "lng_ctx_activate" in server else {}
-    for key, new in (
-        ("context_length", "server_params.max_model_length"),
-        ("chunked_prefill_size", "server_params.long_context.chunked_prefill_size"),
-        ("max_prefill_tokens", "server_params.long_context.max_prefill_tokens"),
-    ):
-        if key in server:
-            rows[f"server_params.{key}"] = new if active else OLD_KEY_DROPPED
-    return rows
+def _backend_rule(mode):
+    """A 0.3.x disaggregated config keeps the backend its flags name, or SGLang's own default."""
+
+    def rule(config):
+        server = _server(config)
+        if mode != "disaggregated" or not any(key in server for key in ("tensor_parallelism", "add_flags")):
+            return {}
+        backend = _old_backend(server)
+        if backend is None and "kv_transfer_backend" in server:
+            return {}
+        row = OldKey("server_params.kv_transfer_backend", value=backend or _OLD_DEFAULT_BACKEND)
+        return {f"server_params.add_flags.{_BACKEND_FLAG}": row}
+
+    return rule
+
+
+def _long_context_rule(mode):
+    """The long-context keys move only with ``lng_ctx_activate`` true; otherwise they drop.
+
+    The two chunking keys are prefill flags in disaggregated mode and plain flags otherwise.
+    """
+    flags = "server_params.prefill_engine_args" if mode == "disaggregated" else "server_params.engine_args"
+
+    def rule(config):
+        server = _server(config)
+        active = long_context_requested(server.get("lng_ctx_activate"))
+        rows = {"server_params.lng_ctx_activate": OLD_KEY_DROPPED} if "lng_ctx_activate" in server else {}
+        if "context_length" in server:
+            rows["server_params.context_length"] = "server_params.max_model_length" if active else OLD_KEY_DROPPED
+        for key in _LONG_CONTEXT_FLAGS:
+            if key not in server:
+                continue
+            if not active:
+                rows[f"server_params.{key}"] = OLD_KEY_DROPPED
+                continue
+            value = _old_number(server[key], int, f"server_params.{key}")
+            rows[f"server_params.{key}"] = OldKey(f"{flags}.{key}", value=value)
+        return rows
+
+    return rule
 
 
 def _container_env_rule(config):
@@ -808,8 +882,9 @@ def resolve_old_sglang_keys(raw, mode):
             _fixed_value_rule,
             _port_rule,
             _wide_ep_rule,
-            _engine_args_rule,
-            _long_context_rule,
+            _engine_args_rule(mode),
+            _backend_rule(mode),
+            _long_context_rule(mode),
             _container_env_rule,
             old_timeout_rule("timeouts.client_s", _OLD_CLIENT_WAITS, _client_s),
             _lm_eval_tasks_rule,
@@ -871,15 +946,16 @@ def _legacy_server_params(config):
         legacy["attn_data_parallelism"] = str(server.dp)
         if "deepep_mode" in engine_args:
             legacy["deepep_mode"] = str(engine_args.pop("deepep_mode"))
-    long_context = server.long_context
     add_flags = [_flag_entry(name, value) for name, value in engine_args.items()]
+    if server.kv_transfer_backend is not None:
+        add_flags.append(_flag_entry(_BACKEND_FLAG, server.kv_transfer_backend))
     if _long_context_on(config):
         legacy["lng_ctx_activate"] = True
         if server.max_model_length is not None:
             legacy["context_length"] = str(server.max_model_length)
-        for key in ("chunked_prefill_size", "max_prefill_tokens"):
-            if getattr(long_context, key) is not None:
-                legacy[key] = str(getattr(long_context, key))
+        for key in _LONG_CONTEXT_FLAGS:
+            if key in server.prefill_engine_args:
+                legacy[key] = str(server.prefill_engine_args[key])
     elif server.max_model_length is not None:
         add_flags.append(_flag_entry("context_length", server.max_model_length))
     if add_flags:

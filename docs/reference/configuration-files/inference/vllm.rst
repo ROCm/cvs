@@ -585,8 +585,9 @@ option goes in ``engine_args``, in snake case.
        ``pipeline_parallel_size``, ``data_parallel_size``,
        ``enable_expert_parallel``, ``max_model_len`` and
        ``distributed_executor_backend``.
-   * - ``prefill_nnodes``, ``long_context``
-     - null, empty
+   * - ``prefill_nnodes``, ``prefill_engine_args``, ``decode_engine_args``,
+       ``kv_transfer_backend``
+     - null, ``{}``, ``{}``, null
      - Shared keys vLLM does not run yet. Any value other than the default
        fails at load with a not-implemented error naming vLLM and the field.
 
