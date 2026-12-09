@@ -47,6 +47,19 @@ LEGACY_TIER3_INFO_SECTION = "tier3_info"
 
 _REPORT_BEGIN = "---CVS_TIER3_REPORT_BEGIN---"
 _REPORT_END = "---CVS_TIER3_REPORT_END---"
+
+# The dump is parsed back out of the SSH output by these line-start sentinels. A rank log that has
+# one of them alone at the start of a line ends its own body there; the node still fails on its exit
+# status, so a log cut short loses text, not the verdict.
+_RANK_LOG_BEGIN = "---CVS_TIER3_RANK_LOG_BEGIN"
+_RANK_LOG_END = "---CVS_TIER3_RANK_LOG_END---"
+_RANK_LOG_RE = re.compile(
+    rf"^{_RANK_LOG_BEGIN} (?P<path>[^\n]*?)---\n(?P<body>.*?)\n?^{_RANK_LOG_END}\n?",
+    re.MULTILINE | re.DOTALL,
+)
+_RANK_LOG_TAIL_LINES = 200
+_RANK_LOG_SUBDIR = "torchrun_logs"
+_RANK_LOG_RETENTION_DAYS = 7
 _STATUS_RE = re.compile(
     r"\[Primus:Preflight\]\s+checks=(?P<checks>[^\s]+)\s+host=(?P<host>\S+)\s+status=(?P<status>OK|PASS|FAIL|WARN)",
     re.IGNORECASE,
@@ -147,12 +160,20 @@ def build_remote_preflight_info_command(
 
     env_lines = [
         run_tag_export(run_id),
+        _prune_old_rank_logs(effective_dump),
         f"export VENV_ACTIVATE={venv_q}",
         f"export NNODES={nnodes}",
         f"export NODE_RANK={node_rank}",
         f"export MASTER_ADDR={shlex.quote(master_addr)}",
         f"export MASTER_PORT={master_port}",
         f"export GPUS_PER_NODE={gpus_per_node}",
+        # torchrun reads PET_<FLAG> as the default of its own flag, so this reaches the torchrun
+        # that primus-cli starts. Redirects keep every rank in its own file. --tee 3 echoes only the
+        # ranks that --local-ranks-filter selects; the other ranks reach the SSH session only through
+        # their files, which the failure dump reads.
+        f"export PET_LOG_DIR={shlex.quote(rank_log_dir(effective_dump, run_id, node_rank))}",
+        "export PET_REDIRECTS=3",
+        "export PET_TEE=3",
     ]
     if nccl_socket_ifname:
         env_lines.append(f"export NCCL_SOCKET_IFNAME={shlex.quote(nccl_socket_ifname)}")
@@ -170,12 +191,55 @@ def build_remote_preflight_info_command(
 
     bounded = bounded_run(run_cmd, ssh_timeout)
     head = f"cd {primus_q} && {' && '.join(env_lines)} && {bounded}"
+    rank_logs = _rank_log_dump(rank_log_dir(effective_dump, run_id, node_rank))
     if node_rank == 0:
-        body = f"{head}; {report_cat}; exit $rc"
+        body = f"{head}; {rank_logs}; {report_cat}; exit $rc"
     else:
-        body = f"{head}; exit $rc"
+        body = f"{head}; {rank_logs}; exit $rc"
 
     return body
+
+
+def rank_log_dir(dump_path, run_id, node_rank):
+    """Directory torchrun on one node writes this launch's per-rank stdout/stderr files into.
+
+    The dump path is often shared and every node gets the same ``run_id``, so the node rank keeps a
+    node's failure dump to its own files and keeps local rank numbers from colliding across nodes.
+    """
+    return f"{str(dump_path).rstrip('/')}/{_RANK_LOG_SUBDIR}/{run_id}/node{int(node_rank)}"
+
+
+def _prune_old_rank_logs(dump_path):
+    """Shell snippet that removes launch log directories older than the retention window.
+
+    Every launch adds a directory under the dump path and nothing else removes it. The dump path
+    is often shared between nodes, so concurrent prunes are expected and their errors ignored.
+
+    A run directory's mtime is fixed when the launch creates its node directories; writes to the
+    logs inside do not change it. A live run is therefore no older than ``ssh_timeout`` by that
+    clock, and only a run directory past the retention window is removed.
+    """
+    root_q = shlex.quote(f"{str(dump_path).rstrip('/')}/{_RANK_LOG_SUBDIR}")
+    return (
+        f"{{ find {root_q} -mindepth 1 -maxdepth 1 -type d -mtime +{_RANK_LOG_RETENTION_DAYS} "
+        "-exec rm -rf {} + 2>/dev/null; true; }"
+    )
+
+
+def _rank_log_dump(log_dir):
+    """Shell snippet that prints each rank's log tail after a failed launch; leaves ``$rc`` alone.
+
+    torchrun forwards only part of a crashed worker's output to the SSH session, so the per-rank
+    files it keeps are the only complete record of a rank that died after the checks finished.
+    """
+    log_dir_q = shlex.quote(log_dir)
+    return (
+        f"if [ $rc -ne 0 ] && [ -d {log_dir_q} ]; then "
+        f"find {log_dir_q} -type f -size +0 \\( -name stdout.log -o -name stderr.log -o -name error.json \\) | sort | "
+        "while IFS= read -r _cvs_f; do "
+        f'echo "{_RANK_LOG_BEGIN} $_cvs_f---"; tail -n {_RANK_LOG_TAIL_LINES} "$_cvs_f"; echo; echo "{_RANK_LOG_END}"; '
+        "done; fi"
+    )
 
 
 def _worst_status(current: str, new: str) -> str:
@@ -194,6 +258,7 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         "warn_reasons": [],
         "host_statuses": {},
         "report_markdown": None,
+        "rank_logs": {},
     }
 
     if not output or not str(output).strip():
@@ -202,6 +267,12 @@ def parse_preflight_info_output(output: str) -> Dict[str, Any]:
         return result
 
     text = str(output)
+
+    # The dumped logs repeat Primus status and finding lines already on the console, so they are
+    # taken out before the status parse.
+    for match in _RANK_LOG_RE.finditer(text):
+        result["rank_logs"][match.group("path").strip()] = match.group("body").strip()
+    text = _RANK_LOG_RE.sub("", text)
 
     begin = text.find(_REPORT_BEGIN)
     end = text.find(_REPORT_END)
@@ -457,12 +528,16 @@ class Tier3InfoCheck(PreflightCheck):
                 "node_rank": host_ranks[host],
                 "host_statuses": parsed.get("host_statuses") or {},
                 "checks": parsed.get("checks") or [],
+                "rank_log_dir": rank_log_dir(self.dump_path, run_id, host_ranks[host]),
+                "rank_logs": parsed.get("rank_logs") or {},
             }
             if parsed.get("report_markdown"):
                 cluster_report = parsed["report_markdown"]
             if parsed["status"] == "FAIL":
                 for reason in parsed["fail_reasons"]:
                     self.log_error(f"Node {host} {NODE_SMOKE_TIER3_LABEL}: {reason}")
+                for path, body in node_results[host]["rank_logs"].items():
+                    self.log_error(f"Node {host} {NODE_SMOKE_TIER3_LABEL} rank log {path}:\n{body}")
             elif parsed["status"] == "WARN":
                 for reason in parsed["warn_reasons"] or ["status=WARN"]:
                     self.log_warning(f"Node {host} {NODE_SMOKE_TIER3_LABEL} WARN: {reason}")

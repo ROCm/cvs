@@ -1953,6 +1953,19 @@ class PreflightReportGenerator(PreflightCheck):
             if len(report_md) > 4000:
                 preview += "\n\n... (truncated)"
             extra_parts.append(f"<pre>{html.escape(preview)}</pre>")
+        for host, node_result in sorted((tier3_results.get('node_results') or {}).items()):
+            rank_logs = node_result.get('rank_logs') if isinstance(node_result, dict) else None
+            if not rank_logs:
+                continue
+            log_dir = node_result.get('rank_log_dir', '')
+            entries = ''.join(
+                f"<h5><code>{html.escape(str(path))}</code></h5><pre>{html.escape(str(body))}</pre>"
+                for path, body in sorted(rank_logs.items())
+            )
+            extra_parts.append(
+                f"<details><summary>Per-rank torchrun logs on {html.escape(str(host))} "
+                f"(<code>{html.escape(str(log_dir))}</code>)</summary>{entries}</details>"
+            )
         return self._render_node_smoke_metric_section(
             NODE_SMOKE_TIER3_LABEL,
             rows,
