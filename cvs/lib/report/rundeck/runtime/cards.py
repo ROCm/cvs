@@ -15,6 +15,7 @@ from cvs.lib.report.formatting import fmt_num, link_or_text_html
 from cvs.lib.report.inference_payload import sweep_has_multi_shape_comparison
 from cvs.lib.report.render.cell_card import CellCardConfig, CellCardRenderer
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
+from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.loss_chart import SERIES_COLORS
 from cvs.lib.report.render.panel_shell import (
     paged_table_html,
@@ -832,16 +833,12 @@ class DeckCardRenderer:
         # already as wide as the cluster. Absent hover emits no attribute at
         # all, so a deck that does not use it is unchanged.
         #
-        # The shape is checked here and not only in the dataset builder:
-        # build_status_matrix_datasets copies ``_meta`` through verbatim, so a
-        # cluster grid published that way reaches this renderer having been
-        # validated by nothing. A hover of the wrong width would then put one
-        # cell's text on another cell, which is worse than showing none.
-        hover = heat.get("hover")
-        if not isinstance(hover, list) or len(hover) != len(rows):
-            hover = []
-        elif any(not isinstance(row, list) or len(row) != len(cols) for row in hover):
-            hover = []
+        # Normalized through the shared rule and not re-derived here: this
+        # renderer is the only gate for a cluster grid published through
+        # ``_meta``, which build_status_matrix_datasets copies through
+        # verbatim, so the two must agree on both shape and cell values.
+        hover, _problem = normalize_hover(heat.get("hover"), len(rows), len(cols))
+        hover = hover or []
         header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
         for index, row_name in enumerate(rows):
