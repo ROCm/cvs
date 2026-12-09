@@ -172,7 +172,9 @@ class TestDisaggregatedConnectorCheck(unittest.TestCase):
             )
 
     def test_moriio_with_a_role_on_several_hosts_stops_the_run(self):
-        with self.assertRaisesRegex(pytest.fail.Exception, "MoRIIOConnector serves one host per role.*decode role"):
+        with self.assertRaisesRegex(
+            pytest.fail.Exception, "the CVS proxy registers one MoRIIOConnector host per role.*decode role"
+        ):
             self.targets("mori", ("node-b", "node-c"))
 
     def test_moriio_with_one_host_per_role_passes(self):
