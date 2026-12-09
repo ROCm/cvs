@@ -1,8 +1,10 @@
 """The shared task harness: package layout, wrapping, loader measurement and the run_task contract."""
 
 import ast
+import contextlib
 import importlib
 import importlib.util
+import json
 import shutil
 import sys
 import tempfile
@@ -191,3 +193,345 @@ class TestOnRank0(unittest.TestCase):
 
         result, _ = self._call(3, mock.Mock(), broadcast)
         self.assertEqual(result, {"match": 1.0})
+
+
+class _ShortLoader:
+    def __init__(self, length):
+        self.length = length
+        self.iterated = False
+
+    def __len__(self):
+        return self.length
+
+    def __iter__(self):
+        self.iterated = True
+        return iter(range(self.length))
+
+
+class TestMeasureLoader(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = import_vision_module_without_torch("base")
+        cls.bench = _load_benchmark_without_torch()
+
+    def _measure(self, loader, clock, warmup=1, timed=2, accumulation=2):
+        with (
+            mock.patch.object(self.base.time, "perf_counter", side_effect=clock),
+            mock.patch.object(self.bench, "_reduce_min", side_effect=lambda value, device: value),
+            mock.patch.object(self.bench, "_gather_step_times", side_effect=lambda times, *_: times),
+        ):
+            return self.base.measure_loader(self.bench, loader, warmup, timed, accumulation, 64, "cpu", 0, 8)
+
+    def test_a_short_loader_fails_with_the_batch_arithmetic_before_any_fetch(self):
+        loader = _ShortLoader(5)
+        with self.assertRaisesRegex(RuntimeError, "needs 6 batches .* but the loader yields 5"):
+            self._measure(loader, iter([]))
+        self.assertFalse(loader.iterated)
+
+    def test_the_rate_is_the_global_batch_over_the_mean_accumulated_step(self):
+        # Warmup reads the clock once; each timed step twice: 10 ms and 30 ms.
+        clock = iter([0.0, 1.0, 1.010, 2.0, 2.030])
+        rate = self._measure(_ShortLoader(6), clock)
+        self.assertAlmostEqual(rate, 64 * 1000.0 / 20.0)
+
+    def test_a_loader_that_takes_no_measurable_time_is_an_error_not_a_rate(self):
+        with self.assertRaisesRegex(RuntimeError, "data loader benchmark"):
+            self._measure(_ShortLoader(6), itertools_repeat(1.0))
+
+
+def itertools_repeat(value):
+    while True:
+        yield value
+
+
+# --- run_task and the checkpoint round trip, against real torch on a one-rank CPU group ---------
+
+
+def _tiny_state():
+    torch.manual_seed(0)
+    return torch.nn.Linear(4, 2)
+
+
+class _Samples(torch.utils.data.Dataset if torch is not None else object):
+    def __init__(self, count):
+        self.count = count
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, index):
+        return {"x": torch.full((4,), float(index)), "y": torch.tensor(float(index % 2))}
+
+
+def _args(**overrides):
+    values = dict(
+        task="detection",
+        task_options={
+            "strategy": "ddp",
+            "find_unused_parameters": False,
+            "activation_checkpointing": False,
+            "loader_workers": 0,
+            "reduce_every_microbatch": False,
+            "max_grad_norm": 1.0,
+        },
+        harness="task",
+        workload="W2",
+        model="m",
+        model_id="org/m",
+        backend="transformers",
+        precision="FP32",
+        image_size=32,
+        batch_size=2,
+        gradient_accumulation_steps=2,
+        learning_rate=1e-3,
+        weight_decay=0.0,
+        warmup_steps=1,
+        measure_steps=3,
+        max_epochs=None,
+        max_duration_seconds=None,
+        run_mode="smoke",
+        phase="smoke",
+        milestone_steps="2,3",
+        loss_curve_sample_every=1,
+        loss_curve_minimum_points=2,
+        loader_warmup_steps=1,
+        loader_benchmark_steps=2,
+        eval_enabled=True,
+        eval_sample_count=8,
+        checkpoint_path=None,
+        keep_checkpoint=False,
+        codecarbon_enabled=False,
+        codecarbon_required=False,
+        data_mode="dataset",
+        rocal_device="gpu",
+        augmentation="standard",
+        dataset_path="/data",
+        training_flops_per_image=1e9,
+        peak_tflops_per_gpu=100.0,
+        setup_timeout_seconds=30,
+        fsdp_strategy="full_shard",
+        pretrained=False,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+class _FakeTask(real_base._Task if real_base is not None else object):
+    """A linear model on 4-vectors; evaluation reports whatever count it is told to."""
+
+    scored = 8
+    extra_metrics = {"map_50_95_pct": 1.0, "map_50_pct": 2.0}
+
+    def build(self):
+        self.train_set = _Samples(16)
+        self.eval_set = _Samples(self.scored)
+        return torch.nn.parallel.DistributedDataParallel(_tiny_state())
+
+    @staticmethod
+    def collate(items):
+        return {"x": torch.stack([i["x"] for i in items]), "y": torch.stack([i["y"] for i in items])}
+
+    def samples(self, batch):
+        return batch["x"].shape[0]
+
+    def loss(self, model, batch):
+        return ((model(batch["x"])[:, 0] - batch["y"]) ** 2).mean()
+
+    def evaluate(self, model):
+        return {
+            **self.extra_metrics,
+            "eval_loss": 0.5,
+            "eval_sample_count": float(self.scored),
+            "eval_completed": 1.0,
+        }
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class _OneRankGroup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        dist.init_process_group("gloo", store=dist.HashStore(), rank=0, world_size=1)
+
+    @classmethod
+    def tearDownClass(cls):
+        dist.destroy_process_group()
+
+    @contextlib.contextmanager
+    def _cpu_cuda(self):
+        with contextlib.ExitStack() as stack:
+            for name, value in (
+                ("synchronize", None),
+                ("reset_peak_memory_stats", None),
+                ("max_memory_allocated", 3 * 2**30),
+                ("max_memory_reserved", 5 * 2**30),
+                ("device_count", 0),
+                ("get_device_name", "cpu"),
+            ):
+                stack.enter_context(mock.patch.object(torch.cuda, name, return_value=value))
+            stack.enter_context(mock.patch.object(benchmark, "_wait_for_rank0"))
+            stack.enter_context(mock.patch.object(benchmark, "_wait_for_all_ranks"))
+            stack.enter_context(mock.patch("builtins.print"))
+            yield
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestRunTask(_OneRankGroup):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.checkpoint = Path(self.directory.name) / "ckpt.pt"
+
+    def _args(self, **overrides):
+        return _args(checkpoint_path=str(self.checkpoint), **overrides)
+
+    def _run(self, args=None, task=_FakeTask, name="detection"):
+        args = args or self._args(task=name)
+        for module in real_base._TASK_MODULES:  # registered on first import, which would undo the patch below
+            importlib.import_module(f".{module}", real_base.__package__)
+        with self._cpu_cuda(), mock.patch.dict(real_base.TASKS, {name: task}):
+            return real_base.run_task(benchmark, args, 0, 1, torch.device("cpu"), 0)
+
+    def _required(self, task, args):
+        from cvs.lib.training.pytorch_vision.utils.metrics import required_metrics_for_run
+
+        required = required_metrics_for_run(args.run_mode, args.data_mode, harness="task", task=task)
+        # Peak device memory is read by the job's monitor, not by the trainer.
+        return required - {"peak_memory_used_gb"}
+
+    def test_the_artifact_covers_every_metric_a_detection_run_requires(self):
+        artifact = self._run()
+        self.assertEqual(sorted(self._required("detection", self._args()) - set(artifact["metrics"])), [])
+        self.assertIn("data_loader_images_per_sec", artifact["metrics"])
+
+    def test_the_artifact_parses_through_the_metrics_contract(self):
+        from cvs.lib.training.pytorch_vision.utils.metrics import to_training_metrics
+
+        artifact = self._run()
+        parsed = to_training_metrics(artifact)
+        self.assertEqual(parsed["training.eval_sample_count"], 8.0)
+        self.assertNotIn("training.checkpoint_loss_delta", parsed)
+        self.assertEqual(json.loads(json.dumps(artifact))["harness"], "task")
+
+    def test_the_artifact_records_what_the_job_cross_checks(self):
+        artifact = self._run()
+        for key in ("harness", "task", "task_options", "model_id", "pretrained", "fsdp_strategy"):
+            self.assertIn(key, artifact)
+
+    def test_the_checkpoint_keys_the_metrics_side_dropped_are_not_invented(self):
+        metrics = self._run()["metrics"]
+        self.assertNotIn("checkpoint_loss_delta", metrics)
+        self.assertNotIn("checkpoint_resume_optimizer_max_abs_delta", metrics)
+        self.assertEqual(metrics["checkpoint_state_match"], 1.0)
+        self.assertEqual(metrics["checkpoint_resume_model_max_abs_delta"], 0.0)
+        self.assertFalse(self.checkpoint.exists())
+
+    def test_completed_steps_is_the_number_of_steps_run(self):
+        artifact = self._run()
+        self.assertEqual(artifact["completed_steps"], 3)
+        self.assertEqual(len(artifact["step_times_ms"]), 3)
+        self.assertEqual(artifact["processed_images"], 3 * 2 * 2)
+        self.assertEqual(artifact["milestone_losses"].keys(), {"2", "3"})
+        self.assertEqual([p["step"] for p in artifact["loss_time_series"]], [1, 2, 3])
+
+    def test_zero_measured_steps_is_a_named_error_not_a_crash_on_an_empty_list(self):
+        with self.assertRaisesRegex(RuntimeError, "no measured step completed"):
+            self._run(args=self._args(measure_steps=0))
+
+    def test_the_duration_cap_is_decided_by_the_collective_helper_every_step(self):
+        with mock.patch.object(benchmark, "_duration_cap_reached", side_effect=[False, False, True]) as cap:
+            artifact = self._run()
+        self.assertEqual(artifact["completed_steps"], 2)
+        self.assertEqual(cap.call_count, 3)
+
+    def test_a_cap_that_expires_before_the_first_step_is_a_named_error(self):
+        with mock.patch.object(benchmark, "_duration_cap_reached", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "no measured step completed"):
+                self._run()
+
+    def test_an_evaluation_that_scored_a_different_count_is_an_error(self):
+        class Short(_FakeTask):
+            scored = 7
+
+        with self.assertRaisesRegex(RuntimeError, "detection evaluation scored 7 samples, expected 8"):
+            self._run(task=Short)
+
+    def test_the_evaluation_is_stamped_after_it_finished(self):
+        ticks = iter(range(10_000))
+        with mock.patch.object(real_base.time, "perf_counter", side_effect=lambda: float(next(ticks))):
+            artifact = self._run()
+        self.assertGreater(artifact["evaluations"][0]["time_seconds"], artifact["measurement_window_s"])
+
+    def test_a_loader_shorter_than_the_benchmark_fails_before_training(self):
+        with self.assertRaisesRegex(RuntimeError, "data loader benchmark needs"):
+            self._run(args=self._args(loader_benchmark_steps=50))
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestCheckpointRoundTrip(_OneRankGroup):
+    """The DDP round trip: a corrupted reload and a rank 0 failure are both reported."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "sub" / "ckpt.pt"
+        self.model = SimpleNamespace(module=_tiny_state())
+
+    def _roundtrip(self, **overrides):
+        args = _args(checkpoint_path=str(self.path), **overrides)
+        with self._cpu_cuda():
+            return real_base.checkpoint_roundtrip(benchmark, self.model, args, torch.device("cpu"), 0)
+
+    def test_an_exact_reload_matches_and_the_file_is_removed(self):
+        before = {k: v.clone() for k, v in self.model.module.state_dict().items()}
+        result = self._roundtrip()
+        self.assertEqual(result["checkpoint_state_match"], 1.0)
+        self.assertEqual(result["checkpoint_resume_model_max_abs_delta"], 0.0)
+        self.assertFalse(self.path.exists())
+        for key, value in self.model.module.state_dict().items():
+            self.assertTrue(torch.equal(value, before[key]))
+
+    def test_the_checkpoint_is_kept_on_request(self):
+        self._roundtrip(keep_checkpoint=True)
+        self.assertTrue(self.path.exists())
+
+    def test_a_corrupted_reload_reports_a_mismatch_and_its_size(self):
+        real_load = torch.load
+
+        def corrupt(*args, **kwargs):
+            loaded = real_load(*args, **kwargs)
+            loaded["model"]["weight"] = loaded["model"]["weight"] + 0.25
+            return loaded
+
+        with mock.patch.object(real_base.torch, "load", side_effect=corrupt):
+            result = self._roundtrip()
+        self.assertEqual(result["checkpoint_state_match"], 0.0)
+        self.assertAlmostEqual(result["checkpoint_resume_model_max_abs_delta"], 0.25, places=6)
+
+    def test_a_load_that_restores_nothing_cannot_pass(self):
+        # The live weights are zeroed before the load, so skipping it leaves a mismatch.
+        with mock.patch.object(torch.nn.Module, "load_state_dict", return_value=None):
+            result = self._roundtrip()
+        self.assertEqual(result["checkpoint_state_match"], 0.0)
+
+    def test_a_save_failure_is_raised_as_a_rank_zero_failure_and_leaves_no_file(self):
+        with mock.patch.object(real_base.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(RuntimeError, "checkpoint round trip failed on rank 0: OSError: disk full"):
+                self._roundtrip()
+        self.assertFalse(self.path.exists())
+
+    def test_a_failed_cleanup_is_not_swallowed(self):
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("read-only")):
+            with self.assertRaisesRegex(RuntimeError, "failed on rank 0: PermissionError: read-only"):
+                self._roundtrip()
+
+    def test_the_failure_that_ended_the_run_is_the_one_reported_when_cleanup_fails_too(self):
+        with (
+            mock.patch.object(torch.nn.Module, "load_state_dict", side_effect=RuntimeError("size mismatch")),
+            mock.patch.object(Path, "unlink", side_effect=PermissionError("read-only")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "RuntimeError: size mismatch"):
+                self._roundtrip()
+
+
+if __name__ == "__main__":
+    unittest.main()
