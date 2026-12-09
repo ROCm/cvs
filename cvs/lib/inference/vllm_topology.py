@@ -102,7 +102,7 @@ def _resolve_disaggregated_topology(variant, hosts):
         try:
             groups[role] = _resolve_group("distributed", variant, role_hosts)
         except ValueError as exc:
-            raise ValueError(f"{role} hosts {list(role_hosts)}: {exc}") from exc
+            raise ValueError(f"{role} group of {len(role_hosts)} hosts: {exc}") from exc
     return EffectiveDisaggTopology(prefill=groups["prefill"], decode=groups["decode"])
 
 

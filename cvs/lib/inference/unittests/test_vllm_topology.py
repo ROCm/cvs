@@ -133,8 +133,8 @@ class TestVllmDisaggregatedTopology(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must leave at least one"):
                     resolve_vllm_topology("disaggregated", _variant(prefill_nnodes=nnodes), ["node0", "node1"])
 
-    def test_role_errors_name_the_role_and_hosts(self):
-        with self.assertRaisesRegex(ValueError, r"prefill hosts \['node0', 'node1'\].*server_params.pp>1"):
+    def test_role_errors_name_the_role_and_host_count(self):
+        with self.assertRaisesRegex(ValueError, r"prefill group of 2 hosts: .*server_params.pp>1"):
             resolve_vllm_topology("disaggregated", _variant(), ["node0", "node1", "node2", "node3"])
 
     def test_other_suites_reject_disaggregation_fields(self):
