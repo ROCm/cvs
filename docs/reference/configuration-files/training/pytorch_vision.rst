@@ -23,7 +23,27 @@ Files live in ``cvs/input/config_file/training/pytorch_vision/`` and are named
    * - Config
      - Purpose
    * - ``mi325x_pytorch_vision_resnet50_single_smoke_config.json``
-     - 5-step real-data smoke check
+     - W1: 5-step real-data smoke check
+   * - ``mi325x_pytorch_vision_resnet50_distributed_smoke_config.json``
+     - W2: the W1 smoke across several nodes
+   * - ``mi325x_pytorch_vision_vit-b-16_single_smoke_config.json``
+     - W3: ViT-B/16 on ImageNet through rocAL
+   * - ``mi325x_pytorch_vision_detr-r50-coco_single_smoke_config.json``
+     - W4: DETR-ResNet-50 on COCO, quality is mAP@0.5:0.95
+   * - ``mi325x_pytorch_vision_vim-s_single_smoke_config.json``
+     - W5: Vision Mamba-S on ImageNet, full validation of the pretrained checkpoint
+   * - ``mi325x_pytorch_vision_vit-base-hf_distributed_smoke_config.json``
+     - W6: ViT-base through the HF Trainer with FSDP across several nodes
+   * - ``mi325x_pytorch_vision_resnet18-cifar10_single_smoke_config.json``
+     - W7: ResNet-18 on CIFAR-10 on one GPU
+   * - ``mi325x_pytorch_vision_vit-base-food101_single_smoke_config.json``
+     - W8: ViT-base fine-tuned on food101
+   * - ``mi325x_pytorch_vision_segformer-b0-ade20k_single_smoke_config.json``
+     - W9: SegFormer-B0 on ADE20K, quality is mIoU
+   * - ``mi325x_pytorch_vision_qwen2.5-vl-7b-chartqa_single_smoke_config.json``
+     - W10: Qwen2.5-VL-7B SFT on ChartQA with FSDP
+   * - ``mi325x_pytorch_vision_qwen2.5-vl-72b-chartqa_distributed_smoke_config.json``
+     - W11: Qwen2.5-VL-72B SFT on ChartQA with FSDP across several nodes
 
 Top-level fields
 ================
@@ -35,20 +55,66 @@ Top-level fields
 - ``enforce_thresholds``: gates every configured metric when ``true``.
 - ``threshold_json``: sibling threshold filename.
 - ``paths``: shared model, log, and token locations.
-- ``model``: public model identity; ``remote`` remains ``0`` because the suites
-  use random torchvision weights.
+- ``model``: public model identity. ``remote`` stays ``0`` because the suites
+  download nothing: torchvision models start from random weights, and Hugging
+  Face models (``sweep.model_id``) load offline from the cache the config mounts
+  read-only.
 - ``container``: lifecycle, image, and runtime mounts and devices.
 
 Training block
 ==============
 
-- ``workload``: scorecard workload id (``W1`` is ResNet-50 on one node).
+- ``workload``: scorecard workload id, ``W1`` to ``W11`` (the table above).
   Recorded in the result artifact and cross-checked on parse, so a result
   cannot be attributed to the wrong scorecard row. It also scopes the staged
   script path, letting two workloads share a host without colliding.
-- ``optimizer``: ``sgd`` (default) or ``adamw``. ``momentum`` is ignored when ``adamw`` is selected.
-- ``distributed``: ``false`` for ``pytorch_vision_single``. Must match the
-  suite and the cluster node count.
+- ``harness``: the training loop. ``native`` (default) is the suite's own DDP
+  classification loop; ``task`` runs the loop for ``task``; ``hf_trainer`` runs
+  classification through the Hugging Face Trainer with FSDP. Every harness
+  writes the same result artifact. A field the selected harness does not read
+  must keep its default, or the config fails to load naming the field:
+  ``task`` and ``hf_trainer`` do not read ``momentum``, ``lr_schedule``,
+  ``channels_last``, ``eval_every_epochs``, ``eval_steps``,
+  ``label_smoothing``, ``zero_init_residual``, ``max_epochs`` or
+  ``convergence``, ``hf_trainer`` also ignores ``max_duration_seconds``, and
+  ``native`` does not read ``fsdp_strategy``. The ``task`` and ``hf_trainer``
+  harnesses need ``adamw``, BF16, ``sweep.model_id`` and ``data_mode:
+  dataset``; ``native`` needs ``synthetic`` or ``rocal`` data.
+- ``task``: ``classification`` (default) with the ``native`` and
+  ``hf_trainer`` harnesses; ``detection``, ``segmentation`` or ``vlm_sft``
+  with ``task``.
+- ``task_options``: settings one harness and task read inside the container.
+  Each combination accepts only its own keys, so an unknown key or a wrong
+  type fails at load; the validated options, with every default filled in, are
+  recorded in the result artifact. ``native``: ``input_normalization``
+  (``imagenet`` or ``half``, the mean and std 0.5 that Hugging Face ViT
+  checkpoints expect) and ``pretrained_file``, the Vision Mamba checkpoint
+  under the model cache. ``hf_trainer``: ``input_normalization``. ``task``,
+  every task: ``strategy`` (``ddp`` or ``fsdp``; ``fsdp`` for ``vlm_sft``
+  only), ``activation_checkpointing`` (needs ``fsdp``),
+  ``find_unused_parameters``, ``loader_workers``, ``reduce_every_microbatch``
+  and ``max_grad_norm``. ``detection`` adds ``pad_multiple`` and
+  ``eval_batch_size``; ``vlm_sft`` adds ``eval_batch_size``, ``min_pixels`` and
+  ``max_pixels`` (the per-image pixel budget), ``max_new_tokens`` and
+  ``eval_loss_samples``.
+- ``fsdp_strategy``: FSDP sharding for ``task`` and ``hf_trainer``.
+  ``full_shard`` (default) shards parameters over every rank; ``hybrid_shard``
+  shards within a node and replicates across nodes.
+- ``checkpoint_dir``: container path the checkpoint is written to. Unset
+  writes it to the run's log directory. W10 and W11 set ``/checkpoints``,
+  because a sharded checkpoint of a 7B or 72B model does not belong there.
+- ``host_libibverbs``: container path of the host's ``libibverbs.so.1``,
+  bind-mounted by the config, which replaces the image's copy before the RDMA
+  device check. For fabrics whose kernel driver needs a newer library than the
+  image ships. Distributed runs with ``container.lifetime: per_run`` only;
+  unset uses the image's library. Every distributed run opens each device in
+  ``NCCL_IB_HCA`` before training, whether or not this is set.
+- ``optimizer``: ``sgd`` (default) or ``adamw``. Transformer backbones do not
+  train usefully under SGD at these learning rates; ``momentum`` is ignored
+  when ``adamw`` is selected.
+- ``distributed``: ``false`` for ``pytorch_vision_single``, ``true`` for
+  ``pytorch_vision_distributed``. Must match the suite and the cluster node
+  count.
 - ``master_port``: rendezvous port on the first cluster host. Multi-node only;
   single-node runs use ``--standalone`` and reserve no port.
 - ``enabled``: module-level safety switch. Disabled profiles skip before
@@ -63,9 +129,14 @@ Training block
   Accuracy profiles require zero, because those updates are not part of the
   declared epoch or step count.
 - ``max_epochs``, ``max_duration_seconds``: safety caps for target-accuracy
-  training.
+  training. ``max_epochs`` needs the ``native`` harness with rocAL data.
 - ``eval_enabled``, ``eval_every_epochs``, ``eval_steps``: streaming validation
   cadence and optional validation-step cap.
+- ``eval_sample_count``: samples every evaluation must score (default 50000,
+  the ImageNet-1k validation set). A run that scores a different number fails,
+  unless ``eval_steps`` caps the evaluation. Any value works at any node
+  count; ranks with a smaller share of the samples pad their last batch and do
+  not score the padding.
 - ``milestone_steps``: optimizer steps whose losses are copied into the
   artifact.
 - ``num_classes``, ``channels_last``: classifier outputs and NHWC-compatible
@@ -172,8 +243,19 @@ Sweep fields
 - ``name``: canonical threshold cell key. Include topology and material
   workload dimensions so results cannot be compared against the wrong gate.
 - ``label``: compact unique pytest identifier, also the log directory name.
-- ``model``: torchvision model factory name.
-- ``backend``: currently ``torchvision``.
+- ``model``: model name. The torchvision factory name for ``backend:
+  torchvision``; for the other backends a name for the architecture that
+  ``model_id`` or the Vision Mamba config selects.
+- ``backend``: ``torchvision``, ``transformers`` or ``mamba``. It must match
+  what the harness builds: ``task`` and ``hf_trainer`` use ``transformers``;
+  ``native`` uses ``mamba`` for ``vim_*`` models, ``transformers`` when
+  ``model_id`` is set, and ``torchvision`` otherwise.
+- ``model_id``: Hugging Face model id, loaded from the offline cache. Required
+  by the ``task`` and ``hf_trainer`` harnesses.
+- ``pretrained``: ``true`` loads the checkpoint's weights; ``false`` (default)
+  trains the same architecture from random initialization. Not available for
+  torchvision models; a pretrained Vision Mamba sweep needs
+  ``task_options.pretrained_file``.
 - ``precision``: ``BF16``, ``FP16``, or ``FP32``.
 - ``batch_size``: local images per GPU.
 - ``image_size``: square input resolution.
@@ -186,8 +268,11 @@ Sweep fields
   ResNet-50 uses 4.1 GMAC forward x two FLOPs per multiply-add x three for
   training = 24.6 GFLOP/image, measured in-container with
   ``torch.utils.flop_counter``.
-- ``data_mode``: ``synthetic`` or ``rocal``.
-- ``dataset_path``: container-visible ImageNet root for rocAL.
+- ``data_mode``: ``synthetic`` or ``rocal`` on the ``native`` harness;
+  ``dataset`` (the task's own loader, reading ``dataset_path``) on ``task``
+  and ``hf_trainer``.
+- ``dataset_path``: container-visible dataset root: the image-folder root for
+  rocAL, or the dataset directory the task loader reads.
 - ``rocal_device``: ``cpu`` or ``gpu``.
 - ``augmentation``: ``standard`` or ``heavy`` for controlled A/B sweeps.
 - ``rocal_num_threads``, ``loader_warmup_steps``, ``loader_benchmark_steps``:
@@ -216,15 +301,16 @@ The entry for the cluster file's node count is used. On a node count with no
 entry, the spec's own ``value`` applies if it has one; otherwise the metric is
 recorded without a gate.
 
-The only shipped profile is the single-node ResNet-50 smoke pair,
-``mi325x_pytorch_vision_resnet50_single_smoke_config.json`` and its
-``_threshold.json``. It gates ``checkpoint_state_match`` (at least 1),
-``checkpoint_loss_delta`` (at most 0.01), ``eval_completed`` (at least 1),
+Each shipped config has a sibling ``_threshold.json``. Every one gates
+``checkpoint_state_match`` (at least 1), ``eval_completed`` (at least 1),
 ``eval_sample_count`` (at least 1), and ``codecarbon_tracking_active`` (at
-least 1). It records, without a bound, ``images_per_sec``,
-``images_per_sec_per_gpu``, ``step_time_p95_ms``, the three peak-memory
-metrics, ``data_loader_images_per_sec``,
-``gradient_accumulation_overhead_pct``, and the two checkpoint resume deltas.
+least 1). The ``native`` configs (W1 to W3, W5, W7, W8) also bound
+``checkpoint_loss_delta`` at 0.01; the ``task`` and ``hf_trainer`` harnesses do
+not resume a step from the checkpoint, so their files leave out that metric and
+the parameter delta. W5, W7 and W8 gate ``eval_label_classes_observed`` at the
+dataset's class count. Everything else the run reports, including
+throughput, step time, peak memory, the data-loader rate and the task's
+quality readings, is recorded without a bound.
 Smoke profiles gate correctness only, because a few steps are too few to
 measure throughput, and no numeric throughput or memory bound in this
 repository is calibrated. The 2-node and 4-node values in this reference are
@@ -284,14 +370,23 @@ Metrics include, in the ``training.*`` namespace: ``images_per_sec``,
 ``energy_kwh``, ``images_per_kwh``, ``scaling_efficiency_pct`` and
 ``precision_parity_{loss,grad_norm}_delta_pct``.
 
+Each task reports its own quality readings: ``top1_accuracy_pct`` and
+``top5_accuracy_pct`` for classification, ``map_50_95_pct`` and
+``map_50_pct`` (COCO mAP) for detection, ``miou_pct`` and
+``pixel_accuracy_pct`` for segmentation, and ``vlm_benchmark_score_pct`` (the
+ChartQA relaxed-accuracy score) for ``vlm_sft``, which also reports
+``tokens_per_sec`` and ``multimodal_samples_per_sec``. ``vlm_sft`` counts
+samples rather than images, so it does not report
+``data_loader_images_per_sec``. A threshold file that names a reading its
+harness and task never produce fails at load.
+
 ``images_per_sec`` covers training only: evaluation passes inside the measured
 window are subtracted. Every evaluation counts the images per class and fails
 on a label outside ``[0, num_classes)``, because a correct sample total cannot
 show a scrambled label mapping. The class count is reported in
-``eval_label_classes_observed``. No profile in this stack gates it, so a user who
-needs full class coverage adds a spec for that metric in the cell, for example
-``{"kind": "min", "value": 1000}`` on a 1000-class dataset. Smoke profiles cap
-evaluation with ``eval_steps`` and record the count instead.
+``eval_label_classes_observed``. A cell that needs full class coverage gates
+it, for example ``{"kind": "min", "value": 1000}`` on a 1000-class dataset.
+W1 to W3 cap evaluation with ``eval_steps`` and record the count instead.
 
 Adding a sweep
 ==============
