@@ -44,6 +44,7 @@ STAGE_RANK = {
     "test_support_matrix_gate": 1,
     "test_setup_sshd": 2,
     "test_wide_ep_mori": 3,
+    "test_disagg_mori": 3,
     "test_discover_topology": 4,
     "test_model_fetch": 5,
     "test_launch_prefill_servers": 6,

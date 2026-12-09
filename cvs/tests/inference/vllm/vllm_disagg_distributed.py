@@ -15,7 +15,7 @@ Tests performed (in order):
 1. test_launch_container          - Launch the vLLM container on every node
 2. test_setup_sshd                - Always skipped; vLLM needs no in-container sshd
 3. test_support_matrix_gate       - Stop on a framework/model the GPU arch or ROCm does not support
-4. test_wide_ep_mori              - MoRI all2all backend or MoRIIOConnector only: check every node's container can
+4. test_disagg_mori               - MoRI all2all backend or MoRIIOConnector only: check every node's container can
                                     import mori, and stop the run if one cannot
 5. test_discover_topology         - Check each role's GPUs per node and resolve the IB HCAs across nodes
 6. test_model_fetch               - Verify every node's model cache has weights
@@ -55,7 +55,7 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
     return _common.support_matrix_gate(orch, variant_config, lifecycle, request)
 
 
-def test_wide_ep_mori(orch, variant_config, lifecycle, request):
+def test_disagg_mori(orch, variant_config, lifecycle, request):
     """With a MoRI all2all backend or the MoRIIOConnector KV connector, check every node's container can import mori."""
     return _common.wide_ep_mori(orch, variant_config, lifecycle, request)
 
