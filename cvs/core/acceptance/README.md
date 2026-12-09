@@ -33,6 +33,7 @@ Edit the copy, not the shipped file, and leave `guide.guide_version` as it is: `
 In the copy:
 
 - `acceptance_check_list` lists every requirement in run order. Set `enabled` to `false` to leave one out, and say why in `_reason`. A requirement CVS has no test for yet ships disabled, with its reason.
+- `guide_requirements.<REQ_ID>` names the suite and tests that verify a requirement. Changing them changes what the requirement means, and the run is labeled Customer Acceptance (see below). A `config_file` there runs that suite a second time with that config.
 - `suite_inputs.<suite>.config_overrides` answers fields of that suite's config, with the same keys as `cvs generate suite_config_json --override_config`. Suites that share a config share one generated file, so they must not set the same field to different values.
 - `global_config_overrides` holds values that are the same for every suite, such as a shared folder. An entry fills a field only where the config ships a placeholder, and each entry can also be used as `{name}` inside any override value.
 - `bkc` holds the guide's best known configuration. A value shown as `<amd-pending: ...>` is not supplied yet; until it is, nodes are compared with your golden node, and you answer the field yourself.
@@ -71,7 +72,7 @@ Run the same command without `--dry_run`. The run can take many hours, so start 
 - Each suite runs once, in the order of the guide. A failed suite does not stop the run. `--fail_fast` stops after the first failed suite instead, and the rest are reported as not run.
 - Ctrl-C lets the running suite stop, marks the rest as not run and still writes the summary.
 
-In this preview each suite runs all its tests, and each requirement is judged from the tests it lists.
+Each suite runs only the tests its enabled requirements name, plus the setup and report tests it needs (for example the RCCL firewall and host-information tests, or the preflight report); a requirement that names `*` runs the whole suite. Before anything is installed, the run, and the dry run, collect each suite's selection with your generated configs and stop if a test a requirement names is not found. A test that matches the selection without being named (selected names are matched as substrings) runs too, is listed, and counts for no requirement.
 
 ## Read the results
 
@@ -90,7 +91,15 @@ The summary gives one result per requirement, in the guide's order. A requiremen
 - `not_run` when its suite did not run;
 - `disabled` when the manifest turns it off, with the reason.
 
-The run passes when every enabled requirement passed, except Record and Optional ones, which are reported without deciding the result. The summary and the last console line show this as `display_verdict`, with the number of requirements passed over those enabled and over the whole guide. In this preview the verdict starts with `Unlabeled`: the comparison with the shipped manifest that labels a run is not part of it yet.
+The run passes when every enabled requirement passed, except Record and Optional ones, which are reported without deciding the result.
+
+Every run also gets a label, from a comparison of your manifest with the shipped manifest of the same guide. The label says what ran, not whether it passed:
+
+- **AMD Acceptance**: the guide as shipped. Every requirement it enables is enabled, with its suite, tests and config, and every override either answers a site field or matches the shipped manifest.
+- **Modified Acceptance**: part of the guide is left out (a requirement disabled) or a suite runs another config file, but no bar is changed.
+- **Customer Acceptance**: a bar is changed: a requirement's tests or suite, a value the shipped manifest sets, a concrete value in a shipped config, a threshold, or a BKC value. A manifest whose `guide_version` starts with `custom:` is always Customer Acceptance.
+
+Answering a field that ships as a placeholder never changes the label. Requirements you enable beyond the shipped manifest are listed but do not change it either. The dry run prints the label, the summary lists every difference behind it, and the summary and the last console line show the label with the result as `display_verdict`, for example `AMD Acceptance — FAILED (2 of 23 requirements failed)`, with the number of requirements passed over those enabled and over the whole guide.
 
 The summary also records the CVS version, the hashes of the manifest, cluster file and facts, the golden node's software, and each BKC value against the golden node's reading.
 
