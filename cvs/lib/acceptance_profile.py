@@ -33,6 +33,20 @@ RCCL_GUIDE_COLLECTIVES = (
 )
 RCCL_SWEEP_DURATION_S = 36000
 
+# AMD Instinct System Acceptance guide, OFED performance tests: "Run the following tests for a total duration
+# of 2 hours each ... Testing should include GPU-to-adjacent-NIC pairs, NIC-to-NIC (through switch), and
+# GPU-to-GPU (through switch)". Commands are ib_write_bw -x 3 -a -b -F --report_gbits with the default QP count.
+IBPERF_GUIDE_BW_TESTS = ('ib_write_bw', 'ib_send_bw')
+IBPERF_GUIDE_LAT_TESTS = ('ib_write_lat', 'ib_send_lat', 'ib_read_lat')
+IBPERF_GUIDE_PATH_TYPES = ('loopback', 'nic_switch_nic', 'gpu_switch_gpu')
+# ib_write_bw pass bars from the guide, in Gbps per 400G NIC.
+IBPERF_GUIDE_PATH_BARS = {
+    'loopback': {'400000': '390'},
+    'nic_switch_nic': {'400000': '770'},
+    'gpu_switch_gpu': {'400000': '770'},
+}
+IBPERF_TEST_DURATION_S = 7200
+
 # Shortens a run for hardware smoke tests; such a run is reported as not guide-conformant.
 DURATION_OVERRIDE_ENV = 'CVS_ACCEPTANCE_DURATION_OVERRIDE_S'
 
@@ -74,6 +88,8 @@ def rccl_pins(node_count):
 
 
 def _normalize(value):
+    if isinstance(value, dict):
+        return {_normalize(key): _normalize(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_normalize(item) for item in value]
     return str(value).strip().lower()
@@ -129,10 +145,34 @@ def apply_rccl_profile(config, node_count):
     return apply_pins(config, rccl_pins(node_count))
 
 
-def sweep_duration(config, environ=None):
-    """Return (duration_s, overridden). The override env var shortens a run and marks it non-conformant."""
+def ibperf_pins():
+    """Guide values the ibperf acceptance profile pins, keyed by config path."""
+    return {
+        ('ib_bw_test_list',): list(IBPERF_GUIDE_BW_TESTS),
+        ('ib_lat_test_list',): list(IBPERF_GUIDE_LAT_TESTS),
+        ('path_type_list',): list(IBPERF_GUIDE_PATH_TYPES),
+        ('path_bars',): copy.deepcopy(IBPERF_GUIDE_PATH_BARS),
+        ('sweep_mode',): 'all',
+        ('qp_count_list',): ['1'],
+        ('verify_bw',): 'True',
+        ('acceptance', 'test_duration_s'): str(IBPERF_TEST_DURATION_S),
+    }
+
+
+def apply_ibperf_profile(config):
+    """Pin the ibperf acceptance values when the config opts in; return any other config unchanged."""
+    if not is_acceptance(config):
+        return config
+    return apply_pins(config, ibperf_pins())
+
+
+def sweep_duration(config, environ=None, key='duration_s', default=RCCL_SWEEP_DURATION_S):
+    """Return (seconds, overridden) for ``acceptance.<key>``.
+
+    The override env var shortens a run and marks it non-conformant.
+    """
     environ = os.environ if environ is None else environ
-    duration = int((config.get('acceptance') or {}).get('duration_s', RCCL_SWEEP_DURATION_S))
+    duration = int((config.get('acceptance') or {}).get(key, default))
     override = str(environ.get(DURATION_OVERRIDE_ENV, '') or '').strip()
     if not override:
         return duration, False
@@ -155,6 +195,13 @@ def sweep_duration(config, environ=None):
 
 __all__ = [
     'ACCEPTANCE',
+    'IBPERF_GUIDE_BW_TESTS',
+    'IBPERF_GUIDE_LAT_TESTS',
+    'IBPERF_GUIDE_PATH_BARS',
+    'IBPERF_GUIDE_PATH_TYPES',
+    'IBPERF_TEST_DURATION_S',
+    'apply_ibperf_profile',
+    'ibperf_pins',
     'AcceptanceProfileError',
     'DURATION_OVERRIDE_ENV',
     'PROFILE_KEY',
