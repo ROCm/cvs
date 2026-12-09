@@ -191,6 +191,10 @@ def _long_context_on(config):
     return bool(config.accuracy.custom_eval) or any(name in prefill for name in _LONG_CONTEXT_FLAGS)
 
 
+def _whole(value):
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _role_flags_not_implemented(server):
     names = [
         f"server_params.prefill_engine_args.{name}"
@@ -976,10 +980,6 @@ def resolve_old_sglang_keys(raw, mode):
 
 
 # ---------- hosts and container ----------
-
-
-def _whole(value):
-    return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
 def _server_env(runtime_env):
