@@ -7,10 +7,11 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 from __future__ import print_function
 
+import time
 import warnings
 from gevent import Timeout as GTimeout
 from pssh.clients import ParallelSSHClient
-from pssh.exceptions import Timeout, SessionError
+from pssh.exceptions import SFTPIOError, Timeout, SessionError
 
 from cvs.lib.env_lib import build_env_prefix, redact_secrets
 from cvs.lib.parallel.transport import create_transport
@@ -90,6 +91,8 @@ class ParallelHandle:
 
     For large host counts, use MultiProcessParallelHandle, which shards hosts across processes.
     """
+
+    UPLOAD_RETRY_DELAY_S = 1.0
 
     def __init__(
         self,
@@ -610,40 +613,69 @@ class ParallelHandle:
         Returns:
             dict: {host: "host: SUCCESS" | "host: FAILED - ..."}
         """
-        if not node_path_map:
+        hosts = [host for host in self.reachable_hosts if host in node_path_map]
+        if not hosts:
             return {}
 
-        # Build copy_args for each host
-        copy_args = []
-        valid_hosts = []
+        self.log.info(f"Uploading {len(hosts)} different files to {len(hosts)} hosts")
 
-        for host in self.reachable_hosts:
-            if host in node_path_map:
-                local_path, remote_path = node_path_map[host]
-                copy_args.append({'local_file': local_path, 'remote_file': remote_path})
-                valid_hosts.append(host)
-
-        if not copy_args:
-            return {}
-
-        self.log.info(f"Uploading {len(copy_args)} different files to {len(valid_hosts)} hosts")
-
-        # Use copy_file with copy_args - returns greenlets
-        cmds = self.client.copy_file("%(local_file)s", "%(remote_file)s", copy_args=copy_args)
-
-        # Wait for greenlets to complete (like upload_file does)
-        self.client.pool.join()
-
-        # Process greenlet results
         results = {}
-        for cmd, host in zip(cmds, valid_hosts):
-            try:
-                cmd.get()  # This will raise if the greenlet failed
-                results[host] = f"{host}: SUCCESS"
-            except Exception as e:
-                results[host] = f"{host}: FAILED - {e}"
+        retry = self._upload_batch(node_path_map, hosts, results, retry_on_mkdir_race=True)
+
+        # On a filesystem the hosts share (a shared /home), a host can still see a directory as missing just after
+        # another host created it, even after a mkdir -p beforehand: parallel-ssh stats the directory, calls mkdir,
+        # and gets "Error occured creating directory". A second attempt a second later finds the directory in place.
+        if retry:
+            time.sleep(self.UPLOAD_RETRY_DELAY_S)
+            self._upload_batch(node_path_map, retry, results, retry_on_mkdir_race=False)
 
         return results
+
+    def _upload_batch(self, node_path_map, hosts, results, retry_on_mkdir_race):
+        """Copy each host's file and fill `results`; return the hosts whose copy lost a directory-creation race."""
+        # copy_file(copy_args=...) wants one entry per client host, so a map covering only some
+        # hosts goes through a client scoped to those hosts, the way download_file does.
+        subset_transport = None
+        try:
+            if hosts == self.reachable_hosts:
+                client = self.client
+            else:
+                subset_transport = self._transport.client_for_hosts(hosts)
+                client = subset_transport.client
+            copy_args = []
+            for host in hosts:
+                local_path, remote_path = node_path_map[host]
+                copy_args.append({"local_file": local_path, "remote_file": remote_path})
+            cmds = client.copy_file("%(local_file)s", "%(remote_file)s", copy_args=copy_args)
+            client.pool.join()
+            return self._collect_uploads(zip(hosts, cmds), results, retry_on_mkdir_race)
+        finally:
+            if subset_transport is not None:
+                subset_transport.destroy()
+
+    def _collect_uploads(self, jobs, results, retry_on_mkdir_race):
+        """Fill `results` per host; return hosts whose copy lost a directory-creation race (if retries allowed)."""
+        retry = []
+        for host, greenlet in jobs:
+            try:
+                greenlet.get()
+                results[host] = f"{host}: SUCCESS"
+            except Exception as e:
+                if retry_on_mkdir_race and self._is_remote_mkdir_race(e):
+                    retry.append(host)
+                    self.log.warning(
+                        f"{host}: remote directory could not be created ({e}); "
+                        "retrying once in case another host created it concurrently"
+                    )
+                else:
+                    results[host] = f"{host}: FAILED - {e}"
+        return retry
+
+    @staticmethod
+    def _is_remote_mkdir_race(error):
+        """True for parallel-ssh's SFTP directory-creation failure, which a shared path can raise for a directory
+        another host has just created."""
+        return isinstance(error, SFTPIOError) and "creating directory" in str(error)
 
     def reboot_connections(self):
         self.log.info('Rebooting Connections')

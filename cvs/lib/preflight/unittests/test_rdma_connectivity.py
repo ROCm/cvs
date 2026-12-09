@@ -744,5 +744,65 @@ class TestEdgeCases(unittest.TestCase):
         self.assertEqual(len(assignments), 0)
 
 
+class TestPortListenRetry(unittest.TestCase):
+    """PORT_LISTEN_FAILED pairs are retried on new ports in basic mode as well as full_mesh."""
+
+    @staticmethod
+    def _listen_failed():
+        return {'status': 'FAIL', 'error_details': ['Server: PORT_LISTEN_FAILED']}
+
+    @patch.object(RdmaConnectivityCheck, '_execute_test_assignments')
+    def test_basic_mode_retries_port_listen_failures_on_new_ports(self, mock_execute):
+        checker = _make_checker(
+            node_list=['A', 'B'],
+            expected_interfaces=['if1', 'if2'],
+            mode='basic',
+            config_dict={'connectivity_check': {'rdma': {'port_retry_gap': 100}}},
+        )
+        first_batch = checker._create_test_assignments([('A', 'B')], 5000)
+        busy_key = checker._generate_test_pair_key(first_batch[0])
+
+        def run_batch(assignments, round_type, work_segment):
+            out = {}
+            for a in assignments:
+                key = checker._generate_test_pair_key(a)
+                if key == busy_key and a['port'] == first_batch[0]['port']:
+                    out[key] = self._listen_failed()
+                else:
+                    out[key] = {'status': 'PASS', 'error_details': []}
+            return out
+
+        mock_execute.side_effect = run_batch
+
+        results = checker._execute_basic(5000)
+
+        self.assertEqual(mock_execute.call_count, 2)
+        first_call, retry_call = mock_execute.call_args_list
+        self.assertEqual(first_call.args[1:], ('basic_mode', 'basic_single'))
+        self.assertEqual(retry_call.args[1:], ('basic_mode', 'basic_single_plretry1'))
+        retried = retry_call.args[0]
+        self.assertEqual(len(retried), 1)
+        self.assertEqual(retried[0]['port'], max(a['port'] for a in first_batch) + 100)
+        self.assertEqual(results[busy_key]['status'], 'PASS')
+        self.assertEqual(len(results), len(first_batch))
+
+    @patch.object(RdmaConnectivityCheck, '_execute_test_assignments')
+    def test_persistent_port_listen_failure_stops_after_port_retry_max(self, mock_execute):
+        checker = _make_checker(
+            node_list=['A', 'B'],
+            expected_interfaces=['if1'],
+            mode='basic',
+            config_dict={'connectivity_check': {'rdma': {'port_retry_max': 1}}},
+        )
+        mock_execute.side_effect = lambda assignments, *_: {
+            checker._generate_test_pair_key(a): self._listen_failed() for a in assignments
+        }
+
+        results = checker._execute_basic(5000)
+
+        self.assertEqual(mock_execute.call_count, 2)
+        self.assertTrue(all(r['status'] == 'FAIL' for r in results.values()))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
