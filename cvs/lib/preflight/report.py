@@ -980,6 +980,11 @@ class PreflightReportGenerator(PreflightCheck):
             cluster_wide=True,
             total_nodes=total_nodes,
         )
+        warn_nodes = list(
+            tier3_results.get('warn_nodes') or [n for n, r in node_results.items() if r.get('status') == 'WARN']
+        )
+        if warn_nodes:
+            summary_text += f"; {len(warn_nodes)} with warnings"
         if unknown_nodes:
             summary_text += f"; {len(unknown_nodes)} unknown"
         return {
@@ -987,6 +992,7 @@ class PreflightReportGenerator(PreflightCheck):
             'total_nodes': total_nodes,
             'passing_nodes': passing_nodes,
             'failed_nodes': failed_nodes,
+            'warn_nodes': warn_nodes,
             'unknown_nodes': unknown_nodes,
             'tier3_tests_run': test_counts.get('tier3_tests_run', 0),
             'summary': summary_text,

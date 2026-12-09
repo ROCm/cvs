@@ -30,6 +30,11 @@ def _clean_cleanup(cmd, hosts=None, **kwargs):
     return {host: {"output": "", "exit_code": 0} for host in hosts}
 
 
+def _node_warn_messages(log_warning):
+    """Per-node WARN findings only; the check also logs unrelated configuration warnings."""
+    return [call.args[0] for call in log_warning.call_args_list if "Node Smoke Tier 3 WARN:" in call.args[0]]
+
+
 def _make_orch(phdl):
     orch = MagicMock()
     orch.all = phdl
@@ -105,6 +110,57 @@ class TestParsePreflightInfoOutput(unittest.TestCase):
         parsed = parse_preflight_info_output(output)
         self.assertEqual(parsed["status"], "PASS")
         self.assertIn("# Primus Preflight Report", parsed["report_markdown"])
+
+    def test_every_finding_line_is_captured(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=FAIL\n"
+            "[Primus:Preflight] FAIL: first failure\n"
+            "[Primus:Preflight] WARN: a warning\n"
+            "[Primus:Preflight] FAIL: second failure\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["fail_reasons"], ["first failure", "second failure"])
+        self.assertEqual(parsed["warn_reasons"], ["a warning"])
+
+    def test_repeated_finding_lines_are_reported_once(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+            "[Primus:Preflight] FAIL: GPU count mismatch\n"
+            "[Primus:Preflight] FAIL: GPU count mismatch\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["warn_reasons"], ["Socket IFNAME does not match route-to-master interface"])
+        self.assertEqual(parsed["fail_reasons"], ["GPU count mismatch"])
+
+    def test_warn_status_without_a_failing_exit_stays_warn(self):
+        output = (
+            "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+            "[Primus:Preflight] WARN: Socket IFNAME does not match route-to-master interface\n"
+        )
+        parsed = parse_preflight_info_output(output)
+        self.assertEqual(parsed["status"], "WARN")
+        self.assertEqual(parsed["fail_reasons"], [])
+
+    def test_output_without_status_line_explains_the_likely_cause(self):
+        parsed = parse_preflight_info_output("torchrun started\nwaiting for rendezvous\n")
+        self.assertEqual(parsed["status"], "FAIL")
+        reason = parsed["fail_reasons"][0]
+        self.assertIn("no [Primus:Preflight] status line", reason)
+        self.assertIn("NCCL_SOCKET_IFNAME", reason)
+
+    def test_primus_warn_and_fail_statuses(self):
+        warn = parse_preflight_info_output("[Primus:Preflight] checks=host host=node0 status=WARN\n")
+        self.assertEqual(warn["status"], "WARN")
+        fail = parse_preflight_info_output(
+            "[Primus:Preflight] checks=host host=node0 status=OK\n"
+            "[Primus:Preflight] checks=host host=node1 status=FAIL\n"
+            "[Primus:Preflight] FAIL: GPU count mismatch\n"
+        )
+        self.assertEqual(fail["status"], "FAIL")
+        self.assertEqual(fail["fail_reasons"], ["GPU count mismatch"])
 
     def test_parse_primus_ok_status_as_pass(self):
         output = "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n"
@@ -347,6 +403,129 @@ class TestTier3InfoCheckRun(unittest.TestCase):
         cmd_list = phdl.exec_cmd_list.call_args[0][0]
         self.assertIn("export NODE_RANK=0", cmd_list[0])
         self.assertIn("export NODE_RANK=1", cmd_list[1])
+
+    def test_warn_nodes_count_as_passing(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n",
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
+        }
+
+        check = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config())
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            results = check.run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(results["total_nodes"], 2)
+        self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+        self.assertEqual(results["warn_nodes"], ["node0"])
+        self.assertEqual(results["failed_nodes"], [])
+        self.assertEqual(results["unknown_nodes"], [])
+        messages = _node_warn_messages(log_warning)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("node0", messages[0])
+
+    def test_warn_node_logs_each_finding_and_clean_node_does_not(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": (
+                "[Primus:Preflight] checks=host,gpu,network host=node0 status=WARN\n"
+                "[Primus:Preflight] WARN: first finding\n"
+                "[Primus:Preflight] WARN: second finding\n"
+            ),
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n",
+        }
+
+        check = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config())
+        with patch.object(Tier3InfoCheck, "log_warning") as log_warning:
+            results = check.run()
+
+        messages = _node_warn_messages(log_warning)
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("node0" in message for message in messages))
+        self.assertIn("first finding", messages[0])
+        self.assertIn("second finding", messages[1])
+        self.assertEqual(results["node_results"]["node0"]["warn_reasons"], ["first finding", "second finding"])
+        self.assertEqual(results["warn_nodes"], ["node0"])
+        self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+
+    def test_clean_nodes_have_no_warn_nodes(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+        }
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        self.assertEqual(results["warn_nodes"], [])
+
+    def test_node_with_nonzero_exit_fails_while_clean_node_passes(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n",
+            "node1": "[Primus:Preflight] checks=host,gpu,network host=node1 status=OK\n%s=2\n" % EXIT_MARKER,
+        }
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertEqual(results["passing_nodes"], ["node0"])
+        self.assertEqual(results["failed_nodes"], ["node1"])
+
+    def test_only_node_with_nonzero_exit_makes_the_cluster_fail(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "[Primus:Preflight] checks=host,gpu,network host=node0 status=OK\n%s=2\n" % EXIT_MARKER,
+        }
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0"], self._config()).run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertEqual(results["passing_nodes"], [])
+
+    def test_warn_nodes_pass_the_cluster_when_the_launcher_exits_cleanly(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        warn = "[Primus:Preflight] checks=host,gpu,network host={h} status=WARN\n"
+        phdl.exec_cmd_list.return_value = {"node0": warn.format(h="node0"), "node1": warn.format(h="node1")}
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "PASS")
+        self.assertEqual(sorted(results["passing_nodes"]), ["node0", "node1"])
+        self.assertEqual(results["failed_nodes"], [])
+
+    def test_timeout_after_warn_status_fails_every_node(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        hung = "[Primus:Preflight] checks=host,gpu,network host={h} status=WARN\n\nABORT: Timeout Error in Host: {h}\n"
+        phdl.exec_cmd_list.return_value = {"node0": hung.format(h="node0"), "node1": hung.format(h="node1")}
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertEqual(results["passing_nodes"], [])
+        self.assertEqual(sorted(results["failed_nodes"]), ["node0", "node1"])
+
+    def test_timeout_output_fails_every_node(self):
+        phdl = MagicMock()
+        phdl.reachable_hosts = ["node0", "node1"]
+        phdl.exec_cmd_list.return_value = {
+            "node0": "\nABORT: Timeout Error in Host: node0\n",
+            "node1": "\nABORT: Timeout Error in Host: node1\n",
+        }
+
+        results = Tier3InfoCheck(_make_orch(phdl), ["node0", "node1"], self._config()).run()
+
+        self.assertEqual(results["status"], "FAIL")
+        self.assertEqual(results["passing_nodes"], [])
+        self.assertEqual(sorted(results["failed_nodes"]), ["node0", "node1"])
+        self.assertIn("timed out", results["node_results"]["node0"]["fail_reasons"][0])
 
     def test_cleanup_runs_on_launched_hosts_after_launch(self):
         phdl = MagicMock()
