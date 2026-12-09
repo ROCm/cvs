@@ -169,7 +169,7 @@ def ordered_pairs(pairs):
     if not pairs:
         return []
     ordinals = _nic_ordinals(pairs)
-    nodes = {node for node in ordinals}
+    nodes = set(ordinals)
     node_rounds = node_round_index(nodes)
     width = max((len(found) for found in ordinals.values()), default=1) or 1
 
@@ -360,9 +360,22 @@ def infer(latency_by_pair, rail_by_endpoint, nodes=None):
     anomalies = [pair for pair in anchors if _tier_index_for(latency_by_pair[pair], tiers) > 0]
     if anomalies and len(anomalies) < len(anchors):
         result['anchor_anomalies'] = anomalies
-        healthy = [pair for pair in anchors if pair not in set(anomalies)]
+        anomalous = set(anomalies)
+        healthy = [pair for pair in anchors if pair not in anomalous]
         baseline = statistics.median(latency_by_pair[pair] for pair in healthy)
         tiers = split_into_tiers((latency_by_pair[pair] for pair in latency_by_pair), baseline)
+    elif anomalies:
+        # Every LLDP-confirmed one-switch pair sits above the lowest tier, so
+        # there is no healthy anchor left to re-anchor on. The tier structure
+        # is still worth reporting, but the baseline it rests on is a set of
+        # pairs we have reason to distrust, and a switch count derived from it
+        # must not read as if it were calibrated.
+        result['anchor_anomalies'] = anomalies
+        result['reason'] = (
+            'every LLDP-confirmed one-switch pair is slower than the fastest pairs measured, '
+            'so the baseline may not reflect a healthy one-switch path; the switch counts below '
+            'rest on it and should be treated as provisional'
+        )
 
     result['baseline_us'] = baseline
     result['tier_threshold_us'] = _tier_threshold(baseline)
@@ -456,6 +469,10 @@ def to_topology_json(result, meta=None, node_failures=None):
     reader can tell a cluster that is close together from one most of which
     was never tested.
     """
+    # Built once rather than per pair: the pairs list is O(nodes^2 x NICs^2),
+    # and rebuilding the anchor set inside it made the serializer quadratic.
+    anchors = set(result.get('anchors') or [])
+    switches_by_pair = result.get('switches_by_pair') or {}
     return {
         'meta': dict(meta or {}),
         'reason': result.get('reason', ''),
@@ -492,8 +509,8 @@ def to_topology_json(result, meta=None, node_failures=None):
                 'dst_node': dst[0],
                 'dst_nic': dst[1],
                 'latency_us': latency,
-                'switches': result.get('switches_by_pair', {}).get((src, dst)),
-                'same_leaf': (src, dst) in set(result.get('anchors') or []),
+                'switches': switches_by_pair.get((src, dst)),
+                'same_leaf': (src, dst) in anchors,
             }
             for (src, dst), latency in sorted((result.get('latency_by_pair') or {}).items())
         ],

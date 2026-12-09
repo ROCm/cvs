@@ -303,6 +303,31 @@ class TestInfer(unittest.TestCase):
         self.assertAlmostEqual(result['baseline_us'], 2.075)
         self.assertIn('shares a switch but is slower', ' '.join(proximity.describe_findings(result)))
 
+    def test_every_anchor_anomalous_warns_instead_of_claiming_a_clean_baseline(self):
+        # Step 5, the case where there is no healthy anchor left to re-anchor
+        # on. The tiers are still worth reporting, but a switch count resting
+        # on a baseline we distrust must not read as calibrated.
+        # Only the nic0 pairs share a leaf, so they are the only anchors.
+        # nic1 endpoints sit on distinct leaves, so their pairs anchor nothing.
+        rails = {(node, 'nic0'): LEAF_0 for node in ('n1', 'n2', 'n3', 'n4')}
+        rails[('n1', 'nic1')] = LEAF_1
+        rails[('n2', 'nic1')] = POD2_LEAF_0
+        latencies = pairs_from(
+            [
+                # The only same-leaf pairs, and both are slow.
+                (('n1', 'nic0'), ('n2', 'nic0'), 4.10),
+                (('n3', 'nic0'), ('n4', 'nic0'), 4.14),
+                # Faster pairs that share no leaf, so they form tier 0.
+                (('n1', 'nic1'), ('n2', 'nic1'), 2.05),
+                (('n1', 'nic1'), ('n2', 'nic0'), 2.10),
+            ]
+        )
+        result = proximity.infer(latencies, rails)
+        self.assertEqual(len(result['anchor_anomalies']), 2, 'both anchors are above tier 0')
+        self.assertIn('may not reflect a healthy one-switch path', result['reason'])
+        # Still reported, but the reason says not to trust it blindly.
+        self.assertTrue(result['switches_by_pair'])
+
     def test_no_anchor_reports_tiers_without_claiming_switch_counts(self):
         # Step 3: distinct from "nothing measured". Guessing a switch count
         # here would put a number behind an assumption the data lacks.
