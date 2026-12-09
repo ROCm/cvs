@@ -53,7 +53,7 @@ BENCH_API = (
     "_wait_for_rank0",
 )
 
-_TASK_MODULES = ('detection', 'segmentation')
+_TASK_MODULES = ("detection", "segmentation", "vlm")
 TASKS = {}
 
 
