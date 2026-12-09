@@ -156,12 +156,20 @@ def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
 def _check_disagg_gpus(orch, variant_config, vllm_targets, lifecycle, request):
     """Each role's hosts must show the GPUs its instance spreads over them."""
     params = variant_config.server_params
+    # wide_ep_gpu_failures counts the GPUs of the whole group, which for a role is every tensor and pipeline rank.
+    gpus_per_role = params.tp * params.pp
     started = time.monotonic()
     failures = []
     for role, hosts in zip(("prefill", "decode"), vllm_targets):
         out = orch.exec(GPU_COUNT_CMD, hosts=list(hosts), timeout=GPU_COUNT_TIMEOUT_SEC)
         failures += [
-            f"{role}: {line}" for line in wide_ep_gpu_failures(out, tp=params.tp * params.pp, nnodes=len(hosts))
+            f"{role}: {line}"
+            for line in wide_ep_gpu_failures(
+                out,
+                tp=gpus_per_role,
+                nnodes=len(hosts),
+                needs="the role needs server_params.tp * server_params.pp / hosts",
+            )
         ]
     lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
     if failures:

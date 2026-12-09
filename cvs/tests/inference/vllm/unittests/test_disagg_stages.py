@@ -80,6 +80,16 @@ class TestDisaggGpuCheck(unittest.TestCase):
         self.assertNotIn("prefill:", message)
         self.assertTrue(lifecycle.failed)
 
+    def test_the_failure_states_the_role_rule_not_the_wide_ep_one(self):
+        orch = _Orch({"p0": "VLLM_GPUS=4\n", "p1": "VLLM_GPUS=8\n", "d0": "VLLM_GPUS=8\n", "d1": "VLLM_GPUS=8\n"})
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            _common._check_disagg_gpus(orch, _variant(tp=8, pp=2), (("p0", "p1"), ("d0", "d1")), _Lifecycle(), _REQUEST)
+        message = str(ctx.exception)
+        self.assertIn(
+            "prefill: p0: sees 4 GPUs, the role needs server_params.tp * server_params.pp / hosts = 8", message
+        )
+        self.assertNotIn("wide-EP", message)
+
     def test_pipeline_parallel_ranks_are_spread_over_the_role_hosts(self):
         orch = _Orch({"p0": "VLLM_GPUS=8\n", "p1": "VLLM_GPUS=8\n", "d0": "VLLM_GPUS=8\n", "d1": "VLLM_GPUS=8\n"})
         _common._check_disagg_gpus(orch, _variant(tp=8, pp=2), (("p0", "p1"), ("d0", "d1")), _Lifecycle(), _REQUEST)

@@ -182,12 +182,12 @@ def vllm_mode(request):
 def vllm_targets(orch, variant_config, vllm_mode):
     try:
         topology = resolve_vllm_topology(vllm_mode, variant_config, orch.hosts)
+        variant_config.bind_effective_topology(topology, suite=vllm_mode)
         if vllm_mode == "disaggregated":
             variant_config.check_disaggregation_connector()
     except ValueError as exc:
         pytest.fail(str(exc))
 
-    variant_config.bind_effective_topology(topology, suite=vllm_mode)
     provenance = {"run_nodes": ",".join(topology.hosts)}
     if vllm_mode == "disaggregated":
         provenance["prefill_nodes"] = ",".join(topology.prefill.hosts)
