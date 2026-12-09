@@ -163,6 +163,8 @@ def _not_implemented(config, mode):
         names.extend(
             f"accuracy.lm_eval.tasks.{index}.{field}" for field in sorted(task.model_fields_set - _LM_EVAL_FIELDS)
         )
+    if mode == "disaggregated":
+        names.extend(_role_flags_not_implemented(config.server_params))
     return names
 
 
@@ -200,7 +202,6 @@ def _check_disaggregated(config):
     check_kv_transfer_backend(server)
     if _BACKEND_FLAG in server.engine_args:
         raise ValueError(f"engine_args cannot set {_BACKEND_FLAG}; set server_params.kv_transfer_backend")
-    check_not_implemented("SGLang", _role_flags_not_implemented(server))
     for name in _LONG_CONTEXT_FLAGS:
         if name not in server.prefill_engine_args:
             continue
@@ -571,14 +572,22 @@ def _long_context_rule(mode):
             rows["server_params.context_length"] = "server_params.max_model_length" if active else OLD_KEY_DROPPED
         moved = [key for key in _LONG_CONTEXT_FLAGS if key in server]
         for key in moved:
+            # 0.3.x left out a blank max_prefill_tokens.
+            blank = key == "max_prefill_tokens" and server[key] in (None, "")
             rows[f"server_params.{key}"] = (
                 OldKey(f"{flags}.{key}", value=_old_count(server[key], f"server_params.{key}"), conflict="replace")
-                if active
+                if active and not blank
                 else OLD_KEY_DROPPED
             )
-        if active and moved and mode != "disaggregated" and "context_length" not in server:
-            # Only the disaggregated controller has a default context length.
-            raise ValueError("SGLang long-context runs and NIAH need server_params.max_model_length")
+        if active and moved and mode != "disaggregated":
+            # Only the disaggregated controller defaults the context length and runs without a chunk size.
+            needed = []
+            if server.get("context_length") in (None, "") and server.get("max_model_length") is None:
+                needed.append("server_params.max_model_length")
+            if server.get("chunked_prefill_size") in (None, ""):
+                needed.append("server_params.chunked_prefill_size")
+            if needed:
+                raise ValueError(f"SGLang long-context runs and NIAH need {', '.join(needed)}")
         return rows
 
     return rule
@@ -906,7 +915,9 @@ def resolve_old_sglang_keys(raw, mode):
     changes = [keys] if keys else []
     backend = _server(converted).get("kv_transfer_backend")
     if backend is not None and "kv_transfer_backend" not in _server(raw):
-        changes.append(f"disaggregation transfer backend -> server_params.kv_transfer_backend {backend}")
+        named = "add_flags" in _server(raw) and _BACKEND_FLAG in _parse_add_flags(_server(raw)["add_flags"])
+        source = "disaggregation transfer backend" if named else "no disaggregation transfer backend (SGLang's default)"
+        changes.append(f"{source} -> server_params.kv_transfer_backend {backend}")
     if kinds or quoted or isinstance(enforce, str):
         if converted is raw:
             converted = deepcopy(raw)
