@@ -498,6 +498,14 @@ def collect_traceroutes(orch, node_pairs, ipv4_by_endpoint, timeout=60):
     These switches routinely do not answer traceroute, so a missing or short
     trace says nothing about the path. The result is recorded for a reader and
     never reaches a verdict.
+
+    Traces run one node pair at a time, by design: each has to leave by a
+    named source address, so they cannot share one command the way the
+    latency rounds do. The cost is bounded by MAX_TRACEROUTES rather than by
+    concurrency -- at the cap, a fabric that never answers would spend
+    ``MAX_TRACEROUTES x timeout`` before giving up, which is why the cap is
+    small and the whole thing is off by default. Batching per source node
+    would be the next step if that ceiling ever starts to matter.
     """
     traces = {}
     for src, dst in node_pairs:
