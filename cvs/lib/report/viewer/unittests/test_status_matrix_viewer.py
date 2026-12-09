@@ -61,6 +61,24 @@ class TestStatusMatrixViewer(unittest.TestCase):
             self.assertNotIn("loss-panel", text)
             self.assertNotIn("tradeoff-block", text)
 
+    def test_corner_cell_rule_matches_the_static_renderer(self):
+        # The viewer draws the heatmap corner in JS while the static deck draws
+        # it in Python. A heatmap carrying only one axis label must look the
+        # same in both, so the rule is asserted here rather than left to drift.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "viewer.html"
+            write_status_matrix_viewer(
+                out,
+                json_basename="deck.json",
+                title="t",
+                subtitle="s",
+                embed_payload={"datasets": {"status_matrix": {}}},
+            )
+            page = out.read_text(encoding="utf-8")
+        self.assertIn('[heat.row_label, heat.col_label].filter(Boolean)', page)
+        self.assertNotIn('heat.row_label && heat.col_label', page)
+        self.assertIn("th.hm-corner", page)
+
     def test_missing_embed_still_fetches_sibling_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "health_run_deck_viewer.html"
