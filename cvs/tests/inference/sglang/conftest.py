@@ -296,7 +296,7 @@ def gpu_type(request, orch, variant_config):
         smi_out = next(iter(smi_out_dict.values()))
     else:
         # Rank 0: the distributed master, or the first prefill node in disaggregated mode.
-        probe_node = (variant_config.hosts or orch.hosts)[0]
+        probe_node = variant_config.hosts[0]
         smi_out_dict = orch.all.exec("rocm-smi -a | head -30")
         smi_out = smi_out_dict.get(probe_node) or next(iter(smi_out_dict.values()))
     detected = get_model_from_rocm_smi_output(smi_out)

@@ -23,7 +23,6 @@ from cvs.lib.inference.sglang.sglang_common import (
     CLIENT_FIRST_WAIT_S,
     CLIENT_POLL_INTERVAL_S,
     assign_disagg_pd_roles,
-    hsa_force_fine_grain_pcie,
     _is_sglang_latency_metric,
     DEFAULT_SGLANG_DECODE_COORD_PORT,
     DEFAULT_SGLANG_DECODE_SERV_PORT,
@@ -983,10 +982,11 @@ def _whole(value):
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
-def _server_env(env):
+def _server_env(runtime_env):
     """The container's ``docker run -e`` set: the config's env with HSA's default."""
-    env = dict(env)
-    env["HSA_FORCE_FINE_GRAIN_PCIE"] = hsa_force_fine_grain_pcie(env)
+    env = dict(runtime_env)
+    hsa = str(env.get("HSA_FORCE_FINE_GRAIN_PCIE") or "").strip()
+    env["HSA_FORCE_FINE_GRAIN_PCIE"] = hsa or "1"
     return env
 
 

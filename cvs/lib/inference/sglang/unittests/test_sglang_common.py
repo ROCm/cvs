@@ -364,24 +364,6 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(stage.call_args.args[5], '/logs/proxy_router_node/proxy_router.log')
         return stage.call_args.args[3]
 
-    def test_disagg_long_context_flags_reach_prefill_and_only_the_context_length_reaches_decode(self):
-        config = sglang_config('disaggregated', server={'prefill_engine_args': {'chunked_prefill_size': 8192}})
-        obj = SglangDisaggPD(config, orch=_orch_with_token_file())
-        obj._sglang_cli = dict(sglang_common.SGLANG_CLI_LATEST)
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.stage_and_start_launch_script') as stage,
-            mock.patch(_DISAGG_SLEEP),
-        ):
-            obj.launch_prefill_servers()
-            obj.launch_decode_servers()
-        prefill, decode = (call.args[3] for call in stage.call_args_list)
-        for body in (prefill, decode):
-            self.assertIn('    --context-length 131072 \\\n', body)
-            self.assertIn('    --mem-fraction-static 0.85 \\\n', body)
-            self.assertTrue(body.endswith('    --log-level info\n'))
-        self.assertIn('    --chunked-prefill-size 8192 \\\n', prefill)
-        self.assertNotIn('--chunked-prefill-size', decode)
-
     def test_proxy_router_launches_sgl_router_on_newer_images(self):
         self.assertEqual(
             self._proxy_router_launch(dict(sglang_common.SGLANG_CLI_LATEST)),

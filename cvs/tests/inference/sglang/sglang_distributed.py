@@ -11,19 +11,19 @@ Run:
     --config_file <sglang_config.json> \\
     --html=~/cvs_results/sglang_distributed.html
 
-Set ``server_params.nnodes`` in the config. The suite takes that many hosts from
+Set ``nnodes`` in the inference config. The suite takes that many hosts from
 ``cluster.json`` (in ``node_dict`` order). The first host is rank-0, the dist-init
 master, and the benchmark node. If ``nnodes`` is larger than the cluster, the suite
 fails immediately. HTTP defaults to port 8000; dist-init defaults to 40001.
 
-Set ``server_params.ep`` to ``true`` and ``server_params.dp`` equal to ``server_params.tp`` to
-run wide expert parallel on the same suite: the server launches with ``--ep-size`` (tp) and
-the attention data-parallel flag the image takes (dp). A missing or false
-``ep`` runs plain TP/PP distributed. Layout errors fail at config load. With ``ep`` on,
-``test_wide_ep_preflight`` stops the run before the server launch when a node exposes fewer
-than ``tp / nnodes`` GPUs, cannot import the ``mori`` package (checked when
-``engine_args.moe_a2a_backend`` is ``mori``), or has no ``config.json`` under an absolute
-``model`` path.
+Set ``server_params.enable_wideEP`` to ``true`` to run wide expert parallel on the same
+suite: the server launches with ``--ep-size`` and the attention data-parallel flag the image takes
+(``expert_parallelism`` and ``attn_data_parallelism`` must equal ``tensor_parallelism``).
+A missing or false flag runs plain TP/PP distributed. Layout errors fail at config load.
+With the flag on, ``test_wide_ep_preflight`` stops the run before the server launch when a
+node exposes fewer than ``tensor_parallelism / nnodes`` GPUs, cannot import the ``mori``
+package (checked when ``add_flags`` sets ``--moe-a2a-backend mori``), or has no
+``config.json`` under an absolute ``model`` path.
 
 With ``--html``, session end also writes ``sglang_run_deck.html`` (plus JSON
 and interactive viewer) via ``cvs/lib/report/profiles/sglang.json`` (all SGLang stems).
