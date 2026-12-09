@@ -792,6 +792,39 @@ class TestResolvedEnvVars(unittest.TestCase):
         self.assertIsNone(anc_lib._resolved_env_vars(None, None))
 
 
+class TestMergePathAssignment(unittest.TestCase):
+    """_merge_path_assignment builds the capture and env argument for one search path."""
+
+    def test_entry_adding_nothing_yields_nothing(self):
+        # "$PATH" alone contributes no entries of its own, so there is nothing
+        # to merge and the caller must emit no capture either.
+        self.assertEqual(anc_lib._merge_path_assignment("PATH", "$PATH"), ([], ""))
+
+    def test_checked_var_reads_root_then_guards_the_argument(self):
+        capture, assignment = anc_lib._merge_path_assignment("PATH", "/opt/tools/bin")
+        self.assertEqual(len(capture), 2)
+        self.assertIn("sudo -n printenv PATH", capture[0])
+        self.assertIn(anc_lib.SUDO_ENV_CAPTURE_FAILED, capture[1])
+        # The whole argument vanishes on a failed capture rather than becoming
+        # an empty one, which env would read as PATH="".
+        self.assertEqual(assignment, '${__cvs_arg_PATH:+"$__cvs_arg_PATH"}')
+
+    def test_unchecked_var_assigns_directly_with_a_conditional_separator(self):
+        # Root has no LD_LIBRARY_PATH to lose, so there is no guard token and the
+        # configured entries stand alone when the capture is empty.
+        capture, assignment = anc_lib._merge_path_assignment("LD_LIBRARY_PATH", "/opt/rocm/lib")
+        self.assertEqual(len(capture), 1)
+        self.assertNotIn(anc_lib.SUDO_ENV_CAPTURE_FAILED, capture[0])
+        self.assertEqual(
+            assignment,
+            'LD_LIBRARY_PATH="${__cvs_sudo_LD_LIBRARY_PATH}${__cvs_sudo_LD_LIBRARY_PATH:+:}"/opt/rocm/lib',
+        )
+
+    def test_value_with_spaces_stays_one_argument(self):
+        _, assignment = anc_lib._merge_path_assignment("PYTHONPATH", "/opt/a b/lib")
+        self.assertIn("'/opt/a b/lib'", assignment)
+
+
 class TestSudoEnvForward(unittest.TestCase):
     """_sudo_env_forward carries cluster env_vars past sudo's env_reset."""
 

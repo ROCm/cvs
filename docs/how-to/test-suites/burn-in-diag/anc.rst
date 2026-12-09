@@ -30,6 +30,15 @@ Set up config
 
 4. When ROCm is not installed at ``/opt/rocm``, set ``ROCM_PATH`` in the cluster file ``env_vars`` so ANC resolves its ROCm libraries and tools. If a spawned tool still reports it cannot open a ROCm library (for example ``librocblas.so.5: cannot open shared object file``), add that ROCm ``lib`` directory to ``LD_LIBRARY_PATH`` in ``env_vars`` as well.
 
+   For ROCm installed at ``/opt/rocm-7.0``, the cluster file reads:
+
+   .. code:: json
+
+       "env_vars": {
+           "ROCM_PATH": "/opt/rocm-7.0",
+           "LD_LIBRARY_PATH": "/opt/rocm-7.0/lib"
+       }
+
    ANC runs under ``sudo``, which discards the exported values, so the ANC suites forward these names into the ANC process:
 
    - ``PATH``, ``LD_LIBRARY_PATH`` and ``PYTHONPATH`` keep the value root already had and have only the entries you configured appended, so the sudoers ``secure_path`` stays in front and the rest of your login search path is not handed to a root process. Because of that, an entry written as a prepend (``/opt/tools/bin:$PATH``) still lands **after** root's entries here; it cannot override them. Every other name replaces its value, and a blank value is not forwarded.
