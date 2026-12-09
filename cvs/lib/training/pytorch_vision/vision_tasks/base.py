@@ -8,13 +8,13 @@ Nothing here imports benchmark.py: its helpers arrive through the ``bench`` argu
 the job stages them into one directory with no other part of the repository.
 """
 
+import collections
 import contextlib
 import functools
 import importlib
 import math
 import os
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
@@ -425,30 +425,23 @@ def _make_step(task, model, optimizer, batches):
     return run_step
 
 
-@dataclass
 class _Window:
-    start: float
-    tracker: object
-    codecarbon: dict
-    step_times: list = field(default_factory=list)
-    losses: list = field(default_factory=list)
-    loss_series: list = field(default_factory=list)
-    milestone_losses: dict = field(default_factory=dict)
-    samples: int = 0
-    tokens: int = 0
+    def __init__(self, start, tracker, codecarbon):
+        self.start = start
+        self.tracker = tracker
+        self.codecarbon = codecarbon
+        self.step_times = []
+        self.losses = []
+        self.loss_series = []
+        self.milestone_losses = {}
+        self.samples = 0
+        self.tokens = 0
 
 
-@dataclass
-class _Measured:
-    seconds: float
-    codecarbon: dict
-    samples: float
-    tokens: float
-    critical_times: list
-    allocated_gib: float
-    reserved_gib: float
-    first_loss: float
-    final_loss: float
+_Measured = collections.namedtuple(
+    "_Measured",
+    "seconds codecarbon samples tokens critical_times allocated_gib reserved_gib first_loss final_loss",
+)
 
 
 def _train_window(bench, task, run_step, target_steps):
