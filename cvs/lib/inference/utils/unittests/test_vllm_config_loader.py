@@ -412,7 +412,9 @@ class TestDisaggregationKeys(unittest.TestCase):
             with (
                 self.subTest(named=named),
                 self.assertRaisesRegex(
-                    ValueError, f"the {named} role spans several hosts.*MooncakeConnector or NixlConnector"
+                    ValueError,
+                    f"the CVS proxy registers one MoRIIOConnector host per role, but the {named} role spans several "
+                    "hosts.*MooncakeConnector or NixlConnector",
                 ),
             ):
                 bound_disagg_config(prefill, decode).check_disaggregation_connector()

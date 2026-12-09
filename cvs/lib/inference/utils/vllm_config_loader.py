@@ -240,8 +240,9 @@ class _VllmVariant(InferenceVariantConfig):
             spanning = [name for name in ("prefill", "decode") if len(getattr(topology, name).hosts) > 1]
             if spanning:
                 raise ValueError(
-                    f"{MORIIO_CONNECTOR} serves one host per role, but the {' and '.join(spanning)} role spans "
-                    f"several hosts; use {MOONCAKE_CONNECTOR} or {NIXL_CONNECTOR}, or give each role one host"
+                    f"the CVS proxy registers one {MORIIO_CONNECTOR} host per role, but the {' and '.join(spanning)} "
+                    f"role spans several hosts; use {MOONCAKE_CONNECTOR} or {NIXL_CONNECTOR}, "
+                    "or give each role one host"
                 )
 
     def cell(self, key):
