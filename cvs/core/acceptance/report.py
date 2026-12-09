@@ -19,8 +19,11 @@ REPORT_DIR = 'report'
 
 
 def report_available():
-    """True when this CVS has the cvs consolidate-report command."""
-    code, _ = capture_cvs('consolidate-report', '--help')
+    """True when this CVS has the cvs consolidate-report command; a probe that cannot start counts as no."""
+    try:
+        code, _ = capture_cvs('consolidate-report', '--help')
+    except OSError:
+        return False
     return code == 0
 
 
