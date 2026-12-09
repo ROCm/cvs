@@ -603,6 +603,22 @@ class TestOldKeys(_Case):
             loaded.bp_dict["add_flags"], ["--attention-backend aiter", "--disaggregation-transfer-backend mooncake"]
         )
 
+    def test_backend_row_needs_an_old_key(self):
+        no_flags = self.old()
+        del no_flags["server_params"]["add_flags"]
+        self.assertEqual(self.load(no_flags, mode="disaggregated").server_params.kv_transfer_backend, "mooncake")
+        new_with_flags = _new_config()
+        new_with_flags["server_params"]["add_flags"] = ["--disaggregation-transfer-backend nixl"]
+        loaded = self.load(new_with_flags, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        self.assertEqual(loaded.server_params.kv_transfer_backend, "nixl")
+        self.assertNotIn("disaggregation_transfer_backend", loaded.server_params.engine_args)
+
+    def test_long_context_keys_move_one_by_one(self):
+        server = {"lng_ctx_activate": True, "context_length": "32768", "max_prefill_tokens": "4096", "nnodes": "1"}
+        loaded = self.load(self.old(server=server), mode="single")
+        self.assertEqual(loaded.server_params.engine_args["max_prefill_tokens"], 4096)
+        self.assertNotIn("chunked_prefill_size", loaded.server_params.engine_args)
+
     def test_old_backend_flag_stays_a_flag_outside_disaggregated_mode(self):
         flags = ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
         loaded = self.load(self.old(server={"add_flags": flags}))
@@ -982,6 +998,10 @@ class TestChecksAndModes(_Case):
         tokens_only = _disagg_config(prefill_engine_args={"max_prefill_tokens": 8192})
         with self.assertRaisesRegex(ConfigError, need):
             self.load(tokens_only, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        smallest = _disagg_config(prefill_engine_args={"chunked_prefill_size": 1, "max_prefill_tokens": 1})
+        self.assertEqual(
+            self.load(smallest, mode="disaggregated", thresholds=NEW_THRESHOLDS).bp_dict["max_prefill_tokens"], "1"
+        )
         for value in (0, -1, True, "8192", 81.5):
             with self.subTest(value=value):
                 bad = _disagg_config(prefill_engine_args={"chunked_prefill_size": value})
