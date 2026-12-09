@@ -1,0 +1,364 @@
+"""Metric contract for PyTorch Vision training artifacts."""
+
+import math
+
+
+ARTIFACT_METRICS = (
+    ("images_per_sec", "images/s"),
+    ("images_per_sec_per_gpu", "images/s/GPU"),
+    ("tflops_per_sec_per_gpu", "TFLOP/s/GPU"),
+    ("mfu_pct", "%"),
+    ("step_time_mean_ms", "ms"),
+    ("step_time_p50_ms", "ms"),
+    ("step_time_p95_ms", "ms"),
+    ("peak_memory_allocated_gb", "GiB"),
+    ("peak_memory_reserved_gb", "GiB"),
+    ("checkpoint_save_seconds", "s"),
+    ("checkpoint_load_seconds", "s"),
+    ("checkpoint_state_match", "bool"),
+    ("checkpoint_loss_delta", "-"),
+    ("checkpoint_resume_model_max_abs_delta", "-"),
+    ("checkpoint_resume_optimizer_max_abs_delta", "-"),
+    ("first_loss", "-"),
+    ("final_loss", "-"),
+)
+# Readings only a validated CodeCarbon payload may supply (see parse_codecarbon_metrics).
+TRACKER_OWNED_METRICS = frozenset({"energy_kwh", "images_per_kwh", "codecarbon_tracking_active"})
+OPTIONAL_ARTIFACT_METRICS = (
+    ("data_loader_images_per_sec", "images/s"),
+    ("scaling_efficiency_pct", "%"),
+    ("peak_memory_used_gb", "GiB"),
+    ("learning_rate_initial", "-"),
+    ("learning_rate_final", "-"),
+    ("loss_step_100", "-"),
+    ("loss_step_500", "-"),
+    ("loss_step_1000", "-"),
+    ("loss_step_5000", "-"),
+    ("top1_accuracy_pct", "%"),
+    ("top5_accuracy_pct", "%"),
+    ("eval_loss", "-"),
+    ("eval_sample_count", "images"),
+    ("eval_completed", "bool"),
+    ("eval_label_classes_observed", "classes"),
+    ("eval_label_min_per_class", "images"),
+    ("eval_label_max_per_class", "images"),
+    ("loss_curve_points", "count"),
+    ("loss_decreased", "bool"),
+    ("steps_to_target", "step"),
+    ("time_to_target_seconds", "s"),
+    ("energy_kwh", "kWh"),
+    ("images_per_kwh", "images/kWh"),
+    ("codecarbon_tracking_active", "bool"),
+)
+DERIVED_METRICS = (
+    ("gradient_accumulation_overhead_pct", "%"),
+    ("augmentation_overhead_pct", "%"),
+    ("rocal_cpu_overhead_pct", "%"),
+    ("scale_parity_accuracy_delta", "pts"),
+    ("precision_parity_loss_delta_pct", "%"),
+    ("precision_parity_grad_norm_delta_pct", "%"),
+)
+# Scale parity compares one of these.
+QUALITY_METRICS = {
+    "top1_accuracy_pct",
+    "top5_accuracy_pct",
+}
+METRICS = ARTIFACT_METRICS + OPTIONAL_ARTIFACT_METRICS + DERIVED_METRICS
+
+METRIC_UNITS = dict(METRICS)
+METRIC_PREFIX = "training."
+
+# Run Deck tiers. Anything in METRICS that is not listed here lands in "record".
+METRIC_TIERS = {
+    "throughput": (
+        "images_per_sec",
+        "images_per_sec_per_gpu",
+        "tflops_per_sec_per_gpu",
+        "mfu_pct",
+        "data_loader_images_per_sec",
+        "scaling_efficiency_pct",
+        "images_per_kwh",
+    ),
+    "convergence": (
+        "first_loss",
+        "final_loss",
+        "loss_decreased",
+        "top1_accuracy_pct",
+        "top5_accuracy_pct",
+        "eval_loss",
+        "steps_to_target",
+        "time_to_target_seconds",
+    ),
+    "stability": (
+        "step_time_mean_ms",
+        "step_time_p50_ms",
+        "step_time_p95_ms",
+        "peak_memory_allocated_gb",
+        "peak_memory_reserved_gb",
+        "peak_memory_used_gb",
+    ),
+}
+_TIERED = {short for names in METRIC_TIERS.values() for short in names}
+RECORD_METRICS = tuple(short for short, _unit in METRICS if short not in _TIERED)
+
+
+def tier_metric_specs(thresholds_cell, tier):
+    """Gating specs for one Run Deck tier, keyed by ``training.<short>``.
+
+    ``kind: info`` specs are record-only and are left out so they cannot force
+    a tier to ``na``. Metrics with no spec in this cell are omitted too.
+    """
+    names = RECORD_METRICS if tier == "record" else METRIC_TIERS.get(tier, ())
+    specs = {}
+    for short in names:
+        full = METRIC_PREFIX + short
+        spec = (thresholds_cell or {}).get(full)
+        if spec is None or (isinstance(spec, dict) and spec.get("kind") == "info"):
+            continue
+        specs[full] = spec
+    return specs
+
+
+GATED_METRICS = {
+    "images_per_sec",
+    "images_per_sec_per_gpu",
+    "step_time_p95_ms",
+    "peak_memory_allocated_gb",
+    "peak_memory_reserved_gb",
+    "peak_memory_used_gb",
+    "checkpoint_state_match",
+    "checkpoint_loss_delta",
+    "checkpoint_resume_model_max_abs_delta",
+    "checkpoint_resume_optimizer_max_abs_delta",
+    "gradient_accumulation_overhead_pct",
+}
+
+
+def gradient_accumulation_overhead_pct(baseline_step_ms, accumulated_step_ms):
+    """Return GA optimizer-step overhead while effective global batch is fixed."""
+    baseline = float(baseline_step_ms)
+    accumulated = float(accumulated_step_ms)
+    if not math.isfinite(baseline) or baseline <= 0:
+        raise ValueError(f"baseline step time must be finite and positive, got {baseline_step_ms!r}")
+    if not math.isfinite(accumulated) or accumulated <= 0:
+        raise ValueError(f"accumulated step time must be finite and positive, got {accumulated_step_ms!r}")
+    return (accumulated / baseline - 1.0) * 100.0
+
+
+def series_relative_delta_pct(reference, candidate):
+    """Mean of |candidate - reference| / |reference| over the steps both series logged, in percent.
+
+    Both arguments are ordered ``(step, value)`` pairs. Steps present in only
+    one series are ignored, so a sampled curve compares against a dense one.
+    """
+    reference_by_step = dict(reference)
+    deltas = []
+    for step, value in candidate:
+        base = reference_by_step.get(step)
+        if base is None:
+            continue
+        if not math.isfinite(base) or not math.isfinite(value) or base == 0:
+            raise ValueError(f"step {step}: cannot compare {value!r} against reference {base!r}")
+        deltas.append(abs(value - base) / abs(base))
+    if not deltas:
+        raise ValueError("the two series share no logged steps")
+    return sum(deltas) / len(deltas) * 100.0
+
+
+def compute_scaling_efficiency(
+    images_per_sec_total,
+    num_nodes,
+    baseline_images_per_sec_total,
+    baseline_num_nodes=1,
+):
+    """Scaling efficiency % for a training run.
+
+    efficiency % = throughput_N / ((N / ref_N) * throughput_ref) * 100
+
+    where throughput_N is this run's total images/sec on ``num_nodes`` nodes and
+    throughput_ref is the reference (typically single-node) total images/sec
+    measured on ``baseline_num_nodes`` nodes. 100% means perfectly linear
+    scaling; lower means communication or straggler overhead is eating into the
+    added nodes.
+
+    Mirrors the JAX MaxText definition so scaling numbers are comparable across
+    the two training suites.
+
+    Returns None (record-only) when any input is missing or non-positive, so an
+    uncalibrated baseline never produces a misleading number or a crash.
+    """
+    if not images_per_sec_total or not baseline_images_per_sec_total:
+        return None
+    if not num_nodes or not baseline_num_nodes:
+        return None
+    ideal = (num_nodes / baseline_num_nodes) * baseline_images_per_sec_total
+    if ideal <= 0:
+        return None
+    return images_per_sec_total / ideal * 100.0
+
+
+def throughput_overhead_pct(baseline_images_per_sec, candidate_images_per_sec):
+    """Return candidate time-per-image overhead from two throughput measurements."""
+    baseline = float(baseline_images_per_sec)
+    candidate = float(candidate_images_per_sec)
+    if not math.isfinite(baseline) or baseline <= 0:
+        raise ValueError(f"baseline throughput must be finite and positive, got {baseline_images_per_sec!r}")
+    if not math.isfinite(candidate) or candidate <= 0:
+        raise ValueError(f"candidate throughput must be finite and positive, got {candidate_images_per_sec!r}")
+    return (baseline / candidate - 1.0) * 100.0
+
+
+def loss_decreased(losses, minimum_points=2):
+    """Return whether the least-squares loss slope is finite and negative."""
+    if len(losses) < minimum_points:
+        return False
+    values = [float(value) for value in losses]
+    if not all(math.isfinite(value) for value in values):
+        return False
+    x_mean = (len(values) - 1) / 2.0
+    y_mean = sum(values) / len(values)
+    numerator = sum((index - x_mean) * (value - y_mean) for index, value in enumerate(values))
+    denominator = sum((index - x_mean) ** 2 for index in range(len(values)))
+    return denominator > 0 and numerator / denominator < 0
+
+
+def codecarbon_tracking_active(payload, expected_gpus):
+    """Validate explicit CodeCarbon/AMDSMI activation evidence."""
+    return (
+        payload.get("version") == "3.2.4"
+        and payload.get("tracker") == "amdsmi"
+        and int(payload.get("gpu_count") or 0) >= expected_gpus
+        and payload.get("active") is True
+    )
+
+
+def parse_codecarbon_metrics(payload, expected_gpus):
+    """Parse CodeCarbon output without treating unavailable tracking as zero usage."""
+    if not codecarbon_tracking_active(payload, expected_gpus):
+        reason = payload.get("reason") or "AMDSMI tracking is not active"
+        raise ValueError(f"CodeCarbon metrics unavailable: {reason}")
+    emissions = float(payload["emissions_kg_co2eq"])
+    if not math.isfinite(emissions) or emissions < 0:
+        raise ValueError(f"invalid CodeCarbon emissions value: {emissions!r}")
+    metrics = {"training.codecarbon_tracking_active": 1.0}
+    energy_kwh = payload.get("energy_kwh")
+    if energy_kwh is not None:
+        energy_kwh = float(energy_kwh)
+        if not math.isfinite(energy_kwh) or energy_kwh <= 0:
+            raise ValueError(f"invalid CodeCarbon energy value: {energy_kwh!r}")
+        metrics["training.energy_kwh"] = energy_kwh
+    return metrics
+
+
+_QUALITY = {
+    "top1_accuracy_pct",
+    "top5_accuracy_pct",
+    "eval_label_classes_observed",
+    "eval_label_min_per_class",
+    "eval_label_max_per_class",
+}
+
+
+# Steps whose training loss a train_5k run must report.
+TRAIN_5K_LOSS_STEPS = (100, 500, 1000, 5000)
+
+# Comparisons against another sweep. They exist only when that sweep is part of
+# the run, so requiring them unconditionally would fail a valid configuration.
+BASELINE_DEPENDENT_METRICS = {"gradient_accumulation_overhead_pct"}
+
+
+def required_metrics_for_run(run_mode, data_mode, codecarbon_required=False, comparisons=()):
+    """Return metrics whose absence is a structural failure for this run.
+
+    ``comparisons`` names the baseline-dependent metrics this sweep has a baseline
+    for; only those are required. ``codecarbon_required`` is the config's
+    ``codecarbon.required``: requesting tracking (``enabled``) alone does not make
+    the energy readings mandatory, because an optional tracker may be unavailable
+    on the host and the run then reports no energy figure.
+    """
+    required = set(GATED_METRICS) - BASELINE_DEPENDENT_METRICS
+    required.update(set(comparisons) & BASELINE_DEPENDENT_METRICS)
+    if data_mode == "rocal":
+        required.add("data_loader_images_per_sec")
+    if run_mode != "perf" and data_mode != "synthetic":
+        required.update({"eval_loss", "eval_sample_count", "eval_completed", *_QUALITY})
+    if run_mode not in {"smoke", "perf"}:
+        required.update(
+            {
+                "loss_curve_points",
+                "loss_decreased",
+            }
+        )
+    if run_mode == "train_5k":
+        required.update(f"loss_step_{step}" for step in TRAIN_5K_LOSS_STEPS)
+    if run_mode == "train_to_accuracy":
+        required.update(
+            {
+                "learning_rate_initial",
+                "learning_rate_final",
+                "steps_to_target",
+                "time_to_target_seconds",
+            }
+        )
+    if codecarbon_required:
+        required.update(
+            {
+                "codecarbon_tracking_active",
+                "energy_kwh",
+                "images_per_kwh",
+            }
+        )
+    return required
+
+
+def to_training_metrics(raw):
+    """Validate a rank-zero artifact and return namespaced numeric metrics."""
+    metrics = raw.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("vision result artifact is missing a metrics object")
+
+    out = {}
+    missing = []
+    for name, unit in ARTIFACT_METRICS:
+        value = metrics.get(name)
+        if value is None:
+            missing.append(name)
+            continue
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"vision metric {name!r} is not numeric: {value!r}") from exc
+        if not math.isfinite(numeric):
+            raise ValueError(f"vision metric {name!r} is not finite: {value!r}")
+        _check_boolean(name, unit, numeric)
+        out[f"training.{name}"] = numeric
+
+    if missing:
+        raise ValueError(f"vision result artifact is missing metrics: {missing}")
+    for name, unit in OPTIONAL_ARTIFACT_METRICS:
+        # Energy and CodeCarbon evidence come only from a validated tracker payload
+        # (parse_codecarbon_metrics). A flat value here, even with tracking inactive,
+        # must not reach an energy gate.
+        if name in TRACKER_OWNED_METRICS:
+            continue
+        value = metrics.get(name)
+        if value is None:
+            continue
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError(f"vision metric {name!r} is not finite: {value!r}")
+        _check_boolean(name, unit, numeric)
+        out[f"training.{name}"] = numeric
+    # A null value is skipped above, so these look at what was actually parsed;
+    # a metric that is absent or null is reported by the required-metric check.
+    if "training.eval_completed" in out and out["training.eval_completed"] != 1.0:
+        raise ValueError("vision evaluation did not complete")
+    if "training.eval_sample_count" in out and out["training.eval_sample_count"] <= 0:
+        raise ValueError("vision evaluation sample count must be positive")
+    return out
+
+
+def _check_boolean(name, unit, numeric):
+    """A boolean verdict is 0 or 1; a gate on it would accept any other number."""
+    if unit == "bool" and numeric not in (0.0, 1.0):
+        raise ValueError(f"vision metric {name!r} is a boolean verdict and must be 0 or 1: {numeric!r}")
