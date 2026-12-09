@@ -31,6 +31,8 @@ def _sweep(name=_SWEEP, ga=1):
         data_mode="synthetic",
         model="resnet50",
         backend="torchvision",
+        model_id="",
+        pretrained=False,
         precision="BF16",
         image_size=224,
         batch_size=64,
@@ -49,6 +51,7 @@ def _variant(thresholds, enforce=True, sweeps=None, codecarbon_required=False):
         cell_key=lambda name: name,
         training=SimpleNamespace(
             run_mode="perf",
+            harness="native",
             task="classification",
             codecarbon=SimpleNamespace(enabled=True, required=codecarbon_required),
             gpus_per_node=8,

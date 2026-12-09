@@ -52,12 +52,19 @@
       ["P95 step (ms)", "training.step_time_p95_ms"],
       ["Final loss", "training.final_loss"],
       ["Top-1 (%)", "training.top1_accuracy_pct"],
+      ["mAP@0.5:0.95 (%)", "training.map_50_95_pct"],
+      ["mIoU (%)", "training.miou_pct"],
+      ["VLM score (%)", "training.vlm_benchmark_score_pct"],
+      ["Tokens/s", "training.tokens_per_sec"],
       ["Scaling eff. (%)", "training.scaling_efficiency_pct"]
     ],
     "cell_highlights": [
       ["images_per_sec_per_gpu", "Images/s/GPU"],
       ["tflops_per_sec_per_gpu", "TFLOP/s/GPU"],
       ["top1_accuracy_pct", "Top-1 (%)"],
+      ["map_50_95_pct", "mAP@0.5:0.95 (%)"],
+      ["miou_pct", "mIoU (%)"],
+      ["vlm_benchmark_score_pct", "VLM score (%)"],
       ["final_loss", "Final loss"],
       ["step_time_p50_ms", "P50 step (ms)"],
       ["scaling_efficiency_pct", "Scaling eff. (%)"]

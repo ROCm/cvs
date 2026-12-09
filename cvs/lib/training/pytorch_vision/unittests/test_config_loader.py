@@ -10,7 +10,7 @@ from cvs.lib.training.pytorch_vision.utils.config_loader import (
     resolve_node_thresholds,
     validate_sweep_selector,
 )
-from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS
+from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS, unproducible_metrics
 
 
 def _config():
@@ -58,8 +58,13 @@ def _config():
     }
 
 
-def _thresholds():
-    return {"cell-w1": {f"training.{metric}": {"kind": "info"} for metric in GATED_METRICS}}
+def _thresholds(config=None):
+    training = (config or _config())["training"]
+    absent = unproducible_metrics(training.get("harness", "native"), training.get("task", "classification"))
+    return {
+        sweep["name"]: {f"training.{metric}": {"kind": "info"} for metric in sorted(GATED_METRICS - absent)}
+        for sweep in training["sweeps"]
+    }
 
 
 def _target_accuracy_config(enabled=True):
@@ -108,13 +113,15 @@ def _target_accuracy_config(enabled=True):
 
 
 class TestVisionConfigLoader(unittest.TestCase):
-    def _load(self, config=None, thresholds=None):
+    def _load(self, config=None, thresholds=None, nodes=1):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / "w1_config.json").write_text(json.dumps(config or _config()))
-        (root / "w1_threshold.json").write_text(json.dumps(thresholds or _thresholds()))
-        return load_vision_variant(root / "w1_config.json", {"username": "tester"})
+        config = config or _config()
+        (root / "w1_config.json").write_text(json.dumps(config))
+        (root / "w1_threshold.json").write_text(json.dumps(thresholds or _thresholds(config)))
+        cluster = {"username": "tester", "node_dict": {f"10.0.0.{i}": {} for i in range(1, nodes + 1)}}
+        return load_vision_variant(root / "w1_config.json", cluster)
 
     def test_gpu_name_is_uppercased_and_exposed_as_gpu_arch(self):
         """gpu_name matches Megatron/TorchTitan; gpu_arch stays an alias for the
@@ -210,7 +217,7 @@ class TestVisionConfigLoader(unittest.TestCase):
     def test_epoch_limit_with_a_synthetic_sweep_is_rejected_before_launch(self):
         config = _config()
         config["training"]["max_epochs"] = 2
-        with self.assertRaisesRegex(ValueError, "max_epochs is epoch-based and needs rocAL data"):
+        with self.assertRaisesRegex(ValueError, "max_epochs needs the native harness with rocAL data"):
             self._load(config=config)
 
     def test_rejects_ga_sweep_without_enabled_baseline(self):
@@ -241,6 +248,15 @@ class TestVisionConfigLoader(unittest.TestCase):
         self.assertTrue(self._load(config).training.zero_init_residual)
         config["training"]["sweeps"][0]["model"] = "vit_b_16"
         with self.assertRaisesRegex(ValueError, "zero_init_residual applies to torchvision ResNets"):
+            self._load(config=config)
+
+    def test_label_smoothing_is_limited_to_the_native_harness(self):
+        config = _config()
+        config["training"]["label_smoothing"] = 0.1
+        self.assertEqual(self._load(config).training.label_smoothing, 0.1)
+        config["training"]["harness"] = "hf_trainer"
+        config["training"]["sweeps"][0]["model_id"] = "google/vit-base-patch16-224"
+        with self.assertRaisesRegex(ValueError, "does not read \\[.label_smoothing.\\]"):
             self._load(config=config)
 
     def test_rejects_disabled_checkpoint_validation(self):
@@ -552,7 +568,7 @@ class TestVisionConfigLoader(unittest.TestCase):
 
     def _task_config(self, task="detection"):
         config = _config()
-        config["training"].update({"harness": "task", "task": task})
+        config["training"].update({"harness": "task", "task": task, "optimizer": "adamw"})
         config["training"]["sweeps"][0].update(
             {
                 "model_id": "facebook/detr-resnet-50",
@@ -563,6 +579,223 @@ class TestVisionConfigLoader(unittest.TestCase):
         )
         return config
 
+    def _hf_config(self):
+        config = self._task_config()
+        config["training"].update({"harness": "hf_trainer", "task": "classification"})
+        config["training"]["sweeps"][0].update(
+            {"model": "vit_base_patch16_224", "model_id": "google/vit-base-patch16-224", "dataset_path": "/in1k"}
+        )
+        return config
+
+    def test_loads_task_harness(self):
+        variant = self._load(config=self._task_config())
+        self.assertEqual(variant.training.task, "detection")
+        self.assertEqual(variant.training.enabled_sweeps()[0].data_mode, "dataset")
+
+    def test_task_options_reach_the_container_complete(self):
+        options = self._load(config=self._task_config()).training.task_options
+        self.assertEqual(
+            options,
+            {
+                "strategy": "ddp",
+                "find_unused_parameters": False,
+                "activation_checkpointing": False,
+                "loader_workers": 8,
+                "reduce_every_microbatch": False,
+                "max_grad_norm": 1.0,
+                "pad_multiple": 1,
+                "eval_batch_size": 4,
+            },
+        )
+        self.assertEqual(
+            self._load().training.task_options, {"pretrained_file": None, "input_normalization": "imagenet"}
+        )
+
+    def test_task_options_reject_keys_and_values_the_harness_does_not_read(self):
+        cases = [
+            (self._task_config(), {"stratgy": "ddp"}, "stratgy"),
+            (self._task_config(), {"strategy": "dpp"}, "strategy"),
+            (self._task_config(), {"eval_batch_size": "4"}, "eval_batch_size"),
+            (self._task_config(), {"find_unused_parameters": "false"}, "find_unused_parameters"),
+            (self._task_config("segmentation"), {"pad_multiple": 64}, "pad_multiple"),
+            (_config(), {"strategy": "ddp"}, "strategy"),
+            (_config(), {"input_normalisation": "half"}, "input_normalisation"),
+            (self._hf_config(), {"pretrained_file": "x.pth"}, "pretrained_file"),
+        ]
+        for config, options, field in cases:
+            config["training"]["task_options"] = options
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, f"task_options.*{field}"):
+                self._load(config=config)
+
+    def test_fsdp_and_activation_checkpointing_need_a_task_that_supports_them(self):
+        config = self._task_config()
+        config["training"]["task_options"] = {"strategy": "fsdp"}
+        with self.assertRaisesRegex(ValueError, "strategy 'fsdp' is supported for \\['vlm_sft'\\]"):
+            self._load(config=config)
+        config = self._task_config("vlm_sft")
+        config["training"]["task_options"] = {"activation_checkpointing": True}
+        with self.assertRaisesRegex(ValueError, "activation_checkpointing requires strategy 'fsdp'"):
+            self._load(config=config)
+        config["training"]["task_options"] = {"strategy": "fsdp", "activation_checkpointing": True}
+        self.assertTrue(self._load(config=config).training.task_options["activation_checkpointing"])
+
+    def test_settings_a_harness_ignores_are_rejected(self):
+        cases = [
+            ("task", {"momentum": 0.5}, "momentum"),
+            ("task", {"channels_last": False}, "channels_last"),
+            ("task", {"eval_steps": 2}, "eval_steps"),
+            ("task", {"label_smoothing": 0.1}, "label_smoothing"),
+            ("task", {"convergence": {"enabled": True, "target_train_loss": 1.0}}, "convergence"),
+            ("hf_trainer", {"max_duration_seconds": 60}, "max_duration_seconds"),
+            ("native", {"fsdp_strategy": "hybrid_shard"}, "fsdp_strategy"),
+        ]
+        for harness, fields, name in cases:
+            config = {"task": self._task_config(), "hf_trainer": self._hf_config(), "native": _config()}[harness]
+            config["training"].update(fields)
+            with self.subTest(harness=harness, field=name):
+                with self.assertRaisesRegex(ValueError, f"harness '{harness}' does not read \\['{name}'\\]"):
+                    self._load(config=config)
+
+    def test_task_and_hf_harnesses_train_adamw_in_bf16_from_a_model_id(self):
+        for build in (self._task_config, self._hf_config):
+            config = build()
+            config["training"]["optimizer"] = "sgd"
+            with self.subTest(build=build.__name__), self.assertRaisesRegex(ValueError, "trains with AdamW"):
+                self._load(config=config)
+            config = build()
+            config["training"]["sweeps"][0]["precision"] = "FP16"
+            with self.subTest(build=build.__name__), self.assertRaisesRegex(ValueError, "trains in BF16"):
+                self._load(config=config)
+            config = build()
+            config["training"]["sweeps"][0]["model_id"] = ""
+            with self.subTest(build=build.__name__), self.assertRaisesRegex(ValueError, "requires sweep.model_id"):
+                self._load(config=config)
+
+    def test_hf_trainer_reads_an_image_folder_with_transformers(self):
+        variant = self._load(config=self._hf_config())
+        self.assertEqual(variant.training.task_options, {"input_normalization": "imagenet"})
+        config = self._hf_config()
+        config["training"]["sweeps"][0]["data_mode"] = "rocal"
+        with self.assertRaisesRegex(ValueError, "reads data_mode 'dataset'"):
+            self._load(config=config)
+        config = self._hf_config()
+        config["training"]["sweeps"][0]["backend"] = "torchvision"
+        with self.assertRaisesRegex(ValueError, "requires backend 'transformers'"):
+            self._load(config=config)
+
+    def test_epoch_limit_needs_the_native_rocal_loader(self):
+        config = self._task_config()
+        config["training"]["max_epochs"] = 1
+        with self.assertRaisesRegex(ValueError, "does not read \\['max_epochs'\\]"):
+            self._load(config=config)
+        config = _config()
+        config["training"]["max_epochs"] = 1
+        config["training"]["sweeps"][0].update({"data_mode": "rocal", "dataset_path": "/in1k"})
+        config["training"]["eval_enabled"] = True
+        self.assertEqual(self._load(config=config).training.max_epochs, 1)
+
+    def test_pretrained_must_be_loadable(self):
+        config = _config()
+        config["training"]["sweeps"][0]["pretrained"] = True
+        with self.assertRaisesRegex(ValueError, "pretrained weights are not loaded for torchvision models"):
+            self._load(config=config)
+        config["training"]["sweeps"][0].update({"model": "vim_small", "backend": "mamba"})
+        with self.assertRaisesRegex(ValueError, "needs task_options.pretrained_file"):
+            self._load(config=config)
+        config["training"]["task_options"] = {"pretrained_file": "vim_s.pth"}
+        self.assertTrue(self._load(config=config).training.sweeps[0].pretrained)
+        config["training"]["sweeps"][0]["pretrained"] = "true"
+        with self.assertRaisesRegex(ValueError, "pretrained"):
+            self._load(config=config)
+
+    def test_image_trainer_cannot_run_staged_modules(self):
+        config = self._task_config()
+        config["training"].update({"trainer": "image", "image_script": "/opt/train.py"})
+        with self.assertRaisesRegex(ValueError, "needs the staged task modules"):
+            self._load(config=config)
+        config = _config()
+        config["training"].update({"trainer": "image", "image_script": "/opt/train.py"})
+        config["training"]["sweeps"][0].update({"model": "vim_small", "backend": "mamba"})
+        with self.assertRaisesRegex(ValueError, "needs the staged Vision Mamba module"):
+            self._load(config=config)
+
+    def test_a_disabled_sweep_is_checked_too(self):
+        config = self._task_config()
+        disabled = dict(config["training"]["sweeps"][0], name="cell-off", label="W4-off", backend="torchvision")
+        config["training"]["sweeps"].append(disabled)
+        with self.assertRaisesRegex(ValueError, "sweep 'cell-off' on harness task requires backend 'transformers'"):
+            self._load(config=config)
+
+    def test_host_libibverbs_is_opt_in_for_per_run_distributed_containers(self):
+        config = _config()
+        config["training"]["host_libibverbs"] = "/opt/cvs-host/libibverbs.so.1"
+        with self.assertRaisesRegex(ValueError, "host_libibverbs applies to distributed runs only"):
+            self._load(config=config)
+        config["training"].update({"distributed": True, "host_libibverbs": "opt/libibverbs.so.1"})
+        with self.assertRaisesRegex(ValueError, "must be an absolute path"):
+            self._load(config=config, nodes=2)
+        config["training"]["host_libibverbs"] = "/opt/cvs-host/libibverbs.so.1"
+        config["container"]["lifetime"] = "persistent"
+        with self.assertRaisesRegex(ValueError, "host_libibverbs requires container.lifetime='per_run'"):
+            self._load(config=config, nodes=2)
+        config["container"]["lifetime"] = "per_run"
+        self.assertEqual(self._load(config=config, nodes=2).training.host_libibverbs, "/opt/cvs-host/libibverbs.so.1")
+        self.assertIsNone(self._load().training.host_libibverbs)
+
+    def test_thresholds_may_name_only_readings_the_task_reports(self):
+        config = self._task_config()
+        for metric in ("top1_accuracy_pct", "checkpoint_loss_delta", "tokens_per_sec"):
+            thresholds = _thresholds(config)
+            thresholds["cell-w1"][f"training.{metric}"] = {"kind": "info"}
+            with self.subTest(metric=metric), self.assertRaisesRegex(ValueError, f"never reports .*{metric}"):
+                self._load(config=config, thresholds=thresholds)
+        config["training"]["scaling_baseline"] = {"accuracy_metric": "top1_accuracy_pct", "accuracy_value": 80.0}
+        with self.assertRaisesRegex(ValueError, "accuracy_metric 'top1_accuracy_pct' is not reported by task"):
+            self._load(config=config)
+        config["training"]["scaling_baseline"]["accuracy_metric"] = "map_50_95_pct"
+        self.assertEqual(self._load(config=config).training.scaling_baseline.accuracy_metric, "map_50_95_pct")
+
+    def test_a_task_harness_does_not_need_resume_step_gates(self):
+        thresholds = _thresholds(self._task_config())
+        self.assertNotIn("training.checkpoint_loss_delta", thresholds["cell-w1"])
+        self.assertNotIn("training.checkpoint_resume_optimizer_max_abs_delta", thresholds["cell-w1"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self._load(config=self._task_config(), thresholds=thresholds)
+
+    def test_vlm_config_loads_at_any_node_count(self):
+        config = self._task_config("vlm_sft")
+        config["training"].update({"distributed": True, "eval_sample_count": 24})
+        for nodes in (2, 3, 5):
+            with self.subTest(nodes=nodes):
+                self.assertEqual(self._load(config=config, nodes=nodes).training.eval_sample_count, 24)
+
+    def test_task_harness_requires_transformers_backend(self):
+        config = self._task_config()
+        config["training"]["sweeps"][0]["backend"] = "torchvision"
+        with self.assertRaisesRegex(ValueError, "requires backend 'transformers'"):
+            self._load(config=config)
+
+    def test_non_classification_task_requires_task_harness(self):
+        config = self._task_config()
+        config["training"]["harness"] = "native"
+        with self.assertRaisesRegex(ValueError, "requires harness=task"):
+            self._load(config=config)
+
+    def test_dataset_data_mode_is_task_harness_only(self):
+        config = _config()
+        config["training"]["sweeps"][0].update({"data_mode": "dataset", "dataset_path": "/datasets/coco"})
+        with self.assertRaisesRegex(ValueError, "data_mode 'dataset'"):
+            self._load(config=config)
+
+    def test_native_vision_mamba_requires_mamba_backend(self):
+        config = _config()
+        config["training"]["sweeps"][0]["model"] = "vim_small"
+        with self.assertRaisesRegex(ValueError, "requires backend 'mamba'"):
+            self._load(config=config)
+        config["training"]["sweeps"][0]["backend"] = "mamba"
+        self.assertEqual(self._load(config=config).training.enabled_sweeps()[0].backend, "mamba")
+
     def test_only_real_data_smoke_requires_evaluation(self):
         config = _config()
         config["training"].update({"run_mode": "smoke", "phase": "smoke", "eval_enabled": False})
@@ -572,6 +805,14 @@ class TestVisionConfigLoader(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "smoke requires training.eval_enabled=true"):
             self._load(config=config)
+
+    def test_finetune_runs_in_accuracy_phase(self):
+        config = _config()
+        config["training"].update({"run_mode": "finetune", "eval_enabled": True, "warmup_steps": 0})
+        with self.assertRaisesRegex(ValueError, "finetune requires training.phase='accuracy'"):
+            self._load(config=config)
+        config["training"]["phase"] = "accuracy"
+        self.assertEqual(self._load(config=config).training.run_mode, "finetune")
 
     def test_scale_parity_needs_metric_and_value_together(self):
         config = _config()

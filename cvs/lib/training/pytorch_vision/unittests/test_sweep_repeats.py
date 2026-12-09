@@ -96,6 +96,8 @@ def _sweep(name):
     return SimpleNamespace(
         name=name,
         model="m",
+        model_id="",
+        pretrained=False,
         backend="ddp",
         precision="bf16",
         image_size=224,
@@ -114,8 +116,10 @@ def _by_name(sweeps):
     return lookup
 
 
-def _training(sweeps, repeats, convergence=False, codecarbon_required=False):
+def _training(sweeps, repeats, convergence=False, codecarbon_required=False, harness="native", task="classification"):
     return SimpleNamespace(
+        harness=harness,
+        task=task,
         enabled_sweeps=lambda: sweeps,
         sweep_repeats=repeats,
         sweep_order_seed=2026,
@@ -141,8 +145,10 @@ def _complete_readings(variant, sweep_name):
     names = required_metrics_for_run(
         training.run_mode,
         variant.sweep(sweep_name).data_mode,
-        training.codecarbon.required,
-        _common._comparisons_for(variant, sweep_name),
+        harness=training.harness,
+        task=training.task,
+        codecarbon_required=training.codecarbon.required,
+        comparisons=_common._comparisons_for(variant, sweep_name),
     )
     return {f"training.{name}": 1.0 for name in names if f"training.{name}" not in _common._DERIVED_READINGS}
 
@@ -287,6 +293,51 @@ def _rocal_sweep(name, rocal_device, augmentation, batch_size):
     sweep.augmentation = augmentation
     sweep.batch_size = batch_size
     return sweep
+
+
+class TestTaskRepeats(unittest.TestCase):
+    """Per-repeat completeness follows the configured harness and task, not classification."""
+
+    def _missing(self, harness, task, readings):
+        sweep = _sweep("cell")
+        sweep.data_mode = "dataset"
+        variant = SimpleNamespace(
+            training=_training([sweep], 2, harness=harness, task=task), thresholds={}, sweep=_by_name([sweep])
+        )
+        return _common._missing_required_readings(variant, "cell", {"h1": readings})
+
+    def test_each_task_requires_its_own_quality_readings(self):
+        cases = {
+            "detection": ("training.map_50_95_pct", "training.top1_accuracy_pct"),
+            "segmentation": ("training.miou_pct", "training.top1_accuracy_pct"),
+            "vlm_sft": ("training.vlm_benchmark_score_pct", "training.data_loader_images_per_sec"),
+        }
+        for task, (own, foreign) in cases.items():
+            with self.subTest(task=task):
+                missing = self._missing("task", task, {})
+                self.assertIn(own, missing)
+                self.assertNotIn(foreign, missing)
+                self.assertNotIn("training.checkpoint_loss_delta", missing)
+        self.assertIn("training.tokens_per_sec", self._missing("task", "vlm_sft", {}))
+
+    def test_a_task_repeat_with_its_readings_is_complete(self):
+        sweep = _sweep("cell")
+        sweep.data_mode = "dataset"
+        variant = SimpleNamespace(
+            training=_training([sweep], 2, harness="task", task="segmentation"), thresholds={}, sweep=_by_name([sweep])
+        )
+        self.assertEqual(self._missing("task", "segmentation", _complete_readings(variant, "cell")), [])
+
+    def test_hosts_that_disagree_fail_instead_of_gating_the_first(self):
+        same = {"training.images_per_sec": 1.0}
+        self.assertEqual(_common._sweep_actuals("cell", {"h0": same, "h1": dict(same)}), ("h0", same))
+        with self.assertRaisesRegex(RuntimeError, r"cell: hosts \['h1'\] report different readings from h0"):
+            _common._sweep_actuals("cell", {"h0": same, "h1": {"training.images_per_sec": 2.0}})
+
+    def test_convergence_evidence_must_come_from_every_host(self):
+        evidence = {"training.steps_to_target": 3, "training.time_to_target_seconds": 1.0}
+        self.assertFalse(_common._missing_convergence_evidence({"h0": evidence, "h1": evidence}))
+        self.assertTrue(_common._missing_convergence_evidence({"h0": evidence, "h1": {}}))
 
 
 class TestDerivedGates(unittest.TestCase):

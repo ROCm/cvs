@@ -145,6 +145,24 @@
     },
       "pytorch_vision": {
         "models": {
+          "detr_resnet50": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen2_5_vl_72b": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "qwen2_5_vl_7b": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
           "resnet18": {
             "unsupported_gpu_arch": [],
             "required_rocm_min_version": "",
@@ -152,6 +170,30 @@
             "unsupported_params": {}
           },
           "resnet50": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "segformer_b0": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vim_small": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vit_b_16": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "vit_base_patch16_224": {
             "unsupported_gpu_arch": [],
             "required_rocm_min_version": "",
             "required_rocm_max_version": "",

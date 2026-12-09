@@ -95,7 +95,8 @@ def flat_train_res_from_vision(training_results, loss_series=None):
     """Build the flat ``train_res_dict`` the training Run Deck consumes.
 
     ``training_results[sweep_name]`` is ``{host: {training.<metric>: value}}``.
-    Rank zero owns the artifact, so the first host is the deck cell. Loss
+    Every host reads the same rank-zero artifact, and the metric stage fails a
+    sweep whose hosts disagree, so the first host stands for the cell. Loss
     samples from ``loss_series[sweep_name]`` become ``_loss_curve``.
     """
     flat = {}
