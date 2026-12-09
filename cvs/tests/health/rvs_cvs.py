@@ -8,6 +8,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import json
 import re
+import shlex
 
 import pytest
 from packaging import version
@@ -20,6 +21,7 @@ from cvs.lib.rvs_env import (
     build_rvs_ld_path,
     detect_rocm_major,
     detect_rocm_path,
+    ld_library_path_assignment,
     resolve_rvs_bin_dir,
     verify_rvs_runtime,
 )
@@ -130,8 +132,8 @@ def rvs_runtime(orch, config_dict):
     it uses the resolved directory and library path.
     """
     rocm_path = detect_rocm_path(orch, config_dict.get('rocm_path', ''))
-    rocm_major = detect_rocm_major(orch, rocm_path)
     try:
+        rocm_major = detect_rocm_major(orch, rocm_path)
         git_install_path = (config_dict.get('git_install_path') or '').rstrip('/')
         extra_dirs = [f'{git_install_path}/bin'] if git_install_path else []
         bin_dir = resolve_rvs_bin_dir(orch, config_dict.get('path'), rocm_path, rocm_major, extra_dirs)
@@ -147,7 +149,7 @@ def rvs_runtime(orch, config_dict):
 
 
 @pytest.fixture(scope="module")
-def rvs_version(orch, config_dict, rvs_runtime):
+def rvs_version(orch, config_dict):
     """
     Detect RVS version from all nodes.
     Returns the minimum version across all nodes.
@@ -323,7 +325,7 @@ def get_available_device_folders(orch, base_config_path):
     """
     available_folders = {}
 
-    out_dict = orch.exec(f'ls -d {base_config_path}/*/ 2>/dev/null', timeout=30)
+    out_dict = orch.exec(f'ls -d {shlex.quote(base_config_path)}/*/ 2>/dev/null', timeout=30)
 
     for node, output in out_dict.items():
         folders = []
@@ -379,7 +381,7 @@ def determine_rvs_config_path(orch, config_dict, config_file):
             # Device-specific folder exists, check if config file is present
             device_specific_path = f"{base_path}/{device_name}/{config_file}"
 
-            out_dict = orch.exec(f'ls -l {device_specific_path}', timeout=30)
+            out_dict = orch.exec(f'ls -l {shlex.quote(device_specific_path)}', timeout=30)
             if not re.search('No such file', out_dict[node], re.IGNORECASE):
                 log.info(f'Node {node}: Device-specific config found: {device_specific_path}')
                 device_specific_exists = True
@@ -398,7 +400,7 @@ def determine_rvs_config_path(orch, config_dict, config_file):
 
     # Step 4: Fall back to default config (no device subfolder)
     log.info('Falling back to default config path')
-    out_dict = orch.exec(f'ls -l {default_path}', timeout=30)
+    out_dict = orch.exec(f'ls -l {shlex.quote(default_path)}', timeout=30)
 
     for node, output in out_dict.items():
         if not re.search('No such file', output, re.IGNORECASE):
@@ -440,11 +442,11 @@ def _build_rvs_cmd(rvs_path, rvs_args, *, sudo_prefix='', ld_path=None):
     Returns:
       str: Shell command suitable for orch.exec(...).
     """
-    bin_path = f'{rvs_path}/rvs'
+    bin_path = shlex.quote(f'{rvs_path}/rvs')
     env_assignments = []
     if ld_path:
-        env_assignments.append(f'LD_LIBRARY_PATH="{ld_path}:$LD_LIBRARY_PATH"')
-    env_assignments.append(f'PATH="{rvs_path}:$PATH"')
+        env_assignments.append(ld_library_path_assignment(ld_path))
+    env_assignments.append(f'PATH={shlex.quote(rvs_path)}:"$PATH"')
     assignments = ' '.join(env_assignments)
     if sudo_prefix:
         return f'{sudo_prefix}env {assignments} {bin_path} {rvs_args}'
@@ -520,7 +522,7 @@ def execute_rvs_test(
             temp_config = "/tmp/gst_single.conf"
 
             # Step 1 & 2: Copy config file to /tmp (overwrite if exists)
-            copy_result = orch.exec(f'cp {source_config} {temp_config}', timeout=30)
+            copy_result = orch.exec(f'cp {shlex.quote(source_config)} {temp_config}', timeout=30)
 
             # Verify copy was successful
             for node, output in copy_result.items():
@@ -550,7 +552,7 @@ def execute_rvs_test(
 
         # PEQT requires elevated permissions when passwordless sudo exists.
         sudo_prefix = _payload_sudo_prefix(orch) if test_name == 'peqt_single' else ''
-        rvs_cmd = _build_rvs_cmd(rvs_path, f'-c {config_path}', sudo_prefix=sudo_prefix, ld_path=ld_path)
+        rvs_cmd = _build_rvs_cmd(rvs_path, f'-c {shlex.quote(config_path)}', sudo_prefix=sudo_prefix, ld_path=ld_path)
 
         with timed_stage(lifecycle, test_name):
             out_dict = orch.exec(f'{rvs_cmd}', timeout=timeout)
@@ -655,7 +657,9 @@ def test_rvs_level_config(orch, config_dict, rvs_version, rvs_test_level, rvs_re
 
     # Run RVS with level configuration
     # The -r option runs all modules with predefined configuration for that level
-    rvs_cmd = _build_rvs_cmd(rvs_path, f'-r {rvs_test_level}', sudo_prefix=_payload_sudo_prefix(orch), ld_path=ld_path)
+    rvs_cmd = _build_rvs_cmd(
+        rvs_path, f'-r {shlex.quote(str(rvs_test_level))}', sudo_prefix=_payload_sudo_prefix(orch), ld_path=ld_path
+    )
 
     log.info(f'Executing: {rvs_cmd}')
     with timed_stage(lifecycle, "level_config"):

@@ -6,8 +6,10 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import json
+import posixpath
 import re
 import shlex
+from urllib.parse import urlparse
 
 import pytest
 
@@ -21,6 +23,7 @@ from cvs.lib.rvs_env import (
     detect_rocm_major,
     detect_rocm_path,
     extras_dir,
+    ld_library_path_assignment,
     resolve_rvs_bin_dir,
     verify_rvs_runtime,
 )
@@ -33,11 +36,16 @@ _RVS_PATH_KEYS = ('path', 'config_path_default')
 
 _NEW_REPO_FIRST_MAJOR = 10
 _NEW_REPO_URL = 'https://stable.repo.amd.com/rocm'
+# Maintenance point: add the slug AMD publishes under extras/rvs/packages/ for each new distro release.
+# A distro not listed here installs the tarball instead, with the reason logged.
 _NEW_REPO_DISTROS = ('ubuntu2204', 'ubuntu2404', 'ubuntu2604', 'debian12', 'debian13')
 _NEW_REPO_KEYRING = '/etc/apt/keyrings/amdrocm.gpg'
 _NEW_REPO_SOURCES = '/etc/apt/sources.list.d/amdrocm-rvs.sources'
+# Default for ROCm 10 only. Bump it with the RVS release for that ROCm; rvs.tarball_url overrides it
+# when the pinned file is superseded or removed. Newer ROCm majors must set rvs.tarball_url.
 _DEFAULT_TARBALL_URL = f'{_NEW_REPO_URL}/extras/rvs/tarball/amdrocm10-rvs-1.7.112-1077-Linux.tar.gz'
 
+_SHA256_RE = re.compile(r'[0-9a-fA-F]{64}')
 _LEGACY_TARBALL_INDEX_URL = 'https://repo.amd.com/rocm/rvs/tarball/'
 _LEGACY_EXTRAS_DIR = extras_dir(LEGACY_ROCM_MAJOR)
 _LEGACY_TARBALL_PREFIX = f'amdrocm{LEGACY_ROCM_MAJOR}-rvs'
@@ -75,8 +83,11 @@ def _payload_sudo_prefix(orch):
 
 
 def _gst_conf_ls_cmd(config_dict):
-    default = config_dict['config_path_default']
-    return f'ls -l {default}/gst_single.conf {default}/*/gst_single.conf 2>/dev/null'
+    default = config_dict.get('config_path_default') or ''
+    if not default:
+        return 'echo "No such file - no RVS config directory is set"'
+    quoted = shlex.quote(default)
+    return f'ls -l {quoted}/gst_single.conf {quoted}/*/gst_single.conf 2>/dev/null'
 
 
 @pytest.fixture(scope="module")
@@ -274,11 +285,16 @@ def _register_new_apt_repo(orch, sudo_prefix):
         'Enabled: yes',
     ]
     quoted_lines = ' '.join(shlex.quote(line) for line in source_lines)
+    # The key is fetched to a temp file first: in a pipeline a failed wget (an HTTP error) would
+    # still let gpg and tee write an empty or bogus keyring and report success.
     register_cmd = (
+        'key=$(mktemp) && '
         f'{sudo_prefix}mkdir --parents --mode=0755 /etc/apt/keyrings && '
-        f'wget -qO- {_NEW_REPO_URL}/gpg/packages.gpg | gpg --dearmor | {sudo_prefix}tee {_NEW_REPO_KEYRING} >/dev/null && '
+        f'wget -q -O "$key" {_NEW_REPO_URL}/gpg/packages.gpg && '
+        f'gpg --dearmor < "$key" | {sudo_prefix}tee {_NEW_REPO_KEYRING} >/dev/null && '
+        f'[ -n "$(gpg --no-default-keyring --keyring {_NEW_REPO_KEYRING} --list-keys 2>/dev/null)" ] && '
         f"printf '%s\\n' {quoted_lines} | {sudo_prefix}tee {_NEW_REPO_SOURCES} >/dev/null && "
-        f'test -s {_NEW_REPO_KEYRING} && test -s {_NEW_REPO_SOURCES}; echo "RVS_REPO_STATUS:$?"'
+        f'test -s {_NEW_REPO_KEYRING} && test -s {_NEW_REPO_SOURCES}; status=$?; rm -f "$key"; echo "RVS_REPO_STATUS:$status"'
     )
     out_dict = orch.exec(register_cmd, timeout=300)
     for node, output in out_dict.items():
@@ -342,7 +358,7 @@ def _try_apt_install_rvs_new_repo(orch, config_dict, rocm_path, sudo_prefix, roc
     if not _apt_install_succeeded(out_dict, f'RVS package {package}'):
         return False, rocm_path
 
-    out_dict = orch.exec(f'test -x {install_root}/bin/rvs', detailed=True, timeout=60)
+    out_dict = orch.exec(f'test -x {shlex.quote(f"{install_root}/bin/rvs")}', detailed=True, timeout=60)
     if not out_dict or any(info.get('exit_code') != 0 for info in out_dict.values()):
         log.warning(f'{install_root}/bin/rvs not found after installing {package}, falling back to tarball install')
         return False, rocm_path
@@ -364,16 +380,30 @@ def _install_rvs_tarball(orch, config_dict, rocm_path, git_install_path, sudo_pr
         if not sudo_prefix:
             log.info('Extracting RVS tarball under git_install_path=%s (no in-command sudo)', install_root)
 
-        out_dict = orch.exec(f'test -d {git_install_path}', detailed=True)
+        download_dir = shlex.quote(git_install_path)
+        out_dict = orch.exec(f'test -d {download_dir}', detailed=True)
         if any(info.get('exit_code') != 0 for info in out_dict.values()):
-            orch.exec(f'mkdir -p {git_install_path}')
+            orch.exec(f'mkdir -p {download_dir}')
+
+        tarball_sha256 = ''
 
         if new_repo:
             tarball_url = config_dict.get('tarball_url') or (_DEFAULT_TARBALL_URL if rocm_major == 10 else '')
             if not tarball_url:
                 fail_test(f'Set rvs.tarball_url in the health config to install RVS for ROCm {rocm_major}')
                 return rocm_path
-            latest_tarball = tarball_url.rsplit('/', 1)[-1]
+            latest_tarball = posixpath.basename(urlparse(tarball_url).path)
+            if not latest_tarball:
+                fail_test(f'rvs.tarball_url {tarball_url} does not name a tarball file')
+                return rocm_path
+            tarball_sha256 = (config_dict.get('tarball_sha256') or '').strip()
+            if tarball_sha256 and not _SHA256_RE.fullmatch(tarball_sha256):
+                fail_test('rvs.tarball_sha256 must be 64 hexadecimal characters')
+                return rocm_path
+            if not tarball_sha256:
+                log.warning(
+                    'rvs.tarball_sha256 is not set; the RVS tarball will not be verified before it is extracted'
+                )
         else:
             list_inner = (
                 f"curl -sSL {_LEGACY_TARBALL_INDEX_URL} | grep -oE '{tarball_prefix}-[^\"]+\\.tar\\.gz' "
@@ -405,14 +435,20 @@ def _install_rvs_tarball(orch, config_dict, rocm_path, git_install_path, sudo_pr
             ld_prefix_parts.append(tarball_default_libs)
             ld_prefix = ':'.join(ld_prefix_parts)
 
+        tarball_file = shlex.quote(latest_tarball)
+        extract_root = shlex.quote(install_root)
+        verify_step = ''
+        if tarball_sha256:
+            verify_step = f'echo {shlex.quote(f"{tarball_sha256}  {latest_tarball}")} | sha256sum -c - && '
         install_cmd = (
-            f'cd {git_install_path} && '
+            f'cd {download_dir} && '
             f'rm -f {tarball_prefix}-*.tar.gz && '
-            f'wget -q {tarball_url} && '
-            f'{sudo_prefix}mkdir -p {install_root} && '
-            f'{sudo_prefix}tar -xzf {latest_tarball} -C {install_root} && '
-            f'export LD_LIBRARY_PATH={ld_prefix}:$LD_LIBRARY_PATH && '
-            f'ldd {install_root}/bin/rvs; echo "RVS_INSTALL_STATUS:$?"'
+            f'wget -q -O {tarball_file} {shlex.quote(tarball_url)} && '
+            f'{verify_step}'
+            f'{sudo_prefix}mkdir -p {extract_root} && '
+            f'{sudo_prefix}tar -xzf {tarball_file} -C {extract_root} && '
+            f'export {ld_library_path_assignment(ld_prefix)} && '
+            f'ldd {shlex.quote(f"{install_root}/bin/rvs")}; echo "RVS_INSTALL_STATUS:$?"'
         )
         out_dict = orch.exec(install_cmd, timeout=1200)
         for node, output in out_dict.items():
@@ -454,7 +490,11 @@ def test_install_rvs(orch, config_dict):
     globals.error_list = []
 
     rocm_path = detect_rocm_path(orch, config_dict.get('rocm_path', ''))
-    rocm_major = detect_rocm_major(orch, rocm_path)
+    try:
+        rocm_major = detect_rocm_major(orch, rocm_path)
+    except RvsEnvError as exc:
+        fail_test(f'Cannot choose an RVS install: {exc}')
+        update_test_result()
     core_path = rocm_path
     log.info(f"Using ROCm path: {core_path} (ROCm {rocm_major})")
 
