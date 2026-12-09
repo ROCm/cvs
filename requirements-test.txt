@@ -1,4 +1,2 @@
 # Validate Run Deck JSON profiles in unit tests.
 jsonschema>=4.18
-# Drive the vLLM disaggregated proxy against fake instances in unit tests; the proxy gets it from the vLLM image.
-aiohttp>=3.9
