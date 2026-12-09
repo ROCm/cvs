@@ -86,8 +86,10 @@ def resolve_traffic_class(configured, cluster_env_vars=None):
         raise ValueError(f'traffic_class must be {TRAFFIC_CLASS_AUTO!r} or an integer 0-255, got {configured!r}')
     try:
         traffic_class = int(str(value).strip())
-    except (TypeError, ValueError):
-        raise ValueError(f'traffic_class must be {TRAFFIC_CLASS_AUTO!r} or an integer 0-255, got {configured!r}')
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f'traffic_class must be {TRAFFIC_CLASS_AUTO!r} or an integer 0-255, got {configured!r}'
+        ) from exc
     if not 0 <= traffic_class <= 255:
         raise ValueError(f'traffic_class must be between 0 and 255, got {traffic_class}')
     return traffic_class
@@ -221,7 +223,17 @@ def parse_results(output, pairs):
     """
     found = _RESULT_RE.findall(output or '')
     if len(found) != len(pairs):
-        raise ValueError(f'TransferBench reported {len(found)} results for {len(pairs)} transfers')
+        # On a rack-sized matrix the counts alone say nothing about which pair
+        # went missing, so the first position that disagrees is named too.
+        detail = ''
+        for index, pair in enumerate(pairs):
+            if index >= len(found) or int(found[index][0]) != pair['src_rank']:
+                detail = (
+                    f'; first mismatch at transfer {index}, '
+                    f'{pair["src_node"]}:{pair["src_nic"]} -> {pair["dst_node"]}:{pair["dst_nic"]}'
+                )
+                break
+        raise ValueError(f'TransferBench reported {len(found)} results for {len(pairs)} transfers{detail}')
 
     matrix = {}
     for (rank, nic, bandwidth), pair in zip(found, pairs):
