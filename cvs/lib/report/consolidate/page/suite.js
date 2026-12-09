@@ -79,73 +79,81 @@
       lifecycle: pairs(d.lifecycle), notes: typeof d.run_card_notes === 'string' && d.run_card_notes ? [d.run_card_notes] : arr(d.run_card_notes).map(text),
       accuracy: pairs(d.accuracy)
     };
-    if (datasets.status_matrix) {
-      model.kind = 'matrix';
-      var sm = obj(datasets.status_matrix), grid = obj(sm.grid);
-      model.nodes = arr(sm.nodes).map(text);
-      model.groups = arr(sm.groups).map(text);
-      model.nodes.forEach(function (node, ni) {
-        model.groups.forEach(function (group, gi) {
-          var c = obj(obj(grid[node])[group]);
-          model.results.push({
-            id: 'n' + ni + 'g' + gi, label: pretty(group), subject: node, group: group, status: status(c.status),
-            message: typeof c.items_summary === 'string' ? c.items_summary : '',
-            dimensions: [['Node', node], ['Check group', pretty(group)]], metrics: arr(c.metrics).map(measurement), tiers: [],
-            items: arr(c.items).map(function (raw) { var it = obj(raw); return { name: text(it.name), message: it.message ? text(it.message) : '', status: status(it.status) }; }),
-            plots: arr(c.series).map(function (s) { return plot(s); }), heatmaps: arr(c.heatmaps).map(heatmap)
-          });
-        });
-      });
-      model.table = table(sm.results_table || d.results_table, 'Node / check source rows');
-    } else if (datasets.sweep || datasets.training_sweep) {
-      model.kind = 'sweep';
-      var ds = obj(datasets.sweep || datasets.training_sweep);
-      var cells = Array.isArray(ds.all_cells) ? ds.all_cells : Array.isArray(ds.cells) ? ds.cells : arr(d.cells);
-      var dims = ['model', 'gpu', 'host', 'isl', 'osl', 'bs', 'sl', 'concurrency', 'mbs', 'gbs', 'precision', 'tp', 'pp', 'nodes', 'policy'];
-      model.results = cells.map(function (raw, i) {
-        var c = obj(raw), metrics = arr(c.metrics).map(measurement);
-        var tiers = Object.keys(obj(c.tiers)).map(function (k) { return [k, status(c.tiers[k])]; });
-        return {
-          id: 'c' + i, label: text(c.label || c.cell_id || 'Configuration ' + (i + 1)), subject: c.host ? text(c.host) : '', group: c.policy ? text(c.policy) : '',
-          status: verdict(tiers.length ? tiers.map(function (t) { return t[1]; }) : metrics.map(function (m) { return m.status; })),
-          message: tiers.filter(function (t) { return t[1] === 'fail'; }).map(function (t) { return pretty(t[0]); }).join(', '),
-          dimensions: dims.filter(function (k) { return c[k] !== undefined && c[k] !== ''; }).map(function (k) { return [k.toUpperCase(), text(c[k])]; }),
-          metrics: metrics, tiers: tiers, items: [], heatmaps: arr(obj(c.metric_charts).heatmaps).map(heatmap),
-          plots: arr(c.loss_curve).length ? [{ name: 'Training loss', unit: '', xLabel: 'Training step', points: points(c.loss_curve) }] : []
-        };
-      });
-      arr(ds.chart_config).forEach(function (raw) {
-        var cfg = obj(raw), series = arr(obj(ds.chart_series)[text(cfg.suffix)]);
-        if (!series.length) return;
-        model.plots.push({
-          key: text(cfg.metric), title: text(cfg.title), kind: datasets.training_sweep ? 'bar' : 'line',
-          series: series.map(function (s) { var p = plot(s); p.unit = cfg.unit ? text(cfg.unit) : p.unit; p.xLabel = datasets.training_sweep ? 'Configuration' : 'Concurrency'; return p; })
-        });
-      });
-      model.summaries = arr(ds.sweep_summaries).map(function (raw) {
-        var s = obj(raw);
-        return { title: text(s.label || 'ISL=' + text(s.isl) + ' \u00b7 OSL=' + text(s.osl)), fields: Object.keys(s).filter(function (k) { return ['label', 'isl', 'osl'].indexOf(k) < 0; }).map(function (k) { return [pretty(k), text(s[k])]; }) };
-      });
-      model.table = table(ds.results_table || d.results_table, 'Source result rows');
-    } else if (datasets.series) {
-      model.kind = 'series';
-      var se = obj(datasets.series), names = { bus_bw: 'Bus bandwidth', alg_bw: 'Algorithm bandwidth', time: 'Latency' };
-      Object.keys(obj(se.charts)).forEach(function (key) {
-        var bySeries = obj(se.charts[key]), series = [];
-        Object.keys(bySeries).forEach(function (name) {
-          arr(bySeries[name]).forEach(function (s) {
-            var p = plot(s, name);
-            p.unit = key === 'time' ? '\u00b5s' : key === 'bus_bw' || key === 'alg_bw' ? 'GB/s' : p.unit;
-            p.xLabel = 'Message size';
-            series.push(p);
-          });
-        });
-        model.plots.push({ key: key, title: names[key] || pretty(key), kind: 'line', series: series });
-      });
-      model.table = table(se.results_table || d.results_table, 'Source result rows');
-    }
+    if (datasets.status_matrix) buildMatrixModel(model, datasets);
+    else if (datasets.sweep || datasets.training_sweep) buildSweepModel(model, datasets);
+    else if (datasets.series) buildSeriesModel(model, datasets);
     model.evidence = buildEvidence(model, datasets);
     return model;
+  }
+
+  function buildMatrixModel(model, datasets) {
+    model.kind = 'matrix';
+    var sm = obj(datasets.status_matrix), grid = obj(sm.grid);
+    model.nodes = arr(sm.nodes).map(text);
+    model.groups = arr(sm.groups).map(text);
+    model.nodes.forEach(function (node, ni) {
+      model.groups.forEach(function (group, gi) {
+        var c = obj(obj(grid[node])[group]);
+        model.results.push({
+          id: 'n' + ni + 'g' + gi, label: pretty(group), subject: node, group: group, status: status(c.status),
+          message: typeof c.items_summary === 'string' ? c.items_summary : '',
+          dimensions: [['Node', node], ['Check group', pretty(group)]], metrics: arr(c.metrics).map(measurement), tiers: [],
+          items: arr(c.items).map(function (raw) { var it = obj(raw); return { name: text(it.name), message: it.message ? text(it.message) : '', status: status(it.status) }; }),
+          plots: arr(c.series).map(function (s) { return plot(s); }), heatmaps: arr(c.heatmaps).map(heatmap)
+        });
+      });
+    });
+    model.table = table(sm.results_table || d.results_table, 'Node / check source rows');
+  }
+
+  function buildSweepModel(model, datasets) {
+    model.kind = 'sweep';
+    var ds = obj(datasets.sweep || datasets.training_sweep);
+    var cells = Array.isArray(ds.all_cells) ? ds.all_cells : Array.isArray(ds.cells) ? ds.cells : arr(d.cells);
+    var dims = ['model', 'gpu', 'host', 'isl', 'osl', 'bs', 'sl', 'concurrency', 'mbs', 'gbs', 'precision', 'tp', 'pp', 'nodes', 'policy'];
+    model.results = cells.map(function (raw, i) {
+      var c = obj(raw), metrics = arr(c.metrics).map(measurement);
+      var tiers = Object.keys(obj(c.tiers)).map(function (k) { return [k, status(c.tiers[k])]; });
+      return {
+        id: 'c' + i, label: text(c.label || c.cell_id || 'Configuration ' + (i + 1)), subject: c.host ? text(c.host) : '', group: c.policy ? text(c.policy) : '',
+        status: verdict(tiers.length ? tiers.map(function (t) { return t[1]; }) : metrics.map(function (m) { return m.status; })),
+        message: tiers.filter(function (t) { return t[1] === 'fail'; }).map(function (t) { return pretty(t[0]); }).join(', '),
+        dimensions: dims.filter(function (k) { return c[k] !== undefined && c[k] !== ''; }).map(function (k) { return [k.toUpperCase(), text(c[k])]; }),
+        metrics: metrics, tiers: tiers, items: [], heatmaps: arr(obj(c.metric_charts).heatmaps).map(heatmap),
+        plots: arr(c.loss_curve).length ? [{ name: 'Training loss', unit: '', xLabel: 'Training step', points: points(c.loss_curve) }] : []
+      };
+    });
+    arr(ds.chart_config).forEach(function (raw) {
+      var cfg = obj(raw), series = arr(obj(ds.chart_series)[text(cfg.suffix)]);
+      if (!series.length) return;
+      model.plots.push({
+        key: text(cfg.metric), title: text(cfg.title), kind: datasets.training_sweep ? 'bar' : 'line',
+        series: series.map(function (s) { var p = plot(s); p.unit = cfg.unit ? text(cfg.unit) : p.unit; p.xLabel = datasets.training_sweep ? 'Configuration' : 'Concurrency'; return p; })
+      });
+    });
+    model.summaries = arr(ds.sweep_summaries).map(function (raw) {
+      var s = obj(raw);
+      return { title: text(s.label || 'ISL=' + text(s.isl) + ' \u00b7 OSL=' + text(s.osl)), fields: Object.keys(s).filter(function (k) { return ['label', 'isl', 'osl'].indexOf(k) < 0; }).map(function (k) { return [pretty(k), text(s[k])]; }) };
+    });
+    model.table = table(ds.results_table || d.results_table, 'Source result rows');
+  }
+
+  function buildSeriesModel(model, datasets) {
+    model.kind = 'series';
+    var se = obj(datasets.series), names = { bus_bw: 'Bus bandwidth', alg_bw: 'Algorithm bandwidth', time: 'Latency' };
+    Object.keys(obj(se.charts)).forEach(function (key) {
+      var bySeries = obj(se.charts[key]), series = [];
+      Object.keys(bySeries).forEach(function (name) {
+        arr(bySeries[name]).forEach(function (s) {
+          var p = plot(s, name);
+          p.unit = key === 'time' ? '\u00b5s' : key === 'bus_bw' || key === 'alg_bw' ? 'GB/s' : p.unit;
+          p.xLabel = 'Message size';
+          series.push(p);
+        });
+      });
+      model.plots.push({ key: key, title: names[key] || pretty(key), kind: 'line', series: series });
+    });
+    model.table = table(se.results_table || d.results_table, 'Source result rows');
   }
 
   function buildEvidence(model, datasets) {

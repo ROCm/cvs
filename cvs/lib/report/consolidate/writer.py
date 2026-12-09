@@ -85,7 +85,7 @@ def _report_and_log_names(deck):
         if not name and deck.stem:
             name = deck.stem + suffix
         names.append(name if name not in ("", ".", "..") else None)
-    return names
+    return tuple(names)
 
 
 def _copy_tree(source, target):

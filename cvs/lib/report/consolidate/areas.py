@@ -68,7 +68,10 @@ def older_deck_stems(suite_id):
 
 
 def suite_id_for_stem(stem):
-    '''Return the known suite_id a test-file stem belongs to, e.g. ``rccl`` for ``rccl_perf``, or None.'''
+    '''Return the known suite_id a test-file stem belongs to, e.g. ``rccl`` for ``rccl_perf``, or None.
+
+    The stem itself wins when it is a suite_id; otherwise the longest suite_id that prefixes it does.
+    '''
     if not stem:
         return None
     if stem in AREA_BY_SUITE_ID:

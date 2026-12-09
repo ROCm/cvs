@@ -13,7 +13,8 @@ UNIT_CONFIGURATIONS = "configurations"
 UNIT_ROWS = "recorded result rows"
 UNIT_RESULTS = "results"
 NOT_AVAILABLE = "\u2014"
-# Status-matrix suites whose rows are test cases rather than hosts.
+# Communication suites whose status-matrix rows are test cases rather than hosts; keep in step with
+# SUITE_IDS_BY_AREA in areas.py.
 NON_HOST_SUITES = frozenset({"ib_perf_bw_test", "mori_benchmark_test"})
 MAX_ITEMS_IN_MESSAGE = 5
 _MIN_KINDS = ("min", "min_tok_s", "min_ratio")
