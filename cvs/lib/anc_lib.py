@@ -431,7 +431,7 @@ def _resolved_env_vars(orch, cluster_dict):
     callers, and the orchestrator fakes in the unit tests.
     '''
     config = getattr(orch, "config", None)
-    if config is not None and callable(getattr(config, "get", None)):
+    if config is not None and hasattr(config, "get"):
         return config.get("env_vars")
     return (cluster_dict or {}).get("env_vars")
 
@@ -485,6 +485,52 @@ def _cluster_path_addition(name, value):
     elif text.startswith(marker + ":"):
         text = text[len(marker) + 1 :]
     return ":".join(part for part in text.split(":") if part and part != marker)
+
+
+def _merge_path_assignment(name, value):
+    '''
+    Build the capture lines and the ``env`` argument for one merged search path.
+
+    Separate from _sudo_env_forward because this is where the shell text gets
+    dense -- a Python f-string emitting shell parameter expansion -- and reading
+    it next to the plain forward-by-name case made neither clear.
+
+    Returns:
+      tuple[list[str], str]: the prelude lines that read root's own value, and
+      the single ``env`` argument built from it. Both are empty when the entry
+      adds nothing of its own (``"PATH": "$PATH"``), so the caller emits nothing.
+    '''
+    addition = _cluster_path_addition(name, value)
+    if not addition:
+        return [], ""
+
+    captured = f"{_SUDO_CAPTURE_PREFIX}{name}"
+    # "|| true" so a sudo/printenv refusal degrades to an empty capture rather
+    # than leaving a stray non-zero status mid-command.
+    capture = [f"{captured}=$(sudo -n printenv {name} 2>/dev/null || true)"]
+    quoted = shlex.quote(addition)
+
+    if name not in _SUDO_CAPTURE_CHECKED_VARS:
+        # Root legitimately has no LD_LIBRARY_PATH (sudo strips LD_*) or
+        # PYTHONPATH, so an empty capture here is normal and the configured
+        # entries simply become the whole value.
+        return capture, f'{name}="${{{captured}}}${{{captured}:+:}}"{quoted}'
+
+    # Root ALWAYS has this one (sudoers secure_path), so an empty capture means
+    # the read was refused, not that root had nothing. Assigning anyway would
+    # hand root a PATH of just these few entries -- strictly worse than the
+    # replace this exists to prevent, and severe enough that even /bin/sh stops
+    # resolving. Emit no assignment at all instead, so root keeps secure_path
+    # and only the configured addition is lost (with a warning).
+    token = f"{_SUDO_ARG_PREFIX}{name}"
+    capture.append(
+        f'if [ -n "${captured}" ]; then {token}="{name}=${{{captured}}}:"{quoted}; '
+        f'else {token}=""; echo "{SUDO_ENV_CAPTURE_FAILED}={name}"; fi'
+    )
+    # Renders as ${__cvs_arg_PATH:+"$__cvs_arg_PATH"}: the whole argument
+    # disappears when the capture failed, rather than expanding to an empty one,
+    # which `env` would read as setting PATH to "".
+    return capture, f'${{{token}:+"${token}"}}'
 
 
 def _sudo_env_forward(env_vars):
@@ -559,38 +605,16 @@ def _sudo_env_forward(env_vars):
     prelude_parts = []
     assignments = []
     for name, value in env_vars.items():
-        if value is None or not str(value).strip():
+        # _env_vars_problem has already rejected every non-string value, None
+        # included, so only a blank one is left to skip here.
+        if not value.strip():
             continue
 
         if name in _SUDO_MERGE_PATH_VARS:
-            addition = _cluster_path_addition(name, value)
-            if not addition:
-                continue
-            captured = f"{_SUDO_CAPTURE_PREFIX}{name}"
-            # "|| true" so a sudo/printenv refusal degrades to an empty capture
-            # rather than leaving a stray non-zero status mid-command.
-            prelude_parts.append(f"{captured}=$(sudo -n printenv {name} 2>/dev/null || true)")
-            quoted = shlex.quote(addition)
-
-            if name in _SUDO_CAPTURE_CHECKED_VARS:
-                # Root ALWAYS has this one (sudoers secure_path), so an empty
-                # capture means the read was refused, not that root had nothing.
-                # Assigning anyway would hand root a PATH of just these few
-                # entries -- strictly worse than the replace this exists to
-                # prevent, and severe enough that even /bin/sh stops resolving.
-                # Emit no assignment at all instead, so root keeps secure_path
-                # and only the configured addition is lost (with a warning).
-                token = f"{_SUDO_ARG_PREFIX}{name}"
-                prelude_parts.append(
-                    f'if [ -n "${captured}" ]; then {token}="{name}=${{{captured}}}:"{quoted}; '
-                    f'else {token}=""; echo "{SUDO_ENV_CAPTURE_FAILED}={name}"; fi'
-                )
-                assignments.append(f'${{{token}:+"${token}"}}')
-            else:
-                # Root legitimately has no LD_LIBRARY_PATH (sudo strips LD_*) or
-                # PYTHONPATH, so an empty capture here is normal and the
-                # configured entries simply become the whole value.
-                assignments.append(f'{name}="${{{captured}}}${{{captured}:+:}}"{quoted}')
+            capture, assignment = _merge_path_assignment(name, value)
+            if assignment:
+                prelude_parts.extend(capture)
+                assignments.append(assignment)
         else:
             assignments.append(f'{name}="${name}"')
 
