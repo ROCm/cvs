@@ -165,25 +165,30 @@ def _stop_agfhc(orch, config_dict):
 def _stop_agfhc_if_interrupted(orch, config_dict):
     """Stop agfhc on the nodes when the run is interrupted or fails while a recipe is running.
 
-    SIGTERM becomes SystemExit for the duration, so a scheduler cancelling the run gets
-    the same cleanup as Ctrl-C. SIGKILL of the CVS process cannot be caught.
+    While SIGTERM has its default action, it becomes SystemExit for the duration, so a
+    scheduler cancelling the run gets the same cleanup as Ctrl-C. A handler already
+    installed, such as a managed run's, is kept: replacing it would turn that run's clean
+    shutdown into a failed test. SIGKILL of the CVS process cannot be caught.
     """
 
     def _terminate(signum, _frame):
         raise SystemExit(128 + signum)
 
-    try:
-        previous = signal.signal(signal.SIGTERM, _terminate)
-    except ValueError:
-        previous = None
+    installed = False
+    if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
+        try:
+            signal.signal(signal.SIGTERM, _terminate)
+            installed = True
+        except ValueError:
+            pass
     try:
         yield
     except BaseException:
         _stop_agfhc(orch, config_dict)
         raise
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+        if installed:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _run_agfhc_recipe(
