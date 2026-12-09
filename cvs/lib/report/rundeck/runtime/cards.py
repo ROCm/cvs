@@ -80,6 +80,11 @@ def graded_heat_class(value, threshold):
     it would fall past all three bands and land on the healthy colour, which
     is the most misleading answer available. The same holds for a NaN
     threshold, and for the infinities.
+
+    The three upper bands split the threshold-to-100 span evenly, so the
+    cutpoints move with the threshold rather than being fixed percentages.
+    At the common threshold of 90: g1 below 90, g2 to 93.3, g3 to 96.7, g4
+    above. At a threshold of 60 the same bands are 60, 73.3 and 86.7 wide.
     """
     if not math.isfinite(value) or not math.isfinite(threshold):
         return None
