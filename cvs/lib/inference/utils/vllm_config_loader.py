@@ -108,15 +108,6 @@ def parse_run_cell(key):
     return RunCell(key, **parse_cell_key(key))
 
 
-def _refuse_false(flags, section, allowed=frozenset()):
-    for name, value in flags.items():
-        if name in allowed:
-            if not isinstance(value, bool):
-                raise ValueError(f"{section}.{name} must be true or false")
-        elif value is False:
-            raise ValueError(f"{section}.{name}=false is ambiguous; omit it or use the option's negative flag")
-
-
 def _check_disaggregation(self):
     server = self.server_params
     ports = [server.port, server.prefill_port, server.decode_port]
@@ -129,7 +120,7 @@ def _check_disaggregation(self):
         section = f"server_params.{name}_engine_args"
         role_args = getattr(server, f"{name}_engine_args")
         check_flags(role_args, section, reserved)
-        _refuse_false(role_args, section)
+        refuse_false(role_args, section)
     # Only the ports of the connector kv_transfer_backend names are checked: the other connectors' ports keep their
     # defaults and are never opened, so checking them would reject valid configs.
     connector = connector_of(server)
