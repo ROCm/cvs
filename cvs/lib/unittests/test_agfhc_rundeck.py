@@ -253,5 +253,26 @@ class TestRecordVersionCheck(unittest.TestCase):
         self.assertEqual(results["groups"]["version_check"]["nodes"]["n1"]["status"], "fail")
 
 
+class TestTimeoutVerdict(unittest.TestCase):
+    def test_timed_out_node_fails_with_timeout_summary(self):
+        out = "Log directory: /root/l\nABORT: Timeout Error in Host: n1\n"
+        status, items, summary = agfhc_rundeck.classify_output(out)
+        self.assertEqual(status, "fail")
+        self.assertEqual(summary, "TIMEOUT")
+        self.assertIn("timeout", [item["name"] for item in items])
+
+    def test_timeout_is_recorded_per_node_in_the_group(self):
+        results = {}
+        agfhc_rundeck.record_outputs(
+            results,
+            "hbm_lvl5",
+            {"n1": "ABORT: Timeout Error in Host: n1\n", "n2": _SUCCESS},
+        )
+        nodes = results["groups"]["hbm_lvl5"]["nodes"]
+        self.assertEqual(nodes["n1"]["status"], "fail")
+        self.assertEqual(nodes["n1"]["items_summary"], "TIMEOUT")
+        self.assertEqual(nodes["n2"]["status"], "pass")
+
+
 if __name__ == "__main__":
     unittest.main()

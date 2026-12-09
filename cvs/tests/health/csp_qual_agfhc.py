@@ -7,8 +7,10 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import pytest
 
+import contextlib
 import re
 import shlex
+import signal
 import time
 import json
 
@@ -16,8 +18,15 @@ from cvs.lib.utils_lib import *
 from cvs.lib.verify_lib import *
 
 from cvs.lib import agfhc_rundeck, globals
-from cvs.lib.agfhc_cmd import agfhc_command, probe_is_writable, writable_dir_commands
-from cvs.lib.agfhc_results import classify_results_json
+from cvs.lib.agfhc_cmd import (
+    agfhc_command,
+    probe_is_writable,
+    recipe_timeout,
+    stop_command,
+    validate_recipe_timeouts,
+    writable_dir_commands,
+)
+from cvs.lib.agfhc_results import classify_results_json, timed_out_nodes
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 
 log = globals.log
@@ -93,12 +102,17 @@ def config_dict(config_file, cluster_dict):
     Returns:
       dict: The 'agfhc' configuration map with keys like 'path', 'package_path', durations, etc.
     """
+    return _load_agfhc_config(config_file, cluster_dict)
+
+
+def _load_agfhc_config(config_file, cluster_dict):
     with open(config_file) as json_file:
         config_dict_t = json.load(json_file)
     config_dict = config_dict_t['agfhc']
 
     # Resolve path placeholders like {user-id}, {home-mount-dir}, etc.
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)
+    validate_recipe_timeouts(config_dict)
 
     log.info("%s", config_dict)
     return config_dict
@@ -136,20 +150,65 @@ def _capture_agfhc_rundeck(agfhc_res_dict, cluster_dict, group, out_dict, record
         log.warning("AGFHC '%s': could not capture Run Deck results: %s", group, exc)
 
 
-def _build_agfhc_cmd(orch, path, args, env=None):
+def _build_agfhc_cmd(orch, path, args, env=None, timeout=None):
     """Build an AGFHC CLI invocation with Spur/container-safe sudo."""
-    return agfhc_command(_payload_sudo_prefix(orch), path, args, env)
+    return agfhc_command(_payload_sudo_prefix(orch), path, args, env, timeout)
 
 
-def _run_agfhc_recipe(orch, config_dict, args, timeout, stage, out_name, agfhc_res_dict, cluster_dict, lifecycle):
+def _stop_agfhc(orch, config_dict):
+    """Stop agfhc on every node. Neither a timed-out nor an interrupted run stops it on its own."""
+    try:
+        orch.exec(stop_command(_payload_sudo_prefix(orch), config_dict['path']), timeout=60)
+    except Exception as exc:
+        log.warning('Could not stop agfhc, it may still be running on the nodes: %s', exc)
+
+
+@contextlib.contextmanager
+def _stop_agfhc_if_interrupted(orch, config_dict):
+    """Stop agfhc on the nodes when the run is interrupted or fails while a recipe is running.
+
+    SIGTERM becomes SystemExit for the duration, so a scheduler cancelling the run gets
+    the same cleanup as Ctrl-C. SIGKILL of the CVS process cannot be caught.
+    """
+
+    def _terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    try:
+        previous = signal.signal(signal.SIGTERM, _terminate)
+    except ValueError:
+        previous = None
+    try:
+        yield
+    except BaseException:
+        _stop_agfhc(orch, config_dict)
+        raise
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def _run_agfhc_recipe(
+    orch, config_dict, args, default_timeout, stage, out_name, agfhc_res_dict, cluster_dict, lifecycle
+):
     path = config_dict['path']
     log_dir = config_dict['log_dir']
+    timeout = recipe_timeout(config_dict, stage, default_timeout)
     log_path = shlex.quote(f'{log_dir}/{out_name}')
-    cmd = _build_agfhc_cmd(orch, path, f'{args} --simple-output -o {log_path}', config_dict.get('env'))
-    with timed_stage(lifecycle, stage):
+    cmd = _build_agfhc_cmd(orch, path, f'{args} --simple-output -o {log_path}', config_dict.get('env'), timeout=timeout)
+    with timed_stage(lifecycle, stage), _stop_agfhc_if_interrupted(orch, config_dict):
         out_dict = orch.exec(cmd, timeout=timeout)
-    scan_agfc_results(out_dict)
-    results_json = get_log_results(orch, out_dict)
+    timed_out = timed_out_nodes(out_dict)
+    if timed_out:
+        _stop_agfhc(orch, config_dict)
+        for node in timed_out:
+            fail_test(
+                f'TIMEOUT: AGFHC {stage} did not finish within {timeout}s on node {node}; '
+                f'agfhc was stopped on the nodes. Raise agfhc.recipe_timeouts.{stage} if the recipe needs longer'
+            )
+    finished = {node: text for node, text in out_dict.items() if node not in timed_out}
+    scan_agfc_results(finished)
+    results_json = get_log_results(orch, finished)
     print_test_output(log, out_dict)
     _capture_agfhc_rundeck(agfhc_res_dict, cluster_dict, stage, out_dict, results_json=results_json)
     update_test_result()
@@ -291,7 +350,7 @@ def test_all_lvl5(orch, config_dict, agfhc_res_dict, cluster_dict, lifecycle):
     )
 
 
-# 1 iteration = 2 hrs with i=2
+# Each level-5 HBM recipe takes about 90 min on MI355X; the CSP flow needs 10-12 hrs
 @pytest.mark.dependency(depends=["test_version_check"])
 def test_agfhc_hbm_lvl5(orch, config_dict, agfhc_res_dict, cluster_dict, lifecycle):
     """
@@ -307,7 +366,7 @@ def test_agfhc_hbm_lvl5(orch, config_dict, agfhc_res_dict, cluster_dict, lifecyc
         orch,
         config_dict,
         '-r hbm_lvl5:i=2',
-        (60 * 60 * 10) + 60,
+        (60 * 60 * 12) + 60,
         'hbm_lvl5',
         'test_agfhc_hbm_lvl5',
         agfhc_res_dict,

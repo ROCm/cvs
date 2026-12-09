@@ -1,11 +1,16 @@
 """Unit tests for Spur/container sudo handling in AGFHC health."""
 
 import importlib.util
+import json
+import os
+import signal
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from cvs.core.runtimes.docker import DockerRuntime
+from cvs.lib.agfhc_cmd import RECIPE_NAMES
 
 
 def _load(name, relative):
@@ -279,7 +284,7 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
                 orch,
                 {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/$logs'},
                 '-r hbm',
-                30,
+                3600,
                 'hbm',
                 'out',
                 {},
@@ -289,6 +294,174 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
         cmd = orch.exec.call_args.args[0]
         self.assertIn('/tmp/$logs/out', cmd)
         self.assertNotIn('-o /tmp/$logs/out', cmd)
+
+    def _run_recipe(self, orch, config, **patches):
+        with (
+            patch.object(csp_qual, 'scan_agfc_results') as scan,
+            patch.object(csp_qual, 'get_log_results', return_value={}) as results,
+            patch.object(csp_qual, 'print_test_output'),
+            patch.object(csp_qual, '_capture_agfhc_rundeck') as capture,
+            patch.object(csp_qual, 'update_test_result'),
+            patch.object(csp_qual, 'fail_test') as fail,
+            patch.object(csp_qual, 'timed_stage') as timed,
+        ):
+            timed.return_value.__enter__ = MagicMock(return_value=None)
+            timed.return_value.__exit__ = MagicMock(return_value=False)
+            csp_qual._run_agfhc_recipe(orch, config, '-r hbm', 3600, 'hbm', 'out', {}, {}, MagicMock())
+        return scan, results, capture, fail
+
+    def test_configured_recipe_timeout_replaces_the_default(self):
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        orch.exec.return_value = {'host1': 'return code AGFHC_SUCCESS\n'}
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l', 'recipe_timeouts': {'hbm': 7200}}
+        self._run_recipe(orch, config)
+        self.assertEqual(orch.exec.call_args.kwargs['timeout'], 7200)
+
+    def test_timeout_stops_agfhc_and_fails_with_a_timeout_message(self):
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = 'sudo -n '
+        orch.exec.side_effect = [
+            {'host1': 'ABORT: Timeout Error in Host: host1\n', 'host2': 'return code AGFHC_SUCCESS\n'},
+            {'host1': '', 'host2': ''},
+        ]
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        scan, results, capture, fail = self._run_recipe(orch, config)
+        stop_cmd = orch.exec.call_args_list[1].args[0]
+        self.assertTrue(stop_cmd.startswith('sudo -n bash -c '))
+        self.assertIn('pgrep -f', stop_cmd)
+        fail.assert_called_once()
+        message = fail.call_args.args[0]
+        self.assertIn('TIMEOUT', message)
+        self.assertIn('host1', message)
+        self.assertIn('agfhc.recipe_timeouts.hbm', message)
+        self.assertEqual(list(scan.call_args.args[0]), ['host2'])
+        self.assertEqual(list(results.call_args.args[1]), ['host2'])
+        self.assertEqual(list(capture.call_args.args[3]), ['host1', 'host2'])
+
+    def test_failed_cleanup_is_logged_not_raised(self):
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        orch.exec.side_effect = [
+            {'host1': 'ABORT: Timeout Error in Host: host1\n'},
+            RuntimeError('ssh dropped'),
+        ]
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        with patch.object(csp_qual.log, 'warning') as warn:
+            _scan, _results, _capture, fail = self._run_recipe(orch, config)
+        warn.assert_called_once()
+        fail.assert_called_once()
+
+    def test_clean_run_does_not_stop_agfhc(self):
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        orch.exec.return_value = {'host1': 'return code AGFHC_SUCCESS\n'}
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        scan, _results, _capture, fail = self._run_recipe(orch, config)
+        orch.exec.assert_called_once()
+        fail.assert_not_called()
+        self.assertEqual(list(scan.call_args.args[0]), ['host1'])
+
+    def test_recipe_names_match_the_stages_the_suite_runs(self):
+        recipe_tests = [
+            csp_qual.test_all_lvl5,
+            csp_qual.test_agfhc_hbm_lvl5,
+            csp_qual.test_agfhc_minihpl,
+            csp_qual.test_agfhc_xgmi_lvl1,
+            csp_qual.test_agfhc_pcie_lvl2,
+            csp_qual.test_agfhc_all_perf,
+        ]
+        stages = []
+        with patch.object(csp_qual, '_run_agfhc_recipe') as run:
+            for recipe_test in recipe_tests:
+                recipe_test(MagicMock(), {}, {}, {}, MagicMock())
+                stages.append(run.call_args.args[4])
+        self.assertEqual(sorted(stages), sorted(RECIPE_NAMES))
+
+    def _write_config(self, agfhc_section):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        json.dump({'agfhc': agfhc_section}, handle)
+        handle.close()
+        return handle.name
+
+    def test_config_load_rejects_a_misspelled_recipe_before_any_recipe_runs(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'hbm_lvl_5': 3600}})
+        with self.assertRaises(ValueError) as ctx:
+            csp_qual._load_agfhc_config(path, {})
+        self.assertIn('hbm_lvl_5', str(ctx.exception))
+
+    def test_config_load_rejects_a_non_mapping_recipe_timeouts(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': [3600]})
+        with self.assertRaises(ValueError):
+            csp_qual._load_agfhc_config(path, {})
+
+    def test_config_load_rejects_a_bad_value_for_a_later_recipe(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'all_perf': 10}})
+        with self.assertRaises(ValueError) as ctx:
+            csp_qual._load_agfhc_config(path, {})
+        self.assertIn('agfhc.recipe_timeouts.all_perf', str(ctx.exception))
+
+    def test_config_load_accepts_valid_recipe_timeouts(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'hbm_lvl5': 43200}})
+        config = csp_qual._load_agfhc_config(path, {})
+        self.assertEqual(config['recipe_timeouts'], {'hbm_lvl5': 43200})
+
+    def _interrupted_orch(self, first_call):
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        orch.exec.side_effect = [first_call, {'host1': ''}]
+        return orch
+
+    def test_keyboard_interrupt_stops_agfhc_and_propagates(self):
+        orch = self._interrupted_orch(KeyboardInterrupt())
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        with self.assertRaises(KeyboardInterrupt):
+            self._run_recipe(orch, config)
+        self.assertEqual(orch.exec.call_count, 2)
+        self.assertIn('pgrep -f', orch.exec.call_args_list[1].args[0])
+
+    def test_transport_error_stops_agfhc_and_propagates(self):
+        orch = self._interrupted_orch(RuntimeError('orchestrator lost'))
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        with self.assertRaises(RuntimeError):
+            self._run_recipe(orch, config)
+        self.assertIn('pgrep -f', orch.exec.call_args_list[1].args[0])
+
+    def test_sigterm_stops_agfhc_and_the_handler_is_restored(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        calls = []
+
+        def exec_side_effect(cmd, **_kwargs):
+            calls.append(cmd)
+            if len(calls) == 1:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return {'host1': ''}
+
+        orch.exec.side_effect = exec_side_effect
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        with self.assertRaises(SystemExit):
+            self._run_recipe(orch, config)
+        self.assertEqual(len(calls), 2)
+        self.assertIn('pgrep -f', calls[1])
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+
+    def test_handler_is_restored_after_a_clean_run(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        orch = MagicMock()
+        orch.orchestrator_type = 'baremetal'
+        orch.sudo_prefix.return_value = ''
+        orch.exec.return_value = {'host1': 'return code AGFHC_SUCCESS\n'}
+        self._run_recipe(orch, {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'})
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
 
     def test_version_check_quotes_log_dir_for_ls(self):
         orch = MagicMock()
