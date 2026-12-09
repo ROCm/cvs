@@ -1,0 +1,30 @@
+# PyTorch Vision HF image: the rocAL image plus the Hugging Face training stack
+# W6 (HF Trainer with FSDP) needs. It builds on the rocAL image so every
+# workload runs on one ROCm and PyTorch stack.
+#
+# The base is the locally built rocAL image, not a registry image, so it has no
+# digest to pin; README.md has the build order and the image-ID comparison.
+ARG ROCAL_IMAGE=cvs/pytorch-rocal:rocm7.2.4-py3.12-torch2.10-rocal2.5.0
+FROM ${ROCAL_IMAGE}
+
+# Trainer step accounting and loss reporting change between releases.
+ARG TRANSFORMERS_VERSION=4.57.1
+ARG ACCELERATE_VERSION=1.10.1
+ARG DATASETS_VERSION=4.0.0
+
+# The last command asserts each installed version, so a wrong pin fails the build.
+RUN python -m pip install --no-cache-dir \
+        "transformers==${TRANSFORMERS_VERSION}" \
+        "accelerate==${ACCELERATE_VERSION}" \
+        "datasets==${DATASETS_VERSION}" \
+    && python -c "\
+from importlib.metadata import version;\
+from torch.distributed.fsdp import FullyShardedDataParallel;\
+from transformers import Trainer, ViTForImageClassification;\
+pins = {'transformers': '${TRANSFORMERS_VERSION}', 'accelerate': '${ACCELERATE_VERSION}', 'datasets': '${DATASETS_VERSION}'};\
+wrong = {name: version(name) for name, pin in pins.items() if version(name) != pin};\
+assert not wrong, wrong;\
+print(pins)"
+
+LABEL org.opencontainers.image.source="https://github.com/ROCm/cvs"
+LABEL org.opencontainers.image.version="rocm7.2.4-py3.12-torch2.10-hf"

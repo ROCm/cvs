@@ -1,0 +1,53 @@
+# PyTorch Vision tasks image: the HF image plus what the detection, Vision Mamba
+# and ViT fine-tune workloads need. scipy runs DETR's Hungarian matcher and
+# pycocotools scores COCO mAP; timm builds DETR's backbone; mamba_ssm provides
+# the Vision Mamba selective-scan kernels. SegFormer and Qwen2.5-VL need only
+# what the HF image carries.
+#
+# The base is the locally built HF image, not a registry image, so it has no
+# digest to pin; README.md has the build order and the image-ID comparison.
+ARG HF_IMAGE=cvs/pytorch-vision-hf:rocm7.2.4-py3.12-torch2.10-hf
+FROM ${HF_IMAGE}
+
+ARG TIMM_VERSION=1.0.20
+ARG PYCOCOTOOLS_VERSION=2.0.10
+ARG EINOPS_VERSION=0.8.2
+ARG SCIPY_VERSION=1.17.1
+# Upstream main: the last release (2.2.6.post3) does not build on ROCm 7,
+# which made rocprim::warp_size() non-constexpr.
+ARG MAMBA_COMMIT=e9594ce1c732d97440f0332fdc43170a2294dbfa
+ARG PYTORCH_ROCM_ARCH=gfx942
+# Parallel compile jobs for the Mamba kernels; each job can take several GB of RAM.
+ARG MAX_JOBS=64
+
+RUN python -m pip install --no-cache-dir \
+        "timm==${TIMM_VERSION}" \
+        "pycocotools==${PYCOCOTOOLS_VERSION}" \
+        "einops==${EINOPS_VERSION}" \
+        "scipy==${SCIPY_VERSION}"
+
+# MAMBA_KEEP_CUDA_BUILD keeps the Mamba-1 selective_scan extension, which
+# Vision Mamba uses; without it upstream builds only the Triton Mamba-2 path.
+# HIP_ARCHITECTURES is required because docker build has no GPU for
+# --offload-arch=native to probe.
+RUN git clone --filter=blob:none https://github.com/state-spaces/mamba.git /tmp/mamba \
+    && cd /tmp/mamba && git checkout "${MAMBA_COMMIT}" \
+    && test "$(git rev-parse HEAD)" = "${MAMBA_COMMIT}" \
+    && PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH}" HIP_ARCHITECTURES="${PYTORCH_ROCM_ARCH}" MAMBA_FORCE_BUILD=TRUE \
+        MAMBA_KEEP_CUDA_BUILD=TRUE MAX_JOBS="${MAX_JOBS}" \
+        python -m pip install --no-build-isolation --no-deps --no-cache-dir . \
+    && rm -rf /tmp/mamba
+
+# Asserts each pinned version, so a wrong pin fails the build. It imports the
+# compiled selective_scan_cuda kernels, not mamba_ssm, whose import needs a GPU.
+RUN python -c "\
+from importlib.metadata import version;\
+import torch, einops, selective_scan_cuda, timm, pycocotools, scipy;\
+from transformers import DetrForObjectDetection, SegformerForSemanticSegmentation, Qwen2_5_VLForConditionalGeneration;\
+pins = {'timm': '${TIMM_VERSION}', 'pycocotools': '${PYCOCOTOOLS_VERSION}', 'einops': '${EINOPS_VERSION}', 'scipy': '${SCIPY_VERSION}'};\
+wrong = {name: version(name) for name, pin in pins.items() if version(name) != pin};\
+assert not wrong, wrong;\
+print(pins, 'mamba_ssm', version('mamba_ssm'))"
+
+LABEL org.opencontainers.image.source="https://github.com/ROCm/cvs"
+LABEL org.opencontainers.image.version="rocm7.2.4-py3.12-torch2.10-tasks"
