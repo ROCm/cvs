@@ -16,6 +16,9 @@ class TestAcceptPlugin(unittest.TestCase):
     def parse(self, *argv):
         return self.root.parse_known_args(["accept", *argv])
 
+    def test_is_a_preview_command(self):
+        self.assertEqual(self.plugin.get_cli_status(), "preview")
+
     def test_flags_and_defaults(self):
         args, extra = self.parse("--manifest", "m.json", "--cluster_file", "c.json")
         self.assertEqual(extra, [])

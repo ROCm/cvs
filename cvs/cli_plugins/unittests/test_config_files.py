@@ -1,10 +1,12 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from cvs.cli_plugins import config_files
 
 
+@mock.patch.dict(os.environ, {"CVS_PREVIEW": "1"})
 class TestConfigFiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -91,6 +93,16 @@ class TestConfigFiles(unittest.TestCase):
         roots = config_files.filter_roots(config_files.find_config_roots(), "acceptance_manifest")
         self.assertEqual(roots, [self.manifest_root])
         self.assertIn("mi325x_acceptance_manifest_v1.json", config_files.list_config_files(roots[0], ""))
+
+    def test_acceptance_manifest_root_needs_cvs_preview(self):
+        with mock.patch.dict(os.environ, {"CVS_PREVIEW": ""}):
+            self.assertNotIn("acceptance_manifest", config_files.shown_root_names())
+            self.assertNotIn(self.manifest_root, config_files.find_config_roots())
+            self.assertEqual(
+                config_files.parse_scope("acceptance_manifest/mi325x_acceptance_manifest_v1.json"),
+                (None, "acceptance_manifest/mi325x_acceptance_manifest_v1.json"),
+            )
+        self.assertIn("acceptance_manifest", config_files.shown_root_names())
 
     def test_copy_acceptance_manifest(self):
         roots = config_files.filter_roots(config_files.find_config_roots(), "acceptance_manifest")

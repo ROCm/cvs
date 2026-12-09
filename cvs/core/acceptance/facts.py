@@ -18,7 +18,7 @@ import json
 import os
 from datetime import datetime, timezone
 
-from cvs.core.acceptance.launcher import run_cvs
+from cvs.core.acceptance.launcher import generator_environment, run_cvs
 
 FACTS_NAME = 'detected_config_inputs.json'
 TEMPLATE_NAME = 'detected_config_template.json'
@@ -127,7 +127,7 @@ def prepare_facts(attempt, cluster_file, golden_node=None, redetect=False, now=N
             command += ['--golden_node', golden_node]
         command += ['-o', workspace_file]
         print('Detecting the cluster facts: cvs ' + ' '.join(command), flush=True)
-        code = run_cvs(*command)
+        code = run_cvs(*command, env=generator_environment())
         if code != 0:
             raise FactsError(f'fact detection failed (exit {code}); see its output above')
 

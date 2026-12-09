@@ -52,7 +52,9 @@ class FactsCase(unittest.TestCase):
             json.dump(document, handle)
 
     def fake_cvs(self, code=0, verified=True):
-        def run(*args):
+        def run(*args, env=None):
+            if (env or {}).get('CVS_BETA') != '1':
+                raise AssertionError('cvs generate must run with CVS_BETA=1')
             self.calls.append(list(args))
             if code == 0:
                 node = args[args.index('--golden_node') + 1] if '--golden_node' in args else '10.0.0.1'

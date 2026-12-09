@@ -28,8 +28,6 @@ CVS provides the following top-level commands.
      - Run a test suite (wrapper over pytest).
    * - ``cvs consolidate-report``
      - Combine the Run Decks of many runs into one report zip.
-   * - ``cvs accept``
-     - Run an acceptance guide from an acceptance manifest (preview).
    * - ``cvs list``
      - List available tests.
    * - ``cvs monitor``
@@ -127,7 +125,7 @@ files. Subcommands: ``list-dirs``, ``list``, ``copy``.
 ``list-dirs [path]``
 --------------------
 
-List config directories grouped by category (``config_file_dirs:``, ``cluster_file_dirs:``, ``env_file_dirs:``, ``acceptance_manifest_dirs:``). Optional ``path`` scopes to a subtree (for example ``training``).
+List config directories grouped by category (``config_file_dirs:``, ``cluster_file_dirs:``, ``env_file_dirs:``). Optional ``path`` scopes to a subtree (for example ``training``).
 
 ``list [path]``
 ---------------

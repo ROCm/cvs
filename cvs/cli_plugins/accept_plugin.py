@@ -14,6 +14,9 @@ class AcceptPlugin(SubcommandPlugin):
     def get_name(self):
         return "accept"
 
+    def get_cli_status(self):
+        return "preview"
+
     def get_parser(self, subparsers):
         parser = subparsers.add_parser(
             "accept",
