@@ -14,10 +14,12 @@ adds a run of the suite with that config. A suite with no enabled requirement do
 The installers the planned suites need run first.
 '''
 
+import functools
 import os
 
+from cvs.cli_plugins.run_plugin import resolve_test_function_name, resolve_test_function_names
 from cvs.core.acceptance.installers import installers_for, installers_for_plan
-from cvs.core.acceptance.manifest import ManifestError
+from cvs.core.acceptance.manifest import WHOLE_SUITE, ManifestError, suite_modules
 
 # Tests a suite needs around the ones it is asked for: setup (containers, firewall, host and
 # network inventory, version checks) and the report built from the run. They run whenever the
@@ -36,8 +38,24 @@ SETUP_TESTS = {
         'test_teardown_containers',
     ),
 }
-# Their checks read the training run's results, so a partial selection would only skip them.
-WHOLE_SUITE_ONLY = ('jaxmaxtext_single', 'jaxmaxtext_distributed')
+# Tests that read the results another test publishes, so selecting one brings in the other.
+PREREQUISITES = {
+    'preflight_checks': {'test_node_smoke_tier2': ('test_node_smoke_tier1',)},
+}
+# Training, inference and benchmark suites launch a workload once and check it in later tests,
+# so a partial selection would only skip those checks; they always run whole.
+WHOLE_SUITE_PACKAGES = ('cvs.tests.training.', 'cvs.tests.inference.', 'cvs.tests.benchmark.')
+
+
+@functools.lru_cache(maxsize=None)
+def runs_whole(suite):
+    """True for a suite whose tests depend on a workload run earlier in the same suite."""
+    return suite_modules().get(suite, '').startswith(WHOLE_SUITE_PACKAGES)
+
+
+def resolved_tests(req):
+    """The requirement's test names as cvs run resolves them, so legacy names still match."""
+    return [test if test == WHOLE_SUITE else resolve_test_function_name(test) for test in req.tests]
 
 
 class SuiteRun:
@@ -56,34 +74,47 @@ class SuiteRun:
         self.skipped = skipped
         self.config = None
         self.selected = None
+        self.expected_cases = None
 
     @property
     def installers(self):
         return () if self.installer else installers_for(self.suite)
 
     @property
-    def tests(self):
-        """The tests the requirements of this run name, each once, in the order first named; None for the whole suite."""
-        if self.installer or self.suite in WHOLE_SUITE_ONLY or any(req.whole_suite for req in self.requirements):
-            return None
+    def named_tests(self):
+        """Every test the requirements of this run name, resolved, each once; checked even when the suite runs whole."""
         names = []
         for req in self.requirements:
-            names.extend(test for test in req.tests if test not in names)
+            names.extend(test for test in resolved_tests(req) if test != WHOLE_SUITE and test not in names)
         return names
 
     @property
+    def tests(self):
+        """The tests this run selects for its requirements, in the order first named; None for the whole suite."""
+        if self.installer or runs_whole(self.suite) or any(req.whole_suite for req in self.requirements):
+            return None
+        return self.named_tests
+
+    @property
     def setup_tests(self):
-        """The suite's setup and report tests this run adds to its selection; none for a whole-suite run."""
+        """The setup, report and prerequisite tests this run adds to its selection; none for a whole-suite run."""
         tests = self.tests
         if tests is None:
             return []
-        return [test for test in SETUP_TESTS.get(self.suite, ()) if test not in tests]
+        needed = list(SETUP_TESTS.get(self.suite, ()))
+        for test in tests:
+            needed.extend(PREREQUISITES.get(self.suite, {}).get(test, ()))
+        extra = []
+        for test in needed:
+            if test not in tests and test not in extra:
+                extra.append(test)
+        return extra
 
     @property
     def selection(self):
-        """Every test this run needs, or None for the whole suite; the collect step turns it into ``selected``."""
+        """Every test this run needs, with the companion tests cvs run adds; None for the whole suite."""
         tests = self.tests
-        return None if tests is None else tests + self.setup_tests
+        return None if tests is None else resolve_test_function_names(tests + self.setup_tests)
 
 
 class Plan:
@@ -138,8 +169,9 @@ class Plan:
         return '\n'.join(lines)
 
 
-def _run_name(suite, inputs, taken):
-    if suite not in taken:
+def _run_name(suite, inputs, default, taken):
+    """The bare suite name for the suite's own config, ``<suite>__<config stem>`` for any other."""
+    if inputs.config_file == default and suite not in taken:
         return suite
     stem = os.path.splitext(os.path.basename(inputs.config_file))[0]
     name, count = f'{suite}__{stem}', 2
@@ -154,18 +186,24 @@ def build_plan(manifest, skip_install=False):
     With ``skip_install`` the installers stay in the plan, to be reported as skipped, but need no
     inputs, because a cluster with the tools in place should not have to answer their fields.
     """
-    runs, names = {}, set()
+    runs, names, unconfigured = {}, set(), []
     for req in manifest.enabled_requirements:
-        inputs = manifest.suite_inputs[req.suite]
+        default = manifest.suite_inputs[req.suite]
+        inputs = default
         own = req.block.get('config_file')
-        if own and own != inputs.config_file:
-            inputs = inputs.with_config(own)
+        if own and own != default.config_file:
+            inputs = default.with_config(own)
+        if not inputs.config_file:
+            unconfigured.append(f'suite_inputs.{req.suite}: needs a config_file (for {req.req_id})')
+            continue
         key = (req.suite, os.path.realpath(inputs.config_path))
         if key not in runs:
-            name = _run_name(req.suite, inputs, names)
+            name = _run_name(req.suite, inputs, default.config_file, names)
             names.add(name)
             runs[key] = SuiteRun(req.suite, inputs, name=name)
         runs[key].requirements.append(req)
+    if unconfigured:
+        raise ManifestError(manifest.path, unconfigured)
     suites = list(runs.values())
     order = [run.suite for run in suites]
 

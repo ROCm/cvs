@@ -42,7 +42,7 @@ class FakeCvsRun:
         self.cases = cases or {}
         self.calls = []
 
-    def __call__(self, *args):
+    def __call__(self, *args, env=None):
         self.calls.append(args)
         suite = args[1]
         workspace = args[args.index('--workspace') + 1]
@@ -175,10 +175,10 @@ class TestExecutePlan(ExecuteCase):
     def test_a_suite_that_cannot_start_is_failed_and_the_run_goes_on(self):
         fake = FakeCvsRun()
 
-        def run(*args):
+        def run(*args, env=None):
             if args[1] == 'suite_a':
                 raise FileNotFoundError('cannot find the cvs command')
-            return fake(*args)
+            return fake(*args, env=env)
 
         execution = self.execute(run)
         record = execution.records[4]
@@ -186,6 +186,18 @@ class TestExecutePlan(ExecuteCase):
             (record.status, record.reason), (ex.FAILED, 'could not start cvs run: cannot find the cvs command')
         )
         self.assertEqual(execution.records[5].status, ex.PASSED)
+
+    def test_suites_run_without_pytest_addopts(self):
+        envs = []
+        fake = FakeCvsRun()
+
+        def run(*args, env=None):
+            envs.append(env)
+            return fake(*args, env=env)
+
+        with mock.patch.dict(os.environ, {'PYTEST_ADDOPTS': '-k nothing'}):
+            self.execute(run)
+        self.assertTrue(envs and all(env is not None and 'PYTEST_ADDOPTS' not in env for env in envs))
 
     def test_missing_results_are_none(self):
         execution = self.execute(FakeCvsRun(junit=False))

@@ -40,12 +40,6 @@ class TestParse(unittest.TestCase):
     def test_nothing_collected(self):
         self.assertEqual(cl.parse_collected('no tests collected in 0.00s\n'), [])
 
-    def test_environment_drops_pytest_addopts(self):
-        with mock.patch.dict(os.environ, {'PYTEST_ADDOPTS': '-q', 'KEEP': '1'}):
-            env = cl.collect_environment()
-        self.assertNotIn('PYTEST_ADDOPTS', env)
-        self.assertEqual(env['KEEP'], '1')
-
 
 class CollectCase(AcceptanceCase):
     def setUp(self):
@@ -131,11 +125,28 @@ class TestCheckSelections(CollectCase):
         _, out = self.check({'rccl_perf': (0, 'x.py::test_rccl_perf[all_reduce_perf]\n')})
         self.assertIn('note: rccl_perf has no ' + ', '.join(SETUP_TESTS['rccl_perf']), out)
 
-    def test_whole_suite_runs_are_not_collected(self):
-        self.plan.suites[0].requirements[0].tests[:] = ['*']
+    def test_a_run_that_names_no_test_is_not_collected(self):
+        for req in self.plan.suites[0].requirements:
+            req.tests[:] = ['*']
         self.check({'rccl_perf': (0, RCCL)})
         self.assertNotIn('suite_a', [call[0][1] for call in self.calls])
         self.assertIsNone(self.plan.suites[0].selected)
+
+    def test_names_next_to_a_whole_suite_are_still_checked(self):
+        self.plan.suites[0].requirements[0].tests[:] = ['*']
+        _, out = self.check({'rccl_perf': (0, RCCL)})
+        self.assertIn('suite_a', [call[0][1] for call in self.calls])
+        self.assertIsNone(self.plan.suites[0].selected)
+        self.assertNotIn('Selected suite_a', out)
+        with self.assertRaises(cl.CollectError) as ctx:
+            self.check({'suite_a': (0, 'x.py::test_a\n'), 'rccl_perf': (0, RCCL)})
+        self.assertIn('suite_a: test_b not collected', str(ctx.exception))
+
+    def test_expected_cases_are_the_collected_cases_of_the_selection(self):
+        self.check({'rccl_perf': (0, RCCL)})
+        self.assertIn('test_rccl_perf[all_reduce_perf]', self.rccl.expected_cases)
+        self.assertNotIn('test_rccl_perf[all_gather_perf]', self.rccl.expected_cases)
+        self.assertNotIn('test_rccl_perf_extra', self.rccl.expected_cases)
 
     def test_a_requirement_test_not_collected_stops(self):
         with self.assertRaises(cl.CollectError) as ctx:

@@ -46,6 +46,15 @@ def generator_environment():
     return {**os.environ, 'CVS_BETA': '1'}
 
 
+def pytest_environment():
+    """This environment without PYTEST_ADDOPTS, for the pytest runs cvs accept starts.
+
+    Options there would reach every collection and suite run: an extra -q changes the collected
+    output that is parsed, and a -k would leave cases out without failing anything.
+    """
+    return {key: value for key, value in os.environ.items() if key != 'PYTEST_ADDOPTS'}
+
+
 def run_cvs(*args, env=None):
     """Run ``cvs <args>`` with the console passed through and return its exit code.
 

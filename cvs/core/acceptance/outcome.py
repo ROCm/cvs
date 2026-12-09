@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ElementTree  # nosec B405 - parses only JUnit fi
 
 from cvs.core.acceptance.execute import INTERRUPTED, NOT_RUN, SKIPPED
 from cvs.core.acceptance.manifest import WHOLE_SUITE
+from cvs.core.acceptance.plan import resolved_tests
 
 CASE_PASSED, CASE_FAILED, CASE_ERROR, CASE_SKIPPED = 'passed', 'failed', 'error', 'skipped'
 # When pytest reports one name twice (a test that passed and then errored in teardown), the
@@ -54,7 +55,18 @@ def _case(element):
         time = 0.0
     if message and len(message) > MESSAGE_LIMIT:
         message = message[:MESSAGE_LIMIT] + '...'
-    return CaseResult(element.get('name', ''), outcome, message, time)
+    return CaseResult(case_name(element), outcome, message, time)
+
+
+def case_name(element):
+    """A test case's name as pytest collects it: ``Class::test[case]`` for a test in a class.
+
+    JUnit keeps the class only in ``classname`` (``package.module.Class``), so it is put back
+    in front of the name, the form the collect step lists and a manifest names.
+    """
+    name = element.get('name', '')
+    owner = (element.get('classname') or '').rsplit('.', 1)[-1]
+    return f'{owner}::{name}' if owner[:1].isupper() else name
 
 
 def read_junit(path):
@@ -101,8 +113,12 @@ class RequirementResult:
         self.run_time = 0.0
 
 
-def judge_requirement(req, record, cases):
-    """Judge ``req`` from its suite's run ``record`` and that run's JUnit ``cases``."""
+def judge_requirement(req, record, cases, expected=None):
+    """Judge ``req`` from its suite's run ``record`` and that run's JUnit ``cases``.
+
+    ``expected`` lists the cases the run's selection collected; one of them missing from the
+    results means it did not run, which fails the requirement rather than shrinking it.
+    """
     if not req.enabled:
         return RequirementResult(REQ_DISABLED, req.reason)
     if record is None or record.status in (NOT_RUN, SKIPPED):
@@ -113,11 +129,13 @@ def judge_requirement(req, record, cases):
         return RequirementResult(REQ_FAILED, f'{req.suite} wrote no result file (exit {record.exit_code})')
 
     result = RequirementResult(REQ_PASSED)
-    missing = []
-    for test in req.tests:
+    missing, did_not_run = [], []
+    expected = dict.fromkeys(expected or ())
+    for test in resolved_tests(req):
         names = matching(cases, test)
         if not names:
             missing.append(test)
+        did_not_run.extend(name for name in matching(expected, test) if name not in cases and name not in did_not_run)
         for name in names:
             case = cases[name]
             if name in result.test_results:
@@ -132,11 +150,14 @@ def judge_requirement(req, record, cases):
     for test in missing:
         result.test_results[test] = 'not collected'
         result.failure_messages[test] = f'{test} was not collected in {req.suite}'
+    for name in did_not_run:
+        result.test_results[name] = 'did not run'
+        result.failure_messages[name] = f'{name} was collected for this run but has no result'
 
     if record.exit_code not in NORMAL_EXITS:
         result.status = REQ_FAILED
         result.reason = f'{req.suite} ended abnormally (exit {record.exit_code}); its results may be incomplete'
-    elif missing or result.verdict[CASE_FAILED] or result.verdict[CASE_ERROR]:
+    elif missing or did_not_run or result.verdict[CASE_FAILED] or result.verdict[CASE_ERROR]:
         result.status = REQ_FAILED
     elif result.verdict[CASE_SKIPPED]:
         result.status = REQ_SKIPPED
@@ -175,8 +196,17 @@ def judge(plan, execution):
     for req in plan.manifest.requirements:
         run = plan.run_of(req)
         name = run.name if run else None
-        results[req.req_id] = judge_requirement(req, records.get(name), cases.get(name))
+        expected = run.expected_cases if run else None
+        results[req.req_id] = judge_requirement(req, records.get(name), cases.get(name), expected)
     return Judgement(results, cases, outcomes)
+
+
+def guide_requirement_ids(manifest):
+    """The requirements of the guide: the canonical manifest's, so deleting one from a copy does not shrink the guide."""
+    if manifest.canonical is None:
+        return [req.req_id for req in manifest.requirements]
+    blocks = manifest.canonical.data.get('guide_requirements', {})
+    return [req_id for req_id in blocks if not req_id.startswith('_')]
 
 
 def gate(manifest, results):
@@ -195,8 +225,13 @@ def readiness(manifest, results):
     statuses = [results[req.req_id].status for req in manifest.requirements]
     enabled = sum(1 for req in manifest.requirements if req.enabled)
     passed = statuses.count(REQ_PASSED)
+    guide = guide_requirement_ids(manifest)
+    passed_in_guide = sum(1 for req_id in guide if req_id in results and results[req_id].status == REQ_PASSED)
+    coverage = None
+    if not manifest.is_custom:
+        coverage = round(100.0 * passed_in_guide / len(guide), 1) if guide else 0.0
     counts = {
-        'requirements_in_guide': len(statuses),
+        'requirements_in_guide': len(guide),
         'requirements_enabled': enabled,
         'requirements_passed': passed,
         'requirements_failed': statuses.count(REQ_FAILED),
@@ -204,10 +239,10 @@ def readiness(manifest, results):
         'requirements_not_run': statuses.count(REQ_NOT_RUN),
         'requirements_disabled': statuses.count(REQ_DISABLED),
         'readiness_pct': round(100.0 * passed / enabled, 1) if enabled else 0.0,
-        'guide_coverage_pct': None if manifest.is_custom else round(100.0 * passed / len(statuses), 1),
+        'guide_coverage_pct': coverage,
     }
     display = f'{passed}/{enabled} enabled requirements passed'
     if not manifest.is_custom:
-        display += f' ({passed} of {len(statuses)} in the guide)'
+        display += f' ({passed_in_guide} of {len(guide)} in the guide)'
     counts['display'] = display
     return counts

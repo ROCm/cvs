@@ -68,6 +68,13 @@ class TestReadJunit(unittest.TestCase):
         )
         self.assertEqual(cases['test_a'].time, 1.5)
 
+    def test_a_test_in_a_class_keeps_its_class(self):
+        path = self.write(
+            '<testsuite><testcase classname="cvs.tests.anc.anc_installation.TestInstall" name="test_step[a]"/>'
+            '<testcase classname="cvs.tests.anc.anc_installation" name="test_plain"/></testsuite>'
+        )
+        self.assertEqual(list(oc.read_junit(path)), ['TestInstall::test_step[a]', 'test_plain'])
+
     def test_failure_text_when_no_message(self):
         path = self.write('<testsuite><testcase name="t"><failure>assert 1 == 2</failure></testcase></testsuite>')
         self.assertEqual(oc.read_junit(path)['t'].message, 'assert 1 == 2')
@@ -174,6 +181,18 @@ class TestJudgeRequirement(unittest.TestCase):
         )
         self.assertEqual((result.status, result.verdict['passed']), (oc.REQ_PASSED, 2))
         self.assertEqual(oc.judge_requirement(FakeReq(['*']), FakeRecord(), {}).status, oc.REQ_FAILED)
+
+    def test_a_legacy_name_is_judged_by_the_name_cvs_run_uses(self):
+        result = oc.judge_requirement(
+            FakeReq(['test_node_smoke']), FakeRecord(), cases_of(('test_node_smoke_tier1', 'passed', None))
+        )
+        self.assertEqual(result.status, oc.REQ_PASSED)
+
+    def test_a_collected_case_with_no_result_fails(self):
+        cases = cases_of(('t[a]', 'passed', None))
+        result = oc.judge_requirement(FakeReq(['t']), FakeRecord(), cases, expected=['t[a]', 't[b]'])
+        self.assertEqual(result.status, oc.REQ_FAILED)
+        self.assertEqual(result.test_results['t[b]'], 'did not run')
 
     def test_a_case_named_twice_counts_once(self):
         cases = cases_of(('t[a]', 'passed', None))
@@ -292,6 +311,20 @@ class TestJudgePlan(AcceptanceCase):
         counts = oc.readiness(manifest, judgement.results)
         self.assertEqual(counts['guide_coverage_pct'], 66.7)
         self.assertEqual(counts['display'], '2/2 enabled requirements passed (2 of 3 in the guide)')
+
+    def test_guide_coverage_counts_the_canonical_requirements(self):
+        manifest = self.manifest()
+
+        class Canonical:
+            data = {'guide_requirements': {'R-1': {}, 'R-2': {}, 'R-3': {}, 'R-9': {}, '_note': {}}}
+
+        manifest.canonical, manifest.guide_version = Canonical(), 'AMD-UNIT@1'
+        plan = build_plan(manifest)
+        judgement = oc.judge(plan, self.execution(plan, [('test_a', 'passed', None), ('test_b', 'passed', None)]))
+        counts = oc.readiness(manifest, judgement.results)
+        self.assertEqual((counts['requirements_in_guide'], counts['guide_coverage_pct']), (4, 50.0))
+        Canonical.data = {'guide_requirements': {}}
+        self.assertEqual(oc.readiness(manifest, judgement.results)['guide_coverage_pct'], 0.0)
 
     def test_nothing_enabled(self):
         data = base_manifest()

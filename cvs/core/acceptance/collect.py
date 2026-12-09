@@ -16,7 +16,7 @@ them. A name that is not collected stops the run before anything starts.
 import os
 import re
 
-from cvs.core.acceptance.launcher import capture_cvs
+from cvs.core.acceptance.launcher import capture_cvs, pytest_environment
 from cvs.core.acceptance.outcome import matching
 
 COLLECT_OK = (0, 5)
@@ -35,14 +35,19 @@ class Collected:
         self.run = run
         self.names = names
         found = dict.fromkeys(names)
-        self.missing = [test for test in run.tests if not matching(found, test)]
+        self.missing = [test for test in run.named_tests if not matching(found, test)]
         self.missing_setup = [test for test in run.setup_tests if not matching(found, test)]
+        self.selected = None
+        self.expected_cases = None
+        if run.selection is None:
+            return
         planned = [t for t in run.selection if not ('[' in t and t.split('[', 1)[0] in run.selection)]
         self.selected = []
         for name in names:
             for test in planned:
                 if test not in self.selected and name in matching({name: None}, test):
                     self.selected.append(test)
+        self.expected_cases = [name for name in names if any(matching({name: None}, t) for t in planned)]
 
 
 def collect_command(run, attempt, cluster_file):
@@ -64,11 +69,6 @@ def collect_command(run, attempt, cluster_file):
     ]
 
 
-def collect_environment():
-    """The environment for collection, without PYTEST_ADDOPTS: an extra -q there changes the output parsed."""
-    return {key: value for key, value in os.environ.items() if key != 'PYTEST_ADDOPTS'}
-
-
 def parse_collected(output):
     """The test names (with parameters) in ``pytest --collect-only -q`` output, in order."""
     names = []
@@ -80,22 +80,24 @@ def parse_collected(output):
 
 
 def check_selections(plan, attempt, cluster_file):
-    """Collect every selecting run of ``plan``, set its ``selected`` tests and return ``{run name: Collected}``.
+    """Collect every run of ``plan`` that selects or names tests; set its ``selected`` tests and expected cases.
 
-    Raise CollectError when collection fails or a test a requirement names is not collected.
+    A run that runs its whole suite is still collected when a requirement names tests, so a
+    mistyped name stops the run now rather than after hours. Raise CollectError when collection
+    fails or a named test is not collected.
     """
     collected, problems = {}, []
     for run in plan.suites:
-        if run.selection is None:
+        if run.selection is None and not run.named_tests:
             continue
-        code, output = capture_cvs(*collect_command(run, attempt, cluster_file), env=collect_environment())
+        code, output = capture_cvs(*collect_command(run, attempt, cluster_file), env=pytest_environment())
         if code not in COLLECT_OK:
             tail = '\n'.join(output.strip().splitlines()[-OUTPUT_TAIL_LINES:])
             problems.append(f'{run.name}: collecting its tests failed (exit {code}):\n{tail}')
             continue
         result = Collected(run, parse_collected(output))
         collected[run.name] = result
-        run.selected = result.selected
+        run.selected, run.expected_cases = result.selected, result.expected_cases
         if result.missing:
             problems.append(
                 f'{run.name}: {", ".join(result.missing)} not collected with {run.inputs.config_file}; '
@@ -103,7 +105,8 @@ def check_selections(plan, attempt, cluster_file):
             )
         if result.missing_setup:
             print(f'  note: {run.name} has no {", ".join(result.missing_setup)}; it runs without it', flush=True)
-        print(f'Selected {run.name}: {", ".join(result.selected)}', flush=True)
+        if result.selected is not None:
+            print(f'Selected {run.name}: {", ".join(result.selected)}', flush=True)
     if problems:
         raise CollectError('\n'.join(problems))
     return collected
