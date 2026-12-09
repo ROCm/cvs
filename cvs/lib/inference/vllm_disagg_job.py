@@ -1,7 +1,4 @@
 '''
-Copyright 2026 Advanced Micro Devices, Inc.
-All rights reserved.
-
 Disaggregated prefill/decode vLLM benchmark job.
 
 The first group of hosts serves one prefill instance and the remaining hosts serve
