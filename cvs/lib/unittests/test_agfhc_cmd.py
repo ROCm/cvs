@@ -11,6 +11,7 @@ import unittest
 
 from cvs.lib.agfhc_results import REMOTE_TIMEOUT_MARKER
 from cvs.lib.agfhc_cmd import (
+    RECIPE_NAMES,
     agfhc_command,
     install_command,
     probe_is_writable,
@@ -19,6 +20,7 @@ from cvs.lib.agfhc_cmd import (
     rootless_install,
     stop_command,
     uses_output_dir,
+    validate_recipe_timeouts,
 )
 
 
@@ -163,6 +165,40 @@ class TestAgfhcCommandTimeout(unittest.TestCase):
             cmd = agfhc_command('', root, '-r hbm', timeout=31)
             result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
         self.assertIn(f'{REMOTE_TIMEOUT_MARKER}1s rc=', result.stdout)
+
+
+class TestValidateRecipeTimeouts(unittest.TestCase):
+    def test_absent_or_empty_is_valid(self):
+        validate_recipe_timeouts({})
+        validate_recipe_timeouts({'recipe_timeouts': None})
+        validate_recipe_timeouts({'recipe_timeouts': {}})
+
+    def test_every_known_recipe_accepts_a_good_value(self):
+        validate_recipe_timeouts({'recipe_timeouts': {name: 43200 for name in RECIPE_NAMES}})
+
+    def test_unknown_recipe_name_is_rejected_and_named(self):
+        with self.assertRaises(ValueError) as ctx:
+            validate_recipe_timeouts({'recipe_timeouts': {'hbm_lvl_5': 3600}})
+        self.assertIn('hbm_lvl_5', str(ctx.exception))
+        self.assertIn('hbm_lvl5', str(ctx.exception))
+
+    def test_non_mapping_is_rejected(self):
+        for bad in ([], [3600], '3600', 3600, True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as ctx:
+                validate_recipe_timeouts({'recipe_timeouts': bad})
+            self.assertIn('agfhc.recipe_timeouts', str(ctx.exception))
+
+    def test_bad_value_for_any_recipe_is_rejected_naming_the_key(self):
+        for bad in (0, -5, 30, 'abc', '3600', True, [1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as ctx:
+                validate_recipe_timeouts({'recipe_timeouts': {'hbm_lvl5': 43200, 'all_perf': bad}})
+            self.assertIn('agfhc.recipe_timeouts.all_perf', str(ctx.exception))
+
+    def test_null_value_keeps_the_default(self):
+        validate_recipe_timeouts({'recipe_timeouts': {'all_perf': None}})
+
+    def test_comment_keys_are_ignored(self):
+        validate_recipe_timeouts({'recipe_timeouts': {'_comment': 'seconds per recipe', 'minihpl': 3600}})
 
 
 class TestStopCommand(unittest.TestCase):

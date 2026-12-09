@@ -23,6 +23,7 @@ from cvs.lib.agfhc_cmd import (
     probe_is_writable,
     recipe_timeout,
     stop_command,
+    validate_recipe_timeouts,
     writable_dir_commands,
 )
 from cvs.lib.agfhc_results import classify_results_json, timed_out_nodes
@@ -101,12 +102,17 @@ def config_dict(config_file, cluster_dict):
     Returns:
       dict: The 'agfhc' configuration map with keys like 'path', 'package_path', durations, etc.
     """
+    return _load_agfhc_config(config_file, cluster_dict)
+
+
+def _load_agfhc_config(config_file, cluster_dict):
     with open(config_file) as json_file:
         config_dict_t = json.load(json_file)
     config_dict = config_dict_t['agfhc']
 
     # Resolve path placeholders like {user-id}, {home-mount-dir}, etc.
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)
+    validate_recipe_timeouts(config_dict)
 
     log.info("%s", config_dict)
     return config_dict

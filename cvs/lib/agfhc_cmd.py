@@ -95,6 +95,29 @@ def agfhc_command(sudo_prefix, path, args, env=None, timeout=None):
     return f'{sudo_prefix}bash -c {shlex.quote("; ".join(lines))}'
 
 
+RECIPE_NAMES = ('all_lvl5', 'hbm_lvl5', 'minihpl', 'xgmi_lvl1', 'pcie_lvl2', 'all_perf')
+
+
+def validate_recipe_timeouts(config):
+    """Reject a bad agfhc.recipe_timeouts before any recipe runs.
+
+    recipe_timeout only looks up the recipe that is starting, so without this a
+    misspelled name is silently ignored and a bad value fails hours into the run.
+    Keys starting with an underscore are comments, as elsewhere in CVS configs.
+    """
+    timeouts = config.get('recipe_timeouts')
+    if timeouts is None:
+        return
+    if not isinstance(timeouts, dict):
+        raise ValueError(f'agfhc.recipe_timeouts must map recipe names to seconds, got {timeouts!r}')
+    names = [name for name in timeouts if not str(name).startswith('_')]
+    unknown = [name for name in names if name not in RECIPE_NAMES]
+    if unknown:
+        raise ValueError(f'agfhc.recipe_timeouts has unknown recipe(s) {unknown}; valid names are {list(RECIPE_NAMES)}')
+    for name in names:
+        recipe_timeout(config, name, None)
+
+
 def recipe_timeout(config, stage, default):
     """Seconds allowed for one recipe: agfhc.recipe_timeouts[stage] if set, else default."""
     configured = (config.get('recipe_timeouts') or {}).get(stage)

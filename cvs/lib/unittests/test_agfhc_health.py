@@ -1,13 +1,16 @@
 """Unit tests for Spur/container sudo handling in AGFHC health."""
 
 import importlib.util
+import json
 import os
 import signal
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from cvs.core.runtimes.docker import DockerRuntime
+from cvs.lib.agfhc_cmd import RECIPE_NAMES
 
 
 def _load(name, relative):
@@ -362,6 +365,51 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
         orch.exec.assert_called_once()
         fail.assert_not_called()
         self.assertEqual(list(scan.call_args.args[0]), ['host1'])
+
+    def test_recipe_names_match_the_stages_the_suite_runs(self):
+        recipe_tests = [
+            csp_qual.test_all_lvl5,
+            csp_qual.test_agfhc_hbm_lvl5,
+            csp_qual.test_agfhc_minihpl,
+            csp_qual.test_agfhc_xgmi_lvl1,
+            csp_qual.test_agfhc_pcie_lvl2,
+            csp_qual.test_agfhc_all_perf,
+        ]
+        stages = []
+        with patch.object(csp_qual, '_run_agfhc_recipe') as run:
+            for recipe_test in recipe_tests:
+                recipe_test(MagicMock(), {}, {}, {}, MagicMock())
+                stages.append(run.call_args.args[4])
+        self.assertEqual(sorted(stages), sorted(RECIPE_NAMES))
+
+    def _write_config(self, agfhc_section):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        json.dump({'agfhc': agfhc_section}, handle)
+        handle.close()
+        return handle.name
+
+    def test_config_load_rejects_a_misspelled_recipe_before_any_recipe_runs(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'hbm_lvl_5': 3600}})
+        with self.assertRaises(ValueError) as ctx:
+            csp_qual._load_agfhc_config(path, {})
+        self.assertIn('hbm_lvl_5', str(ctx.exception))
+
+    def test_config_load_rejects_a_non_mapping_recipe_timeouts(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': [3600]})
+        with self.assertRaises(ValueError):
+            csp_qual._load_agfhc_config(path, {})
+
+    def test_config_load_rejects_a_bad_value_for_a_later_recipe(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'all_perf': 10}})
+        with self.assertRaises(ValueError) as ctx:
+            csp_qual._load_agfhc_config(path, {})
+        self.assertIn('agfhc.recipe_timeouts.all_perf', str(ctx.exception))
+
+    def test_config_load_accepts_valid_recipe_timeouts(self):
+        path = self._write_config({'path': '/opt/amd/agfhc', 'recipe_timeouts': {'hbm_lvl5': 43200}})
+        config = csp_qual._load_agfhc_config(path, {})
+        self.assertEqual(config['recipe_timeouts'], {'hbm_lvl5': 43200})
 
     def _interrupted_orch(self, first_call):
         orch = MagicMock()

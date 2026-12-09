@@ -30,6 +30,22 @@ class TestBoundRemoteCommand(unittest.TestCase):
         result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
         self.assertIn('MARK 1s rc=124', result.stdout)
 
+    def test_sigkill_after_the_term_is_ignored_prints_the_marker_with_rc_137(self):
+        cmd = bound_remote_command("trap '' TERM; while :; do sleep 0.1; done", 31, 'MARK ', margin=30, kill_after=1)
+        result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertIn('MARK 1s rc=137', result.stdout)
+
+    def test_command_killed_early_prints_no_marker(self):
+        cmd = bound_remote_command('echo started; kill -9 $$', 3600, 'MARK ')
+        result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertIn('started', result.stdout)
+        self.assertNotIn('MARK', result.stdout)
+
+    def test_command_exiting_124_early_prints_no_marker(self):
+        cmd = bound_remote_command('exit 124', 3600, 'MARK ')
+        result = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+        self.assertNotIn('MARK', result.stdout)
+
     def test_clean_exit_prints_no_marker(self):
         cmd = bound_remote_command('echo done', 100, 'MARK ')
         out = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False).stdout

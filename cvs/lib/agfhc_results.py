@@ -13,7 +13,7 @@ TOTAL_FAILED_RE = re.compile(r'"total_failed"\s*:\s*\d+', re.I)
 _DETAIL_LIMIT = 200
 # Every transport appends this when it gives up waiting on a host (see ParallelHandle._process_output).
 TIMEOUT_MARKER_RE = re.compile(r'ABORT: Timeout Error in Host', re.I)
-# Printed by the remote timeout wrapper (see agfhc_cmd.bounded_command) when it kills a recipe itself.
+# Printed by bound_remote_command (cvs/lib/utils/remote_timeout.py), which agfhc_command applies, when the node kills a recipe itself.
 REMOTE_TIMEOUT_MARKER = 'AGFHC_REMOTE_TIMEOUT after '
 
 
