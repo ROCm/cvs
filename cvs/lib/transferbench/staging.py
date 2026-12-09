@@ -12,9 +12,10 @@ from cvs.lib import globals
 
 log = globals.log
 
-# The prefix is interpolated into the mktemp template unquoted, so it is held to
-# characters that cannot alter the command. A leading hyphen is excluded too:
-# that is not shell syntax, but mktemp would read it as one of its own options.
+# The prefix is quoted where it is interpolated, and held to characters that
+# cannot alter the command even unquoted, so neither gate stands alone. A
+# leading hyphen is excluded too: that is not shell syntax, but mktemp would
+# read it as one of its own options.
 _PREFIX_RE = re.compile(r'^[A-Za-z0-9_.][A-Za-z0-9_.-]*$')
 
 # exec_cmd_list discards exit codes, so removal and appends report their own.
@@ -27,9 +28,8 @@ APPEND_SENTINEL = '__CVS_TB_APPEND__'
 # costs chunks instead of overrunning the cap.
 #
 # It bounds the chunk alone, not the command it lands in: the first chunk is
-# embedded in the mktemp/trap/printf wrapper and the rest in an append. The
-# 28 KiB left over covers both wrappers and the container backend's
-# re-quoting, which is why the budget is not the full cap.
+# embedded in the mktemp/trap/printf wrapper and the rest in an append, which
+# is why the budget is not the full cap.
 MAX_ARG_STRLEN = 128 * 1024
 
 # The binding limit is the transport, not the kernel: libssh2 caps an SSH
@@ -41,8 +41,11 @@ MAX_ARG_STRLEN = 128 * 1024
 SSH_EXEC_REQUEST_LIMIT = 30 * 1024
 
 # What the wrapper around the content needs: mktemp, the trap, printf, the
-# staged path, the sentinel, and the container backend's re-quoting of the
-# whole command.
+# staged path and the sentinel. It is a flat allowance, so it covers the
+# container backend's re-quoting only for content that quotes cheaply --
+# which transfer files do, carrying no quotes at all. Content that is itself
+# quote-heavy expands multiplicatively through a second layer and can still
+# exceed the transport cap; sizing for that needs a different model.
 COMMAND_WRAPPER_RESERVE = 6 * 1024
 MAX_QUOTED_CONTENT_BYTES = min(MAX_ARG_STRLEN, SSH_EXEC_REQUEST_LIMIT) - COMMAND_WRAPPER_RESERVE
 
@@ -136,7 +139,7 @@ def stage_file(orch, content, prefix, timeout=30):
     # on SIGHUP/SIGTERM/SIGINT; only an unconditional kill bypasses it), and
     # is disarmed only once the file is written and its path reported.
     cmd = (
-        '(umask 077 && f=$(mktemp -p "${TMPDIR:-/tmp}" ' + prefix + 'XXXXXXXXXX)'
+        '(umask 077 && f=$(mktemp -p "${TMPDIR:-/tmp}" ' + shlex.quote(prefix + 'XXXXXXXXXX') + ')'
         ' && trap \'rm -f -- "$f"\' EXIT'
         f' && printf %s {shlex.quote(chunks[0])} > "$f"'
         f' && printf \'{PATH_MARKER}|%s\\n\' "$f"'
@@ -164,7 +167,10 @@ def stage_file(orch, content, prefix, timeout=30):
                 break
             paths, append_failures = _append_chunk(orch, paths, chunk, index, len(chunks), timeout)
             failures.update(append_failures)
-    except Exception:
+    except BaseException:
+        # BaseException, not Exception: a Ctrl-C during a multi-round stage is
+        # exactly when this matters, and KeyboardInterrupt would otherwise skip
+        # the cleanup below.
         # The first command disarmed its own EXIT trap as soon as it reported
         # the path, so nothing on the node will remove these now. The caller
         # never binds a return value when this raises, which leaves the files
@@ -197,6 +203,8 @@ def _append_chunk(orch, paths_by_host, chunk, index, total, timeout):
     for a caller that has already been told the host failed.
     """
     hosts = list(orch.all.reachable_hosts)
+    # exec_cmd_list pairs commands to reachable_hosts positionally, so a host
+    # with nothing staged still needs its slot and runs a no-op.
     cmd_list = [
         f'printf %s {shlex.quote(chunk)} >> {shlex.quote(paths_by_host[host])}; echo "{APPEND_SENTINEL}=$?"'
         if host in paths_by_host
@@ -219,6 +227,10 @@ def _append_chunk(orch, paths_by_host, chunk, index, total, timeout):
         # node, which is the part a caller may have to clean up by hand.
         for host in leaked:
             failures[host] += f'; the partial file {paths_by_host[host]} could not be removed'
+            # Logged as well as returned: this host is about to be dropped from
+            # kept, and if a later round raises, the failures dict never reaches
+            # the caller -- leaving the file named nowhere.
+            log.error('%s: staged file %s was left behind and must be removed by hand', host, paths_by_host[host])
     return kept, failures
 
 
