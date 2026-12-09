@@ -31,7 +31,7 @@ and interactive viewer) via ``cvs/lib/report/profiles/sglang.json`` (all SGLang 
 
 import pytest
 import time
-from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir, wide_ep_enabled
+from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir
 from cvs.lib import globals
 from cvs.lib.verify_lib import verify_dmesg_for_errors
 from cvs.tests.inference.sglang._shared import (
@@ -73,10 +73,10 @@ def test_support_matrix_gate(orch, variant_config, lifecycle, request):
 
 
 def test_wide_ep_preflight(im_obj, variant_config, lifecycle, request):
-    """With ``enable_wideEP`` true, stop the run before the server launch when a node lacks
+    """With ``server_params.ep`` true, stop the run before the server launch when a node lacks
     the GPUs, the MoRI package, or the model directory the wide-EP layout needs."""
-    if not wide_ep_enabled(variant_config.inference):
-        pytest.skip("enable_wideEP is not true; plain distributed run")
+    if not variant_config.server_params.ep:
+        pytest.skip("server_params.ep is not true; plain distributed run")
     globals.error_list = []
     t0 = time.monotonic()
     failures = im_obj.wide_ep_preflight_failures()
@@ -149,20 +149,13 @@ def test_run_lm_eval_gsm8k_benchmark_test(im_obj, inf_res_dict, lifecycle, reque
 def test_run_performance_benchmark_test(im_obj, inf_res_dict, lifecycle, request, perf_cell, subtests):
     globals.error_list = []
     t0 = time.monotonic()
-    bench = im_obj.bp_dict["inference_tests"]["bench_serv_random"]
-    bench.clear()
-    bench.update(perf_cell["benchmark_params"])
-    bench["input_length"] = perf_cell["isl"]
-    bench["output_length"] = perf_cell["osl"]
-    bench.setdefault("expected_results", {})["auto"] = dict(perf_cell["specs"])
-    im_obj.bp_dict["max_concurrency"] = perf_cell["conc"]
     im_obj.setup_benchmark_serv_container_env()
 
-    im_obj.benchserv_test_random(d_type="auto", verify=False)
+    im_obj.benchserv_test_random(perf_cell)
     metrics_ok = im_obj.verify_inference_results_subtests(
         subtests,
         "bench_serv",
-        bench["expected_results"]["auto"],
+        perf_cell["specs"],
         lifecycle=lifecycle,
         report_nodeid=request.node.nodeid,
     )

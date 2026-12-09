@@ -25,10 +25,9 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir, long_context_requested
+from cvs.lib.inference.sglang.sglang_common import cleanup_sglang_log_dir
 from cvs.lib.verify_lib import verify_dmesg_for_errors
 
-from cvs.tests.inference.sglang.conftest import flat_expected_from_specs
 from cvs.tests.inference.sglang._shared import (
     run_scan_inference_logs_after_workload,
     run_support_matrix_gate_stage,
@@ -124,22 +123,10 @@ def test_openai_compatible_http_endpoints(im_obj, inf_res_dict, lifecycle, reque
 
 
 def test_run_long_context_accuracy(im_obj, lifecycle, request, acc_cell):
-    if not long_context_requested(im_obj.bp_dict.get("lng_ctx_activate")):
-        pytest.skip("long-context accuracy is disabled by lng_ctx_activate")
-
     globals.error_list = []
     t0 = time.monotonic()
-    bench = im_obj.bp_dict["inference_tests"]["long_ctx_niah"]
-    bench["input_length"] = acc_cell["isl"]
-    bench["output_length"] = acc_cell["osl"]
-    bench.setdefault("expected_results", {})["auto"] = flat_expected_from_specs(acc_cell["specs"])
-    im_obj.bp_dict["max_concurrency"] = "1"
     im_obj.setup_benchmark_serv_container_env()
-    summary = im_obj.run_long_context_niah_accuracy(
-        isl=int(acc_cell["isl"]),
-        osl=int(acc_cell["osl"]),
-        d_type="auto",
-    )
+    summary = im_obj.run_long_context_niah_accuracy(acc_cell)
     lifecycle.phase_labels[f"accuracy_long_ctx_{acc_cell['isl']}"] = summary
     lifecycle.phase_labels.setdefault("accuracy_by_cell", {})[acc_cell["cell_key"]] = (
         "PASS" if summary.get("passed") else "FAIL"
@@ -172,20 +159,13 @@ def test_run_lm_eval_gsm8k_benchmark_test(im_obj, inf_res_dict, lifecycle, reque
 def test_run_performance_benchmark_test(im_obj, inf_res_dict, lifecycle, request, perf_cell, subtests):
     globals.error_list = []
     t0 = time.monotonic()
-    bench = im_obj.bp_dict["inference_tests"]["bench_serv_random"]
-    bench.clear()
-    bench.update(perf_cell["benchmark_params"])
-    bench["input_length"] = perf_cell["isl"]
-    bench["output_length"] = perf_cell["osl"]
-    bench.setdefault("expected_results", {})["auto"] = dict(perf_cell["specs"])
-    im_obj.bp_dict["max_concurrency"] = perf_cell["conc"]
     im_obj.setup_benchmark_serv_container_env()
 
-    im_obj.benchserv_test_random(d_type="auto", verify=False)
+    im_obj.benchserv_test_random(perf_cell)
     metrics_ok = im_obj.verify_inference_results_subtests(
         subtests,
         "bench_serv",
-        bench["expected_results"]["auto"],
+        perf_cell["specs"],
         lifecycle=lifecycle,
         report_nodeid=request.node.nodeid,
     )

@@ -15,51 +15,56 @@ Bare-metal SSH (``orch.exec_on_host``) is used for ``amd-smi`` and
 from __future__ import annotations
 
 import base64
-import os
 import re
 import shlex
 import time
 
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_common import (
-    add_cli_flags_block,
-    add_export_env_block,
+    DEFAULT_LOG_LEVEL,
+    DEFAULT_MEM_FRACTION_STATIC,
+    NETWORK_ENV_DEFAULTS,
+    assign_disagg_pd_roles,
     benchmark_serving_module,
+    client_poll_schedule,
     cuda_graph_flags,
+    engine_arg,
+    extra_env_exports,
     hf_token_export_line,
+    mfu_inputs,
+    network_env_exports,
     random_length_flags,
     resolve_sglang_cli,
+    server_flags_block,
     server_ready_schedule,
     require_hf_token_on_nodes,
-    hsa_force_fine_grain_pcie,
     collect_sglang_gpu_topology,
     DEFAULT_SGLANG_DECODE_COORD_PORT,
     DEFAULT_SGLANG_DECODE_SERV_PORT,
     DEFAULT_SGLANG_PREFILL_COORD_PORT,
     DEFAULT_SGLANG_PREFILL_SERV_PORT,
-    DEFAULT_SGLANG_SERVE_PORT,
     first_output,
     format_sglang_gpu_topology_lines,
     normalize_hosts,
     parse_inference_bench_results,
-    perf_enforce_thresholds,
     poll_for_inference_completion as poll_for_inference_completion_common,
     log_sglang_log_matches,
-    resolve_client_host,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
     SGLANG_KV_TRANSFER_PATTERNS,
     stage_and_start_launch_script,
-    verify_inference_results as verify_inference_results_common,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
 )
+from cvs.lib.inference.sglang.sglang_config_loader import flat_expected_from_specs
 from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
 from cvs.lib.utils_lib import fail_test
 
 log = globals.log
 
+# The servers' context length when long context is on and server_params.max_model_length is unset.
+DEFAULT_CONTEXT_LENGTH = 131072
 err_counters_pattern = 'err|retransmit|drop|discard|naks|invalid|oflow|out_of_buffer|reset|fail'
 
 
@@ -68,9 +73,7 @@ class SglangDisaggPD:
 
     def __init__(
         self,
-        model_name,
-        inference_config_dict,
-        benchmark_params_dict,
+        config,
         orch=None,
         gpu_type='mi300',
         user_name=None,
@@ -87,9 +90,7 @@ class SglangDisaggPD:
           - Benchmark configuration (load, concurrency, prompt sizes)
 
         Args:
-            model_name (str): HuggingFace or local model identifier
-            inference_config_dict (dict): Cluster and runtime configuration
-            benchmark_params_dict (dict): Benchmark workload parameters
+            config (SglangConfig): The validated config, loaded for disaggregated mode
             orch: Required ``ContainerOrchestrator`` instance
             gpu_type (str): GPU type (e.g., mi300, mi325)
             user_name (str): SSH username for remote nodes (optional override)
@@ -101,11 +102,9 @@ class SglangDisaggPD:
         self.orch = orch
         self.user_name = user_name
         self.priv_key_file = priv_key_file
-        self.model_name = model_name
+        self.config = config
+        self.model_name = config.server_params.model
         self.gpu_type = gpu_type
-
-        self.inf_dict = inference_config_dict
-        self.bp_dict = benchmark_params_dict
 
         self.job_cmd = ''
         self.job_cmd_list = []
@@ -115,27 +114,17 @@ class SglangDisaggPD:
         self.rdma_stats_dict_before = {}
         self.ethtool_stats_dict_before = {}
         self.rdma_stats_dict_after = {}
-        self.home_dir = os.path.expanduser("~")
-        self._apply_inf_defaults()
-        self._apply_bp_defaults()
         self._bind_roles()
 
-        self.container_name = self.inf_dict['container_name']
-        self.nccl_ib_hca = self.inf_dict['nccl_ib_hca']
-        self.nccl_socket_ifname = self.inf_dict['nccl_socket_ifname']
-        self.gloo_socket_ifname = self.inf_dict['gloo_socket_ifname']
-        self.nccl_ib_gid_index = self.inf_dict['nccl_ib_gid_index']
-        self.nccl_debug = self.inf_dict['nccl_debug']
-        self.data_cache_dir = self.inf_dict['data_cache_dir']
-        self.log_dir = self.inf_dict['log_dir']
-        self.inference_poll_iterations = int(self.bp_dict['inference_poll_iterations'])
-        self.inference_poll_total_timeout_sec = int(self.bp_dict['inference_poll_total_timeout_sec'])
+        self.nccl_ib_hca = config.container.env.get('NCCL_IB_HCA', NETWORK_ENV_DEFAULTS['NCCL_IB_HCA'])
+        self.log_dir = config.paths.log_dir
+        self.inference_poll_iterations, self.inference_poll_total_timeout_sec = client_poll_schedule(
+            config.timeouts.client_s
+        )
 
         self.inference_start_time = self._host_exec('date +"%a %b %e %H:%M"')
         self.inference_end_time = None
 
-        log.info('disagg inference_dict = %s', self.inf_dict)
-        log.info('disagg benchmark_params_dict = %s', self.bp_dict)
         log.info(
             'disagg client_host=%s router_serv_port=%s head=%s',
             self.client_host,
@@ -150,11 +139,12 @@ class SglangDisaggPD:
     @property
     def router_serv_port(self) -> str:
         """Client-facing proxy router port (bench/smoke/lm-eval)."""
-        return str(self.inf_dict.get('proxy_router_serv_port') or DEFAULT_SGLANG_SERVE_PORT)
+        return str(self.config.server_params.port)
 
     @property
     def client_host(self) -> str:
-        return resolve_client_host(self.inf_dict, unified_server=False)
+        """HTTP target for bench/smoke/lm-eval, which run on the proxy router's node."""
+        return '127.0.0.1'
 
     def _container_exec(
         self,
@@ -193,70 +183,20 @@ class SglangDisaggPD:
     ) -> str:
         return first_output(self._host_exec(cmd, hosts=hosts, timeout=timeout))
 
-    def _apply_inf_defaults(self) -> None:
-        self.inf_dict.setdefault('container_image', 'lmsysorg/sglang:dev')
-        self.inf_dict.setdefault('container_name', 'sglang_container')
-        self.inf_dict.setdefault('nccl_ib_hca', 'rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7')
-        self.inf_dict.setdefault('nccl_socket_ifname', 'eno0')
-        self.inf_dict.setdefault('gloo_socket_ifname', 'eno0')
-        self.inf_dict.setdefault('nccl_ib_gid_index', '1')
-        self.inf_dict.setdefault('nccl_debug', 'ERROR')
-        self.inf_dict.setdefault('data_cache_dir', f'{self.home_dir}/cache')
-        self.inf_dict.setdefault('log_dir', f'{self.home_dir}/LOG_DIR')
-        self.inf_dict.setdefault('log_level', 'info')
-        self.inf_dict.setdefault('prefill_serv_port', DEFAULT_SGLANG_PREFILL_SERV_PORT)
-        self.inf_dict.setdefault('decode_serv_port', DEFAULT_SGLANG_DECODE_SERV_PORT)
-        self.inf_dict.setdefault('proxy_router_port', DEFAULT_SGLANG_SERVE_PORT)
-        self.inf_dict.setdefault('proxy_router_serv_port', DEFAULT_SGLANG_SERVE_PORT)
-        self.inf_dict.setdefault('prefill_coordinator_port', DEFAULT_SGLANG_PREFILL_COORD_PORT)
-        self.inf_dict.setdefault('decode_coordinator_port', DEFAULT_SGLANG_DECODE_COORD_PORT)
-        self.inf_dict.setdefault('max_concurrent_requests', '-1')
-        self.inf_dict.setdefault('queue_size', '100')
-        self.inf_dict.setdefault('queue_timeout_secs', '60')
-        self.inf_dict.setdefault('max_retries', '5')
-
-    def _apply_bp_defaults(self) -> None:
-        self.bp_dict.setdefault('backend', 'sglang')
-        self.bp_dict.setdefault('dataset_name', 'sharegpt')
-        self.bp_dict.setdefault('max_concurrency', '64')
-        self.bp_dict.setdefault('model', 'openai/gpt-oss-120b')
-        self.bp_dict.setdefault('num_prompts', '1000')
-        self.bp_dict.setdefault('input_sequence_length', '8192')
-        self.bp_dict.setdefault('burstiness', '1.0')
-        self.bp_dict.setdefault('seed', '0')
-        self.bp_dict.setdefault('request_rate', 'inf')
-        self.bp_dict.setdefault('random_range_ration', '1.0')
-        self.bp_dict.setdefault('random_prefix_len', '0')
-        self.bp_dict.setdefault('tensor_parallelism', '8')
-        self.bp_dict.setdefault('pipeline_parallelism', '1')
-        self.bp_dict.setdefault('context_length', '131072')
-        self.bp_dict.setdefault('port_no', '8000')
-        self.bp_dict.setdefault('tokenizer_mode', 'auto')
-        self.bp_dict.setdefault('percentile_metrics', 'ttft,tpot,itl,e2el')
-        self.bp_dict.setdefault('metric_percentiles', '99')
-        self.bp_dict.setdefault('inference_poll_iterations', '16')
-        self.bp_dict.setdefault('inference_poll_total_timeout_sec', '3600')
-        self.bp_dict.setdefault('memory_fraction', '0.85')
-
     def _bind_roles(self):
-        missing = [
-            key
-            for key in (
-                'prefill_node_list',
-                'decode_node_list',
-                'proxy_router_node',
-                'benchmark_serv_node',
-            )
-            if not self.inf_dict.get(key)
-        ]
-        if missing:
-            raise ValueError(f"SglangDisaggPD requires load_variant() to stamp PD roles; missing {missing}")
-        self.prefill_node_list = normalize_hosts(self.inf_dict['prefill_node_list'])
-        self.decode_node_list = normalize_hosts(self.inf_dict['decode_node_list'])
+        roles = assign_disagg_pd_roles(self.config.hosts, self.config.server_params.nnodes)
+        self.prefill_node_list = roles['prefill_node_list']
+        self.decode_node_list = roles['decode_node_list']
         self.prefill_nnodes = len(self.prefill_node_list)
         self.decode_nnodes = len(self.decode_node_list)
-        self.proxy_node = normalize_hosts(self.inf_dict['proxy_router_node'])
-        self.benchmark_serv_node = normalize_hosts(self.inf_dict['benchmark_serv_node'])
+        self.proxy_node = [roles['proxy_router_node']]
+        self.benchmark_serv_node = [roles['benchmark_serv_node']]
+        self.prefill_coordinator_addr = roles['prefill_coordinator_addr']
+        self.decode_coordinator_addr = roles['decode_coordinator_addr']
+
+    def _num_gpus(self):
+        server = self.config.server_params
+        return (self.prefill_nnodes + self.decode_nnodes) * server.tp * server.pp
 
     def _resolve_cli(self):
         """CLI features of the one image every role runs, probed once on the first prefill node."""
@@ -294,26 +234,20 @@ class SglangDisaggPD:
         """Write and source ``/tmp/prefill_env_script.sh`` on prefill nodes."""
         require_hf_token_on_nodes(
             self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
+            self.config.paths.hf_token_file,
+            self.model_name,
             hosts=self.prefill_node_list,
         )
         env_body = (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export NCCL_IB_HCA={self.inf_dict['nccl_ib_hca']}\n"
-            f"export NCCL_IB_GID_INDEX={self.inf_dict['nccl_ib_gid_index']}\n"
-            f"export NCCL_SOCKET_IFNAME={self.inf_dict['nccl_socket_ifname']}\n"
-            f"export GLOO_SOCKET_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export GLOO_TCP_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"export MASTER_PREFILL_ADDR={self.inf_dict['prefill_coordinator_addr']}\n"
-            f"export MASTER_PREFILL_PORT={self.inf_dict['prefill_coordinator_port']}\n"
-            f"export MODEL={self.bp_dict['model']}\n"
-            f"export TP={self.bp_dict['tensor_parallelism']}\n"
-            f"export PP={self.bp_dict['pipeline_parallelism']}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
-            f"{add_export_env_block(self.bp_dict, indent='')}\n"
+            f"{network_env_exports(self.config.container.env)}"
+            f"export MASTER_PREFILL_ADDR={self.prefill_coordinator_addr}\n"
+            f"export MASTER_PREFILL_PORT={DEFAULT_SGLANG_PREFILL_COORD_PORT}\n"
+            f"export MODEL={self.model_name}\n"
+            f"export TP={self.config.server_params.tp}\n"
+            f"export PP={self.config.server_params.pp}\n"
+            f"{hf_token_export_line(self.config.paths.hf_token_file, self.model_name)}"
+            f"{extra_env_exports(self.config.container.env)}\n"
         )
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/prefill_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -328,26 +262,20 @@ class SglangDisaggPD:
         """Write and source ``/tmp/decode_env_script.sh`` on decode nodes."""
         require_hf_token_on_nodes(
             self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
+            self.config.paths.hf_token_file,
+            self.model_name,
             hosts=self.decode_node_list,
         )
         env_body = (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export NCCL_IB_HCA={self.inf_dict['nccl_ib_hca']}\n"
-            f"export NCCL_IB_GID_INDEX={self.inf_dict['nccl_ib_gid_index']}\n"
-            f"export NCCL_SOCKET_IFNAME={self.inf_dict['nccl_socket_ifname']}\n"
-            f"export GLOO_SOCKET_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export GLOO_TCP_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"export MASTER_DECODE_ADDR={self.inf_dict['decode_coordinator_addr']}\n"
-            f"export MASTER_DECODE_PORT={self.inf_dict['decode_coordinator_port']}\n"
-            f"export MODEL={self.bp_dict['model']}\n"
-            f"export TP={self.bp_dict['tensor_parallelism']}\n"
-            f"export PP={self.bp_dict['pipeline_parallelism']}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
-            f"{add_export_env_block(self.bp_dict, indent='')}\n"
+            f"{network_env_exports(self.config.container.env)}"
+            f"export MASTER_DECODE_ADDR={self.decode_coordinator_addr}\n"
+            f"export MASTER_DECODE_PORT={DEFAULT_SGLANG_DECODE_COORD_PORT}\n"
+            f"export MODEL={self.model_name}\n"
+            f"export TP={self.config.server_params.tp}\n"
+            f"export PP={self.config.server_params.pp}\n"
+            f"{hf_token_export_line(self.config.paths.hf_token_file, self.model_name)}"
+            f"{extra_env_exports(self.config.container.env)}\n"
         )
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/decode_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -362,20 +290,14 @@ class SglangDisaggPD:
         """Write and source ``/tmp/router_env_script.sh`` on proxy/router nodes."""
         require_hf_token_on_nodes(
             self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
+            self.config.paths.hf_token_file,
+            self.model_name,
             hosts=self.proxy_node,
         )
         env_body = (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export NCCL_IB_HCA={self.inf_dict['nccl_ib_hca']}\n"
-            f"export NCCL_IB_GID_INDEX={self.inf_dict['nccl_ib_gid_index']}\n"
-            f"export NCCL_SOCKET_IFNAME={self.inf_dict['nccl_socket_ifname']}\n"
-            f"export GLOO_SOCKET_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export GLOO_TCP_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
+            f"{network_env_exports(self.config.container.env)}"
+            f"{hf_token_export_line(self.config.paths.hf_token_file, self.model_name)}"
         )
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/router_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -390,20 +312,14 @@ class SglangDisaggPD:
         """Write and source ``/tmp/benchmark_env_script.sh`` on benchmark nodes."""
         require_hf_token_on_nodes(
             self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
+            self.config.paths.hf_token_file,
+            self.model_name,
             hosts=self.benchmark_serv_node,
         )
         env_body = (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export NCCL_IB_HCA={self.inf_dict['nccl_ib_hca']}\n"
-            f"export NCCL_IB_GID_INDEX={self.inf_dict['nccl_ib_gid_index']}\n"
-            f"export NCCL_SOCKET_IFNAME={self.inf_dict['nccl_socket_ifname']}\n"
-            f"export GLOO_SOCKET_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export GLOO_TCP_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
+            f"{network_env_exports(self.config.container.env)}"
+            f"{hf_token_export_line(self.config.paths.hf_token_file, self.model_name)}"
         )
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/benchmark_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -483,8 +399,8 @@ class SglangDisaggPD:
 
         prefill_node_list = self.prefill_node_list
         log.info('%%%% self.prefill_nnodes {}'.format(self.prefill_nnodes))
-        dist_init_addr = f"{self.inf_dict['prefill_coordinator_addr']}:{self.inf_dict['prefill_coordinator_port']}"
-        flags_block = add_cli_flags_block(self.bp_dict, indent='    ')
+        dist_init_addr = f"{self.prefill_coordinator_addr}:{DEFAULT_SGLANG_PREFILL_COORD_PORT}"
+        flags_block = server_flags_block(self.config, '    ', default_context_length=DEFAULT_CONTEXT_LENGTH)
         cli = self._resolve_cli()
 
         for i in range(0, int(self.prefill_nnodes)):
@@ -492,23 +408,23 @@ class SglangDisaggPD:
             launch_body = (
                 f"export NNODES={self.prefill_nnodes}\n"
                 f"export NODE_RANK={i}\n"
-                f"python3 -m sglang.launch_server --model {self.bp_dict['model']} \\\n"
+                f"python3 -m sglang.launch_server --model {self.model_name} \\\n"
                 f"    --disaggregation-mode prefill \\\n"
-                f"    --disaggregation-ib-device {self.inf_dict['nccl_ib_hca']} \\\n"
+                f"    --disaggregation-ib-device {self.nccl_ib_hca} \\\n"
                 f"    --host {node} \\\n"
-                f"    --port {self.inf_dict['prefill_serv_port']} \\\n"
+                f"    --port {DEFAULT_SGLANG_PREFILL_SERV_PORT} \\\n"
                 f"    --dtype {dtype} \\\n"
                 f"    --kv-cache-dtype {kv_cache_dtype} \\\n"
                 f"    --trust-remote-code \\\n"
-                f"    --tp-size {self.bp_dict['tensor_parallelism']} \\\n"
-                f"    --pp-size {self.bp_dict['pipeline_parallelism']} \\\n"
+                f"    --tp-size {self.config.server_params.tp} \\\n"
+                f"    --pp-size {self.config.server_params.pp} \\\n"
                 f"    --nnodes {self.prefill_nnodes} \\\n"
                 f"    --node-rank {i} \\\n"
                 f"    --dist-init-addr {dist_init_addr} \\\n"
                 f"    --disable-radix-cache {cuda_graph_flags(cli)} \\\n"
-                f"    --mem-fraction-static {self.bp_dict['memory_fraction']} \\\n"
+                f"    --mem-fraction-static {engine_arg(self.config, 'mem_fraction_static', DEFAULT_MEM_FRACTION_STATIC)} \\\n"
                 f"{flags_block}\n"
-                f"    --log-level {self.inf_dict['log_level']}\n"
+                f"    --log-level {engine_arg(self.config, 'log_level', DEFAULT_LOG_LEVEL)}\n"
             )
             stage_and_start_launch_script(
                 self._container_exec,
@@ -548,8 +464,10 @@ class SglangDisaggPD:
 
         decode_node_list = self.decode_node_list
         log.info('%%%% self.decode_nnodes {}'.format(self.decode_nnodes))
-        dist_init_addr = f"{self.inf_dict['decode_coordinator_addr']}:{self.inf_dict['decode_coordinator_port']}"
-        flags_block = add_cli_flags_block(self.bp_dict, indent='    ', include_chunked_prefill=False)
+        dist_init_addr = f"{self.decode_coordinator_addr}:{DEFAULT_SGLANG_DECODE_COORD_PORT}"
+        flags_block = server_flags_block(
+            self.config, '    ', include_chunked_prefill=False, default_context_length=DEFAULT_CONTEXT_LENGTH
+        )
         cli = self._resolve_cli()
 
         for i in range(0, int(self.decode_nnodes)):
@@ -557,23 +475,23 @@ class SglangDisaggPD:
             launch_body = (
                 f"export NNODES={self.decode_nnodes}\n"
                 f"export NODE_RANK={i}\n"
-                f"python3 -m sglang.launch_server --model {self.bp_dict['model']} \\\n"
+                f"python3 -m sglang.launch_server --model {self.model_name} \\\n"
                 f"    --disaggregation-mode decode \\\n"
-                f"    --disaggregation-ib-device {self.inf_dict['nccl_ib_hca']} \\\n"
+                f"    --disaggregation-ib-device {self.nccl_ib_hca} \\\n"
                 f"    --host {node} \\\n"
-                f"    --port {self.inf_dict['decode_serv_port']} \\\n"
+                f"    --port {DEFAULT_SGLANG_DECODE_SERV_PORT} \\\n"
                 f"    --trust-remote-code \\\n"
                 f"    --dtype {dtype} \\\n"
                 f"    --kv-cache-dtype {kv_cache_dtype} \\\n"
-                f"    --tp-size {self.bp_dict['tensor_parallelism']} \\\n"
-                f"    --pp-size {self.bp_dict['pipeline_parallelism']} \\\n"
+                f"    --tp-size {self.config.server_params.tp} \\\n"
+                f"    --pp-size {self.config.server_params.pp} \\\n"
                 f"    --nnodes {self.decode_nnodes} \\\n"
                 f"    --node-rank {i} \\\n"
                 f"    --dist-init-addr {dist_init_addr} \\\n"
                 f"    --disable-radix-cache {cuda_graph_flags(cli)} \\\n"
-                f"    --mem-fraction-static {self.bp_dict['memory_fraction']} \\\n"
+                f"    --mem-fraction-static {engine_arg(self.config, 'mem_fraction_static', DEFAULT_MEM_FRACTION_STATIC)} \\\n"
                 f"{flags_block}\n"
-                f"    --log-level {self.inf_dict['log_level']}\n"
+                f"    --log-level {engine_arg(self.config, 'log_level', DEFAULT_LOG_LEVEL)}\n"
             )
             stage_and_start_launch_script(
                 self._container_exec,
@@ -604,11 +522,11 @@ class SglangDisaggPD:
         This method enforces a startup delay and then actively polls each server
         to confirm readiness before inference traffic is sent.
         """
-        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        first_wait, iterations = server_ready_schedule(self.config.timeouts.server_ready_s)
         log.info('Waiting %s secs after launching decode script', first_wait)
         time.sleep(first_wait)
         ready_on = self.poll_for_server_ready(0, 'prefill', iterations)
-        if self.inf_dict.get('server_ready_s') is not None:
+        if self.config.timeouts.server_ready_s is not None:
             # Both roles start together, so decode gets only the polls prefill left.
             iterations = max(1, iterations - 1 - (ready_on or iterations - 1)) + 1
         self.poll_for_server_ready(0, 'decode', iterations)
@@ -636,8 +554,8 @@ class SglangDisaggPD:
         - Creates a launch script on the Proxy Router node
         - Launches the router as a background service
         """
-        prefill_url = f"http://{self.inf_dict['prefill_coordinator_addr']}:{self.inf_dict['prefill_serv_port']}"
-        decode_url = f"http://{self.inf_dict['decode_coordinator_addr']}:{self.inf_dict['decode_serv_port']}"
+        prefill_url = f"http://{self.prefill_coordinator_addr}:{DEFAULT_SGLANG_PREFILL_SERV_PORT}"
+        decode_url = f"http://{self.decode_coordinator_addr}:{DEFAULT_SGLANG_DECODE_SERV_PORT}"
         log.info('#================ * * * =========================#')
         log.info('Create Proxy Router launch script on Proxy Router nodes')
         log.info('#================ * * * =========================#')
@@ -648,7 +566,7 @@ class SglangDisaggPD:
             # decode are passed as ``--worker-urls`` in that order.
             launch_body = (
                 "sgl-router \\\n"
-                f"    --model-id {self.bp_dict['model']} \\\n"
+                f"    --model-id {self.model_name} \\\n"
                 f"    --no-tokenizer \\\n"
                 f"    --worker-urls {prefill_url} {decode_url} \\\n"
                 f"    --host 0.0.0.0 \\\n"
@@ -662,7 +580,7 @@ class SglangDisaggPD:
                 f"    --decode {decode_url} \\\n"
                 f"    --host 0.0.0.0 \\\n"
                 f"    --port {self.router_serv_port} \\\n"
-                f"    --log-dir {self.inf_dict['log_dir']}\n"
+                f"    --log-dir {self.log_dir}\n"
             )
         stage_and_start_launch_script(
             self._container_exec,
@@ -675,10 +593,10 @@ class SglangDisaggPD:
         log.info('Waiting 120 secs after launching proxy router script')
         time.sleep(120)
 
-    def benchserv_test_random(self, d_type='auto', *, verify=True):
+    def benchserv_test_random(self, cell):
         """
-        Run SGLang serving benchmark using a synthetic random dataset and
-        validate inference performance and correctness.
+        Run the SGLang serving benchmark for one perf cell on a synthetic
+        random dataset and add the derived metrics to its results.
 
         Purpose:
         --------
@@ -692,14 +610,12 @@ class SglangDisaggPD:
         Prefill, Decode, and routing logic work together correctly.
 
         Args:
-        d_type (str): Data type identifier used to select expected
-                      performance thresholds (e.g., fp16, bf16, auto).
+        cell (dict): One perf cell from ``perf_cells_for_variant``.
         """
         log.info('#================ * * * =========================#')
         log.info('Benchmark Random Dataset')
         log.info('#================ * * * =========================#')
-        i_dict = self.bp_dict['inference_tests']['bench_serv_random']
-        self._bench_num_prompts = int(i_dict['num_prompts'])
+        self._bench_num_prompts = int(cell['num_prompts'])
         cli = self._resolve_cli()
         input_len_flag, output_len_flag = random_length_flags(cli)
         inner = (
@@ -707,13 +623,13 @@ class SglangDisaggPD:
             f"source /tmp/benchmark_env_script.sh\n"
             f"export PYTHONPATH=/sgl-workspace/sglang/python:${{PYTHONPATH:-}}\n"
             f"python3 -m {benchmark_serving_module(cli)} \\\n"
-            f"  --backend {i_dict['backend']} \\\n"
+            f"  --backend sglang \\\n"
             f"  --dataset-name random \\\n"
-            f"  --num-prompts {i_dict['num_prompts']} \\\n"
-            f"  --max-concurrency {self.bp_dict['max_concurrency']} \\\n"
-            f"  {input_len_flag} {i_dict['input_length']} \\\n"
-            f"  {output_len_flag} {i_dict['output_length']} \\\n"
-            f"  --random-range-ratio {i_dict['random_range_ratio']} \\\n"
+            f"  --num-prompts {cell['num_prompts']} \\\n"
+            f"  --max-concurrency {cell['conc']} \\\n"
+            f"  {input_len_flag} {cell['isl']} \\\n"
+            f"  {output_len_flag} {cell['osl']} \\\n"
+            f"  --random-range-ratio {cell['random_range_ratio']} \\\n"
             f"  --host {self.client_host} --port {self.router_serv_port} \\\n"
             f"  > {self.log_dir}/benchmark_node/benchmark_results.log 2>&1"
         )
@@ -725,11 +641,8 @@ class SglangDisaggPD:
         time.sleep(5)
         self.poll_for_inference_completion()
 
-        peak_tflops = float(i_dict.get("peak_gpu_tflops", 1300))
-        num_params = float(i_dict.get("model_num_params", 70e9))
-        tp = int(self.bp_dict.get("tensor_parallelism", 1))
-        pp = int(self.bp_dict.get("pipeline_parallelism", 1))
-        num_gpus = (int(self.prefill_nnodes) + int(self.decode_nnodes)) * tp * pp
+        peak_tflops, num_params = mfu_inputs(self.config)
+        num_gpus = self._num_gpus()
         for node, m in (self.inference_results_dict or {}).items():
             duration = float(m.get("benchmark_duration") or 0)
             in_tok = float(m.get("total_input_tokens") or 0)
@@ -758,9 +671,6 @@ class SglangDisaggPD:
                 "bash -c " + shlex.quote(append_inner),
                 hosts=self.benchmark_serv_node,
             )
-
-        if verify:
-            self.verify_inference_results('bench_serv', i_dict['expected_results'][d_type])
 
     def poll_for_server_ready(self, node_no, sglang_function, no_of_iterations=16):
         """Poll Prefill or Decode server logs inside the container; the poll it was ready on, or None."""
@@ -806,13 +716,10 @@ class SglangDisaggPD:
         """
         log.info('Inside get_inference_results_dict')
         log.info("%s", out_dict)
-        tp = int(self.bp_dict.get("tensor_parallelism", "1"))
-        pp = int(self.bp_dict.get("pipeline_parallelism", "1"))
-        num_gpus = (int(self.prefill_nnodes) + int(self.decode_nnodes)) * tp * pp
         self.inference_results_dict = parse_inference_bench_results(
             out_dict,
             bench_num_prompts=getattr(self, "_bench_num_prompts", None),
-            num_gpus_for_per_gpu_throughput=num_gpus,
+            num_gpus_for_per_gpu_throughput=self._num_gpus(),
             include_itl=True,
             include_extended_e2e_percentiles=True,
         )
@@ -894,16 +801,6 @@ class SglangDisaggPD:
             self.inference_results_dict = result['results']
         return result
 
-    def verify_inference_results(self, test_name, expected_result_dict):
-        """Validate inference benchmark results against expected performance thresholds."""
-        self.inference_end_time = verify_inference_results_common(
-            self.inference_results_dict,
-            expected_result_dict,
-            self._host_exec,
-            test_name=test_name,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
-        )
-
     def verify_inference_results_subtests(
         self,
         subtests,
@@ -922,13 +819,13 @@ class SglangDisaggPD:
             test_name,
             lifecycle=lifecycle,
             report_nodeid=report_nodeid,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
+            enforce_thresholds=self.config.enforce_thresholds,
         )
         return all_passed
 
     def sglang_disagg_gpu_counts(self, mem_threshold_mb=5000):
-        tp = int(self.bp_dict["tensor_parallelism"])
-        pp = int(self.bp_dict.get("pipeline_parallelism", 1))
+        tp = self.config.server_params.tp
+        pp = self.config.server_params.pp
 
         topo = collect_sglang_gpu_topology(
             self._host_exec,
@@ -968,7 +865,7 @@ class SglangDisaggPD:
         """
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=self.bp_dict["model"],
+            model_name=self.model_name,
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._container_exec(cmd, hosts=self.benchmark_serv_node, timeout=timeout),
@@ -987,7 +884,7 @@ class SglangDisaggPD:
     def run_lm_eval_benchmark_test(self, bench_key: str, _d_type="auto"):
         return run_lm_eval_benchmark_test_common(
             bench_key,
-            bp_dict=self.bp_dict,
+            config=self.config,
             router_serv_port=self.router_serv_port,
             client_host=self.client_host,
             log_dir=self.log_dir,
@@ -995,18 +892,24 @@ class SglangDisaggPD:
             exec_bench=lambda cmd, timeout: self._container_exec(cmd, hosts=self.benchmark_serv_node, timeout=timeout),
         )
 
-    def run_long_context_niah_accuracy(self, *, isl: int, osl: int, d_type: str = "auto"):
-        """NIAH long-context accuracy at fixed ISL/OSL via /v1/chat/completions."""
-        bench_key = "long_ctx_niah"
-        i_dict = self.bp_dict["inference_tests"][bench_key]
+    def run_long_context_niah_accuracy(self, acc_cell):
+        """NIAH long-context accuracy for one ``acc_cells_for_variant`` cell via /v1/chat/completions."""
+        entry = acc_cell["entry"]
+        isl, osl = int(acc_cell["isl"]), int(acc_cell["osl"])
+        settings = {
+            "num_prompts": entry.num_prompts,
+            "seed": entry.seed,
+            "enable_thinking": entry.enable_thinking,
+            "expected_results": {"auto": flat_expected_from_specs(acc_cell["specs"])},
+        }
         port = int(self.router_serv_port)
         log_basename = f"long_ctx_niah_isl{isl}_osl{osl}.log"
 
         inner_cmd, scoring = LongContextNiahBenchmark.prepare(
-            i_dict,
+            settings,
             port=port,
             host=self.client_host,
-            model_id=self.bp_dict["model"],
+            model_id=self.model_name,
             isl=int(isl),
             osl=int(osl),
             log_dir=self.log_dir,

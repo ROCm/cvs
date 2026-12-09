@@ -12,39 +12,38 @@ Rank-0 is the master and the benchmark node. Smoke/bench/lm-eval target rank-0 H
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
 import time
 
 from cvs.lib import globals
 from cvs.lib.inference.sglang.sglang_common import (
-    add_cli_flags_block,
-    add_export_env_block,
+    DEFAULT_LOG_LEVEL,
+    DEFAULT_MEM_FRACTION_STATIC,
     benchmark_serving_module,
+    client_poll_schedule,
     cuda_graph_flags,
+    engine_arg,
+    extra_env_exports,
     hf_token_export_line,
     random_length_flags,
     resolve_sglang_cli,
+    server_flags_block,
     server_ready_schedule,
     require_hf_token_on_nodes,
-    hsa_force_fine_grain_pcie,
     as_node_list,
     collect_sglang_gpu_topology,
-    DEFAULT_SGLANG_DIST_INIT_PORT,
-    DEFAULT_SGLANG_SERVE_PORT,
     first_output,
     format_sglang_gpu_topology_lines,
     log_sglang_log_matches,
+    mfu_inputs,
+    network_env_exports,
     parse_inference_bench_results,
-    perf_enforce_thresholds,
     poll_for_inference_completion as poll_for_inference_completion_common,
-    resolve_distributed_client_host,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
-    verify_inference_results as verify_inference_results_common,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -59,9 +58,7 @@ class SglangDistributed:
 
     def __init__(
         self,
-        model_name,
-        inference_config_dict,
-        benchmark_params_dict,
+        config,
         orch=None,
         gpu_type='mi325',
         user_name=None,
@@ -73,42 +70,27 @@ class SglangDistributed:
         self.orch = orch
         self.user_name = user_name
         self.priv_key_file = priv_key_file
-        self.model_name = model_name
+        self.config = config
+        self.model_name = config.server_params.model
         self.gpu_type = gpu_type
-
-        self.inf_dict = inference_config_dict
-        self.bp_dict = benchmark_params_dict
 
         self.inference_results_dict = {}
         log.info("%s", self.gpu_type)
 
-        self.home_dir = os.path.expanduser("~")
-        self._apply_inf_defaults()
-        self._apply_bp_defaults()
-
         self.server_node_list = self._resolve_server_nodes()
-        self.nnodes = int(self.inf_dict.get('nnodes') or len(self.server_node_list))
-        if self.nnodes != len(self.server_node_list):
-            raise ValueError(
-                f"sglang_distributed nnodes={self.nnodes} must match "
-                f"server node count {len(self.server_node_list)} ({self.server_node_list!r})"
-            )
+        self.nnodes = len(self.server_node_list)
         self.rank0_node = self.server_node_list[0]
-        self.dist_init_addr = self._resolve_dist_init_addr()
+        self.dist_init_addr = f"{self.rank0_node}:{config.server_params.master_port}"
         self.benchmark_serv_node = self.rank0_node
-        self.inf_dict['server_node_list'] = list(self.server_node_list)
-        self.inf_dict['benchmark_serv_node'] = self.benchmark_serv_node
 
-        self.container_name = self.inf_dict['container_name']
-        self.log_dir = self.inf_dict['log_dir']
-        self.inference_poll_iterations = int(self.bp_dict['inference_poll_iterations'])
-        self.inference_poll_total_timeout_sec = int(self.bp_dict['inference_poll_total_timeout_sec'])
+        self.log_dir = config.paths.log_dir
+        self.inference_poll_iterations, self.inference_poll_total_timeout_sec = client_poll_schedule(
+            config.timeouts.client_s
+        )
 
         self.inference_start_time = self._host_exec('date +"%a %b %e %H:%M"')
         self.inference_end_time = None
 
-        log.info('distributed inference_dict = %s', self.inf_dict)
-        log.info('distributed benchmark_params_dict = %s', self.bp_dict)
         log.info(
             'distributed server_node_list=%s nnodes=%s rank0=%s client_host=%s '
             'router_serv_port=%s benchmark_serv_node=%s dist_init=%s',
@@ -122,20 +104,9 @@ class SglangDistributed:
         )
 
     def _resolve_server_nodes(self):
-        hosts = list(self.inf_dict.get('_execution_hosts') or self.orch.hosts or [])
-        if not hosts:
-            raise ValueError("sglang_distributed requires orchestrator hosts from cluster.json")
-        nnodes = int(self.inf_dict.get('nnodes') or 0)
-        if nnodes < 2:
-            raise ValueError(f"sglang_distributed requires nnodes >= 2, got {nnodes}")
-        if nnodes > len(hosts):
-            raise ValueError(f"sglang_distributed requests {nnodes} nodes but the cluster only has {len(hosts)}")
-        return hosts[:nnodes]
-
-    def _resolve_dist_init_addr(self):
-        addr = self.inf_dict.get('dist_init_addr') or self.rank0_node
-        port = self.inf_dict.get('dist_init_port') or DEFAULT_SGLANG_DIST_INIT_PORT
-        return f"{addr}:{port}"
+        if not self.config.hosts:
+            raise ValueError("sglang_distributed requires a config loaded with a cluster.json node_dict")
+        return self.config.hosts
 
     @property
     def _head_host(self) -> str:
@@ -146,15 +117,12 @@ class SglangDistributed:
 
     @property
     def router_serv_port(self) -> str:
-        return str(self.inf_dict.get('proxy_router_serv_port') or DEFAULT_SGLANG_SERVE_PORT)
+        return str(self.config.server_params.port)
 
     @property
     def client_host(self) -> str:
-        return resolve_distributed_client_host(
-            self.inf_dict,
-            rank0_node=self.rank0_node,
-            benchmark_serv_node=self.benchmark_serv_node,
-        )
+        """HTTP target for bench/smoke/lm-eval, which run on rank 0 beside its server."""
+        return '127.0.0.1'
 
     def _container_exec(
         self,
@@ -195,54 +163,21 @@ class SglangDistributed:
     ) -> str:
         return first_output(self._host_exec(cmd, hosts=hosts, timeout=timeout))
 
-    def _apply_inf_defaults(self) -> None:
-        self.inf_dict.setdefault('container_image', 'lmsysorg/sglang:dev')
-        self.inf_dict.setdefault('container_name', 'sglang_container')
-        self.inf_dict.setdefault('nccl_ib_hca', 'rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7')
-        self.inf_dict.setdefault('nccl_socket_ifname', 'eno0')
-        self.inf_dict.setdefault('gloo_socket_ifname', 'eno0')
-        self.inf_dict.setdefault('nccl_ib_gid_index', '1')
-        self.inf_dict.setdefault('nccl_debug', 'ERROR')
-        self.inf_dict.setdefault('data_cache_dir', f'{self.home_dir}/cache')
-        self.inf_dict.setdefault('log_dir', f'{self.home_dir}/LOG_DIR')
-        self.inf_dict.setdefault('log_level', 'info')
-        self.inf_dict.setdefault('proxy_router_serv_port', DEFAULT_SGLANG_SERVE_PORT)
-        self.inf_dict.setdefault('dist_init_port', DEFAULT_SGLANG_DIST_INIT_PORT)
-
-    def _apply_bp_defaults(self) -> None:
-        self.bp_dict.setdefault('backend', 'sglang')
-        self.bp_dict.setdefault('max_concurrency', '64')
-        self.bp_dict.setdefault('model', 'openai/gpt-oss-120b')
-        self.bp_dict.setdefault('tensor_parallelism', '8')
-        self.bp_dict.setdefault('pipeline_parallelism', '1')
-        self.bp_dict.setdefault('memory_fraction', '0.85')
-        self.bp_dict.setdefault('inference_poll_iterations', '16')
-        self.bp_dict.setdefault('inference_poll_total_timeout_sec', '3600')
-
     def _server_env_body(self) -> str:
+        server = self.config.server_params
+        env = self.config.container.env
         return (
             "export LD_LIBRARY_PATH=/usr/local/lib:/sgl-workspace/Mooncake/build/mooncake-common/etcd:/opt/rocm/lib:$LD_LIBRARY_PATH\n"
-            f"export NCCL_DEBUG={self.inf_dict['nccl_debug']}\n"
-            f"export NCCL_IB_HCA={self.inf_dict['nccl_ib_hca']}\n"
-            f"export NCCL_IB_GID_INDEX={self.inf_dict['nccl_ib_gid_index']}\n"
-            f"export NCCL_SOCKET_IFNAME={self.inf_dict['nccl_socket_ifname']}\n"
-            f"export GLOO_SOCKET_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export GLOO_TCP_IFNAME={self.inf_dict['gloo_socket_ifname']}\n"
-            f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(self.inf_dict)}\n"
-            f"export MODEL={self.bp_dict['model']}\n"
-            f"export TP={self.bp_dict['tensor_parallelism']}\n"
-            f"export PP={self.bp_dict.get('pipeline_parallelism', '1')}\n"
-            f"{hf_token_export_line(self.inf_dict.get('hf_token_file'), self.bp_dict.get('model'))}"
-            f"{add_export_env_block(self.bp_dict, indent='')}\n"
+            f"{network_env_exports(env)}"
+            f"export MODEL={self.model_name}\n"
+            f"export TP={server.tp}\n"
+            f"export PP={server.pp}\n"
+            f"{hf_token_export_line(self.config.paths.hf_token_file, self.model_name)}"
+            f"{extra_env_exports(env)}\n"
         )
 
     def _write_server_env_on_hosts(self, hosts: list[str]) -> None:
-        require_hf_token_on_nodes(
-            self.orch,
-            self.inf_dict.get('hf_token_file'),
-            self.bp_dict.get('model'),
-            hosts=hosts,
-        )
+        require_hf_token_on_nodes(self.orch, self.config.paths.hf_token_file, self.model_name, hosts=hosts)
         env_body = self._server_env_body()
         write_cmd = "bash -c " + shlex.quote(
             f"cat > /tmp/server_env_script.sh <<'EOF'\n{env_body}EOF\n"
@@ -273,8 +208,8 @@ class SglangDistributed:
             self.rank0_node,
             self.router_serv_port,
         )
-        flags_block = add_cli_flags_block(self.bp_dict, indent='    ')
-        pp = self.bp_dict.get('pipeline_parallelism', '1')
+        server = self.config.server_params
+        flags_block = server_flags_block(self.config, '    ')
         cli = resolve_sglang_cli(self, [self.rank0_node])
 
         for i, node in enumerate(self.server_node_list):
@@ -282,22 +217,22 @@ class SglangDistributed:
             launch_body = (
                 f"export NNODES={self.nnodes}\n"
                 f"export NODE_RANK={i}\n"
-                f"python3 -m sglang.launch_server --model {self.bp_dict['model']} \\\n"
+                f"python3 -m sglang.launch_server --model {self.model_name} \\\n"
                 f"    --host {host_flag} \\\n"
                 f"    --port {self.router_serv_port} \\\n"
                 f"    --dtype {dtype} \\\n"
                 f"    --kv-cache-dtype {kv_cache_dtype} \\\n"
                 f"    --trust-remote-code \\\n"
-                f"    --tp-size {self.bp_dict['tensor_parallelism']} \\\n"
-                f"    --pp-size {pp} \\\n"
+                f"    --tp-size {server.tp} \\\n"
+                f"    --pp-size {server.pp} \\\n"
                 f"{self._layout_flags_block()}"
                 f"    --nnodes {self.nnodes} \\\n"
                 f"    --node-rank {i} \\\n"
                 f"    --dist-init-addr {self.dist_init_addr} \\\n"
                 f"    --disable-radix-cache {cuda_graph_flags(cli)} \\\n"
-                f"    --mem-fraction-static {self.bp_dict['memory_fraction']} \\\n"
+                f"    --mem-fraction-static {engine_arg(self.config, 'mem_fraction_static', DEFAULT_MEM_FRACTION_STATIC)} \\\n"
                 f"{flags_block}\n"
-                f"    --log-level {self.inf_dict['log_level']}\n"
+                f"    --log-level {engine_arg(self.config, 'log_level', DEFAULT_LOG_LEVEL)}\n"
             )
             stage_and_start_launch_script(
                 self._container_exec,
@@ -326,7 +261,7 @@ class SglangDistributed:
         )
 
     def poll_and_check_server_ready(self) -> None:
-        first_wait, iterations = server_ready_schedule(self.inf_dict)
+        first_wait, iterations = server_ready_schedule(self.config.timeouts.server_ready_s)
         log.info('Waiting %s secs after launching distributed server', first_wait)
         time.sleep(first_wait)
         self.poll_for_server_ready(iterations)
@@ -353,7 +288,7 @@ class SglangDistributed:
     def verify_openai_compatible_endpoints(self) -> list[str]:
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=self.bp_dict['model'],
+            model_name=self.model_name,
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._bench_exec(cmd, timeout=timeout),
@@ -363,9 +298,9 @@ class SglangDistributed:
         self.log_server_error_logs()
         return summaries
 
-    def benchserv_test_random(self, d_type='auto', *, verify=True) -> None:
-        i_dict = self.bp_dict['inference_tests']['bench_serv_random']
-        self._bench_num_prompts = int(i_dict['num_prompts'])
+    def benchserv_test_random(self, cell):
+        """Run the client for one perf cell and compute MFU on its results."""
+        self._bench_num_prompts = int(cell['num_prompts'])
         cli = resolve_sglang_cli(self, [self.benchmark_serv_node])
         input_len_flag, output_len_flag = random_length_flags(cli)
         inner = (
@@ -373,13 +308,13 @@ class SglangDistributed:
             f"source /tmp/server_env_script.sh\n"
             f"export PYTHONPATH=/sgl-workspace/sglang/python:${{PYTHONPATH:-}}\n"
             f"python3 -m {benchmark_serving_module(cli)} \\\n"
-            f"  --backend {i_dict['backend']} \\\n"
+            f"  --backend sglang \\\n"
             f"  --dataset-name random \\\n"
-            f"  --num-prompts {i_dict['num_prompts']} \\\n"
-            f"  --max-concurrency {self.bp_dict['max_concurrency']} \\\n"
-            f"  {input_len_flag} {i_dict['input_length']} \\\n"
-            f"  {output_len_flag} {i_dict['output_length']} \\\n"
-            f"  --random-range-ratio {i_dict['random_range_ratio']} \\\n"
+            f"  --num-prompts {cell['num_prompts']} \\\n"
+            f"  --max-concurrency {cell['conc']} \\\n"
+            f"  {input_len_flag} {cell['isl']} \\\n"
+            f"  {output_len_flag} {cell['osl']} \\\n"
+            f"  --random-range-ratio {cell['random_range_ratio']} \\\n"
             f"  --host {self.client_host} --port {self.router_serv_port} \\\n"
             f"  > {self.log_dir}/benchmark_node/benchmark_results.log 2>&1"
         )
@@ -387,12 +322,9 @@ class SglangDistributed:
         time.sleep(5)
         self.poll_for_inference_completion()
 
-        tp = int(self.bp_dict.get('tensor_parallelism', 1))
-        pp = int(self.bp_dict.get('pipeline_parallelism', 1))
         # --tp-size and --pp-size are the job-wide rank counts. nnodes only places those ranks.
-        num_gpus = tp * pp
-        peak_tflops = float(i_dict.get('peak_gpu_tflops', 1300))
-        num_params = float(i_dict.get('model_num_params', 70e9))
+        num_gpus = self.config.server_params.tp * self.config.server_params.pp
+        peak_tflops, num_params = mfu_inputs(self.config)
         for node, m in (self.inference_results_dict or {}).items():
             duration = float(m.get('benchmark_duration') or 0)
             in_tok = float(m.get('total_input_tokens') or 0)
@@ -401,9 +333,6 @@ class SglangDistributed:
                 achieved = 6.0 * num_params * (in_tok + out_tok)
                 peak = peak_tflops * 1e12 * num_gpus * duration
                 m['mfu'] = f'{achieved / peak:.6f}'
-
-        if verify:
-            self.verify_inference_results('bench_serv', i_dict['expected_results'][d_type])
 
     def get_inference_results_dict(self, out_dict):
         self.inference_results_dict = parse_inference_bench_results(
@@ -459,15 +388,6 @@ class SglangDistributed:
             heading='Server log matches',
         )
 
-    def verify_inference_results(self, test_name, expected_result_dict):
-        self.inference_end_time = verify_inference_results_common(
-            self.inference_results_dict,
-            expected_result_dict,
-            self._host_exec,
-            test_name=test_name,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
-        )
-
     def verify_inference_results_subtests(
         self,
         subtests,
@@ -485,13 +405,13 @@ class SglangDistributed:
             test_name,
             lifecycle=lifecycle,
             report_nodeid=report_nodeid,
-            enforce_thresholds=perf_enforce_thresholds(self.bp_dict),
+            enforce_thresholds=self.config.enforce_thresholds,
         )
         return all_passed
 
     def sglang_distributed_gpu_counts(self, mem_threshold_mb=5000):
-        tp = int(self.bp_dict["tensor_parallelism"])
-        pp = int(self.bp_dict.get("pipeline_parallelism", 1))
+        tp = self.config.server_params.tp
+        pp = self.config.server_params.pp
 
         topo = collect_sglang_gpu_topology(
             self._host_exec,
@@ -528,7 +448,7 @@ class SglangDistributed:
     def run_lm_eval_benchmark_test(self, bench_key: str, _d_type='auto'):
         return run_lm_eval_benchmark_test_common(
             bench_key,
-            bp_dict=self.bp_dict,
+            config=self.config,
             router_serv_port=self.router_serv_port,
             client_host=self.client_host,
             log_dir=self.log_dir,

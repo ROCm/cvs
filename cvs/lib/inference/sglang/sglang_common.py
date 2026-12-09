@@ -13,9 +13,10 @@ from typing import Any, Callable, Mapping
 import pytest
 
 from cvs.lib import globals
+from cvs.lib.inference.utils.serving_flags import serialize_cli_options
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status
-from cvs.lib.utils.verdict import ThresholdViolation, _check_one, evaluate_all
+from cvs.lib.utils.verdict import _check_one
 from cvs.parsers.schemas import poll_schedule
 
 log = globals.log
@@ -33,18 +34,25 @@ SERVER_READY_ITERATIONS = 16
 # The client completion poll: a first wait, then 30 s plus the controllers' 60 s between polls.
 CLIENT_FIRST_WAIT_S = 60
 CLIENT_POLL_INTERVAL_S = 90
+CLIENT_POLL_ITERATIONS = 16
+CLIENT_POLL_TOTAL_S = 3600
 # A bare `amd-smi metric` reads every section, including --xgmi-err, and on MI200
 # and older GPUs that read resets the xGMI error counters.
 AMD_SMI_METRIC_CMD = "amd-smi metric --mem-usage --json"
-
-_DISAGG_PINNED_ROLE_KEYS = (
-    "prefill_node_list",
-    "decode_node_list",
-    "proxy_router_node",
-    "benchmark_serv_node",
-    "prefill_coordinator_addr",
-    "decode_coordinator_addr",
-)
+# The container env the multinode env scripts export by name, in this order, with the value each takes when unset.
+NETWORK_ENV_DEFAULTS = {
+    "NCCL_DEBUG": "ERROR",
+    "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
+    "NCCL_IB_GID_INDEX": "1",
+    "NCCL_SOCKET_IFNAME": "eno0",
+    "GLOO_SOCKET_IFNAME": "eno0",
+}
+_NAMED_ENV = frozenset(NETWORK_ENV_DEFAULTS) | {"GLOO_TCP_IFNAME", "HSA_FORCE_FINE_GRAIN_PCIE"}
+# Server flags each launch writes itself, so they never repeat among the extra flags.
+_LAUNCH_ENGINE_ARGS = ("mem_fraction_static", "log_level")
+DEFAULT_MEM_FRACTION_STATIC = "0.85"
+DEFAULT_LOG_LEVEL = "info"
+DEFAULT_DEEPEP_MODE = "normal"
 
 _SERVER_READY_RE = re.compile(
     r"server is fired up and ready to roll",
@@ -335,17 +343,29 @@ def random_length_flags(cli):
     return "--random-input", "--random-output"
 
 
-def server_ready_schedule(inf_dict):
+def server_ready_schedule(server_ready_s):
     """The wait before the first readiness poll and the iteration count for ``poll_for_server_ready``.
 
-    ``server_ready_s`` unset keeps 120 s and 16 iterations. The poll loop runs one
+    ``server_ready_s`` None keeps 120 s and 16 iterations. The poll loop runs one
     fewer poll than its iteration count, every 120 s.
     """
-    total = inf_dict.get("server_ready_s")
-    if total is None:
+    if server_ready_s is None:
         return SERVER_READY_FIRST_WAIT_S, SERVER_READY_ITERATIONS
-    first, polls = poll_schedule(int(total), SERVER_READY_FIRST_WAIT_S, SERVER_READY_POLL_INTERVAL_S)
+    first, polls = poll_schedule(int(server_ready_s), SERVER_READY_FIRST_WAIT_S, SERVER_READY_POLL_INTERVAL_S)
     return first, polls + 1
+
+
+def client_poll_schedule(client_s):
+    """The client poll count and total timeout for ``poll_for_inference_completion``.
+
+    ``client_s`` None keeps 16 polls and 3600 s. Otherwise the total is only a
+    backstop: the poll count alone spends ``client_s``, so the total cuts in first
+    only if the log reads add about another ``client_s``.
+    """
+    if client_s is None:
+        return CLIENT_POLL_ITERATIONS, CLIENT_POLL_TOTAL_S
+    _first, polls = poll_schedule(client_s, CLIENT_FIRST_WAIT_S, CLIENT_POLL_INTERVAL_S)
+    return polls, 2 * client_s
 
 
 def textwrap_for_yml(msg_string: str) -> str:
@@ -367,48 +387,35 @@ def resolve_single_execution_hosts(cluster_dict):
     return hosts[:1]
 
 
-def resolve_distributed_execution_hosts(cluster_dict, inference):
+def resolve_distributed_execution_hosts(cluster_dict, nnodes):
     """First ``nnodes`` hosts from ``cluster.json``; rank-0 is master and benchmark.
 
-    Ignores ``server_node_list`` and ``benchmark_serv_node``. Fails if ``nnodes``
-    is larger than the cluster.
+    Fails if ``nnodes`` is larger than the cluster. The loader has already checked
+    that distributed ``nnodes`` is at least 2.
     """
     hosts = [host for host in (cluster_dict.get("node_dict") or {}) if host]
-    nnodes = int(inference.get("nnodes") or 0)
-    if nnodes < 2:
-        raise ValueError(f"sglang_distributed requires nnodes >= 2, got {nnodes}")
     if len(hosts) < nnodes:
         raise ValueError(f"sglang_distributed requests {nnodes} nodes but cluster.json only has {len(hosts)}")
     return hosts[:nnodes]
 
 
 WIDE_EP_FLAG = "enable_wideEP"
-WIDE_EP_REQUIRED_KEYS = (
-    "tensor_parallelism",
-    "pipeline_parallelism",
-    "expert_parallelism",
-    "attn_data_parallelism",
-)
 WIDE_EP_ONLY_KEYS = ("expert_parallelism", "attn_data_parallelism", "deepep_mode")
 WIDE_EP_DEEPEP_MODES = ("normal", "low_latency", "auto")
 WIDE_EP_A2A_FLAG = "--moe-a2a-backend"
 WIDE_EP_MORI_BACKEND = "mori"
-# The launcher derives these from the layout fields; an add_flags copy would override the validated layout.
-# --model-path is listed because it sets the same server argument as the launcher's --model.
-WIDE_EP_LAUNCHER_FLAGS = (
-    "--model",
-    "--model-path",
-    "--tp-size",
-    "--pp-size",
-    "--ep-size",
-    "--dp-size",
-    "--attn-dp-size",
-    "--enable-dp-attention",
-    "--deepep-mode",
-    "--nnodes",
-    "--node-rank",
-    "--dist-init-addr",
-    "--mem-fraction-static",
+# The launcher derives these from the layout; an engine_args copy would override it.
+# model_path sets the same server argument as the launcher's --model. The shared
+# model already refuses the server_params names (model, nnodes) and node_rank.
+WIDE_EP_LAUNCHER_ARGS = (
+    "model_path",
+    "tp_size",
+    "pp_size",
+    "ep_size",
+    "dp_size",
+    "attn_dp_size",
+    "enable_dp_attention",
+    "dist_init_addr",
 )
 WIDE_EP_PREFLIGHT_MARKER = "WIDE_EP_PREFLIGHT="
 
@@ -450,83 +457,35 @@ def wide_ep_enabled(params):
     raise ValueError(f"{WIDE_EP_FLAG} must be true or false, got {value!r}")
 
 
-def _cli_flag_name_and_value(entry):
-    """Split one ``add_flags`` entry (``--flag value`` or ``--flag=value``) into name and value."""
-    parts = entry.replace("=", " ", 1).split(None, 1)
-    if not parts:
-        return "", None
-    return parts[0], (parts[1].strip() if len(parts) > 1 else None)
+def wide_ep_uses_mori(engine_args):
+    """True when ``engine_args`` selects MoRI as the all-to-all backend."""
+    return str(engine_args.get("moe_a2a_backend") or "").lower() == WIDE_EP_MORI_BACKEND
 
 
-def wide_ep_add_flag_value(params, flag):
-    """Last value ``add_flags`` gives ``flag``, or None when the flag is absent or has no value."""
-    value = None
-    for entry in _normalize_cli_flags(params.get("add_flags")):
-        name, flag_value = _cli_flag_name_and_value(entry)
-        if name == flag:
-            value = flag_value
-    return value
+def validate_wide_ep_layout(server):
+    """Reject a wide-EP ``server_params`` layout or flag the launch cannot run.
 
-
-def wide_ep_uses_mori(params):
-    """True when ``add_flags`` selects MoRI as the all-to-all backend."""
-    return (wide_ep_add_flag_value(params, WIDE_EP_A2A_FLAG) or "").lower() == WIDE_EP_MORI_BACKEND
-
-
-def validate_wide_ep_layout(params, nnodes=None):
-    """Reject layouts and flags a wide-EP launch cannot run.
-
-    The expert group must equal the TP world. Attention stays data-parallel
-    across those same ranks, and pipeline parallel is not used. Tensor-parallel
-    ranks must split evenly across ``nnodes`` (read from ``params`` when not
-    passed). ``add_flags`` may not repeat a flag the launcher derives from the
-    layout, because it would override the validated sizes. The all-to-all
-    backend is an ``add_flags`` entry, not a layout field.
+    Experts and data-parallel attention span the tp ranks, so pipeline parallel
+    stays 1 and the tp ranks split evenly across ``nnodes``, which the distributed
+    node-count check has already set to 2 or more. ``engine_args`` may not set a
+    flag the launcher derives from the layout, because it would override the
+    validated sizes.
     """
-    prefix = f"sglang_distributed with {WIDE_EP_FLAG}"
-    missing = [key for key in WIDE_EP_REQUIRED_KEYS if params.get(key) in (None, "")]
-    if missing:
-        raise ValueError(f"{prefix} requires {', '.join(missing)}")
-    tp = int(params["tensor_parallelism"])
-    pp = int(params["pipeline_parallelism"])
-    ep = int(params["expert_parallelism"])
-    attn_dp = int(params["attn_data_parallelism"])
-    if pp != 1:
-        raise ValueError(f"{prefix} requires pipeline_parallelism 1, got {pp}")
-    if ep != tp:
-        raise ValueError(
-            f"{prefix} requires expert_parallelism == tensor_parallelism, "
-            f"got expert_parallelism={ep} tensor_parallelism={tp}"
-        )
-    if attn_dp != ep:
-        raise ValueError(
-            f"{prefix} requires attn_data_parallelism == expert_parallelism "
-            f"so attention stays data-parallel, got attn_data_parallelism={attn_dp} expert_parallelism={ep}"
-        )
-    nnodes = params.get("nnodes") if nnodes is None else nnodes
-    if nnodes not in (None, ""):
-        nnodes = int(nnodes)
-        if nnodes < 2:
-            raise ValueError(f"{prefix} requires nnodes >= 2, got {nnodes}")
-        if tp % nnodes:
+    prefix = "SGLang wide expert parallelism"
+    if server.pp != 1:
+        raise ValueError(f"{prefix} requires server_params.pp 1")
+    if server.tp % server.nnodes:
+        raise ValueError(f"{prefix} requires server_params.tp to split evenly across server_params.nnodes")
+    if "deepep_mode" in server.engine_args:
+        deepep_mode = server.engine_args["deepep_mode"]
+        if str(deepep_mode) not in WIDE_EP_DEEPEP_MODES:
             raise ValueError(
-                f"{prefix} requires tensor_parallelism to split evenly across nnodes, "
-                f"got tensor_parallelism={tp} nnodes={nnodes}"
+                f"{prefix} needs engine_args.deepep_mode in {', '.join(WIDE_EP_DEEPEP_MODES)}, got {deepep_mode!r}"
             )
-    deepep_mode = params.get("deepep_mode")
-    if deepep_mode not in (None, "") and str(deepep_mode) not in WIDE_EP_DEEPEP_MODES:
-        raise ValueError(f"{prefix} needs deepep_mode in {', '.join(WIDE_EP_DEEPEP_MODES)}, got {deepep_mode!r}")
-    owned = sorted(
-        {
-            name
-            for name, _ in map(_cli_flag_name_and_value, _normalize_cli_flags(params.get("add_flags")))
-            if name in WIDE_EP_LAUNCHER_FLAGS
-        }
-    )
+    owned = sorted(set(server.engine_args) & set(WIDE_EP_LAUNCHER_ARGS))
     if owned:
         raise ValueError(
-            f"{prefix} add_flags may not set {', '.join(owned)}; "
-            "the launcher derives them from the layout fields in server_params"
+            f"{prefix} engine_args may not set {', '.join(owned)}; the launcher derives them from server_params"
         )
 
 
@@ -599,7 +558,7 @@ def wide_ep_preflight_failures(out_dict, *, tp, nnodes, model, check_mori):
             failures.append(f"{node}: could not count GPUs ({probe['gpus_error']})")
         elif int(probe.get("gpus", 0)) < gpus_per_node:
             failures.append(
-                f"{node}: sees {probe.get('gpus', 0)} GPUs, wide-EP tensor_parallelism={tp} over "
+                f"{node}: sees {probe.get('gpus', 0)} GPUs, wide-EP server_params.tp={tp} over "
                 f"nnodes={nnodes} needs {gpus_per_node} per node"
             )
         if check_mori:
@@ -647,103 +606,6 @@ def assign_disagg_pd_roles(hosts, nnodes):
     }
 
 
-def resolve_disagg_execution_roles(cluster_dict, inference):
-    """PD roles from the first ``nnodes`` hosts in ``cluster.json``."""
-    hosts = [host for host in (cluster_dict.get("node_dict") or {}) if host]
-    if len(hosts) < 2:
-        raise ValueError(f"sglang_disagg requires at least 2 cluster.json hosts, got {len(hosts)}")
-    return assign_disagg_pd_roles(hosts, inference.get("nnodes"))
-
-
-def stamp_disagg_roles(inference, roles):
-    inference["_execution_hosts"] = list(roles["hosts"])
-    for key in _DISAGG_PINNED_ROLE_KEYS:
-        inference[key] = roles[key]
-
-
-def resolve_server_node_list(inf_dict: Mapping[str, Any]) -> list[str]:
-    """Hosts for unified multi-node SGLang (not PD disagg).
-
-    Resolution order:
-    1. ``server_node_list`` when set.
-    2. Union of ``prefill_node_list`` and ``decode_node_list`` (stable order).
-    """
-    explicit = inf_dict.get('server_node_list')
-    if explicit:
-        return as_node_list(explicit)
-    seen: list[str] = []
-    for key in ('prefill_node_list', 'decode_node_list'):
-        for host in as_node_list(inf_dict.get(key) or []):
-            if host not in seen:
-                seen.append(host)
-    if not seen:
-        raise ValueError(
-            'sglang_distributed requires server_node_list or at least one of '
-            'prefill_node_list / decode_node_list in the inference config'
-        )
-    return seen
-
-
-def resolve_distributed_client_host(
-    inf_dict: Mapping[str, Any],
-    *,
-    rank0_node: str,
-    benchmark_serv_node: str,
-) -> str:
-    """HTTP target for bench/smoke/lm-eval when the unified server spans multiple nodes."""
-    explicit = inf_dict.get('client_host')
-    if explicit:
-        return str(explicit)
-    if benchmark_serv_node == rank0_node:
-        return '127.0.0.1'
-    return rank0_node
-
-
-def resolve_client_host(inf_dict: Mapping[str, Any], *, unified_server: bool = False) -> str:
-    """HTTP target for smoke/bench/lm-eval clients running inside a container."""
-    explicit = inf_dict.get('client_host')
-    if explicit:
-        return str(explicit)
-    if unified_server:
-        return '127.0.0.1'
-    proxy = as_node_list(inf_dict['proxy_router_node'])[0]
-    bench = as_node_list(inf_dict['benchmark_serv_node'])[0]
-    if proxy == bench:
-        return '127.0.0.1'
-    return proxy
-
-
-def _normalize_key_value_list(raw: Any, field_name: str) -> list[str]:
-    """Normalize ``add_export_env`` entries to ``KEY=VALUE`` strings."""
-    if raw is None:
-        return []
-    if isinstance(raw, dict):
-        return [f'{k}={v}' for k, v in raw.items()]
-    if isinstance(raw, list):
-        out: list[str] = []
-        for item in raw:
-            line = str(item).strip()
-            if not line:
-                continue
-            if line.startswith('export '):
-                line = line[7:].strip()
-            out.append(line)
-        return out
-    raise ValueError(f'{field_name} must be a list or dict, got {type(raw).__name__}')
-
-
-def _normalize_cli_flags(raw: Any) -> list[str]:
-    """Normalize ``add_flags`` entries to extra ``launch_server`` CLI tokens."""
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        line = raw.strip()
-        return [line] if line else []
-    if isinstance(raw, list):
-        return [str(item).strip() for item in raw if str(item).strip()]
-    raise ValueError(f'add_flags must be a list or str, got {type(raw).__name__}')
-
-
 def long_context_requested(value):
     """True for JSON true and for the string forms users paste into configs."""
     if isinstance(value, bool):
@@ -755,49 +617,39 @@ def long_context_requested(value):
     return False
 
 
-def _long_context_cli_flags(bp_dict, *, include_chunked_prefill=True):
-    """Build server flags required by an activated long-context workload.
+def _long_context_cli_flags(config, *, include_chunked_prefill=True, default_context_length=None):
+    """Server flags for an active long-context workload; none when it is off.
 
     Chunked-prefill caps apply only to prefill (or unified) servers. Decode still
-    needs ``--context-length`` so it can hold the transferred KV cache.
+    needs ``--context-length`` so it can hold the transferred KV cache. The loader
+    checks that the sizes a mode needs are set.
     """
-    if not long_context_requested(bp_dict.get('lng_ctx_activate')):
+    if not config.long_context_active:
         return []
-
-    context_length = bp_dict.get('context_length')
-    if context_length in (None, ''):
-        raise ValueError('context_length is required when lng_ctx_activate is true')
+    server = config.server_params
+    context_length = default_context_length if server.max_model_length is None else server.max_model_length
     flags = [f'--context-length {context_length}']
     if not include_chunked_prefill:
         return flags
-
-    chunked_prefill_size = bp_dict.get('chunked_prefill_size')
-    if chunked_prefill_size in (None, ''):
-        raise ValueError('chunked_prefill_size is required when lng_ctx_activate is true')
-    flags.append(f'--chunked-prefill-size {chunked_prefill_size}')
-
-    max_prefill_tokens = bp_dict.get('max_prefill_tokens')
-    if max_prefill_tokens not in (None, ''):
-        flags.append(f'--max-prefill-tokens {max_prefill_tokens}')
+    prefill = server.prefill_engine_args
+    flags.append(f'--chunked-prefill-size {prefill["chunked_prefill_size"]}')
+    if 'max_prefill_tokens' in prefill:
+        flags.append(f'--max-prefill-tokens {prefill["max_prefill_tokens"]}')
     return flags
 
 
-def hsa_force_fine_grain_pcie(inf_dict):
-    """``HSA_FORCE_FINE_GRAIN_PCIE`` from config, otherwise ``1``.
+def hsa_force_fine_grain_pcie(env):
+    """``HSA_FORCE_FINE_GRAIN_PCIE`` from the container env; blank or unset gives ``1``."""
+    return str(env.get('HSA_FORCE_FINE_GRAIN_PCIE') or '').strip() or '1'
 
-    Container ``runtime.args.env`` is copied onto ``hsa_force_fine_grain_pcie``
-    and ``container_config.env_dict``. A blank value is treated as unset so the
-    in-container export still has a concrete flag.
-    """
-    raw = None
-    if inf_dict:
-        raw = inf_dict.get('hsa_force_fine_grain_pcie')
-        if raw is None or str(raw).strip() == '':
-            env = (inf_dict.get('container_config') or {}).get('env_dict') or {}
-            raw = env.get('HSA_FORCE_FINE_GRAIN_PCIE')
-    if raw is None or str(raw).strip() == '':
-        return '1'
-    return str(raw).strip()
+
+def network_env_exports(env):
+    """The NCCL, Gloo and HSA ``export`` lines the multinode env scripts start with."""
+    values = {name: env.get(name, default) for name, default in NETWORK_ENV_DEFAULTS.items()}
+    lines = [f"export {name}={value}" for name, value in values.items()]
+    lines.append(f"export GLOO_TCP_IFNAME={values['GLOO_SOCKET_IFNAME']}")
+    lines.append(f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}")
+    return '\n'.join(lines) + '\n'
 
 
 def model_requires_hf_download(model):
@@ -883,30 +735,43 @@ def require_hf_token_on_nodes(orch, token_file, model, hosts=None):
         )
 
 
-def _without_hf_token_assignments(entries):
-    kept = []
-    for entry in entries:
-        key = str(entry).split('=', 1)[0].strip()
-        if key == 'HF_TOKEN':
-            continue
-        kept.append(entry)
-    return kept
+def extra_env_exports(env):
+    """``export`` lines for the container env the env scripts do not set by name."""
+    lines = [f'{name}={value}'.strip() for name, value in env.items() if name not in _NAMED_ENV]
+    return '\n'.join(f'export {line}' for line in lines)
 
 
-def add_export_env_block(bp_dict: Mapping[str, Any], indent: str = '                      ') -> str:
-    """Shell ``export`` lines from ``bp_dict['add_export_env']``."""
-    env = _without_hf_token_assignments(_normalize_key_value_list(bp_dict.get('add_export_env'), 'add_export_env'))
-    return '\n'.join(f'{indent}export {entry}' for entry in env)
-
-
-def add_cli_flags_block(bp_dict, indent='                              ', *, include_chunked_prefill=True):
-    """Extra ``launch_server`` CLI flag lines from ``bp_dict['add_flags']``."""
-    flags = _normalize_cli_flags(bp_dict.get('add_flags')) + _long_context_cli_flags(
-        bp_dict, include_chunked_prefill=include_chunked_prefill
+def server_flags_block(config, indent, *, include_chunked_prefill=True, default_context_length=None):
+    """Extra ``launch_server`` flag lines: ``engine_args`` the launch does not write itself, the KV-transfer backend, then the context length."""
+    server = config.server_params
+    placed = set(_LAUNCH_ENGINE_ARGS) | ({'deepep_mode'} if server.ep else set())
+    flags = [
+        shlex.join(serialize_cli_options({name: value})).strip()
+        for name, value in server.engine_args.items()
+        if name not in placed
+    ]
+    if server.kv_transfer_backend is not None:
+        flags.append(shlex.join(serialize_cli_options({'disaggregation_transfer_backend': server.kv_transfer_backend})))
+    flags = [flag for flag in flags if flag] + _long_context_cli_flags(
+        config, include_chunked_prefill=include_chunked_prefill, default_context_length=default_context_length
     )
-    if not flags:
-        return ''
+    if not config.long_context_active and server.max_model_length is not None:
+        flags.append(shlex.join(serialize_cli_options({'context_length': server.max_model_length})))
     return '\n'.join(f'{indent}{flag} \\' for flag in flags)
+
+
+def mfu_inputs(config):
+    """MFU's peak TFLOPS per GPU and parameter count; unset, 1300 TFLOPS and 70e9 parameters."""
+    block = config.sglang
+    peak = 1300 if block.peak_gpu_tflops is None else block.peak_gpu_tflops
+    params = 70e9 if block.model_num_params is None else block.model_num_params
+    return float(peak), float(params)
+
+
+def engine_arg(config, name, default):
+    """A launch flag's value from ``engine_args``, as text, or ``default``."""
+    engine_args = config.server_params.engine_args
+    return str(engine_args[name]) if name in engine_args else default
 
 
 def first_float(pattern: str, text: str):
@@ -973,17 +838,6 @@ def thresholds_from_expected(expected_result_dict: dict[str, Any]) -> dict[str, 
     return {metric: normalize_sglang_threshold_spec(metric, spec) for metric, spec in expected_result_dict.items()}
 
 
-def perf_enforce_thresholds(bp_dict: Mapping[str, Any] | None) -> bool:
-    """Read performance gating flag from ``inference_tests.bench_serv_random``."""
-    if not bp_dict:
-        return True
-    bench = (bp_dict.get("inference_tests") or {}).get("bench_serv_random") or {}
-    raw = bench.get("enforce_thresholds", True)
-    if isinstance(raw, str):
-        return raw.strip().lower() not in ("0", "false", "no")
-    return bool(raw)
-
-
 def node_threshold_actuals(
     inference_results_dict: dict[str, dict[str, Any]],
     node: str,
@@ -1015,26 +869,6 @@ def finalize_inference_verification(host_exec: Callable[..., dict]) -> dict:
     end_time = host_exec('date +"%a %b %e %H:%M"')
     time.sleep(2)
     return end_time
-
-
-def verify_inference_results(
-    inference_results_dict: dict[str, dict[str, Any]],
-    expected_result_dict: dict[str, Any],
-    host_exec: Callable[..., dict],
-    *,
-    test_name: str = "",
-    enforce_thresholds: bool = True,
-) -> dict:
-    thresholds = thresholds_from_expected(expected_result_dict)
-    if enforce_thresholds:
-        for node in inference_results_dict:
-            actuals = node_threshold_actuals(inference_results_dict, node, thresholds)
-            try:
-                evaluate_all(actuals, thresholds)
-            except ThresholdViolation as exc:
-                for msg in exc.violations:
-                    fail_test(f"FAIL - {msg}")
-    return finalize_inference_verification(host_exec)
 
 
 def verify_inference_results_subtests(
@@ -1315,7 +1149,7 @@ def verify_openai_compatible_endpoints(
 def run_lm_eval_benchmark_test(
     bench_key: str,
     *,
-    bp_dict: Mapping[str, Any],
+    config,
     router_serv_port: str,
     client_host: str,
     log_dir: str,
@@ -1327,12 +1161,11 @@ def run_lm_eval_benchmark_test(
     log.info("lm-eval %s benchmark", spec["display"])
     log.info("#================ * * * =========================#")
     task_name = bench_key.removeprefix("lm_eval_")
-    i_dict = bp_dict["inference_tests"][bench_key]
     inner_cmd, scoring = LmEvalBenchmark.prepare(
-        i_dict,
+        config.lm_eval_settings(bench_key),
         port=int(router_serv_port),
         host=client_host,
-        model_id=bp_dict["model"],
+        model_id=config.server_params.model,
         task_name=task_name,
         default_tasks=task_name,
         default_metric=spec["default_metric"],
