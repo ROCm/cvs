@@ -181,6 +181,13 @@ def _new_config():
     }
 
 
+def _disagg_config(**server):
+    """The new-shape config for a disaggregated run, with ``server`` overriding its server_params."""
+    config = _new_config()
+    config["server_params"].update({"kv_transfer_backend": "mori", **server})
+    return config
+
+
 NEW_THRESHOLDS = {
     CELL: {
         "output_throughput_per_sec": {"kind": "min", "value": 900},
@@ -262,6 +269,11 @@ class TestShippedConfigs(unittest.TestCase):
                     loaded = loader.load_variant(write_filled_config(path, tmp), CLUSTER, mode)
                 self.assertEqual(len([w for w in caught if issubclass(w.category, FutureWarning)]), 1)
                 self.assertEqual(loaded.server_params.ep, "v4_flash_distributed" in path.name)
+                if mode == "disaggregated":
+                    named = "mori" if path.name.startswith("mi3xx_") else "mooncake"
+                    self.assertEqual(loaded.server_params.kv_transfer_backend, named)
+                    backend_flags = [f for f in loaded.bp_dict["add_flags"] if "transfer-backend" in f]
+                    self.assertEqual(backend_flags, [f"--disaggregation-transfer-backend {named}"])
 
 
 class TestOldKeys(_Case):
@@ -535,20 +547,194 @@ class TestOldKeys(_Case):
 
     def test_long_context_moves_only_when_activated(self):
         keys = {"context_length": "163840", "chunked_prefill_size": "8192", "max_prefill_tokens": "8192"}
-        active = self.load(self.old(server={**keys, "lng_ctx_activate": True}))
+        chunking = {"chunked_prefill_size": 8192, "max_prefill_tokens": 8192}
+        active = self.load(self.old(server={**keys, "lng_ctx_activate": True}), mode="disaggregated")
         self.assertEqual(active.server_params.max_model_length, 163840)
-        self.assertEqual(
-            active.server_params.long_context.model_dump(), {"chunked_prefill_size": 8192, "max_prefill_tokens": 8192}
-        )
+        self.assertEqual(active.server_params.prefill_engine_args, chunking)
+        self.assertNotIn("chunked_prefill_size", active.server_params.engine_args)
         self.assertEqual(
             sglang_common._long_context_cli_flags(active.bp_dict),
             ["--context-length 163840", "--chunked-prefill-size 8192", "--max-prefill-tokens 8192"],
         )
+        for mode in ("single", "distributed"):
+            with self.subTest(mode=mode):
+                server = {**keys, "lng_ctx_activate": True, "nnodes": "1" if mode == "single" else "2"}
+                plain = self.load(self.old(server=server), mode=mode)
+                self.assertEqual(plain.server_params.max_model_length, 163840)
+                self.assertEqual(plain.server_params.prefill_engine_args, {})
+                self.assertLessEqual(chunking.items(), plain.server_params.engine_args.items())
+                flags = sglang_common.add_cli_flags_block(plain.bp_dict)
+                for flag in ("--context-length 163840", "--chunked-prefill-size 8192", "--max-prefill-tokens 8192"):
+                    self.assertEqual(flags.count(flag), 1)
         for server in ({**keys, "lng_ctx_activate": "false"}, dict(keys)):
-            with self.subTest(server=server):
-                inactive = self.load(self.old(server=server))
-                self.assertIsNone(inactive.server_params.max_model_length)
-                self.assertEqual(sglang_common._long_context_cli_flags(inactive.bp_dict), [])
+            for mode in ("distributed", "disaggregated"):
+                with self.subTest(server=server, mode=mode):
+                    inactive = self.load(self.old(server=server), mode=mode)
+                    self.assertIsNone(inactive.server_params.max_model_length)
+                    self.assertEqual(inactive.server_params.prefill_engine_args, {})
+                    self.assertNotIn("chunked_prefill_size", inactive.server_params.engine_args)
+                    self.assertEqual(sglang_common._long_context_cli_flags(inactive.bp_dict), [])
+
+    def test_long_context_value_must_be_a_positive_whole_number(self):
+        server = {"lng_ctx_activate": True, "chunked_prefill_size": "big"}
+        with self.assertRaisesRegex(ValueError, r"server_params\.chunked_prefill_size must be a number"):
+            self.load(self.old(server=server), mode="disaggregated")
+        for key, value in (
+            ("chunked_prefill_size", 8192.5),
+            ("max_prefill_tokens", "4096.7"),
+            ("chunked_prefill_size", "1e4"),
+            ("chunked_prefill_size", True),
+            ("chunked_prefill_size", 0),
+        ):
+            for mode in ("single", "disaggregated"):
+                with self.subTest(key=key, value=value, mode=mode):
+                    server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": "8192"}
+                    server.update({key: value, "nnodes": "1" if mode == "single" else "2"})
+                    with self.assertRaisesRegex(ValueError, rf"server_params\.{key} must be a positive whole number"):
+                        self.load(self.old(server=server), mode=mode)
+        for mode in ("single", "disaggregated"):
+            with self.subTest(null_in=mode):
+                server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": None}
+                server["nnodes"] = "1" if mode == "single" else "2"
+                with self.assertRaisesRegex(ValueError, r"server_params\.chunked_prefill_size must be a number"):
+                    self.load(self.old(server=server), mode=mode)
+        whole = {"lng_ctx_activate": True, "chunked_prefill_size": 8192.0}
+        self.assertEqual(
+            self.load(self.old(server=whole), mode="disaggregated").server_params.prefill_engine_args,
+            {"chunked_prefill_size": 8192},
+        )
+
+    def test_old_long_context_outside_disaggregated_mode_needs_a_context_length(self):
+        need_length = r"NIAH need server_params\.max_model_length\s*$"
+        cases = (
+            ({"chunked_prefill_size": "8192"}, need_length),
+            ({"chunked_prefill_size": "8192", "context_length": None}, need_length),
+            (
+                {"context_length": "32768", "max_prefill_tokens": "4096"},
+                r"NIAH need server_params\.chunked_prefill_size\s*$",
+            ),
+        )
+        for edit, error in cases:
+            for mode, nnodes in (("single", "1"), ("distributed", "2")):
+                with self.subTest(edit=edit, mode=mode):
+                    server = {"lng_ctx_activate": True, "nnodes": nnodes, **edit}
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.load(self.old(server=server), mode=mode)
+        migrated = {"lng_ctx_activate": True, "chunked_prefill_size": "4096", "max_model_length": 65536, "nnodes": "1"}
+        loaded = self.load(self.old(server=migrated), mode="single")
+        flags = sglang_common.add_cli_flags_block(loaded.bp_dict)
+        self.assertIn("--context-length 65536", flags)
+        self.assertIn("--chunked-prefill-size 4096", flags)
+
+    def test_old_backend_row(self):
+        for backend in ("mooncake", "mori", "nixl"):
+            with self.subTest(backend=backend):
+                flags = ["--attention-backend aiter", f"--disaggregation-transfer-backend {backend}"]
+                loaded = self.load(self.old(server={"add_flags": flags}), mode="disaggregated")
+                self.assertEqual(loaded.server_params.kv_transfer_backend, backend)
+                self.assertEqual(
+                    loaded.server_params.engine_args,
+                    {"attention_backend": "aiter", "mem_fraction_static": 0.85, "log_level": "info"},
+                )
+                self.assertEqual(
+                    loaded.bp_dict["add_flags"],
+                    ["--attention-backend aiter", f"--disaggregation-transfer-backend {backend}"],
+                )
+
+    def test_old_backend_flag_without_a_name_fails(self):
+        for flag in (
+            "--disaggregation-transfer-backend=",
+            "--disaggregation-transfer-backend ''",
+            "--disaggregation-transfer-backend 0",
+        ):
+            with self.subTest(flag=flag):
+                old = self.old(server={"add_flags": ["--attention-backend aiter", flag]})
+                with self.assertRaisesRegex(ValueError, r"server_params\.kv_transfer_backend"):
+                    self.load(old, mode="disaggregated")
+
+    def test_backend_move_is_named_in_the_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.load(self.old(), mode="disaggregated", warn=True)
+        message = " ".join(str(w.message) for w in caught if issubclass(w.category, FutureWarning))
+        self.assertIn(
+            "no disaggregation transfer backend (SGLang's default) -> server_params.kv_transfer_backend mooncake",
+            message,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            flags = ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
+            self.load(self.old(server={"add_flags": flags}), mode="disaggregated", warn=True)
+        message = " ".join(str(w.message) for w in caught if issubclass(w.category, FutureWarning))
+        self.assertIn(", disaggregation transfer backend -> server_params.kv_transfer_backend mori", message)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.load(_disagg_config(), mode="disaggregated", thresholds=NEW_THRESHOLDS, warn=True)
+        self.assertEqual([w for w in caught if issubclass(w.category, FutureWarning)], [])
+
+    def test_old_config_without_backend_gets_mooncake(self):
+        loaded = self.load(self.old(), mode="disaggregated")
+        self.assertEqual(loaded.server_params.kv_transfer_backend, "mooncake")
+        self.assertEqual(
+            loaded.bp_dict["add_flags"], ["--attention-backend aiter", "--disaggregation-transfer-backend mooncake"]
+        )
+
+    def test_backend_row_needs_an_old_key(self):
+        no_flags = self.old()
+        del no_flags["server_params"]["add_flags"]
+        self.assertEqual(self.load(no_flags, mode="disaggregated").server_params.kv_transfer_backend, "mooncake")
+        new_with_flags = _new_config()
+        new_with_flags["server_params"]["add_flags"] = ["--disaggregation-transfer-backend nixl"]
+        loaded = self.load(new_with_flags, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        self.assertEqual(loaded.server_params.kv_transfer_backend, "nixl")
+        self.assertNotIn("disaggregation_transfer_backend", loaded.server_params.engine_args)
+
+    def test_long_context_value_wins_over_add_flags_outside_disaggregated_mode(self):
+        server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": "8192"}
+        server["add_flags"] = ["--attention-backend aiter", "--chunked-prefill-size 4096"]
+        loaded = self.load(self.old(server=server))
+        self.assertEqual(loaded.server_params.engine_args["chunked_prefill_size"], 8192)
+
+    def test_blank_old_max_prefill_tokens_is_left_out(self):
+        for blank in (None, ""):
+            with self.subTest(max_prefill_tokens=blank):
+                server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": "8192"}
+                server.update({"max_prefill_tokens": blank, "nnodes": "1"})
+                loaded = self.load(self.old(server=server), mode="single")
+                self.assertNotIn("max_prefill_tokens", loaded.server_params.engine_args)
+                self.assertNotIn("--max-prefill-tokens", sglang_common.add_cli_flags_block(loaded.bp_dict))
+
+    def test_old_long_context_key_and_prefill_map_must_agree(self):
+        server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": "8192"}
+        clash = self.old(server={**server, "prefill_engine_args": {"chunked_prefill_size": 4096}})
+        with self.assertRaisesRegex(
+            ValueError, r"Conflicting SGLang config options: server_params\.chunked_prefill_size"
+        ):
+            self.load(clash, mode="disaggregated")
+        same = self.old(server={**server, "prefill_engine_args": {"chunked_prefill_size": 8192}})
+        self.assertEqual(
+            self.load(same, mode="disaggregated").server_params.prefill_engine_args, {"chunked_prefill_size": 8192}
+        )
+
+    def test_backend_row_ignores_unrelated_old_keys(self):
+        stray = _new_config()
+        stray["server_params"]["log_level"] = "info"
+        stray["server_params"]["engine_args"].pop("log_level")
+        with self.assertRaisesRegex(ValueError, r"server_params\.kv_transfer_backend"):
+            self.load(stray, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+
+    def test_old_backend_flag_stays_a_flag_outside_disaggregated_mode(self):
+        flags = ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
+        loaded = self.load(self.old(server={"add_flags": flags}))
+        self.assertIsNone(loaded.server_params.kv_transfer_backend)
+        self.assertEqual(loaded.server_params.engine_args["disaggregation_transfer_backend"], "mori")
+
+    def test_old_flags_and_new_backend_together(self):
+        mixed = self.old(server={"kv_transfer_backend": "nixl"})
+        self.assertEqual(self.load(mixed, mode="disaggregated").server_params.kv_transfer_backend, "nixl")
+        mixed["server_params"]["add_flags"].append("--disaggregation-transfer-backend mori")
+        with self.assertRaisesRegex(ValueError, r"Conflicting SGLang config options: .*kv_transfer_backend"):
+            self.load(mixed, mode="disaggregated")
 
     def test_sglang_cli_drops(self):
         self.assertNotIn("sglang_cli", self.load(self.old()).inference)
@@ -601,7 +787,8 @@ class TestNiah(_Case):
                 self.assertNotIn("long_ctx_niah", dropped.bp_dict["inference_tests"])
         disagree = _new_config()
         disagree["server_params"]["max_model_length"] = 163840
-        disagree["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        disagree["server_params"]["prefill_engine_args"] = {"chunked_prefill_size": 8192}
+        disagree["server_params"]["kv_transfer_backend"] = "mori"
         disagree["accuracy"]["custom_eval"] = [
             {"type": "niah", "id": "a", "isl": 1000, "num_prompts": 6},
             {"type": "niah", "id": "b", "isl": 2000, "num_prompts": 8},
@@ -822,7 +1009,13 @@ class TestChecksAndModes(_Case):
                 with self.assertRaisesRegex(ConfigError, rf"not implemented for SGLang: {names};"):
                     self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
         disagg = _new_config()
-        disagg["server_params"].update({"max_model_length": 163840, "long_context": {"chunked_prefill_size": 8192}})
+        disagg["server_params"].update(
+            {
+                "max_model_length": 163840,
+                "prefill_engine_args": {"chunked_prefill_size": 8192},
+                "kv_transfer_backend": "mori",
+            }
+        )
         disagg["accuracy"]["custom_eval"] = niah
         self.assertEqual(
             len(self.load(disagg, mode="disaggregated", thresholds=NEW_THRESHOLDS).accuracy.custom_eval), 1
@@ -885,6 +1078,8 @@ class TestChecksAndModes(_Case):
             with self.subTest(mode=mode):
                 config = _new_config()
                 config["server_params"].update({"max_model_length": 32768, "nnodes": nnodes})
+                if mode == "disaggregated":
+                    config["server_params"]["kv_transfer_backend"] = "mori"
                 loaded = self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
                 self.assertNotIn("lng_ctx_activate", loaded.bp_dict)
                 flags = sglang_common.add_cli_flags_block(loaded.bp_dict)
@@ -899,20 +1094,90 @@ class TestChecksAndModes(_Case):
             self.load(config, thresholds=NEW_THRESHOLDS)
 
     def test_long_context_flags_checked_at_load(self):
-        config = _new_config()
-        config["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
-        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.max_model_length\s*$"):
-            self.load(config, thresholds=NEW_THRESHOLDS)
-        niah = _new_config()
+        niah = _disagg_config()
         niah["accuracy"]["custom_eval"] = [{"type": "niah", "id": "a", "isl": 1000}]
-        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.long_context\.chunked_prefill_size\s*$"):
+        need = r"NIAH need server_params\.prefill_engine_args\.chunked_prefill_size\s*$"
+        with self.assertRaisesRegex(ConfigError, need):
             self.load(niah, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        tokens_only = _disagg_config(prefill_engine_args={"max_prefill_tokens": 8192})
+        with self.assertRaisesRegex(ConfigError, need):
+            self.load(tokens_only, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        smallest = _disagg_config(prefill_engine_args={"chunked_prefill_size": 1, "max_prefill_tokens": 1})
+        self.assertEqual(
+            self.load(smallest, mode="disaggregated", thresholds=NEW_THRESHOLDS).bp_dict["max_prefill_tokens"], "1"
+        )
+        for value in (0, -1, True, "8192", 81.5, None):
+            with self.subTest(value=value):
+                bad = _disagg_config(prefill_engine_args={"chunked_prefill_size": value})
+                with self.assertRaisesRegex(ConfigError, r"chunked_prefill_size must be a positive integer"):
+                    self.load(bad, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        for value in (None, 0):
+            with self.subTest(max_prefill_tokens=value):
+                bad = _disagg_config(prefill_engine_args={"chunked_prefill_size": 8192, "max_prefill_tokens": value})
+                with self.assertRaisesRegex(ConfigError, r"max_prefill_tokens must be a positive integer"):
+                    self.load(bad, mode="disaggregated", thresholds=NEW_THRESHOLDS)
         old = _old_config()
         old["server_params"].update({"lng_ctx_activate": True, "chunked_prefill_size": "8192"})
         loaded = self.load(old, mode="disaggregated")
         self.assertIsNone(loaded.server_params.max_model_length)
-        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.max_model_length\s*$"):
-            self.load(old, mode="distributed")
+        self.assertEqual(loaded.bp_dict["chunked_prefill_size"], "8192")
+        single = _new_config()
+        single["server_params"].update({"nnodes": 1, "engine_args": {"chunked_prefill_size": 8192}})
+        self.assertNotIn("lng_ctx_activate", self.load(single, mode="single", thresholds=NEW_THRESHOLDS).bp_dict)
+
+    def test_disaggregated_needs_a_known_backend(self):
+        missing = _disagg_config()
+        del missing["server_params"]["kv_transfer_backend"]
+        with self.assertRaisesRegex(
+            ConfigError, r"need server_params\.kv_transfer_backend: one of mooncake, mori, nixl"
+        ):
+            self.load(missing, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        for backend in ("mooncake", "mori", "nixl"):
+            with self.subTest(backend=backend):
+                loaded = self.load(
+                    _disagg_config(kv_transfer_backend=backend), mode="disaggregated", thresholds=NEW_THRESHOLDS
+                )
+                self.assertEqual(loaded.bp_dict["add_flags"][-1], f"--disaggregation-transfer-backend {backend}")
+
+    def test_disaggregated_fields_outside_disaggregated_mode(self):
+        for mode, nnodes in (("single", 1), ("distributed", 2)):
+            for name, value in (
+                ("kv_transfer_backend", "mori"),
+                ("prefill_engine_args", {"chunked_prefill_size": 8192}),
+                ("decode_engine_args", {"max_running_requests": 8}),
+            ):
+                with self.subTest(mode=mode, name=name):
+                    config = _new_config()
+                    config["server_params"].update({"nnodes": nnodes, name: value})
+                    with self.assertRaisesRegex(ConfigError, rf"not implemented for SGLang: server_params\.{name};"):
+                        self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
+
+    def test_role_flags_share_the_not_implemented_error(self):
+        config = _disagg_config(decode_engine_args={"max_running_requests": 8})
+        config["benchmark_params"]["seed"] = 1
+        error = r"not implemented for SGLang: benchmark_params\.seed, server_params\.decode_engine_args\.max_running_requests;"
+        with self.assertRaisesRegex(ConfigError, error):
+            self.load(config, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+
+    def test_sglang_role_flags_refused(self):
+        cases = (
+            (
+                {"engine_args": {"attention_backend": "aiter", "disaggregation_transfer_backend": "nixl"}},
+                r"engine_args cannot set disaggregation_transfer_backend",
+            ),
+            (
+                {"prefill_engine_args": {"chunked_prefill_size": 8192, "max_running_requests": 8}},
+                r"not implemented for SGLang: server_params\.prefill_engine_args\.max_running_requests;",
+            ),
+            (
+                {"decode_engine_args": {"chunked_prefill_size": 8192}},
+                r"not implemented for SGLang: server_params\.decode_engine_args\.chunked_prefill_size;",
+            ),
+        )
+        for edit, error in cases:
+            with self.subTest(edit=edit):
+                with self.assertRaisesRegex(ConfigError, error):
+                    self.load(_disagg_config(**edit), mode="disaggregated", thresholds=NEW_THRESHOLDS)
 
     def test_lm_eval_bar_reaches_the_controller(self):
         loaded = self.load(_new_config(), thresholds=NEW_THRESHOLDS)

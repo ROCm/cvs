@@ -308,7 +308,8 @@ The job keeps the server across cells that share model, shape, and server argume
    * - ``engine_args``
      - ``{}``
      - Every other server flag of the selected driver, in snake case. See below.
-   * - ``dp``, ``ep``, ``prefill_nnodes``, ``long_context``
+   * - ``dp``, ``ep``, ``prefill_nnodes``, ``prefill_engine_args``,
+       ``decode_engine_args``, ``kv_transfer_backend``
      - defaults
      - Shared fields ATOM does not run yet. Any other value fails at load with a not-implemented error naming ATOM and the field.
 

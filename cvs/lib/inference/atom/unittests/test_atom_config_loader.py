@@ -426,7 +426,9 @@ class TestNotImplemented(unittest.TestCase):
         "server_params.dp": {"model": "m", "tp": 8, "dp": 2},
         "server_params.ep": {"model": "m", "tp": 8, "ep": True},
         "server_params.prefill_nnodes": {"model": "m", "tp": 8, "prefill_nnodes": 1},
-        "server_params.long_context": {"model": "m", "tp": 8, "long_context": {"max_prefill_tokens": 1}},
+        "server_params.prefill_engine_args": {"model": "m", "tp": 8, "prefill_engine_args": {"max_num_seqs": 64}},
+        "server_params.decode_engine_args": {"model": "m", "tp": 8, "decode_engine_args": {"max_num_seqs": 256}},
+        "server_params.kv_transfer_backend": {"model": "m", "tp": 8, "kv_transfer_backend": "mori"},
     }
 
     def test_each_refused_field_fails_naming_it(self):

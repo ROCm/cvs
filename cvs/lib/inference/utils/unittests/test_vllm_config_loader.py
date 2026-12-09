@@ -149,8 +149,14 @@ class TestVllmConfigModel(unittest.TestCase):
                 "benchmark_params": {"num_prompts": 320, "scaling_baseline_output_throughput": 900.0}
             },
             "server_params.prefill_nnodes": {"server_params": {"model": "m", "tp": 8, "prefill_nnodes": 1}},
-            "server_params.long_context": {
-                "server_params": {"model": "m", "tp": 8, "long_context": {"chunked_prefill_size": 8192}}
+            "server_params.prefill_engine_args": {
+                "server_params": {"model": "m", "tp": 8, "prefill_engine_args": {"max_num_seqs": 64}}
+            },
+            "server_params.decode_engine_args": {
+                "server_params": {"model": "m", "tp": 8, "decode_engine_args": {"max_num_seqs": 256}}
+            },
+            "server_params.kv_transfer_backend": {
+                "server_params": {"model": "m", "tp": 8, "kv_transfer_backend": "nixl"}
             },
         }
         for path, overrides in cases.items():
@@ -232,7 +238,8 @@ class TestVllmConfigModel(unittest.TestCase):
                 "mtp_quality": {"enabled": False},
             }
         )
-        raw["server_params"].update({"dp": 1, "ep": False, "prefill_nnodes": None, "long_context": {}})
+        raw["server_params"].update({"dp": 1, "ep": False, "prefill_nnodes": None})
+        raw["server_params"].update({"prefill_engine_args": {}, "decode_engine_args": {}, "kv_transfer_backend": None})
         raw["benchmark_params"]["scaling_baseline_output_throughput"] = None
         self.assertEqual(problems(raw), [])
 

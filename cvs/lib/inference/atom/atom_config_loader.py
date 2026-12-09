@@ -251,7 +251,9 @@ _NOT_IMPLEMENTED_FIELDS = (
     "server_params.dp",
     "server_params.ep",
     "server_params.prefill_nnodes",
-    "server_params.long_context",
+    "server_params.prefill_engine_args",
+    "server_params.decode_engine_args",
+    "server_params.kv_transfer_backend",
 )
 # ATOM records no queue or prefill timing under these names yet, on any driver.
 _QUEUE_PREFILL_METRICS = frozenset(
