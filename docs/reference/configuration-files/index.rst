@@ -41,6 +41,7 @@ Burn-in and diagnostics
 Network
 -------
 
+- :doc:`Topology validation </reference/configuration-files/network/topology>` — GPU and backend NIC pairing
 - :doc:`InfiniBand (IB Perf) </reference/configuration-files/network/ib>` — IB bandwidth and latency benchmarks
 - :doc:`RCCL </reference/configuration-files/network/rccl>` — multi-node collective communication performance
 - :doc:`MORI (RDMA Performance) </reference/configuration-files/network/mori>` — RDMA read/write bandwidth and latency

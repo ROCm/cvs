@@ -48,6 +48,8 @@ Sets the number of worker processes per CPU core for parallel operations. The to
 
   export CVS_WORKERS_PER_CPU=8  # Use 8 workers per CPU core instead of default 4
 
+Topology validation reads its own ``CVS_TOPO_*`` overrides; see :doc:`/reference/configuration-files/network/topology`.
+
 Performance tuning examples
 ===========================
 
