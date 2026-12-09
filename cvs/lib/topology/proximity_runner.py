@@ -19,7 +19,7 @@ and only a bound the child carries itself survives that.
 import re
 import shlex
 
-from cvs.lib import globals, ibperf_lib
+from cvs.lib import globals, ibperf_lib, rdma_gid_lib
 from cvs.lib.topology import proximity
 from cvs.lib.topology.settings import DEFAULT_LAT_PORT
 
@@ -138,6 +138,23 @@ def discover_binary(orch, username=None, timeout=60):
         else:
             failures[node] = f'{BINARY} was not found (searched {search_description(username)}); install perftest'
     return found, failures
+
+
+def collect_gid_tables(orch, devices, timeout=60):
+    """Dump each node's populated GID entries for the given RDMA devices.
+
+    The probe and the parser are ``rdma_gid_lib``'s, which the ibperf suite
+    already reads real sysfs with; only the dispatch is here.
+    """
+    if not devices:
+        return {}
+    cmd = rdma_gid_lib.build_gid_table_cmd(sorted(devices))
+    output = orch.exec(cmd, timeout=timeout, print_console=False) or {}
+    tables = {}
+    for node, value in output.items():
+        text = value.get('output', '') if isinstance(value, dict) else str(value or '')
+        tables[node] = rdma_gid_lib.parse_gid_table_output(text)
+    return tables
 
 
 def build_tclass_probe_cmd(binary):

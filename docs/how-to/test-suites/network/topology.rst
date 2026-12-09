@@ -73,6 +73,25 @@ The Run Deck adds a cluster-wide NIC-to-NIC grid, a node-to-node rollup of the w
 
 The stage skips when fewer than two nodes have backend NICs, since only cross-node pairs are measured.
 
+Switch proximity
+----------------
+
+``test_proximity`` estimates how many switches separate each node pair, so you can place a job on nodes that are close together. It runs only when LLDP found more than one switch. On a single-switch fabric every pair is one hop by construction, so the stage skips with that reason and the report shows 1 hop for every pair.
+
+Switches do not answer RDMA, so a hop count cannot be measured directly and is inferred from latency. CVS measures one ``ib_write_lat`` per cross-node NIC pair, at a fixed 8-byte message size and 2000 iterations so results compare across clusters. Pairs whose two NICs report the same LLDP switch cross exactly one switch, and the median of those is the baseline. The remaining latencies are grouped into tiers above it, each tier a further two switches, giving 1, 3 and 5 hops. A node pair is reported at the lowest hop count any of its NIC pairs achieved, because that is the best path a job would use.
+
+The estimated delay per switch is half the average step between tiers. It is an average that **includes the cable** either side of the switch, not a pure switch latency. With only one tier there is no step to measure and the report says so rather than printing zero.
+
+CVS reports what it cannot answer instead of guessing. With no same-switch pair the tiers are still shown but no hop count is claimed, because nothing ties the lowest tier to one switch. If the latencies split into more tiers than a Clos fabric produces, the spread is noise rather than hops and no hop count is reported. A pair that shares a switch yet is slower than the other one-switch pairs is reported as a bad link and left out of the baseline, rather than being allowed to create a tier of its own.
+
+Pairs follow the same ``coverage`` setting as the bandwidth matrix, cross-node only, and each pair is measured once because latency is symmetric. Under ``quick`` the two reference nodes would otherwise serialize the whole run, so CVS keeps every same-switch pair and samples the rest. Measurements run in rounds in which no NIC appears twice, so each is taken on an otherwise idle NIC. Every process carries its own timeout, so none outlives the run even if the connection to the node drops; the stage fails if one is still running afterwards.
+
+``ib_write_lat`` comes from perftest. CVS looks in ``PATH``, ``/usr/bin``, ``/usr/local/bin``, ``/opt/perftest/bin`` and the ibperf suite's own install location (``/home/<user>/INSTALL/perftest``), and skips with that list when it is on fewer than two nodes.
+
+Before any RDMA happens, ``ib_write_lat`` exchanges queue-pair details over an ordinary TCP connection. CVS points that at the node address from the cluster file, not at the backend NIC's own address: on a routed fabric the backend NICs are point-to-point ``/31`` links towards the switch and carry no host-to-host IP traffic, so dialling them never connects. Which link is measured is fixed by the RDMA device and GID index, so this changes only the rendezvous. The nodes therefore need to reach each other on their cluster-file addresses, and the latency port (18515 by default, ``CVS_TOPO_LAT_PORT``) must not be blocked between them. Set ``traceroute`` to ``true`` to also record ``traceroute`` output between NIC addresses; these switches often do not answer it, so it is supporting evidence in ``topology.json`` and never decides a result.
+
+The Run Deck adds a node-by-node grid coloured by estimated switch count, with the latency and its distance from the baseline on each cell's hover, plus the proximity groups and a hostfile ordering hint. ``topology.json`` carries the tiers, the per-switch estimate, every measured pair and the nodes that went unmeasured, under ``proximity``.
+
 Troubleshooting
 ===============
 
@@ -109,3 +128,17 @@ Troubleshooting
      - The node dropped out after discovery. Check its connectivity and the reduced-coverage warnings in the run log.
    * - ``CVS_TOPO_NICS matched no usable NIC``
      - The override names no NIC that exists and is up on any node. Correct it or unset it.
+   * - ``no LLDP neighbour could be read``
+     - ``test_proximity`` has no switch map, because rail validation could not read LLDP on any node. Fix ``test_rail_validation`` first; this is not the same as a single-switch fabric, and no hop count is claimed.
+   * - ``Couldn't connect to`` in the run log
+     - The nodes cannot reach each other on their cluster-file addresses, or the latency port is blocked. Check both, and ``CVS_TOPO_LAT_PORT`` if the port is in use.
+   * - ``ib_write_lat was not found``
+     - Install perftest, or put ``ib_write_lat`` on ``PATH`` on every node. ``test_proximity`` skips when it is on fewer than two.
+   * - ``one-switch baseline could not be established``
+     - No NIC pair shares an LLDP switch, so no hop count is claimed. Check LLDP wiring in ``test_rail_validation`` first.
+   * - ``more than the ... a Clos fabric produces``
+     - Latency did not separate into clean tiers, so no hop count is reported. Re-run on an idle cluster; a loaded one adds spread that looks like extra tiers.
+   * - ``shares a switch but is slower``
+     - That NIC pair is on one switch yet slower than its peers. Check the cable and the switch port for both NICs.
+   * - ``an ib_write_lat process outlived the run``
+     - A measurement process is still running on the named node. Check it, and the node's load, before trusting that run's latencies.
