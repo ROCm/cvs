@@ -9,6 +9,10 @@ so they live here rather than in any one suite.
 import re
 import shlex
 
+from cvs.lib import globals
+
+log = globals.log
+
 DEFAULT_SOCKET_MASTER_PORT = 31337
 
 
@@ -222,7 +226,9 @@ def launch_capacity_shortfall(handle, host_count):
     if not isinstance(per_shard, int) or not isinstance(workers, int):
         # Nothing legible to judge by. This guard's false positive refuses a
         # launch that would have worked, which is worse than the rare case it
-        # catches, so anything it cannot read is let through.
+        # catches, so anything it cannot read is let through -- logged, because
+        # a guard that silently stops guarding is worse than one that is absent.
+        log.debug('launch-capacity guard inactive: handle config is not readable')
         return None
     per_shard = max(1, per_shard)
     shards = -(-host_count // per_shard)
@@ -328,7 +334,7 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     # exec_cmd_list aligns commands to reachable_hosts positionally, so the
     # list is rebuilt in that order rather than in rank order. A reachable
     # host with no rank still needs its slot, and runs nothing.
-    no_rank = [host for host in reachable if host not in per_node]
+    no_rank = {host for host in reachable if host not in per_node}
     cmd_by_reachable = [per_node[host]['command'] if host in per_node else 'true' for host in reachable]
     runner = executor if executor is not None else orch.all
     out_dict = runner.exec_cmd_list(cmd_by_reachable, timeout=timeout, print_console=False)
