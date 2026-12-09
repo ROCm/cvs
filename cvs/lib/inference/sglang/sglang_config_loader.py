@@ -367,10 +367,19 @@ def _old_number(value, kind, where):
 
 def _old_count(value, where):
     """An old positive whole-number value, written as a number or as its text."""
-    number = None if isinstance(value, bool) else _old_number(value, float, where)
-    if number is None or not number.is_integer() or number < 1:
-        raise ValueError(f"{where} must be a positive whole number")
-    return int(number)
+    whole = ValueError(f"{where} must be a positive whole number")
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise whole
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            _old_number(value, float, where)
+            raise whole from None
+    number = _old_number(value, int, where)
+    if number < 1:
+        raise whole
+    return number
 
 
 def _same_value(value, expected):
@@ -563,6 +572,8 @@ def _long_context_rule(mode):
     The two chunking keys are prefill flags in disaggregated mode and plain flags otherwise.
     """
     flags = "server_params.prefill_engine_args" if mode == "disaggregated" else "server_params.engine_args"
+    # engine_args may already hold add_flags' copy, which the old long-context value beat on main.
+    conflict = "fail" if mode == "disaggregated" else "replace"
 
     def rule(config):
         server = _server(config)
@@ -575,16 +586,16 @@ def _long_context_rule(mode):
             # 0.3.x left out a blank max_prefill_tokens.
             blank = key == "max_prefill_tokens" and server[key] in (None, "")
             rows[f"server_params.{key}"] = (
-                OldKey(f"{flags}.{key}", value=_old_count(server[key], f"server_params.{key}"), conflict="replace")
+                OldKey(f"{flags}.{key}", value=_old_count(server[key], f"server_params.{key}"), conflict=conflict)
                 if active and not blank
                 else OLD_KEY_DROPPED
             )
         if active and moved and mode != "disaggregated":
-            # Only the disaggregated controller defaults the context length and runs without a chunk size.
+            # These keys become plain engine_args here, which no model check reads.
             needed = []
             if server.get("context_length") in (None, "") and server.get("max_model_length") is None:
                 needed.append("server_params.max_model_length")
-            if server.get("chunked_prefill_size") in (None, ""):
+            if "chunked_prefill_size" not in server:
                 needed.append("server_params.chunked_prefill_size")
             if needed:
                 raise ValueError(f"SGLang long-context runs and NIAH need {', '.join(needed)}")

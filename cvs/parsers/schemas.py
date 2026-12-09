@@ -1585,7 +1585,7 @@ def _check_engine_args(self):
     reserved = set(type(self).model_fields) | HARNESS_SERVER_FLAGS
     check_flags(self.engine_args, "engine_args", reserved)
     for name in _ROLE_ENGINE_ARGS:
-        check_flags(getattr(self, name), f"server_params.{name}", reserved)
+        check_flags(getattr(self, name), name, reserved)
     return self
 
 

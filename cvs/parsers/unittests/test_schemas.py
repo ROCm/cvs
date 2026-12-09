@@ -773,20 +773,28 @@ class TestDisaggregatedFields(unittest.TestCase):
 
     def test_role_maps_refuse_shared_fields_and_harness_flags(self):
         names = (
+            "model",
             "tp",
+            "pp",
+            "dp",
+            "ep",
             "port",
+            "master_port",
             "nnodes",
-            "engine_args",
-            "kv_transfer_backend",
             "prefill_nnodes",
-            "node_rank",
+            "max_model_length",
+            "engine_args",
+            "prefill_engine_args",
+            "decode_engine_args",
+            "kv_transfer_backend",
             "master_addr",
+            "node_rank",
         )
         for role in ("prefill_engine_args", "decode_engine_args"):
             for name in names:
                 with self.subTest(role=role, name=name):
                     with self.assertRaisesRegex(
-                        ValidationError, rf"server_params\.{role} cannot set harness fields: \['{name}'\]"
+                        ValidationError, rf"server_params\s+Value error, {role} cannot set harness fields: \['{name}'\]"
                     ):
                         self.load(**{role: {name: 1}})
 

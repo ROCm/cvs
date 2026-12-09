@@ -582,6 +582,7 @@ class TestOldKeys(_Case):
         for key, value in (
             ("chunked_prefill_size", 8192.5),
             ("max_prefill_tokens", "4096.7"),
+            ("chunked_prefill_size", "1e4"),
             ("chunked_prefill_size", True),
             ("chunked_prefill_size", 0),
         ):
@@ -591,6 +592,12 @@ class TestOldKeys(_Case):
                     server.update({key: value, "nnodes": "1" if mode == "single" else "2"})
                     with self.assertRaisesRegex(ValueError, rf"server_params\.{key} must be a positive whole number"):
                         self.load(self.old(server=server), mode=mode)
+        for mode in ("single", "disaggregated"):
+            with self.subTest(null_in=mode):
+                server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": None}
+                server["nnodes"] = "1" if mode == "single" else "2"
+                with self.assertRaisesRegex(ValueError, r"server_params\.chunked_prefill_size must be a number"):
+                    self.load(self.old(server=server), mode=mode)
         whole = {"lng_ctx_activate": True, "chunked_prefill_size": 8192.0}
         self.assertEqual(
             self.load(self.old(server=whole), mode="disaggregated").server_params.prefill_engine_args,
@@ -606,10 +613,6 @@ class TestOldKeys(_Case):
                 {"context_length": "32768", "max_prefill_tokens": "4096"},
                 r"NIAH need server_params\.chunked_prefill_size\s*$",
             ),
-            (
-                {"chunked_prefill_size": None, "context_length": "32768"},
-                r"chunked_prefill_size must be a number",
-            ),
         )
         for edit, error in cases:
             for mode, nnodes in (("single", "1"), ("distributed", "2")):
@@ -622,8 +625,6 @@ class TestOldKeys(_Case):
         flags = sglang_common.add_cli_flags_block(loaded.bp_dict)
         self.assertIn("--context-length 65536", flags)
         self.assertIn("--chunked-prefill-size 4096", flags)
-        with self.assertRaisesRegex(ValueError, r"chunked_prefill_size must be a number"):
-            self.load(self.old(server={"lng_ctx_activate": True, "chunked_prefill_size": None}), mode="disaggregated")
 
     def test_old_backend_row(self):
         for backend in ("mooncake", "mori", "nixl"):
@@ -702,6 +703,25 @@ class TestOldKeys(_Case):
                 loaded = self.load(self.old(server=server), mode="single")
                 self.assertNotIn("max_prefill_tokens", loaded.server_params.engine_args)
                 self.assertNotIn("--max-prefill-tokens", sglang_common.add_cli_flags_block(loaded.bp_dict))
+
+    def test_old_long_context_key_and_prefill_map_must_agree(self):
+        server = {"lng_ctx_activate": True, "context_length": "32768", "chunked_prefill_size": "8192"}
+        clash = self.old(server={**server, "prefill_engine_args": {"chunked_prefill_size": 4096}})
+        with self.assertRaisesRegex(
+            ValueError, r"Conflicting SGLang config options: server_params\.chunked_prefill_size"
+        ):
+            self.load(clash, mode="disaggregated")
+        same = self.old(server={**server, "prefill_engine_args": {"chunked_prefill_size": 8192}})
+        self.assertEqual(
+            self.load(same, mode="disaggregated").server_params.prefill_engine_args, {"chunked_prefill_size": 8192}
+        )
+
+    def test_backend_row_ignores_unrelated_old_keys(self):
+        stray = _new_config()
+        stray["server_params"]["log_level"] = "info"
+        stray["server_params"]["engine_args"].pop("log_level")
+        with self.assertRaisesRegex(ValueError, r"server_params\.kv_transfer_backend"):
+            self.load(stray, mode="disaggregated", thresholds=NEW_THRESHOLDS)
 
     def test_old_backend_flag_stays_a_flag_outside_disaggregated_mode(self):
         flags = ["--attention-backend aiter", "--disaggregation-transfer-backend mori"]
