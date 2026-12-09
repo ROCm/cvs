@@ -1785,7 +1785,7 @@ class TestRcclLib(unittest.TestCase):
         orch.exec_on_head.return_value = {'head': {'output': f'{path}\n', 'exit_code': 0}}
         return orch
 
-    def _mpirun(self, orch=None, openmpi=None, global_ranks=16):
+    def _mpirun(self, orch=None, openmpi=None, global_ranks=16, extra_args=None):
         return rccl_lib.MpiRun(
             openmpi or self._openmpi(),
             orch or self._mpirun_orch(),
@@ -1793,7 +1793,51 @@ class TestRcclLib(unittest.TestCase):
             ['v1', 'v2'],
             global_ranks,
             'head',
+            extra_args=extra_args,
         )
+
+    def test_normalize_mpi_extra_args(self):
+        self.assertEqual(rccl_lib.normalize_mpi_extra_args(None), [])
+        self.assertEqual(rccl_lib.normalize_mpi_extra_args([]), [])
+        self.assertEqual(rccl_lib.normalize_mpi_extra_args([' --report-bindings ', '  ']), ['--report-bindings'])
+        for value in ('--x', {'a': 1}, ['--x', 1]):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'mpi_extra_args'):
+                rccl_lib.normalize_mpi_extra_args(value)
+
+    def test_render_mpi_extra_args_quotes_shell_metacharacters(self):
+        rendered = rccl_lib.render_mpi_extra_args(
+            ['--mca btl_tcp_if_exclude lo,docker0', '--mca key "value with space"', '--mca x; echo injected|sh']
+        )
+        self.assertEqual(
+            shlex.split(' '.join(rendered)),
+            [
+                '--mca',
+                'btl_tcp_if_exclude',
+                'lo,docker0',
+                '--mca',
+                'key',
+                'value with space',
+                '--mca',
+                'x;',
+                'echo',
+                'injected|sh',
+            ],
+        )
+        self.assertIn("'value with space'", rendered)
+        self.assertIn("'x;'", rendered)
+        self.assertIn("'injected|sh'", rendered)
+        self.assertEqual(rccl_lib.render_mpi_extra_args(None), [])
+        with self.assertRaisesRegex(ValueError, 'mpi_params.mpi_extra_args.*invalid shell quoting'):
+            rccl_lib.render_mpi_extra_args(['--mca "unterminated'])
+
+    def test_launch_output_tail(self):
+        output = '\n'.join(f'line{i}' for i in range(1, 31)) + '\n\n'
+        self.assertEqual(rccl_lib.launch_output_tail(output), '\n'.join(f'line{i}' for i in range(11, 31)))
+        capped = rccl_lib.launch_output_tail(output, max_chars=12)
+        self.assertTrue(capped.startswith('...'))
+        self.assertEqual(len(capped), 15)
+        self.assertEqual(rccl_lib.launch_output_tail(None), '')
+        self.assertEqual(rccl_lib.launch_output_tail(''), '')
 
     def _srun(self, nodes, no_of_nodes, local_ranks, global_ranks, openmpi=None, orch=None):
         if orch is None:
@@ -1816,6 +1860,82 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('--mca pml ob1', cmd)
         self.assertNotIn('--mpi=pmix', cmd)
         self.assertNotIn('spur run', cmd)
+
+    def test_mpirun_command_appends_extra_args_before_rank_command(self):
+        cmd = self._mpirun(extra_args=['--mca btl_tcp_if_exclude lo,docker0', '--report-bindings']).command(
+            'all_reduce_perf'
+        )
+        args = shlex.split(cmd)
+        self.assertLess(args.index('pml'), args.index('btl_tcp_if_exclude'))
+        self.assertLess(args.index('btl_tcp_if_exclude'), args.index('--report-bindings'))
+        self.assertLess(args.index('--report-bindings'), args.index('bash'))
+        self.assertTrue(cmd.endswith('bash -c all_reduce_perf'))
+
+    def test_mpirun_command_quotes_extra_arg_shell_syntax(self):
+        cmd = self._mpirun(extra_args=['--mca x; echo injected|sh', '--mca key "$(echo injected)"']).command(
+            'all_reduce_perf'
+        )
+        self.assertIn("--mca 'x;' echo 'injected|sh'", cmd)
+        self.assertIn("--mca key '$(echo injected)'", cmd)
+        args = shlex.split(cmd)
+        self.assertEqual(args[args.index('x;') : args.index('x;') + 3], ['x;', 'echo', 'injected|sh'])
+        self.assertIn('$(echo injected)', args)
+        shell = shlex.shlex(cmd, posix=True, punctuation_chars=';&|')
+        shell.whitespace_split = True
+        self.assertFalse({';', '&', '|'} & set(shell))
+
+    def test_mpirun_command_without_extra_args_is_unchanged(self):
+        without_field = self._mpirun(extra_args=None).command('all_reduce_perf')
+        empty_list = self._mpirun(extra_args=[]).command('all_reduce_perf')
+        self.assertEqual(without_field, empty_list)
+        self.assertIn('--mca pml ob1 bash -c all_reduce_perf', empty_list)
+
+    def test_mpirun_extra_args_do_not_touch_plm_rsh_args(self):
+        cmd = self._mpirun(orch=self._mpirun_orch(ssh_port=2224), extra_args=['--report-bindings']).command(
+            'all_reduce_perf'
+        )
+        self.assertIn('--mca plm_rsh_args "-p 2224 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"', cmd)
+
+    def test_mpirun_prepare_rejects_invalid_extra_args_before_hostfile(self):
+        for value in ('--x', ['--mca "unterminated']):
+            with self.subTest(value=value):
+                orch = self._mpirun_orch()
+                with self.assertRaisesRegex(ValueError, 'mpi_extra_args'):
+                    self._mpirun(orch=orch, extra_args=value).prepare()
+                orch.exec_on_head.assert_not_called()
+
+    def test_rccl_job_forwards_mpi_extra_args_to_mpirun(self):
+        with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
+            job = rccl_lib.RcclJob(
+                _FakeOrch(),
+                'all_reduce_perf',
+                '/dev/null',
+                {'mpi_pml': 'ob1', 'mpi_extra_args': ['--report-bindings']},
+                {},
+                {},
+                ['head'],
+                ['head'],
+            )
+        self.assertEqual(job.launcher.extra_args, ['--report-bindings'])
+
+    def test_managed_job_warns_and_ignores_mpi_extra_args(self):
+        with (
+            patch('cvs.lib.rccl_lib.is_managed_compute', return_value=True),
+            patch.object(rccl_lib.log, 'warning') as warning,
+        ):
+            job = rccl_lib.RcclJob(
+                _FakeOrch(),
+                'all_reduce_perf',
+                '/dev/null',
+                {'mpi_pml': 'ob1', 'mpi_extra_args': ['--report-bindings']},
+                {},
+                {},
+                ['head'],
+                ['head'],
+            )
+        self.assertIsInstance(job.launcher, rccl_lib.Srun)
+        warning.assert_called_once()
+        self.assertIn('mpi_extra_args', warning.call_args.args[0])
 
     def test_mpirun_command_env_overrides_win_over_env_file(self):
         launcher = self._mpirun()
@@ -2245,6 +2365,28 @@ class TestRcclLib(unittest.TestCase):
                 orch.exec_on_head.assert_called_once()
                 self.assertEqual(job.launcher.hosts_file_path, '')
 
+    def test_invalid_mpi_extra_args_records_launch_verdict(self):
+        for method in ('run_perf', 'run_regression'):
+            for value in ('bad', ['--mca "unterminated']):
+                with self.subTest(method=method, value=value):
+                    orch = self._mpirun_orch()
+                    with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
+                        job = rccl_lib.RcclJob(
+                            orch,
+                            'all_reduce_perf',
+                            '/dev/null',
+                            {'mpi_pml': 'ob1', 'mpi_extra_args': value},
+                            {},
+                            {'rccl_result_file': '/shared/rccl.json'},
+                            ['head'],
+                            ['head'],
+                        )
+                    with patch.object(job, '_prepare_result_directory'), patch.object(job.openmpi, 'prepare'):
+                        self.assertEqual(getattr(job, method)(), [])
+                    self.assertEqual([(v['check'], v['status']) for v in job.verdicts], [('launch', 'fail')])
+                    self.assertIn('mpi_extra_args', job.verdicts[0]['message'])
+                    orch.exec_on_head.assert_not_called()
+
     def test_execute_catches_launch_command_failure_before_cmd_is_bound(self):
         orch = _FakeOrch()
         job = self._job(orch)
@@ -2314,6 +2456,47 @@ class TestRcclLib(unittest.TestCase):
         orch.exec_on_head.assert_called_once()
         self.assertTrue(orch.exec_on_head.call_args.kwargs.get('detailed'))
         self.assertTrue(any('exit code 3' in msg for msg in rccl_lib.globals.error_list))
+        self.assertIn('# Avg bus bandwidth', job.verdicts[0]['message'])
+
+    def test_exec_rccl_launch_failure_message_includes_output_tail(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {
+            'head': {
+                'output': '\n'.join(f'line{i}' for i in range(30)) + '\nmpirun: unrecognized option --bogus\n',
+                'exit_code': 1,
+            }
+        }
+        job = self._job(orch)
+        with patch.object(job, 'launch_command', return_value='mpirun --bogus'):
+            self.assertIsNone(job.execute('all_reduce_perf', 'unit'))
+        message = job.verdicts[0]['message']
+        for fragment in (
+            'exit code 1 on head',
+            'Last lines of launcher output',
+            'unrecognized option --bogus',
+            'line29',
+        ):
+            self.assertIn(fragment, message)
+        self.assertNotIn('line5\n', message)
+        self.assertIn(message, rccl_lib.globals.error_list)
+
+    def test_exec_rccl_launch_failure_without_output(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': {'output': '', 'exit_code': 127}}
+        job = self._job(orch)
+        with patch.object(job, 'launch_command', return_value='mpirun'):
+            self.assertIsNone(job.execute('all_reduce_perf', 'unit'))
+        self.assertIn('exit code 127', job.verdicts[0]['message'])
+        self.assertIn('Launcher produced no output.', job.verdicts[0]['message'])
+
+    def test_exec_rccl_scan_failure_includes_output_tail(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': {'output': 'NCCL ERROR foo\n', 'exit_code': 0}}
+        job = self._job(orch)
+        with patch.object(job, 'launch_command', return_value='mpirun'):
+            self.assertIsNone(job.execute('all_reduce_perf', 'unit'))
+        self.assertTrue(job.verdicts[-1]['message'].startswith('RCCL launch output failed checks'))
+        self.assertIn('NCCL ERROR foo', job.verdicts[-1]['message'])
 
     def test_exec_rccl_launch_timeout_with_bandwidth_is_failure(self):
         rccl_lib.globals.error_list = []

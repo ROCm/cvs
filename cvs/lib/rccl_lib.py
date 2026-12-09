@@ -407,6 +407,8 @@ def configured_collectives(config):
 
 
 _MPIRUN_HOSTFILE_PREFIX = 'rccl_hosts_file_'
+LAUNCH_OUTPUT_TAIL_LINES = 20
+LAUNCH_OUTPUT_TAIL_CHARS = 4000
 
 
 def _result_payload(result):
@@ -418,6 +420,43 @@ def _result_payload(result):
             return output, -1
         return output, exit_code
     return result or '', -1
+
+
+def normalize_mpi_extra_args(value):
+    """Return mpi_params.mpi_extra_args as a list of non-blank strings."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(
+            'mpi_params.mpi_extra_args must be a list of strings, '
+            f'e.g. ["--mca btl_tcp_if_exclude lo"]; got {type(value).__name__}'
+        )
+    for index, arg in enumerate(value):
+        if not isinstance(arg, str):
+            raise ValueError(f'mpi_params.mpi_extra_args[{index}] must be a string; got {type(arg).__name__}')
+    return [arg.strip() for arg in value if arg.strip()]
+
+
+def render_mpi_extra_args(value):
+    """Parse each extra-args entry into words and quote them for the launcher shell."""
+    rendered = []
+    for entry in normalize_mpi_extra_args(value):
+        try:
+            rendered.extend(shlex.quote(word) for word in shlex.split(entry))
+        except ValueError as error:
+            raise ValueError(f'mpi_params.mpi_extra_args contains invalid shell quoting: {error}') from error
+    return rendered
+
+
+def launch_output_tail(output, max_lines=LAUNCH_OUTPUT_TAIL_LINES, max_chars=LAUNCH_OUTPUT_TAIL_CHARS):
+    """Return at most max_chars of the last output lines, plus '...' when truncated."""
+    lines = [line.rstrip() for line in str(output or '').splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    tail = '\n'.join(lines[-max_lines:])
+    if len(tail) > max_chars:
+        tail = '...' + tail[-max_chars:]
+    return tail
 
 
 class OpenMPI:
@@ -521,13 +560,15 @@ class OpenMPI:
 class MpiRun:
     """Launch rccl-tests through Open MPI's mpirun in the orchestrator environment."""
 
-    def __init__(self, openmpi, orch, cluster_nodes, vpc_nodes, global_ranks, head_node):
+    def __init__(self, openmpi, orch, cluster_nodes, vpc_nodes, global_ranks, head_node, extra_args=None):
         self.openmpi = openmpi
         self.orch = orch
         self.cluster_nodes = cluster_nodes
         self.vpc_nodes = vpc_nodes
         self.global_ranks = global_ranks
         self.head_node = head_node
+        self.extra_args = extra_args
+        self._rendered_extra_args = []
         self.hosts_file_path = ''
         self.hosts_file_cleanup_pending = False
 
@@ -542,6 +583,7 @@ class MpiRun:
         mktemp creates the file exclusively with a random name and mode 0600, so
         another user on a shared head node cannot pre-place or redirect it.
         """
+        self._rendered_extra_args = render_mpi_extra_args(self.extra_args)
         if self.hosts_file_cleanup_pending:
             self.cleanup()
             if self.hosts_file_path:
@@ -616,6 +658,7 @@ class MpiRun:
             )
         mpirun_args.extend(f'-x {key}={value}' for key, value in mpi_init['env'].items())
         mpirun_args.extend(f'--mca {key} {value}' for key, value in mpi_init['mca'].items())
+        mpirun_args.extend(self._rendered_extra_args)
         mpirun_args.append(rank_cmd)
         return ' '.join(mpirun_args)
 
@@ -812,6 +855,11 @@ class RcclJob:
                 self.no_of_local_ranks,
                 self.no_of_global_ranks,
             )
+            if mpi_params.get('mpi_extra_args'):
+                log.warning(
+                    'mpi_params.mpi_extra_args applies only to mpirun launches; '
+                    'ignored for the managed-compute srun/spur step'
+                )
         else:
             self.launcher = MpiRun(
                 self.openmpi,
@@ -820,6 +868,7 @@ class RcclJob:
                 vpc_node_list,
                 self.no_of_global_ranks,
                 self.head_node,
+                extra_args=mpi_params.get('mpi_extra_args'),
             )
         self.output_flag = ''
         self.prepared = False
@@ -1042,6 +1091,13 @@ class RcclJob:
         overrides = self.env_overrides if env_overrides is None else env_overrides
         return self.launcher.command(binary_cmd, self.env_file, overrides)
 
+    def _launch_failure_message(self, summary, cmd, output):
+        """Append launcher stdout and stderr to a launch failure summary."""
+        tail = launch_output_tail(output)
+        if tail:
+            return f'{summary}: {cmd}\nLast lines of launcher output:\n{tail}'
+        return f'{summary}: {cmd}\nLauncher produced no output.'
+
     def execute(self, binary_cmd, reason, env_overrides=None):
         """Build and execute one collective command, returning launch output."""
         error_count_before = len(globals.error_list)
@@ -1058,10 +1114,15 @@ class RcclJob:
                 return self._fail(reason, f'RCCL launch produced no result from {self.head_node}: {cmd}')
             output, exit_code = _result_payload(out_dict[self.head_node])
             if exit_code != 0:
-                return self._fail(reason, f'RCCL launch failed with exit code {exit_code}: {cmd}')
+                return self._fail(
+                    reason,
+                    self._launch_failure_message(
+                        f'RCCL launch failed with exit code {exit_code} on {self.head_node}', cmd, output
+                    ),
+                )
             RcclVerifier.scan_logs(output)
             if len(globals.error_list) > error_count_before:
-                return self._fail(reason, f'RCCL launch output failed checks: {cmd}')
+                return self._fail(reason, self._launch_failure_message('RCCL launch output failed checks', cmd, output))
             return output
         except Exception as error:
             return self._fail(reason, f'RCCL launch for {binary_cmd} raised {error!r}')
@@ -1284,7 +1345,7 @@ class RcclJob:
         self._validate_regression_result_paths()
         try:
             self.prepare()
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             self._fail(
                 f'exception in rccl_regression: {self.test_name}',
                 f'RCCL preparation failed: {error}',
@@ -1329,7 +1390,7 @@ class RcclJob:
         self._validate_perf_result_paths()
         try:
             self.prepare()
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             self._fail(
                 f'exception in rccl_perf: {self.test_name}',
                 f'RCCL preparation failed: {error}',

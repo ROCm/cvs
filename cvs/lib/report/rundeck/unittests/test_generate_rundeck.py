@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 from _pytest.stash import Stash
 
+from cvs.lib import globals
 from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.lib.report.auto_register import try_auto_register_suite_report
 from cvs.lib.report.profile import load_json_profile
@@ -22,6 +23,7 @@ from cvs.lib.report.rundeck.unittests.test_rccl_payload import _graph
 from cvs.lib.report.run_record import mark_run_started
 from cvs.lib.report.testing.fixtures import generic_variant, two_cell_inf_res
 from cvs.lib.report_plugins import HtmlReportManager
+from cvs.tests.rccl import rccl_pairwise
 
 
 class TestGenerateRundeck(unittest.TestCase):
@@ -97,6 +99,57 @@ class TestGenerateRundeck(unittest.TestCase):
                     self.assertIn(f"{suite}_html/rccl_run_deck.html", bundle.namelist())
                     self.assertIn(f"{suite}_html/rccl_run_deck.json", bundle.namelist())
                     self.assertIn(f"{suite}_html/rccl_run_deck_viewer.html", bundle.namelist())
+
+    def test_pairwise_all_launches_fail_still_publishes_deck(self):
+        session, manager = self.make_session("rccl_pairwise", testsfailed=1, exitstatus=pytest.ExitCode.TESTS_FAILED)
+        config = {"mpi_params": {}, "cvs_params": {}}
+        cluster = {"node_dict": {"n0": {}, "n1": {}}}
+        labels = ("Phase0 sanity n0", "Phase2 2-node cluster (adding n1)")
+        message = "RCCL launch failed with exit code 127 on n0: mpirun\nLast lines of launcher output:\nmpirun: missing binary"
+        with (
+            patch.object(globals, "error_list", []),
+            patch.object(rccl_pairwise, "rccl_res_dict", {}) as raw_results,
+            patch.object(rccl_pairwise, "rccl_run_nodes", {}) as run_nodes,
+            patch.object(rccl_pairwise, "rccl_verdicts", []) as verdicts,
+            patch.object(rccl_pairwise, "get_passwordless_sudo_status", return_value={}),
+            patch.object(rccl_pairwise._HostSubset, "exec", return_value={}),
+            patch.object(rccl_pairwise.rccl_lib.RcclJob, "from_config") as from_config,
+        ):
+            job = from_config.return_value
+            job.verdicts = [{"check": "launch", "status": "fail", "message": message}]
+            job.run_perf.side_effect = lambda: globals.error_list.append(message) or []
+            for label, management, vpc in (
+                (labels[0], ["n0"], ["v0"]),
+                (labels[1], ["n0", "n1"], ["v0", "v1"]),
+            ):
+                self.assertEqual(
+                    rccl_pairwise.run_pairwise_rccl(None, vpc, management, config, label),
+                    ([], False, [message]),
+                )
+            self.assertEqual(raw_results, {label: [] for label in labels})
+            self.assertEqual(run_nodes, {labels[0]: ["n0"], labels[1]: ["n0", "n1"]})
+            results = {}
+            rccl_pairwise.test_gen_graph(results)
+            self.assertEqual(results, {label: {} for label in labels})
+            variant = variant_from_config(
+                config, cluster, "rccl_pairwise", raw_results=raw_results, run_nodes=run_nodes, verdicts=verdicts
+            )
+            store = {"cvs_results_dict": results, "variant_config": variant}
+            with patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store):
+                artifacts = generate_rundeck(session, manager)
+
+        self.assertIsNotNone(artifacts)
+        self.assertTrue(artifacts["html"].is_file())
+        payload = json.loads(artifacts["json"].read_text(encoding="utf-8"))
+        self.assertEqual(payload["overall_status"], "fail")
+        self.assertEqual(payload["results_table"]["rows"], [])
+        launch_rows = [row for row in payload["run_card_display"] if row[0] == "Launch failure"]
+        self.assertEqual(len(launch_rows), 2)
+        for label, row in zip(labels, launch_rows):
+            self.assertIn(label, row[1])
+            self.assertIn("exit code 127", row[1])
+            self.assertIn("mpirun: missing binary", row[1])
+        self.assertIn("mpirun: missing binary", artifacts["html"].read_text(encoding="utf-8"))
 
     def test_rccl_deck_status_matches_pytest_outcome(self):
         passed = {"check": "bus_bw", "status": "pass"}

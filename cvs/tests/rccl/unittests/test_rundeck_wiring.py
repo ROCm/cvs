@@ -31,14 +31,11 @@ class _CapturingSubtests:
 class TestRundeckWiring(unittest.TestCase):
     def test_variant_config_carries_module_verdicts(self):
         fixtures = {"config_dict": {}, "cluster_dict": {}}
-        for module in (rccl_perf, rccl_regression):
+        for module in (rccl_perf, rccl_regression, rccl_pairwise):
             with self.subTest(module=module.__name__), patch.object(module, "rccl_verdicts", []):
                 request = SimpleNamespace(module=module, getfixturevalue=fixtures.__getitem__)
                 variant = conftest.variant_config.__wrapped__(request)
                 self.assertIs(variant.verdicts, module.rccl_verdicts)
-
-        request = SimpleNamespace(module=rccl_pairwise, getfixturevalue=fixtures.__getitem__)
-        self.assertIsNone(conftest.variant_config.__wrapped__(request).verdicts)
 
     def setUp(self):
         self.raw = [
@@ -103,6 +100,7 @@ class TestRundeckWiring(unittest.TestCase):
         with (
             patch.object(rccl_pairwise, "rccl_res_dict", {}),
             patch.object(rccl_pairwise, "rccl_run_nodes", {}),
+            patch.object(rccl_pairwise, "rccl_verdicts", []),
             patch.object(rccl_pairwise, "_phase1_survivors", None),
             patch.object(rccl_pairwise, "is_managed_compute", return_value=False),
             patch.object(rccl_pairwise, "_persist_pairwise_artifact"),
@@ -138,6 +136,37 @@ class TestRundeckWiring(unittest.TestCase):
             self.assertEqual(rows["MPI ranks"], "8, 16, 24")
             self.assertEqual(rows["Collectives"], "all_reduce_perf")
         self.assertEqual(config["mpi_params"]["no_of_nodes"], "99")
+
+    def test_run_pairwise_rccl_collects_labelled_verdicts_and_errors(self):
+        config = {"mpi_params": {}, "cvs_params": {}}
+        message = 'RCCL launch failed with exit code 1 on n0: x\nLast lines of launcher output:\nboom'
+        verdict = {'check': 'launch', 'status': 'fail', 'message': '...boom'}
+        with (
+            patch.object(rccl_pairwise, "get_passwordless_sudo_status", return_value={}),
+            patch.object(rccl_pairwise, "rccl_verdicts", []) as verdicts,
+            patch.object(rccl_pairwise.rccl_lib.RcclJob, "from_config") as from_config,
+        ):
+            from_config.return_value.verdicts = [verdict]
+            from_config.return_value.run_perf.side_effect = lambda: globals.error_list.append(message) or []
+            result = rccl_pairwise.run_pairwise_rccl(None, ['v0'], ['n0'], config, 'Phase0 sanity n0')
+            self.assertEqual(result, ([], False, [message]))
+            self.assertEqual(verdicts, [{**verdict, 'label': 'Phase0 sanity n0'}])
+
+    def test_run_pairwise_rccl_records_exceptions(self):
+        config = {"mpi_params": {}, "cvs_params": {}}
+        with (
+            patch.object(rccl_pairwise, "get_passwordless_sudo_status", return_value={}),
+            patch.object(rccl_pairwise, "rccl_verdicts", []) as verdicts,
+            patch.object(rccl_pairwise.rccl_lib.RcclJob, "from_config", side_effect=RuntimeError('ssh refused')),
+        ):
+            result, clean_run, errors = rccl_pairwise.run_pairwise_rccl(
+                None, ['v0', 'v1'], ['n0', 'n1'], config, 'Phase1 n0 <-> n1'
+            )
+            self.assertIsNone(result)
+            self.assertFalse(clean_run)
+            self.assertIn('Phase1 n0 <-> n1', errors[0])
+            self.assertIn('ssh refused', errors[0])
+            self.assertEqual(verdicts, [])
 
     def test_pairwise_run_strips_legacy_flat_thresholds_but_keeps_nic_keyed(self):
         config = {
