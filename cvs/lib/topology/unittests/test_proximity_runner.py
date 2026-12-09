@@ -361,7 +361,9 @@ class TestRunLatency(unittest.TestCase):
         orch.exec_cmd_list.side_effect = exec_cmd_list
         latencies, problems = runner.run_latency(orch, SERIAL_PAIRS, BINS, GIDS, RDV)
         self.assertEqual(calls['n'], 2, 'the run must continue past the failed round')
-        self.assertTrue(any('did not run (ssh died)' in problem for problem in problems))
+        # The exception type is named, not just its message: triaging a
+        # transport fault from logs needs to tell a timeout from a reset.
+        self.assertTrue(any('did not run (RuntimeError: ssh died)' in problem for problem in problems))
         self.assertEqual(len(latencies), 1)
 
     def test_a_node_that_dropped_out_skips_its_rounds_rather_than_half_running(self):

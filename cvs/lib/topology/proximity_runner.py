@@ -375,6 +375,7 @@ def run_latency(
     latencies = {}
     problems = []
 
+    reachable_set = set(reachable)
     scheduled = proximity.schedule_rounds(proximity.ordered_pairs(pairs))
     log.info('Measuring %d NIC pair(s) in %d round(s) of up to %ds', len(pairs), len(scheduled), ROUND_TIMEOUT_SECONDS)
 
@@ -393,7 +394,7 @@ def run_latency(
         # a node that dropped out since the pairs were built would silently
         # get no command while its peer waited out the settle for a server
         # that never started. Both halves of a pair have to run or neither.
-        unreachable = [node for node in plan if node not in set(reachable)]
+        unreachable = [node for node in plan if node not in reachable_set]
         if unreachable:
             problems.append(f'round {index} skipped: {", ".join(sorted(unreachable))} is no longer reachable')
             continue
@@ -411,8 +412,8 @@ def run_latency(
             # A transport fault costs this round's pairs, not the run. Every
             # process it started is bounded by its own timeout, so nothing is
             # left behind by moving on.
-            problems.append(f'round {index} of {len(scheduled)} did not run ({exc})')
-            log.warning('latency round %d did not run: %s', index, exc)
+            problems.append(f'round {index} of {len(scheduled)} did not run ({type(exc).__name__}: {exc})')
+            log.warning('latency round %d did not run: %s: %s', index, type(exc).__name__, exc)
             continue
         found, round_problems = collect_round(output, plan)
         latencies.update(found)
@@ -430,6 +431,8 @@ def survivors(orch, timeout=30):
     own timeout, so a survivor means that bound did not hold and is worth a
     human looking at it.
     """
+    # pgrep -x matches the kernel's comm name, which is truncated to 15
+    # characters, so a longer binary name would never match in full.
     cmd = f'pgrep -x {BINARY[:15]} > /dev/null; echo "pgrep_rc=$?"'
     try:
         output = orch.exec(cmd, timeout=timeout, print_console=False) or {}
