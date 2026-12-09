@@ -30,6 +30,7 @@ def build_framework_parity_panel(
     cells: List[dict],
     reference_json_path: Path,
     *,
+    ttft_metric,
     driver: str = "atom",
     headline_metric: str = HEADLINE_THROUGHPUT_METRIC,
 ) -> Optional[dict]:
@@ -53,6 +54,7 @@ def build_framework_parity_panel(
                 headline_metric=headline_metric,
                 ratio_metric_key=ratio_key,
                 ttft_metric_key=ttft_key,
+                ttft_metric=ttft_metric,
             )
         )
 

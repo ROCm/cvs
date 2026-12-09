@@ -32,6 +32,8 @@ subtrees:
     - entries:
       - file: how-to/configure/test-suite-config/pick-config-file
         title: Choose a config template
+      - file: how-to/configure/test-suite-config/detect-cluster-facts
+        title: Detect node facts for configs
   - file: how-to/test-suites/index
     title: Run test suites
     subtrees:
@@ -50,6 +52,8 @@ subtrees:
         title: Network tests
         subtrees:
         - entries:
+          - file: how-to/test-suites/network/topology
+            title: Topology validation
           - file: how-to/test-suites/network/ib-perf
             title: InfiniBand (IB Perf) tests
           - file: how-to/test-suites/network/rccl
@@ -129,6 +133,8 @@ subtrees:
         title: Network
         subtrees:
         - entries:
+          - file: reference/configuration-files/network/topology
+            title: Topology validation
           - file: reference/configuration-files/network/ib
             title: IB Perf
           - file: reference/configuration-files/network/rccl

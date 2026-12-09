@@ -74,5 +74,25 @@ class TestOrchestratorExecCmdListContract(unittest.TestCase):
                 self.assertIs(parameters['print_console'].default, True)
 
 
+class TestOrchestratorExecOnHostIsolatedContract(unittest.TestCase):
+    def test_default_delegates_to_exec_on_host_so_subclasses_keep_working(self):
+        orch = _AbstractMethodsOnly(MagicMock(), {})
+        orch.exec_on_host = MagicMock(return_value={"n0": {"output": "", "exit_code": 0}})
+
+        result = orch.exec_on_host_isolated("true", hosts=["n0"], timeout=3, detailed=True, print_console=False)
+
+        orch.exec_on_host.assert_called_once_with("true", hosts=["n0"], timeout=3, detailed=True, print_console=False)
+        self.assertEqual(result, {"n0": {"output": "", "exit_code": 0}})
+
+    def test_concrete_backends_match_base_signature(self):
+        expected = list(inspect.signature(Orchestrator.exec_on_host_isolated).parameters)
+        for cls in (BaremetalOrchestrator, ContainerOrchestrator):
+            with self.subTest(cls=cls):
+                self.assertEqual(list(inspect.signature(cls.exec_on_host_isolated).parameters), expected)
+
+    def test_container_backend_runs_it_on_the_host_not_in_the_container(self):
+        self.assertIs(ContainerOrchestrator.exec_on_host_isolated, BaremetalOrchestrator.exec_on_host_isolated)
+
+
 if __name__ == '__main__':
     unittest.main()

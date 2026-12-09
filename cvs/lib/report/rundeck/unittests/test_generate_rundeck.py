@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 from _pytest.stash import Stash
 
+from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.lib.report.auto_register import try_auto_register_suite_report
 from cvs.lib.report.profile import load_json_profile
 from cvs.lib.report.profiles.hooks.rccl_session import variant_from_config
@@ -187,7 +188,7 @@ class TestGenerateRundeck(unittest.TestCase):
         for suite in ("vllm", "sglang", "atom"):
             with self.subTest(suite=suite):
                 session, manager = self.make_session(suite)
-                variant = generic_variant()
+                variant = make_variant(model="org/example-model") if suite == "atom" else generic_variant()
                 store = {"cvs_results_dict": two_cell_inf_res(), "variant_config": variant}
                 with patch("cvs.lib.report.rundeck.generate_rundeck.get_session_results", return_value=store):
                     artifacts = generate_rundeck(session, manager)

@@ -1,847 +1,957 @@
-'''Unit tests for cvs/lib/inference/sglang/sglang_config_loader.py.'''
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved.
 
+Unit tests for cvs/lib/inference/sglang/sglang_config_loader.py.
+
+They pin: a 0.3.x config loads as SglangConfig with one warning and gives the
+model a hand-converted copy gives; every old key moves, drops or fails; the mode
+comes from the caller and picks hosts and node counts; shared fields SGLang
+can't run fail per mode; the controller views keep the 0.3.x poll timing, NIAH
+and lm-eval verdicts.
+'''
+
+import copy
 import json
-import os
+import shlex
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
-from cvs.lib.inference.sglang import sglang_common, sglang_config_loader as loader
-from cvs.unittests.support import FAKE_CRED
+from cvs.lib.inference.sglang import sglang_common
+from cvs.lib.inference.sglang import sglang_config_loader as loader
+from cvs.lib.utils.config_loader import ConfigError
+from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
+from cvs.lib.utils.model_query_lib import LongContextNiahBenchmark
+from cvs.unittests.support import write_filled_config
 
-FAKE_CRED_FILE = '/home/user/.hf_token'
+CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64"
+CELL_8K = "ISL=8192,OSL=1024,TP=8,PP=1,CONC=64"
+CELL_PP2 = "ISL=1024,OSL=1024,TP=8,PP=2,CONC=64"
+ACC = "ACC_ISL=131072,OSL=1024"
+CLUSTER = {"username": "u", "node_dict": {"n0": {}, "n1": {}, "n2": {}}, "head_node_dict": {"mgmt_ip": "n0"}}
 
-_THRESHOLDS = {
-    'ISL=1024,OSL=1024,TP=8,PP=1,CONC=64': {
-        'output_throughput_per_sec': {'kind': 'min_tok_s', 'value': 900},
-        'mean_ttft_ms': {'kind': 'max_ms', 'value': 60000},
-        'mfu': {'kind': 'min', 'value': 0.02},
+OLD_THRESHOLDS = {
+    "_comment": "old kinds",
+    CELL: {
+        "output_throughput_per_sec": {"kind": "min_tok_s", "value": 900},
+        "mean_ttft_ms": {"kind": "max_ms", "value": 60000},
+        "mfu": {"kind": "min", "value": 0.02},
     },
-    'ISL=8192,OSL=1024,TP=8,PP=1,CONC=64': {
-        'output_throughput_per_sec': {'kind': 'min_tok_s', 'value': 450},
-    },
-    'ACC_ISL=131072,OSL=1024': {'pass_rate': {'kind': 'min', 'value': 0.95}},
-    'BENCH=lm_eval_gsm8k': {'exact_match,flexible-extract': {'kind': 'min', 'value': 0.95}},
+    CELL_8K: {"output_throughput_per_sec": {"kind": "min_tok_s", "value": 450}},
+    ACC: {"pass_rate": {"kind": "min", "value": 0.9}},
+    "BENCH=lm_eval_gsm8k": {"exact_match,flexible-extract": {"kind": "min", "value": 0.95}},
 }
 
 
-class TestFlatExpectedFromSpecs(unittest.TestCase):
-    def test_unwraps_spec_dicts_and_bare_values(self):
-        flat = loader.flat_expected_from_specs(
-            {
-                'mean_ttft_ms': {'kind': 'max_ms', 'value': 60000},
-                'mfu': 0.02,
+def _old_config():
+    """A 0.3.x config in the shipped shape, quoted numbers included."""
+    return {
+        "enforce_thresholds": False,
+        "gpu_name": "<changeme> mi325",
+        "threshold_json": "thresholds.json",
+        "paths": {
+            "shared_fs": "/home/u",
+            "models_dir": "/root/models",
+            "log_dir": "/home/u/LOGS",
+            "hf_token_file": "/home/u/.hf_token",
+        },
+        "container": {
+            "lifetime": "per_run",
+            "name": "sglang_container",
+            "image": "rocm/sgl-dev:tag",
+            "runtime": {
+                "name": "docker",
+                "args": {
+                    "network": "host",
+                    "ipc": "host",
+                    "privileged": True,
+                    "shm_size": "128G",
+                    "volumes": ["/home/u:/home/u"],
+                    "devices": ["/dev/kfd"],
+                    "env": {
+                        "NCCL_IB_HCA": "rdma0,rdma1",
+                        "NCCL_SOCKET_IFNAME": "eno0",
+                        "GLOO_SOCKET_IFNAME": "eno0",
+                        "GLOO_TCP_IFNAME": "eno0",
+                        "NCCL_DEBUG": "ERROR",
+                        "SGLANG_USE_AITER": "1",
+                    },
+                },
+            },
+        },
+        "sglang_cli": {
+            "split_cuda_graph_flags": False,
+            "router_binary": "sglang_router.launch_router",
+            "benchmark_module": "sglang.bench_serving",
+        },
+        "server_params": {
+            "backend": "sglang",
+            "nnodes": "2",
+            "log_level": "info",
+            "model": "meta-llama/Llama-3.1-70B-Instruct",
+            "max_concurrency": "256",
+            "tensor_parallelism": "8",
+            "pipeline_parallelism": "1",
+            "memory_fraction": "0.85",
+            "tokenizer_mode": "auto",
+            "inference_poll_iterations": "16",
+            "inference_poll_total_timeout_sec": "7200",
+            "add_flags": ["--attention-backend aiter"],
+        },
+        "benchmark_params": {
+            "backend": "sglang",
+            "data_set_name": "random",
+            "num_prompts": "100",
+            "random_range_ratio": "0.5",
+            "model_num_params": "70000000000",
+            "peak_gpu_tflops": "2615",
+        },
+        "accuracy": {
+            "tasks": [
+                {
+                    "id": "lm_eval_gsm8k",
+                    "backend": "sglang",
+                    "lm_eval_model": "local-completions",
+                    "tasks": "gsm8k",
+                    "num_fewshot": "5",
+                    "limit": "100",
+                    "num_concurrent": "4",
+                }
+            ]
+        },
+        "sweeps": {CELL: {}, CELL_8K: {}},
+        "sweep": {"_comment": "runs", "runs": [{"combo": CELL}]},
+    }
+
+
+def _new_config():
+    """The same config written on the shared names by hand."""
+    return {
+        "enforce_thresholds": False,
+        "threshold_json": "thresholds_new.json",
+        "paths": _old_config()["paths"],
+        "container": {
+            "lifetime": "per_run",
+            "name": "sglang_container",
+            "image": "rocm/sgl-dev:tag",
+            "runtime": {
+                "name": "docker",
+                "args": {
+                    "network": "host",
+                    "ipc": "host",
+                    "privileged": True,
+                    "shm_size": "128G",
+                    "volumes": ["/home/u:/home/u"],
+                    "devices": ["/dev/kfd"],
+                },
+            },
+            "env": dict(_old_config()["container"]["runtime"]["args"]["env"]),
+        },
+        "server_params": {
+            "model": "meta-llama/Llama-3.1-70B-Instruct",
+            "tp": 8,
+            "pp": 1,
+            "nnodes": 2,
+            "port": 8000,
+            "master_port": 40001,
+            "engine_args": {"attention_backend": "aiter", "mem_fraction_static": 0.85, "log_level": "info"},
+        },
+        "benchmark_params": {"num_prompts": 100, "random_range_ratio": 0.5},
+        "sglang": {"model_num_params": 70000000000, "peak_gpu_tflops": 2615},
+        "timeouts": {"client_s": 1500},
+        "sweeps": {CELL: {}, CELL_8K: {}},
+        "runs": [CELL],
+        "accuracy": {
+            "lm_eval": {
+                "tasks": [
+                    {
+                        "id": "lm_eval_gsm8k",
+                        "lm_eval_model": "local-completions",
+                        "tasks": "gsm8k",
+                        "num_fewshot": 5,
+                        "limit": 100,
+                        "num_concurrent": 4,
+                    }
+                ]
             }
-        )
-        self.assertEqual(flat, {'mean_ttft_ms': 60000.0, 'mfu': 0.02})
+        },
+    }
 
 
-class TestPerfCellKey(unittest.TestCase):
-    def test_builds_key_from_benchmark_params(self):
-        bp = {
-            'tensor_parallelism': '8',
-            'pipeline_parallelism': '1',
-            'max_concurrency': '64',
-            'inference_tests': {'bench_serv_random': {'input_length': '1024', 'output_length': '1024'}},
-        }
-        self.assertEqual(loader.perf_cell_key(bp), 'ISL=1024,OSL=1024,TP=8,PP=1,CONC=64')
+NEW_THRESHOLDS = {
+    CELL: {
+        "output_throughput_per_sec": {"kind": "min", "value": 900},
+        "mean_ttft_ms": {"kind": "max", "value": 60000},
+        "mfu": {"kind": "min", "value": 0.02},
+    },
+    CELL_8K: {"output_throughput_per_sec": {"kind": "min", "value": 450}},
+    "accuracy": {"lm_eval": {"lm_eval_gsm8k": {"exact_match,flexible-extract": {"kind": "min", "value": 0.95}}}},
+}
 
 
-class TestPerfCellsFromThresholds(unittest.TestCase):
-    def test_selects_and_sorts_perf_cells_only(self):
-        cells = loader.perf_cells_from_thresholds(_THRESHOLDS)
-        self.assertEqual(
-            [(c['isl'], c['osl'], c['conc']) for c in cells],
-            [('1024', '1024', '64'), ('8192', '1024', '64')],
-        )
+class _Files:
+    def __init__(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def write(self, config, thresholds=None, name="config.json"):
+        if thresholds is not None and config.get("threshold_json"):
+            (self.dir / config["threshold_json"]).write_text(json.dumps(thresholds))
+        path = self.dir / name
+        path.write_text(json.dumps(config))
+        return path
+
+    def close(self):
+        self._tmp.cleanup()
 
 
-class TestPerfCellsForVariant(unittest.TestCase):
-    def test_selects_runs_and_attaches_overrides(self):
-        variant = mock.Mock(
-            thresholds=_THRESHOLDS,
-            benchmark_params={'tensor_parallelism': '8', 'pipeline_parallelism': '1'},
-            sweeps={
-                'ISL=8192,OSL=1024,TP=8,PP=1,CONC=64': {
-                    'num_prompts': '50',
-                }
-            },
-            sweep={
-                'runs': [
-                    {
-                        'combo': 'ISL=8192,OSL=1024,TP=8,PP=1,CONC=64',
-                    }
-                ]
-            },
-        )
-
-        cells = loader.perf_cells_for_variant(variant)
-
-        self.assertEqual(len(cells), 1)
-        self.assertEqual(cells[0]['isl'], '8192')
-        self.assertEqual(cells[0]['benchmark_overrides'], {'num_prompts': '50'})
-        self.assertEqual(cells[0]['benchmark_params']['num_prompts'], '50')
-
-    def test_empty_runs_uses_every_threshold_cell(self):
-        variant = mock.Mock(
-            thresholds=_THRESHOLDS,
-            benchmark_params={'tensor_parallelism': '8', 'pipeline_parallelism': '1'},
-            sweeps={},
-            sweep={'runs': []},
-        )
-
-        cells = loader.perf_cells_for_variant(variant)
-
-        self.assertEqual(
-            [cell['cell_key'] for cell in cells],
-            ['ISL=1024,OSL=1024,TP=8,PP=1,CONC=64', 'ISL=8192,OSL=1024,TP=8,PP=1,CONC=64'],
-        )
-
-    def test_selected_sweep_combo_keys_empty_runs(self):
-        threshold_cells = loader.perf_cells_from_thresholds(_THRESHOLDS)
-        self.assertEqual(
-            loader.selected_sweep_combo_keys({'runs': []}, threshold_cells),
-            [cell['cell_key'] for cell in threshold_cells],
-        )
-
-    def test_selected_sweep_combo_keys_listed_runs(self):
-        threshold_cells = loader.perf_cells_from_thresholds(_THRESHOLDS)
-        self.assertEqual(
-            loader.selected_sweep_combo_keys(
-                {
-                    'runs': [
-                        {'combo': 'ISL=1024,OSL=1024,TP=8,PP=1,CONC=64'},
-                        {'combo': 'ISL=1024,OSL=1024,TP=8,PP=1,CONC=128'},
-                    ]
-                },
-                threshold_cells,
-            ),
-            [
-                'ISL=1024,OSL=1024,TP=8,PP=1,CONC=64',
-                'ISL=1024,OSL=1024,TP=8,PP=1,CONC=128',
-            ],
-        )
-
-    def test_rejects_combo_without_matching_threshold_shape(self):
-        variant = mock.Mock(
-            thresholds=_THRESHOLDS,
-            benchmark_params={'tensor_parallelism': '8', 'pipeline_parallelism': '1'},
-            sweeps={},
-            sweep={
-                'runs': [
-                    {
-                        'combo': 'ISL=4096,OSL=1024,TP=8,PP=1,CONC=64',
-                    }
-                ]
-            },
-        )
-
-        with self.assertRaisesRegex(ValueError, 'no matching threshold cell'):
-            loader.perf_cells_for_variant(variant)
-
-
-class TestPerfSpecsForCell(unittest.TestCase):
-    def test_returns_flattened_gates(self):
-        self.assertEqual(
-            loader.perf_specs_for_cell(_THRESHOLDS, '1024', '1024', '64'),
-            {'output_throughput_per_sec': 900.0, 'mean_ttft_ms': 60000.0, 'mfu': 0.02},
-        )
-
-    def test_accepts_int_cell_coordinates(self):
-        self.assertEqual(loader.perf_specs_for_cell(_THRESHOLDS, 8192, 1024, 64), {'output_throughput_per_sec': 450.0})
-
-    def test_ignores_tp_and_pp_in_cell_key(self):
-        thresholds = {'ISL=1024,OSL=1024,TP=16,PP=2,CONC=8': {'mfu': {'kind': 'min', 'value': 0.05}}}
-        self.assertEqual(loader.perf_specs_for_cell(thresholds, '1024', '1024', '8'), {'mfu': 0.05})
-
-    def test_unknown_cell_returns_empty(self):
-        self.assertEqual(loader.perf_specs_for_cell(_THRESHOLDS, '1024', '1024', '256'), {})
-
-    def test_skips_null_specs(self):
-        thresholds = {'ISL=1024,OSL=1024,TP=8,PP=1,CONC=4': {'mfu': None, 'goodput': {'kind': 'min', 'value': 0.99}}}
-        self.assertEqual(loader.perf_specs_for_cell(thresholds, '1024', '1024', '4'), {'goodput': 0.99})
-
-
-class TestResolveBenchmarkVariantKey(unittest.TestCase):
+class _Case(unittest.TestCase):
     def setUp(self):
-        # The resolver honours SGLANG_BENCHMARK_KEY; pin it empty so the result
-        # does not depend on the developer's or CI runner's environment.
-        patcher = mock.patch.dict(os.environ, {'SGLANG_BENCHMARK_KEY': ''})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.files = _Files()
+        self.addCleanup(self.files.close)
 
-    def test_single_variant_is_selected(self):
-        root = {'benchmark_params': {'llama-70b': {}}}
-        self.assertEqual(loader.resolve_benchmark_variant_key(root, 'cfg.json'), 'llama-70b')
+    def load(self, config, mode="distributed", thresholds=None, cluster=CLUSTER, warn=False):
+        if thresholds is None and config.get("threshold_json"):
+            thresholds = OLD_THRESHOLDS
+        return loader.load_variant(self.files.write(config, thresholds), cluster, mode, warn=warn)
 
-    def test_multiple_variants_require_explicit_selection(self):
-        root = {'benchmark_params': {'a': {}, 'b': {}}}
-        with self.assertRaises(ValueError):
-            loader.resolve_benchmark_variant_key(root, 'cfg.json')
-
-    def test_missing_benchmark_params_raises(self):
-        with self.assertRaises(ValueError):
-            loader.resolve_benchmark_variant_key({}, 'cfg.json')
+    def old(self, server=None, benchmark=None, **top):
+        config = _old_config()
+        config["server_params"].update(server or {})
+        config["benchmark_params"].update(benchmark or {})
+        config.update(top)
+        return config
 
 
-class TestUnifiedRuntimeViews(unittest.TestCase):
-    def setUp(self):
-        self.raw = {
-            'threshold_json': 'threshold.json',
-            'paths': {
-                'log_dir': '/logs',
-                'hf_token_file': FAKE_CRED_FILE,
-            },
-            'model': {'id': '/models/model'},
-            'container': {
-                'name': 'sglang',
-                'image': 'image',
-                'lifetime': 'per_run',
-                'runtime': {
-                    'name': 'docker',
-                    'args': {
-                        'shm_size': '128G',
-                        'volumes': ['/host:/container', '/host-ro:/container-ro:ro'],
-                        'devices': ['/dev/kfd'],
-                        'env': {'FROM_RUNTIME': '1'},
-                    },
-                },
-            },
-            'roles': {
-                'server': {
-                    'nnodes': '2',
-                    'benchmark_serv_node': 'node1',
-                    'proxy_router_serv_port': '8000',
-                }
-            },
-            'params': {
-                'tensor_parallelism': '8',
-                'pipeline_parallelism': '2',
-                'add_export_env': ['SGLANG_USE_AITER=1'],
-                'inference_tests': {
-                    'bench_serv_random': {
-                        'enforce_thresholds': False,
-                    }
-                },
-            },
-            'accuracy': {
-                'tasks': [
-                    {
-                        'id': 'lm_eval_hellaswag',
-                        'tasks': 'hellaswag',
-                    }
-                ]
-            },
-            'long_ctx_niah': {
-                'num_prompts': '6',
-            },
-        }
-        self.thresholds = {
-            'ISL=1024,OSL=1024,TP=8,PP=2,CONC=4': {
-                'mfu': {'kind': 'min', 'value': 0.1},
-            },
-            'BENCH=lm_eval_hellaswag': {
-                'acc_norm,none': {'kind': 'min', 'value': 0.23},
-            },
-        }
+class TestPreReleaseConfigs(_Case):
+    def test_pre_030_configs_fail(self):
+        legacy_root = {"config": {"container_image": "img"}, "benchmark_params": {"default": {}}}
+        for config, marker in (
+            (legacy_root, "config"),
+            ({"container_image": "img", "benchmark_params": {}}, "container_image"),
+            ({"server_params": {"benchmark_serv_node": "n0"}}, "server_params.benchmark_serv_node"),
+            ({"server_params": {"proxy_router_serv_port": "8000"}}, "server_params.proxy_router_serv_port"),
+        ):
+            with self.subTest(marker=marker):
+                with self.assertRaisesRegex(ValueError, rf"older than 0\.3\.0 \(it sets {marker}\)"):
+                    self.load(config, thresholds={})
 
-    def test_sglang_cli_section_reaches_the_controller_dict(self):
-        self.raw['sglang_cli'] = {
-            'split_cuda_graph_flags': False,
-            'router_binary': 'sglang_router.launch_router',
-            'benchmark_module': 'sglang.bench_serving',
-        }
-        inference, _params, _server = loader._unified_runtime_views(self.raw, self.thresholds)
-        self.assertEqual(inference['sglang_cli'], self.raw['sglang_cli'])
-
-    def test_missing_sglang_cli_section_is_left_out_of_the_controller_dict(self):
-        inference, _params, _server = loader._unified_runtime_views(self.raw, self.thresholds)
-        self.assertNotIn('sglang_cli', inference)
-
-    def test_invalid_sglang_cli_section_fails_at_load(self):
-        self.raw['sglang_cli'] = {'split_cuda_graph_flags': True}
-        with self.assertRaisesRegex(ValueError, 'sglang_cli requires'):
-            loader._unified_runtime_views(self.raw, self.thresholds)
-
-    def test_builds_existing_controller_dicts(self):
-        inference, params, server = loader._unified_runtime_views(self.raw, self.thresholds)
-
-        self.assertEqual(inference['container_name'], 'sglang')
-        self.assertEqual(inference['nnodes'], '2')
-        self.assertEqual(inference['container_config']['volume_dict']['/host-ro'], '/container-ro:ro')
-        self.assertEqual(params['model'], '/models/model')
-        self.assertEqual(params['inference_tests']['lm_eval_hellaswag']['tasks'], 'hellaswag')
-        self.assertEqual(params['inference_tests']['long_ctx_niah']['num_prompts'], '6')
-        self.assertEqual(
-            params['inference_tests']['lm_eval_hellaswag']['expected_results']['hellaswag'],
-            {'acc_norm,none': 0.23},
-        )
-        self.assertEqual(server['env']['SGLANG_USE_AITER'], '1')
-        self.assertIn('SGLANG_USE_AITER=1', params['add_export_env'])
-        self.assertIn('FROM_RUNTIME=1', params['add_export_env'])
-
-    def test_hf_token_is_not_copied_into_logged_env(self):
-        self.raw['container']['runtime']['args']['env']['HF_TOKEN'] = FAKE_CRED
-        self.raw['params']['add_export_env'].append(f'HF_TOKEN={FAKE_CRED}')
-
-        inference, params, server = loader._unified_runtime_views(self.raw, self.thresholds)
-
-        self.assertNotIn('HF_TOKEN', server['env'])
-        self.assertNotIn('HF_TOKEN', inference['container_config']['env_dict'])
-        self.assertFalse(any(str(entry).startswith('HF_TOKEN=') for entry in params['add_export_env']))
-        self.assertNotIn(FAKE_CRED, str(server['env']))
-        self.assertNotIn(FAKE_CRED, str(params['add_export_env']))
-
-    def test_duplicate_accuracy_task_ids_raise(self):
-        self.raw['accuracy']['tasks'].append(
-            {
-                'id': 'lm_eval_hellaswag',
-                'tasks': 'hellaswag',
-            }
-        )
-
-        with self.assertRaisesRegex(ValueError, 'duplicate accuracy task id'):
-            loader._unified_runtime_views(self.raw, self.thresholds)
-
-    def test_builds_controller_views_from_server_and_benchmark_blocks(self):
-        raw = {
-            'enforce_thresholds': False,
-            'threshold_json': 'threshold.json',
-            'paths': {
-                'log_dir': '/logs',
-                'hf_token_file': FAKE_CRED_FILE,
-            },
-            'container': {
-                'name': 'sglang',
-                'image': 'image',
-                'lifetime': 'per_run',
-                'runtime': {
-                    'name': 'docker',
-                    'args': {
-                        'volumes': ['/host:/container'],
-                        'devices': ['/dev/kfd'],
-                        'env': {
-                            'NCCL_IB_HCA': 'rdma0',
-                            'SGLANG_USE_AITER': '1',
-                        },
-                    },
-                },
-            },
-            'server_params': {
-                'model': '/models/model',
-                'tensor_parallelism': '8',
-                'pipeline_parallelism': '2',
-                'server_node_list': ['node1', 'node2'],
-                'benchmark_serv_node': 'node1',
-            },
-            'benchmark_params': {
-                'backend': 'sglang',
-                'num_prompts': '25',
-                'model_num_params': '671000000000',
-            },
-            'accuracy': {'tasks': []},
-        }
-
-        inference, params, server = loader._unified_runtime_views(raw, self.thresholds)
-
-        self.assertEqual(inference['nccl_ib_hca'], 'rdma0')
-        self.assertEqual(inference['server_node_list'], ['node1', 'node2'])
-        self.assertEqual(params['model'], '/models/model')
-        self.assertEqual(params['tensor_parallelism'], '8')
-        self.assertEqual(params['inference_tests']['bench_serv_random']['num_prompts'], '25')
-        self.assertFalse(params['inference_tests']['bench_serv_random']['enforce_thresholds'])
-        self.assertEqual(params['add_export_env'], ['SGLANG_USE_AITER=1'])
-        self.assertEqual(server['env']['NCCL_IB_HCA'], 'rdma0')
-        self.assertEqual(server['env']['SGLANG_USE_AITER'], '1')
-        self.assertEqual(inference['hsa_force_fine_grain_pcie'], '1')
-        self.assertEqual(server['env']['HSA_FORCE_FINE_GRAIN_PCIE'], '1')
-        self.assertNotIn('ADD_EXPORT_ENV', server['env'])
-        for key, value in server['env'].items():
-            self.assertNotIn(' ', value, f'{key} carries an unquotable space: {value!r}')
-
-    def test_hsa_force_fine_grain_pcie_comes_from_runtime_env(self):
-        raw = {
-            'threshold_json': 'threshold.json',
-            'paths': {
-                'log_dir': '/logs',
-                'hf_token_file': FAKE_CRED_FILE,
-            },
-            'container': {
-                'name': 'sglang',
-                'image': 'image',
-                'runtime': {
-                    'args': {
-                        'env': {
-                            'NCCL_DEBUG': 'ERROR',
-                            'HSA_FORCE_FINE_GRAIN_PCIE': '0',
-                        },
-                    },
-                },
-            },
-            'server_params': {
-                'model': '/models/model',
-                'tensor_parallelism': '8',
-            },
-            'benchmark_params': {'num_prompts': '25'},
-        }
-
-        inference, params, server = loader._unified_runtime_views(raw, self.thresholds)
-
-        self.assertEqual(inference['hsa_force_fine_grain_pcie'], '0')
-        self.assertEqual(server['env']['HSA_FORCE_FINE_GRAIN_PCIE'], '0')
-        self.assertNotIn('HSA_FORCE_FINE_GRAIN_PCIE=0', params.get('add_export_env') or [])
+    def test_030_configs_with_02x_router_keys_load(self):
+        loaded = self.load(self.old(server={"benchmark_serv_node": "n9", "proxy_router_serv_port": "8010"}))
+        self.assertEqual(loaded.server_params.port, 8010)
+        self.assertEqual(loaded.inference["benchmark_serv_node"], "n0")
+        both = self.load(self.old(server={"serve_port": "8020", "proxy_router_serv_port": "8010"}))
+        self.assertEqual(both.inference["proxy_router_serv_port"], "8010")
 
 
-class TestAddExportEnvFromRuntime(unittest.TestCase):
-    def test_extra_scalar_env_becomes_export_lines(self):
-        self.assertEqual(
-            loader._add_export_env_from_runtime(
-                {
-                    'NCCL_DEBUG': 'ERROR',
-                    'SGLANG_USE_AITER': '1',
-                    'GPU_ARCHS': 'gfx942',
-                    'HSA_FORCE_FINE_GRAIN_PCIE': '0',
-                }
-            ),
-            ['SGLANG_USE_AITER=1', 'GPU_ARCHS=gfx942'],
-        )
-
-    def test_legacy_add_export_env_list_merges_without_duplicates(self):
-        self.assertEqual(
-            loader._add_export_env_from_runtime(
-                {
-                    'ADD_EXPORT_ENV': ['SGLANG_USE_AITER=1', 'GPU_ARCHS=gfx942'],
-                    'SGLANG_USE_AITER': '1',
-                },
-                ['SGLANG_USE_AITER=1'],
-            ),
-            ['SGLANG_USE_AITER=1', 'GPU_ARCHS=gfx942'],
-        )
-
-
-class TestUnifiedPackagedConfigs(unittest.TestCase):
-    @staticmethod
-    def _replace_changeme(value):
-        if isinstance(value, str):
-            return value.replace('<changeme>', 'node1')
-        if isinstance(value, list):
-            return [TestUnifiedPackagedConfigs._replace_changeme(item) for item in value]
-        if isinstance(value, dict):
-            return {key: TestUnifiedPackagedConfigs._replace_changeme(item) for key, item in value.items()}
-        return value
-
-    def test_all_sglang_workload_configs_load(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_paths = []
-        for prefix in ('mi3xx', 'mi35x'):
-            config_paths += sorted(config_dir.glob(f'{prefix}_sglang_*_single.json'))
-            config_paths += sorted(config_dir.glob(f'{prefix}_sglang_*_distributed.json'))
-            config_paths += sorted(config_dir.glob(f'{prefix}_sglang_*_disaggregated.json'))
-        self.assertEqual(
-            {path.name for path in config_paths},
-            {
-                'mi35x_sglang_deepseek_r1_0528_disaggregated.json',
-                'mi35x_sglang_deepseek_r1_0528_distributed.json',
-                'mi35x_sglang_deepseek_r1_0528_single.json',
-                'mi35x_sglang_deepseek_v4_flash_disaggregated.json',
-                'mi35x_sglang_deepseek_v4_flash_distributed.json',
-                'mi35x_sglang_deepseek_v4_flash_single.json',
-                'mi35x_sglang_llama_70b_disaggregated.json',
-                'mi35x_sglang_llama_70b_distributed.json',
-                'mi35x_sglang_llama_70b_single.json',
-                'mi35x_sglang_qwen35_397b_disaggregated.json',
-                'mi35x_sglang_qwen35_397b_distributed.json',
-                'mi35x_sglang_qwen35_397b_single.json',
-                'mi3xx_sglang_deepseek_r1_0528_disaggregated.json',
-                'mi3xx_sglang_deepseek_r1_0528_distributed.json',
-                'mi3xx_sglang_deepseek_r1_0528_single.json',
-                'mi3xx_sglang_deepseek_v4_flash_disaggregated.json',
-                'mi3xx_sglang_deepseek_v4_flash_distributed.json',
-                'mi3xx_sglang_deepseek_v4_flash_single.json',
-                'mi3xx_sglang_llama_70b_disaggregated.json',
-                'mi3xx_sglang_llama_70b_distributed.json',
-                'mi3xx_sglang_llama_70b_single.json',
-                'mi3xx_sglang_qwen35_397b_disaggregated.json',
-                'mi3xx_sglang_qwen35_397b_distributed.json',
-                'mi3xx_sglang_qwen35_397b_single.json',
-            },
-        )
-
-        for config_path in config_paths:
-            with self.subTest(config=config_path.name):
-                raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-                raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-                with tempfile.TemporaryDirectory() as tmp:
-                    temp_config = Path(tmp) / config_path.name
-                    temp_config.write_text(json.dumps(raw), encoding='utf-8')
-                    variant = loader.load_variant(str(temp_config), {'username': 'test'})
-
-                self.assertEqual(variant.framework, 'sglang')
-                self.assertEqual(len(variant.accuracy.tasks), 2)
-                expected_tests = {'bench_serv_random', 'lm_eval_hellaswag', 'lm_eval_gsm8k'}
-                if raw.get('long_ctx_niah'):
-                    expected_tests.add('long_ctx_niah')
-                self.assertEqual(
-                    set(variant.benchmark_params['inference_tests']),
-                    expected_tests,
-                )
-                self.assertEqual(
-                    set(variant.params.inference_tests),
-                    expected_tests,
-                )
-                self.assertEqual(variant.params.add_flags, raw['server_params'].get('add_flags') or [])
-                self.assertFalse(variant.enforce_thresholds)
-                self.assertEqual(variant.model.id, raw['server_params']['model'])
-                self.assertEqual(
-                    variant.benchmark_params['tensor_parallelism'],
-                    raw['server_params']['tensor_parallelism'],
-                )
-                self.assertEqual(
-                    variant.benchmark_params['inference_tests']['bench_serv_random']['num_prompts'],
-                    raw['benchmark_params']['num_prompts'],
-                )
-                if variant.topology == 'single':
-                    self.assertNotIn('benchmark_serv_node', raw['server_params'])
-                    self.assertNotIn('proxy_router_serv_port', raw['server_params'])
-                    self.assertEqual(variant.inference['proxy_router_serv_port'], '8000')
-                    self.assertNotIn('benchmark_serv_node', variant.inference)
-                elif variant.topology == 'distributed':
-                    self.assertNotIn('server_node_list', raw['server_params'])
-                    self.assertNotIn('benchmark_serv_node', raw['server_params'])
-                    self.assertNotIn('dist_init_port', raw['server_params'])
-                    self.assertNotIn('proxy_router_serv_port', raw['server_params'])
-                    self.assertEqual(
-                        variant.inference['proxy_router_serv_port'],
-                        str(raw['server_params'].get('serve_port') or '8000'),
-                    )
-                    self.assertEqual(variant.inference['dist_init_port'], '40001')
-                    self.assertEqual(str(variant.inference['nnodes']), '2')
-                    self.assertNotIn('benchmark_serv_node', variant.inference)
-                    self.assertNotIn('server_node_list', variant.inference)
-                elif variant.topology == 'disaggregated':
-                    for key in (
-                        'prefill_node_list',
-                        'decode_node_list',
-                        'proxy_router_node',
-                        'benchmark_serv_node',
-                        'prefill_serv_port',
-                        'decode_serv_port',
-                        'proxy_router_port',
-                        'prefill_coordinator_addr',
-                        'decode_coordinator_addr',
-                        'prefill_coordinator_port',
-                        'decode_coordinator_port',
-                        'proxy_router_serv_port',
-                    ):
-                        self.assertNotIn(key, raw['server_params'])
-                    self.assertEqual(str(variant.inference['nnodes']), '2')
-                    self.assertEqual(
-                        variant.inference['proxy_router_serv_port'],
-                        str(raw['server_params'].get('serve_port') or '8000'),
-                    )
-                    self.assertEqual(
-                        variant.inference['proxy_router_port'],
-                        str(raw['server_params'].get('serve_port') or '8000'),
-                    )
-                    self.assertEqual(variant.inference['prefill_serv_port'], '30001')
-                    self.assertEqual(variant.inference['decode_serv_port'], '30002')
-                    self.assertEqual(variant.inference['prefill_coordinator_port'], '40001')
-                    self.assertEqual(variant.inference['decode_coordinator_port'], '40002')
-                    self.assertNotIn('prefill_node_list', variant.inference)
-                    self.assertNotIn('benchmark_serv_node', variant.inference)
-                else:
-                    self.fail(f'unexpected topology {variant.topology!r}')
-                self.assertEqual(
-                    variant.inference['nccl_debug'],
-                    raw['container']['runtime']['args']['env']['NCCL_DEBUG'],
-                )
-                runtime_env = raw['container']['runtime']['args']['env']
-                container = loader.orchestrator_container_from_variant(variant)
-                self.assertEqual(container['env']['NCCL_DEBUG'], variant.inference['nccl_debug'])
-                self.assertEqual(container['env']['SGLANG_USE_AITER'], '1')
-                for env_key in ('AMDGCN_USE_BUFFER_OPS', 'ROCM_QUICK_REDUCE_QUANTIZATION', 'GPU_ARCHS'):
-                    if env_key in runtime_env:
-                        self.assertEqual(container['env'][env_key], runtime_env[env_key])
-                self.assertNotIn('env', container['runtime']['args'])
-                self.assertIn('volumes', container['runtime']['args'])
-                self.assertNotIn('ADD_EXPORT_ENV', container['env'])
-                self.assertIn('SGLANG_USE_AITER=1', variant.params.add_export_env)
-                perf_cells = loader.perf_cells_for_variant(variant)
-                self.assertEqual(
-                    [cell['cell_key'] for cell in perf_cells],
-                    [run['combo'] for run in raw['sweep']['runs']],
-                )
-
-                if 'llama_70b_distributed' in config_path.name:
-                    self.assertEqual(
-                        variant.params.inference_tests['bench_serv_random']['num_prompts'],
-                        '100',
-                    )
-                if 'GPU_ARCHS' in runtime_env:
-                    self.assertIn(f"GPU_ARCHS={runtime_env['GPU_ARCHS']}", variant.params.add_export_env)
-                if raw.get('long_ctx_niah'):
-                    self.assertEqual(variant.params.inference_tests['long_ctx_niah']['num_prompts'], '6')
-                    self.assertIs(variant.params.inference_tests['long_ctx_niah']['enable_thinking'], False)
-                if variant.topology == 'disaggregated':
-                    self.assertEqual(variant.params.prefill_policy, 'cache_aware')
-                    self.assertEqual(variant.params.decode_policy, 'cache_aware')
-
-    def test_missing_topology_role_fails_during_load(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_distributed.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['topology'] = 'distributed'
-        del raw['server_params']['nnodes']
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'nnodes'):
-                loader.load_variant(str(temp_config), {'username': 'test'})
-
-    def test_single_selects_first_host_from_cluster(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_single.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        cluster = {
-            'username': 'test',
-            'node_dict': {
-                'node-a': {'mgmt_ip': 'node-a'},
-                'node-b': {'mgmt_ip': 'node-b'},
-            },
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            variant = loader.load_variant(str(temp_config), cluster)
-
-        self.assertEqual(variant.topology, 'single')
-        self.assertEqual(variant.inference['_execution_hosts'], ['node-a'])
-        self.assertEqual(variant.inference['benchmark_serv_node'], 'node-a')
-        self.assertEqual(variant.inference['sglang_cli'], raw['sglang_cli'])
-
-    def test_every_packaged_config_names_the_newer_cli_forms(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        configs = [path for path in sorted(config_dir.glob('*_sglang_*.json')) if 'threshold' not in path.name]
-        self.assertTrue(configs)
+class TestShippedConfigs(unittest.TestCase):
+    def test_every_shipped_config_loads_in_its_mode_with_one_warning(self):
+        config_dir = Path(__file__).resolve().parents[4] / "input" / "config_file" / "inference" / "sglang"
+        configs = sorted(path for path in config_dir.glob("*.json") if not path.name.endswith("threshold.json"))
+        self.assertEqual(len(configs), 24)
         for path in configs:
-            with self.subTest(path.name):
-                section = json.loads(path.read_text(encoding='utf-8'))['sglang_cli']
-                self.assertEqual(sglang_common.parse_sglang_cli_config(section), sglang_common.SGLANG_CLI_LATEST)
+            mode = (
+                "disaggregated" if "disagg" in path.name else "distributed" if "distributed" in path.name else "single"
+            )
+            with self.subTest(config=path.name), tempfile.TemporaryDirectory() as tmp:
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    loaded = loader.load_variant(write_filled_config(path, tmp), CLUSTER, mode)
+                self.assertEqual(len([w for w in caught if issubclass(w.category, FutureWarning)]), 1)
+                self.assertEqual(loaded.server_params.ep, "v4_flash_distributed" in path.name)
 
-    def test_packaged_config_with_older_sglang_cli_reaches_the_variant(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_single.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['sglang_cli'] = {
-            'split_cuda_graph_flags': False,
-            'router_binary': 'sglang_router.launch_router',
-            'benchmark_module': 'sglang.bench_serving',
+
+class TestOldKeys(_Case):
+    def test_load_variant_end_to_end(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            old = self.load(self.old(), warn=True)
+        future = [warning for warning in caught if issubclass(warning.category, FutureWarning)]
+        self.assertEqual(len(future), 1)
+        self.assertIn("server_params.tensor_parallelism -> server_params.tp", str(future[0].message))
+        self.assertIn("threshold kinds max_ms -> max, min_tok_s -> min.", str(future[0].message))
+        self.assertNotIn(".kind -> ", str(future[0].message))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            new = self.load(_new_config(), thresholds=NEW_THRESHOLDS, warn=True)
+        self.assertEqual([w for w in caught if issubclass(w.category, FutureWarning)], [])
+        self.assertEqual(old.model_dump(exclude={"threshold_json"}), new.model_dump(exclude={"threshold_json"}))
+        self.assertEqual(old.inference, new.inference)
+        self.assertEqual(old.bp_dict | {"threshold_file": ""}, new.bp_dict | {"threshold_file": ""})
+
+    def test_old_kinds_alone_warn_by_kind(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(
+                _new_config(), thresholds={**NEW_THRESHOLDS, CELL_8K: OLD_THRESHOLDS[CELL_8K]}, warn=True
+            )
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertEqual(len(future), 1)
+        self.assertIn("Deprecated SGLang config keys: threshold kinds min_tok_s -> min.", future[0])
+        self.assertEqual(loaded.thresholds.get(CELL_8K)["output_throughput_per_sec"]["kind"], "min")
+
+    def test_old_key_rows(self):
+        config = self.load(self.old(server={"serve_port": "8010", "dist_init_port": "41000"}))
+        server = config.server_params
+        rows = {
+            "parallelism and nnodes": ((server.tp, server.pp, server.nnodes), (8, 1, 2)),
+            "ports": ((server.port, server.master_port), (8010, 41000)),
+            "flags": (
+                server.engine_args,
+                {"attention_backend": "aiter", "mem_fraction_static": 0.85, "log_level": "info"},
+            ),
+            "env": (config.container.env["GLOO_TCP_IFNAME"], "eno0"),
+            "poll keys": (config.timeouts.client_s, 1500),
+            "runs": (config.runs, [CELL]),
+            "tasks": ([task.id for task in config.accuracy.lm_eval.tasks], ["lm_eval_gsm8k"]),
+            "kinds": (config.thresholds.get(CELL)["mean_ttft_ms"]["kind"], "max"),
+            "bench cell": (list(config.thresholds.accuracy.lm_eval), ["lm_eval_gsm8k"]),
+            "mfu inputs": (config.sglang.model_dump(), {"model_num_params": 70e9, "peak_gpu_tflops": 2615.0}),
         }
-        cluster = {'username': 'test', 'node_dict': {'node-a': {'mgmt_ip': 'node-a'}}}
+        for name, (actual, expected) in rows.items():
+            with self.subTest(row=name):
+                self.assertEqual(actual, expected)
+        defaults = self.load(self.old()).server_params
+        self.assertEqual((defaults.port, defaults.master_port), (8000, 40001))
+        self.assertEqual(config.inference["proxy_router_serv_port"], "8010")
+        self.assertEqual(config.inference["dist_init_port"], "41000")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            variant = loader.load_variant(str(temp_config), cluster)
+    def test_empty_runs_take_every_perf_cell_in_main_order(self):
+        config = self.old(sweep={"runs": []}, sweeps={CELL_8K: {}, CELL: {}})
+        self.assertEqual(self.load(config).runs, [CELL, CELL_8K])
+        del config["sweep"]
+        self.assertEqual(self.load(config).runs, [CELL, CELL_8K])
 
-        self.assertEqual(variant.inference['sglang_cli'], raw['sglang_cli'])
+    def test_old_mode_and_schema_keys_drop(self):
+        for top in ({"topology": "distributed"}, {"framework": "sglang_single"}, {"schema_version": 1}):
+            with self.subTest(top=top):
+                loaded = self.load(self.old(server={"nnodes": "1"}, **top), mode="single")
+                self.assertEqual(loaded.inference["_execution_hosts"], ["n0"])
+        for top, name in (({"framework": "vllm"}, "framework"), ({"schema_version": 2}, "schema_version")):
+            with self.subTest(top=top):
+                with self.assertRaisesRegex(ValueError, rf"Unsupported SGLang config options: {name}\b"):
+                    self.load(self.old(**top))
 
-    def test_distributed_selects_first_nnodes_from_cluster(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_distributed.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        cluster = {
-            'username': 'test',
-            'node_dict': {
-                'node-a': {'mgmt_ip': 'node-a'},
-                'node-b': {'mgmt_ip': 'node-b'},
-                'node-c': {'mgmt_ip': 'node-c'},
+    def test_every_hf_token_name_drops(self):
+        config = self.old()
+        config["container"]["runtime"]["args"]["env"].update(
+            {"HUGGING_FACE_HUB_TOKEN": "fake-cred", "hf_token": "fake-cred"}
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(config, warn=True)
+        self.assertFalse({"HUGGING_FACE_HUB_TOKEN", "hf_token"} & set(loaded.container.env))
+        self.assertNotIn("fake-cred", json.dumps(loaded.server_env) + json.dumps(loaded.bp_dict))
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertIn("container.runtime.args.env.HUGGING_FACE_HUB_TOKEN (dropped)", future[0])
+        self.assertIn("container.runtime.args.env.hf_token (dropped)", future[0])
+
+    def test_lm_eval_task_display_and_install_keys(self):
+        config = self.old()
+        task = config["accuracy"]["tasks"][0]
+        task.update({"label": "GSM8K", "pip_install": "true"})
+        del task["tasks"]
+        loaded = self.load(config)
+        self.assertEqual(loaded.accuracy.lm_eval.tasks[0].task_names(), ["gsm8k"])
+        task["pip_install"] = False
+        with self.assertRaisesRegex(ValueError, r"accuracy\.tasks\.0\.pip_install"):
+            self.load(config)
+
+    def test_quoted_threshold_values_and_unsupported_kinds(self):
+        thresholds = copy.deepcopy(OLD_THRESHOLDS)
+        thresholds[CELL]["mean_ttft_ms"]["value"] = "60000"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(self.old(), thresholds=thresholds, warn=True)
+        self.assertEqual(loaded.thresholds.get(CELL)["mean_ttft_ms"], {"kind": "max", "value": 60000.0})
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertIn("quoted threshold values -> numbers", future[0])
+        for kind in ("within", "min_ratio"):
+            with self.subTest(kind=kind):
+                bad = copy.deepcopy(OLD_THRESHOLDS)
+                bad["BENCH=lm_eval_gsm8k"]["exact_match,flexible-extract"]["kind"] = kind
+                with self.assertRaisesRegex(ValueError, f"Unsupported SGLang threshold kinds: {kind};"):
+                    self.load(self.old(), thresholds=bad)
+
+    def test_enforce_thresholds_text_reads_as_before(self):
+        for text, expected in (("off", True), ("n", True), ("", True), ("false", False), ("No", False)):
+            with self.subTest(text=text):
+                self.assertIs(self.load(self.old(enforce_thresholds=text)).enforce_thresholds, expected)
+
+    def test_dead_keys_drop_at_any_value(self):
+        config = self.old(
+            server={
+                "prefill_policy": "round_robin",
+                "decode_policy": "x",
+                "max_concurrency": "1",
+                "tokenizer_mode": "slow",
+            }
+        )
+        config["accuracy"]["tasks"][0]["backend"] = "vllm"
+        loaded = self.load(config)
+        self.assertNotIn("prefill_policy", loaded.inference)
+        self.assertNotIn("max_concurrency", loaded.inference)
+        self.assertEqual(loaded.benchmark_params.tokenizer_mode, "auto")
+        self.assertEqual(loaded.accuracy.lm_eval.tasks[0].backend, "")
+
+    def test_role_port_off_default_fails(self):
+        self.load(self.old(server={"prefill_serv_port": "30001", "proxy_router_port": "8000"}))
+        for server, benchmark, name in (
+            ({"prefill_serv_port": "31000"}, {}, "server_params.prefill_serv_port"),
+            ({"decode_coordinator_port": "1"}, {}, "server_params.decode_coordinator_port"),
+            ({"proxy_router_port": "9000"}, {}, "server_params.proxy_router_port"),
+            ({"backend": "vllm"}, {}, "server_params.backend"),
+            ({}, {"data_set_name": "sharegpt"}, "benchmark_params.data_set_name"),
+        ):
+            with self.subTest(key=name):
+                with self.assertRaisesRegex(ValueError, rf"Unsupported SGLang config options: {name}\b"):
+                    self.load(self.old(server=server, benchmark=benchmark))
+
+    def test_add_flags_to_engine_args(self):
+        flags = ["--attention-backend aiter", "--enable-foo", "--chunked-prefill-size=4096", "--cuda-graph-bs 1 2 4"]
+        loaded = self.load(self.old(server={"add_flags": flags}))
+        self.assertEqual(
+            loaded.server_params.engine_args,
+            {
+                "attention_backend": "aiter",
+                "enable_foo": True,
+                "chunked_prefill_size": 4096,
+                "cuda_graph_bs": [1, 2, 4],
+                "mem_fraction_static": 0.85,
+                "log_level": "info",
             },
+        )
+        self.assertEqual(
+            loaded.bp_dict["add_flags"],
+            ["--attention-backend aiter", "--enable-foo", "--chunked-prefill-size 4096", "--cuda-graph-bs 1 2 4"],
+        )
+        self.assertEqual(loaded.bp_dict["memory_fraction"], "0.85")
+        as_text = self.load(
+            self.old(server={"add_flags": "--attention-backend aiter --enable-foo", "memory_fraction": "0.50"})
+        )
+        self.assertEqual(as_text.bp_dict["add_flags"], ["--attention-backend aiter", "--enable-foo"])
+        self.assertEqual(as_text.bp_dict["memory_fraction"], "0.50")
+        argv = self.load(
+            self.old(
+                server={"add_flags": ["--attention-backend", "aiter", "--json-model-override-args", "'{\"a\": 1}'"]}
+            )
+        )
+        self.assertEqual(argv.server_params.engine_args["json_model_override_args"], '{"a": 1}')
+        self.assertEqual(
+            argv.bp_dict["add_flags"], ["--attention-backend aiter", "--json-model-override-args '{\"a\": 1}'"]
+        )
+        self.assertNotIn("add_flags", self.load(self.old(server={"add_flags": None})).bp_dict)
+        spaced = _new_config()
+        spaced["server_params"]["engine_args"].update({"chat_template": "/m/my t.jinja", "override": {"a": 1}})
+        flags = self.load(spaced, thresholds=NEW_THRESHOLDS).bp_dict["add_flags"]
+        self.assertEqual(shlex.split(flags[1]), ["--chat-template", "/m/my t.jinja"])
+        self.assertEqual(shlex.split(flags[2]), ["--override", '{"a":1}'])
+        for bad, message in (
+            (["--x '1"], "unmatched quote"),
+            (["attention-backend aiter"], "must start with a --lowercase-flag"),
+            (["--Attention aiter"], "must start with a --lowercase-flag"),
+            (["--x 1", "--x 2"], "sets --x twice"),
+            (["--mem-fraction-static 0.7"], "server_params.memory_fraction and server_params.add_flags"),
+        ):
+            with self.subTest(add_flags=bad):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.load(self.old(server={"add_flags": bad}))
+        refused = _new_config()
+        refused["server_params"]["engine_args"]["enable_foo"] = False
+        with self.assertRaisesRegex(ConfigError, "enable_foo=false is ambiguous"):
+            self.load(refused, thresholds=NEW_THRESHOLDS)
+
+    def test_runtime_env_to_container_env_drops_hf_token(self):
+        config = self.old()
+        config["container"]["runtime"]["args"]["env"].update(
+            {"HF_TOKEN": "fake-cred", "ADD_EXPORT_ENV": ["export EXTRA=1", "MORE=2"], "HSA_FORCE_FINE_GRAIN_PCIE": ""}
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            loaded = self.load(config, warn=True)
+        self.assertNotIn("HF_TOKEN", loaded.container.env)
+        self.assertEqual((loaded.container.env["EXTRA"], loaded.container.env["MORE"]), ("1", "2"))
+        future = [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
+        self.assertIn("container.runtime.args.env.HF_TOKEN (dropped)", future[0])
+        self.assertNotIn("fake-cred", json.dumps(loaded.server_env) + json.dumps(loaded.bp_dict))
+        self.assertEqual(loaded.server_env["HSA_FORCE_FINE_GRAIN_PCIE"], "1")
+        self.assertIn("EXTRA=1", loaded.bp_dict["add_export_env"])
+        self.assertNotIn("NCCL_DEBUG=ERROR", loaded.bp_dict["add_export_env"])
+
+    def test_wide_ep_to_ep_and_dp(self):
+        wide = {
+            "tensor_parallelism": "16",
+            "enable_wideEP": "true",
+            "expert_parallelism": "16",
+            "attn_data_parallelism": "16",
+            "deepep_mode": "normal",
+            "add_flags": ["--moe-a2a-backend mori"],
         }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            variant = loader.load_variant(str(temp_config), cluster)
-
-        self.assertEqual(variant.inference['_execution_hosts'], ['node-a', 'node-b'])
-        self.assertEqual(variant.inference['benchmark_serv_node'], 'node-a')
-        self.assertEqual(variant.inference['server_node_list'], ['node-a', 'node-b'])
-
-    def _load_v4_flash(self, prefix='mi35x', drop=(), **server_overrides):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / f'{prefix}_sglang_deepseek_v4_flash_distributed.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['server_params'].update(server_overrides)
-        for key in drop:
-            raw['server_params'].pop(key, None)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            return loader.load_variant(str(temp_config), {'username': 'test'})
-
-    def test_v4_flash_config_runs_wide_ep_on_the_distributed_topology(self):
-        for prefix in ('mi35x', 'mi3xx'):
-            with self.subTest(prefix):
-                variant = self._load_v4_flash(prefix)
-                self.assertEqual(variant.topology, 'distributed')
-                self.assertTrue(sglang_common.wide_ep_enabled(variant.inference))
-                self.assertEqual(variant.benchmark_params['expert_parallelism'], '16')
-                self.assertEqual(variant.benchmark_params['attn_data_parallelism'], '16')
-                self.assertIn('--moe-a2a-backend mori', variant.benchmark_params['add_flags'])
-
-    def test_wide_ep_flag_accepts_a_string(self):
-        variant = self._load_v4_flash(enable_wideEP='true')
-        self.assertTrue(sglang_common.wide_ep_enabled(variant.inference))
-
-    def test_missing_or_false_flag_loads_as_plain_distributed(self):
-        for kwargs in ({'enable_wideEP': 'false'}, {'enable_wideEP': False}, {'drop': ('enable_wideEP',)}):
-            with self.subTest(kwargs):
-                variant = self._load_v4_flash(**kwargs)
-                self.assertEqual(variant.topology, 'distributed')
-                self.assertFalse(sglang_common.wide_ep_enabled(variant.inference))
-
-    def test_false_flag_skips_the_wide_ep_layout_checks(self):
-        variant = self._load_v4_flash(enable_wideEP='false', expert_parallelism='8', attn_data_parallelism='4')
-        self.assertFalse(sglang_common.wide_ep_enabled(variant.inference))
-
-    def test_wide_ep_rejects_an_invalid_flag_value(self):
-        with self.assertRaisesRegex(ValueError, 'enable_wideEP must be true or false'):
-            self._load_v4_flash(enable_wideEP='yes')
-
-    def test_wide_ep_requires_the_distributed_topology(self):
-        with self.assertRaisesRegex(ValueError, 'only supported by the distributed topology'):
-            self._load_v4_flash(nnodes='1', tensor_parallelism='8', expert_parallelism='8', attn_data_parallelism='8')
-
-    def test_wide_ep_rejects_expert_size_that_differs_from_tensor_parallel(self):
-        with self.assertRaisesRegex(ValueError, 'expert_parallelism == tensor_parallelism'):
-            self._load_v4_flash(expert_parallelism='8')
-
-    def test_wide_ep_rejects_tensor_parallel_that_does_not_split_across_nnodes(self):
-        with self.assertRaisesRegex(ValueError, 'split evenly across nnodes'):
-            self._load_v4_flash(nnodes='3')
-
-    def test_wide_ep_rejects_add_flags_that_override_the_layout(self):
-        with self.assertRaisesRegex(ValueError, '--ep-size'):
-            self._load_v4_flash(add_flags=['--moe-a2a-backend mori', '--ep-size 8'])
-
-    def test_wide_ep_rejects_unknown_deepep_mode(self):
-        with self.assertRaisesRegex(ValueError, 'deepep_mode in'):
-            self._load_v4_flash(deepep_mode='fast')
-
-    def test_distributed_fails_when_cluster_is_smaller_than_nnodes(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_distributed.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        cluster = {
-            'username': 'test',
-            'node_dict': {'node-a': {'mgmt_ip': 'node-a'}},
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'requests 2 nodes'):
-                loader.load_variant(str(temp_config), cluster)
-
-    def test_distributed_fails_when_nnodes_less_than_2(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_distributed.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['server_params']['nnodes'] = '1'
-        raw['topology'] = 'distributed'
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'nnodes >= 2'):
-                loader.load_variant(str(temp_config), {'username': 'test'})
-
-    def test_disagg_assigns_equal_prefill_decode_from_cluster(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_disaggregated.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['server_params']['nnodes'] = '4'
-        cluster = {
-            'username': 'test',
-            'node_dict': {
-                'n0': {'mgmt_ip': 'n0'},
-                'n1': {'mgmt_ip': 'n1'},
-                'n2': {'mgmt_ip': 'n2'},
-                'n3': {'mgmt_ip': 'n3'},
+        thresholds = {CELL.replace("TP=8", "TP=16"): {}}
+        sweeps = {key: {} for key in thresholds}
+        config = self.old(server=wide, sweeps=sweeps, sweep={"runs": list(thresholds)})
+        loaded = self.load(config, thresholds=thresholds)
+        self.assertEqual((loaded.server_params.ep, loaded.server_params.dp), (True, 16))
+        self.assertEqual(loaded.server_params.engine_args["deepep_mode"], "normal")
+        self.assertEqual(
+            {
+                key: loaded.bp_dict[key]
+                for key in ("enable_wideEP", "expert_parallelism", "attn_data_parallelism", "deepep_mode")
             },
-        }
+            {"enable_wideEP": True, "expert_parallelism": "16", "attn_data_parallelism": "16", "deepep_mode": "normal"},
+        )
+        self.assertEqual(loaded.bp_dict["add_flags"], ["--moe-a2a-backend mori"])
+        off = self.load(self.old(server={**wide, "tensor_parallelism": "8", "enable_wideEP": False}))
+        self.assertFalse(off.server_params.ep)
+        self.assertNotIn("deepep_mode", off.server_params.engine_args)
+        for server, message in (
+            ({"expert_parallelism": "8"}, "expert_parallelism must equal tensor_parallelism"),
+            ({"attn_data_parallelism": "8"}, "attn_data_parallelism must equal tensor_parallelism"),
+            ({"enable_wideEP": "yes"}, "enable_wideEP must be true or false"),
+            ({"deepep_mode": "fast"}, "deepep_mode in normal"),
+        ):
+            with self.subTest(server=server):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.load(
+                        self.old(server={**wide, **server}, sweeps=sweeps, sweep={"runs": list(thresholds)}),
+                        thresholds=thresholds,
+                    )
+        for server, message in (
+            ({"ep": True}, "needs server_params.dp equal to server_params.tp"),
+            ({"ep": True, "dp": 4}, "needs server_params.dp equal to server_params.tp"),
+            ({"dp": 8}, "server_params.dp above 1 only with server_params.ep true"),
+        ):
+            with self.subTest(server=server):
+                config = _new_config()
+                config["server_params"].update(server)
+                with self.assertRaisesRegex(ConfigError, message):
+                    self.load(config, thresholds=NEW_THRESHOLDS)
+        shared_shape = _new_config()
+        shared_shape["server_params"].update({"ep": True, "dp": 8})
+        self.assertEqual(self.load(shared_shape, thresholds=NEW_THRESHOLDS).bp_dict["attn_data_parallelism"], "8")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            variant = loader.load_variant(str(temp_config), cluster)
+    def test_long_context_moves_only_when_activated(self):
+        keys = {"context_length": "163840", "chunked_prefill_size": "8192", "max_prefill_tokens": "8192"}
+        active = self.load(self.old(server={**keys, "lng_ctx_activate": True}))
+        self.assertEqual(active.server_params.max_model_length, 163840)
+        self.assertEqual(
+            active.server_params.long_context.model_dump(), {"chunked_prefill_size": 8192, "max_prefill_tokens": 8192}
+        )
+        self.assertEqual(
+            sglang_common._long_context_cli_flags(active.bp_dict),
+            ["--context-length 163840", "--chunked-prefill-size 8192", "--max-prefill-tokens 8192"],
+        )
+        for server in ({**keys, "lng_ctx_activate": "false"}, dict(keys)):
+            with self.subTest(server=server):
+                inactive = self.load(self.old(server=server))
+                self.assertIsNone(inactive.server_params.max_model_length)
+                self.assertEqual(sglang_common._long_context_cli_flags(inactive.bp_dict), [])
 
-        self.assertEqual(variant.topology, 'disaggregated')
-        self.assertEqual(variant.inference['prefill_node_list'], ['n0', 'n2'])
-        self.assertEqual(variant.inference['decode_node_list'], ['n1', 'n3'])
-        self.assertEqual(variant.inference['proxy_router_node'], 'n0')
-        self.assertEqual(variant.inference['benchmark_serv_node'], 'n0')
-        self.assertEqual(variant.inference['prefill_coordinator_addr'], 'n0')
-        self.assertEqual(variant.inference['decode_coordinator_addr'], 'n1')
+    def test_sglang_cli_drops(self):
+        self.assertNotIn("sglang_cli", self.load(self.old()).inference)
 
-    def test_disagg_odd_nnodes_fails_during_load(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_disaggregated.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['server_params']['nnodes'] = '3'
+    def test_mfu_inputs_move_to_sglang_block(self):
+        bench = self.load(self.old()).bp_dict["inference_tests"]["bench_serv_random"]
+        main_bench = _old_config()["benchmark_params"]
+        for key in ("model_num_params", "peak_gpu_tflops"):
+            self.assertEqual(float(bench[key]), float(main_bench[key]))
+        bare = self.old()
+        for key in ("model_num_params", "peak_gpu_tflops"):
+            del bare["benchmark_params"][key]
+        self.assertFalse(
+            {"model_num_params", "peak_gpu_tflops"}
+            & set(self.load(bare).bp_dict["inference_tests"]["bench_serv_random"])
+        )
 
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'even nnodes'):
-                loader.load_variant(str(temp_config), {'username': 'test'})
 
-    def test_disagg_fails_when_cluster_has_fewer_than_two_hosts(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_disaggregated.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
+class TestNiah(_Case):
+    NIAH = {
+        "num_prompts": "6",
+        "seed": "42",
+        "request_timeout_sec": "7200",
+        "exec_timeout_sec": "21600",
+        "tolerance_frac": "0.05",
+        "enable_thinking": False,
+    }
+
+    def disagg(self, niah=None, lng=True):
+        server = {"lng_ctx_activate": lng, "context_length": "163840", "chunked_prefill_size": "8192"}
+        return self.old(server=server, long_ctx_niah=dict(niah or self.NIAH))
+
+    def test_niah_entries_only_in_disaggregated_mode(self):
+        loaded = self.load(self.disagg(), mode="disaggregated")
+        entry = loaded.accuracy.custom_eval[0]
+        self.assertEqual(
+            (entry.id, entry.isl, entry.osl, entry.num_prompts, entry.seed),
+            ("niah_isl131072_osl1024", 131072, 1024, 6, 42),
+        )
+        self.assertEqual(loaded.thresholds.accuracy.custom_eval[entry.id]["pass_rate"].value, 0.9)
+        self.assertEqual(
+            loader.acc_cells_for_variant(loaded),
+            [{"cell_key": ACC, "isl": "131072", "osl": "1024", "specs": {"pass_rate": {"kind": "min", "value": 0.9}}}],
+        )
+        for mode, lng in (("distributed", True), ("disaggregated", False)):
+            with self.subTest(mode=mode, lng=lng):
+                dropped = self.load(self.disagg(lng=lng), mode=mode)
+                self.assertEqual(dropped.accuracy.custom_eval, [])
+                self.assertEqual(loader.acc_cells_for_variant(dropped), [])
+                self.assertNotIn("long_ctx_niah", dropped.bp_dict["inference_tests"])
+        disagree = _new_config()
+        disagree["server_params"]["max_model_length"] = 163840
+        disagree["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        disagree["accuracy"]["custom_eval"] = [
+            {"type": "niah", "id": "a", "isl": 1000, "num_prompts": 6},
+            {"type": "niah", "id": "b", "isl": 2000, "num_prompts": 8},
+        ]
+        with self.assertRaisesRegex(ConfigError, "one num_prompts, seed, enable_thinking"):
+            self.load(disagree, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+
+    def test_niah_on_without_acc_cells_fails(self):
+        thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
+        with self.assertRaisesRegex(ValueError, "no ACC_ISL cells"):
+            self.load(self.disagg(), mode="disaggregated", thresholds=thresholds)
+
+    def test_niah_settings_drop_at_default_else_fail(self):
+        self.load(self.disagg(), mode="disaggregated")
+        for value in (False, 0, None):
+            with self.subTest(local_files_only=value):
+                loaded = self.load(self.disagg({**self.NIAH, "local_files_only": value}), mode="disaggregated")
+                self.assertNotIn("local_files_only", loaded.bp_dict["inference_tests"]["long_ctx_niah"])
+        for key, value in (
+            ("request_timeout_sec", "60"),
+            ("exec_timeout_sec", "60"),
+            ("local_files_only", True),
+            ("local_files_only", "false"),
+        ):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, rf"long_ctx_niah\.{key}"):
+                    self.load(self.disagg({**self.NIAH, key: value}), mode="disaggregated")
+
+    def _niah_verdict(self, bp_dict, expected, actual):
+        bench = copy.deepcopy(bp_dict["inference_tests"]["long_ctx_niah"])
+        bench["expected_results"] = {"auto": {"pass_rate": expected}}
+        _cmd, scoring = LongContextNiahBenchmark.prepare(
+            bench, port=8000, model_id="m", isl=131072, osl=1024, log_dir="/l", log_basename="b.log"
+        )
+        text = json.dumps({"task": "long_ctx_niah", "pass_rate": actual})
+        return LongContextNiahBenchmark.check_results(
+            text, **LongContextNiahBenchmark.check_kwargs_from_scoring(scoring)
+        )[0]
+
+    def test_niah_tolerance_folds_into_pass_rate(self):
+        loaded = self.load(self.disagg({**self.NIAH, "tolerance_frac": "0.1"}), mode="disaggregated")
+        folded = loader.acc_cells_for_variant(loaded)[0]["specs"]["pass_rate"]["value"]
+        self.assertAlmostEqual(folded, 0.9 * 0.9 / 0.95)
+        main_bp = {"inference_tests": {"long_ctx_niah": {**self.NIAH, "tolerance_frac": "0.1"}}}
+        for actual in (0.8105, 0.8095):
+            with self.subTest(actual=actual):
+                self.assertEqual(
+                    self._niah_verdict(loaded.bp_dict, folded, actual), self._niah_verdict(main_bp, 0.9, actual)
+                )
+        self.assertTrue(self._niah_verdict(loaded.bp_dict, folded, 0.8105))
+        self.assertFalse(self._niah_verdict(loaded.bp_dict, folded, 0.8095))
+
+    def test_niah_enable_thinking_moves_to_entry(self):
+        loaded = self.load(self.disagg(), mode="disaggregated")
+        self.assertIs(loaded.accuracy.custom_eval[0].enable_thinking, False)
+
+        def prepared(bench):
+            bench = {**bench, "expected_results": {"auto": {"pass_rate": 0.9}}}
+            return LongContextNiahBenchmark.prepare(
+                bench, port=8000, model_id="m", isl=131072, osl=1024, log_dir="/l", log_basename="b.log"
+            )
+
+        self.assertEqual(prepared(loaded.bp_dict["inference_tests"]["long_ctx_niah"]), prepared(self.NIAH))
+        unset = self.load(
+            self.disagg({key: value for key, value in self.NIAH.items() if key != "enable_thinking"}),
+            mode="disaggregated",
+        )
+        self.assertIsNone(unset.accuracy.custom_eval[0].enable_thinking)
+        self.assertNotIn("enable_thinking", unset.bp_dict["inference_tests"]["long_ctx_niah"])
+
+
+class TestCellsAndTiming(_Case):
+    def pp2(self, thresholds):
+        config = self.old(
+            server={"pipeline_parallelism": "2"},
+            sweeps={CELL_PP2: {"num_prompts": 50}},
+            sweep={"runs": [{"combo": CELL_PP2}]},
+        )
+        return self.load(config, thresholds=thresholds)
+
+    def test_shape_matched_cell_copied(self):
+        loaded = self.pp2(OLD_THRESHOLDS)
+        self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
+        self.assertEqual(loaded.thresholds.get(CELL_PP2)["mean_ttft_ms"], {"kind": "max", "value": 60000})
+        cell = loader.perf_cells_for_variant(loaded)[0]
+        self.assertEqual((cell["cell_key"], cell["pp"], cell["benchmark_params"]["num_prompts"]), (CELL_PP2, "2", 50))
+        self.assertEqual(loader.perf_specs_for_cell(loaded.thresholds, 1024, 1024, 64)["mean_ttft_ms"], 60000.0)
+
+    def test_empty_runs_take_the_server_parallelism(self):
+        config = self.old(server={"pipeline_parallelism": "2"}, sweep={"runs": []}, sweeps={CELL_PP2: {}})
+        loaded = self.load(config)
+        self.assertEqual(loaded.runs, [CELL_PP2, CELL_8K.replace("PP=1", "PP=2")])
+        self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
+        self.assertEqual(loaded.sweeps[CELL_8K.replace("PP=1", "PP=2")], {})
+
+    def test_named_runs_take_the_server_parallelism(self):
+        config = self.old(
+            server={"pipeline_parallelism": "2"},
+            sweeps={CELL_PP2: {"num_prompts": 50}},
+            sweep={"runs": [{"combo": CELL}]},
+        )
+        loaded = self.load(config)
+        self.assertEqual(loaded.runs, [CELL_PP2])
+        self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
+        self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["benchmark_params"]["num_prompts"], 50)
+
+    def test_a_named_run_uses_its_own_cell_first(self):
+        other = CELL.replace("TP=8,PP=1", "TP=4,PP=2")
+        thresholds = {**OLD_THRESHOLDS, other: {"output_throughput_per_sec": {"kind": "min_tok_s", "value": 1}}}
+        loaded = self.load(self.old(sweep={"runs": [{"combo": other}]}), thresholds=thresholds)
+        self.assertEqual(loaded.runs, [CELL])
+        self.assertEqual(loaded.thresholds.get(CELL)["output_throughput_per_sec"]["value"], 900)
+        pp2 = self.load(
+            self.old(server={"pipeline_parallelism": "2"}, sweeps={CELL_PP2: {}}, sweep={"runs": [{"combo": other}]}),
+            thresholds=thresholds,
+        )
+        self.assertEqual(pp2.thresholds.get(CELL_PP2), {"output_throughput_per_sec": {"kind": "min", "value": 1}})
+
+    def test_runs_that_collapse_onto_one_key_fail(self):
+        config = self.old(server={"pipeline_parallelism": "2"}, sweep={"runs": [{"combo": CELL}, {"combo": CELL_PP2}]})
+        with self.assertRaisesRegex(ValueError, "all run as .* with this server's TP and PP; keep one"):
+            self.load(config)
+
+    def test_two_shape_matches_fail(self):
+        thresholds = {**OLD_THRESHOLDS, CELL.replace("TP=8", "TP=4"): {}}
+        with self.assertRaisesRegex(ValueError, "matches threshold cells"):
+            self.pp2(thresholds)
+
+    def test_every_run_needs_a_cell(self):
+        with self.assertRaisesRegex(ConfigError, "runs missing from the threshold file"):
+            self.pp2({CELL_8K: {}})
+        unnamed = self.old(threshold_json="")
+        loaded = self.load(unnamed, thresholds={})
+        self.assertFalse(loaded.enforce_thresholds)
+        self.assertEqual(loader.perf_cells_for_variant(loaded)[0]["specs"], {})
+
+    def _polls(self, bp_dict, fetch_s):
+        clock = [0.0]
+        fetched = []
+
+        def fetch():
+            clock[0] += fetch_s
+            fetched.append(clock[0])
+            return {"n0": "running"}
+
+        with (
+            mock.patch.object(sglang_common.time, "time", side_effect=lambda: clock[0]),
+            mock.patch.object(sglang_common.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)),
+        ):
+            sglang_common.poll_for_inference_completion(
+                fetch,
+                lambda out: out,
+                iterations=int(bp_dict["inference_poll_iterations"]),
+                waittime_between_iters=60,
+                total_timeout=int(bp_dict["inference_poll_total_timeout_sec"]),
+                inference_poll_iterations=int(bp_dict["inference_poll_iterations"]),
+            )
+        return len(fetched)
+
+    def test_client_s_round_trip(self):
+        for iterations, total, client_s, polls in (
+            ("16", "7200", 1500, 16),
+            ("40", "7200", 3660, 40),
+            ("40", "100", 330, 3),
+        ):
+            with self.subTest(iterations=iterations, total=total):
+                loaded = self.load(
+                    self.old(
+                        server={"inference_poll_iterations": iterations, "inference_poll_total_timeout_sec": total}
+                    )
+                )
+                self.assertEqual(loaded.timeouts.client_s, client_s)
+                main_bp = {"inference_poll_iterations": iterations, "inference_poll_total_timeout_sec": total}
+                self.assertEqual(self._polls(main_bp, 0), polls)
+                self.assertEqual(self._polls(loaded.bp_dict, 0), polls)
+                self.assertEqual(self._polls(loaded.bp_dict, 10), polls)
+        self.assertNotIn(
+            "inference_poll_iterations", self.load(_new_config() | {"timeouts": {}}, thresholds=NEW_THRESHOLDS).bp_dict
+        )
+
+    def test_short_client_s_still_polls_once(self):
+        for client_s, polls in ((30, "1"), (60, "1"), (61, "1"), (151, "2")):
+            with self.subTest(client_s=client_s):
+                config = _new_config() | {"timeouts": {"client_s": client_s}}
+                self.assertEqual(
+                    self.load(config, thresholds=NEW_THRESHOLDS).bp_dict["inference_poll_iterations"], polls
+                )
+
+    def test_server_ready_s_reaches_the_controllers(self):
+        self.assertNotIn("server_ready_s", self.load(self.old()).inference)
+        short = _new_config() | {"timeouts": {"server_ready_s": 300}}
+        self.assertEqual(self.load(short, thresholds=NEW_THRESHOLDS).inference["server_ready_s"], "300")
+
+
+class TestChecksAndModes(_Case):
+    def test_not_implemented_by_mode(self):
+        niah = [{"type": "niah", "id": "a", "isl": 1000}]
+        cases = (
+            ("single", {"server_params": {"dp": 2}}, "server_params.dp"),
+            ("distributed", {"benchmark_params": {"seed": 7}}, "benchmark_params.seed"),
+            ("disaggregated", {"benchmark_params": {"client_args": {"x": 1}}}, "benchmark_params.client_args"),
+            (
+                "single",
+                {"server_params": {"ep": True, "dp": 8}},
+                "server_params.dp, server_params.ep",
+            ),
+            ("distributed", {"accuracy": {"custom_eval": niah}}, "accuracy.custom_eval"),
+            ("single", {"lm_eval_field": {"gen_kwargs": {"temperature": 0}}}, "accuracy.lm_eval.tasks.0.gen_kwargs"),
+        )
+        for mode, edit, names in cases:
+            with self.subTest(mode=mode, names=names):
+                config = _new_config()
+                for section, values in edit.items():
+                    if section == "lm_eval_field":
+                        config["accuracy"]["lm_eval"]["tasks"][0].update(values)
+                    else:
+                        config[section].update(values)
+                with self.assertRaisesRegex(ConfigError, rf"not implemented for SGLang: {names};"):
+                    self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
+        disagg = _new_config()
+        disagg["server_params"].update({"max_model_length": 163840, "long_context": {"chunked_prefill_size": 8192}})
+        disagg["accuracy"]["custom_eval"] = niah
+        self.assertEqual(
+            len(self.load(disagg, mode="disaggregated", thresholds=NEW_THRESHOLDS).accuracy.custom_eval), 1
+        )
+        niah_thresholds = copy.deepcopy(NEW_THRESHOLDS)
+        niah_thresholds["accuracy"]["custom_eval"] = {"a": {"pass_rate": {"kind": "min", "value": 0.9}}}
+        with self.assertRaisesRegex(ConfigError, r"not implemented for SGLang: thresholds accuracy\.custom_eval;"):
+            self.load(_new_config(), mode="single", thresholds=niah_thresholds)
+        self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
+
+    def test_mode_from_module_node_counts(self):
+        single = self.load(self.old(server={"nnodes": "1"}), mode="single")
+        self.assertEqual(single.inference["_execution_hosts"], ["n0"])
+        distributed = self.load(self.old(), mode="distributed")
+        self.assertEqual(distributed.inference["server_node_list"], ["n0", "n1"])
+        disagg = self.load(self.old(), mode="disaggregated")
+        self.assertEqual(
+            (disagg.inference["prefill_node_list"], disagg.inference["decode_node_list"]), (["n0"], ["n1"])
+        )
+        self.assertEqual(
+            self.load(self.old(server={"nnodes": "1"}), mode="single", cluster={}).inference.get("_execution_hosts"),
+            None,
+        )
+        for mode, nnodes, message in (
+            ("single", "2", "single-node SGLang runs on one host; set server_params.nnodes to 1"),
+            ("distributed", "1", "distributed SGLang requires server_params.nnodes >= 2"),
+            ("disaggregated", "1", "disaggregated SGLang requires server_params.nnodes >= 2"),
+            ("disaggregated", "3", "requires an even server_params.nnodes"),
+        ):
+            with self.subTest(mode=mode, nnodes=nnodes):
+                with self.assertRaisesRegex(ConfigError, message):
+                    self.load(self.old(server={"nnodes": nnodes}), mode=mode)
+        unset = _new_config()
+        del unset["server_params"]["nnodes"]
+        with self.assertRaisesRegex(ConfigError, "distributed SGLang requires server_params.nnodes >= 2"):
+            self.load(unset, mode="distributed", thresholds=NEW_THRESHOLDS)
+        with self.assertRaisesRegex(ValueError, "cluster.json only has 3"):
+            self.load(self.old(server={"nnodes": "4"}), mode="distributed")
+        with self.assertRaisesRegex(ValueError, "unknown SGLang mode 'wide_ep'"):
+            self.load(self.old(), mode="wide_ep")
+
+    def test_errors_without_values(self):
+        old = _old_config()
+        old["server_params"].update({"lng_ctx_activate": True, "context_length": "1", "chunked_prefill_size": "1"})
+        for section, key in (("long_ctx_niah", "exec_timeout_sec"), ("long_ctx_niah", "tolerance_frac")):
+            with self.subTest(key=key):
+                bad = copy.deepcopy(old)
+                bad[section] = {key: "fake-cred-value"}
+                with self.assertRaises(ValueError) as caught:
+                    self.load(bad, mode="disaggregated")
+                self.assertIn(f"{section}.{key} must be a number", str(caught.exception))
+                self.assertNotIn("fake-cred-value", str(caught.exception))
+        task = copy.deepcopy(old)
+        task["accuracy"]["tasks"][0]["tolerance_frac"] = "fake-cred-value"
+        with self.assertRaisesRegex(ValueError, r"accuracy\.tasks\.0\.tolerance_frac must be a number$"):
+            self.load(task)
+
+    def test_max_model_length_alone_is_the_context_length(self):
+        for mode, nnodes in (("single", 1), ("distributed", 2), ("disaggregated", 2)):
+            with self.subTest(mode=mode):
+                config = _new_config()
+                config["server_params"].update({"max_model_length": 32768, "nnodes": nnodes})
+                loaded = self.load(config, mode=mode, thresholds=NEW_THRESHOLDS)
+                self.assertNotIn("lng_ctx_activate", loaded.bp_dict)
+                flags = sglang_common.add_cli_flags_block(loaded.bp_dict)
+                self.assertIn("--context-length 32768", flags)
+                self.assertNotIn("--chunked-prefill-size", flags)
+
+    def test_context_length_set_twice_fails(self):
+        config = _new_config()
+        config["server_params"]["max_model_length"] = 32768
+        config["server_params"]["engine_args"]["context_length"] = 65536
+        with self.assertRaisesRegex(ConfigError, "set the context length once"):
+            self.load(config, thresholds=NEW_THRESHOLDS)
+
+    def test_long_context_flags_checked_at_load(self):
+        config = _new_config()
+        config["server_params"]["long_context"] = {"chunked_prefill_size": 8192}
+        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.max_model_length\s*$"):
+            self.load(config, thresholds=NEW_THRESHOLDS)
+        niah = _new_config()
+        niah["accuracy"]["custom_eval"] = [{"type": "niah", "id": "a", "isl": 1000}]
+        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.long_context\.chunked_prefill_size\s*$"):
+            self.load(niah, mode="disaggregated", thresholds=NEW_THRESHOLDS)
+        old = _old_config()
+        old["server_params"].update({"lng_ctx_activate": True, "chunked_prefill_size": "8192"})
+        loaded = self.load(old, mode="disaggregated")
+        self.assertIsNone(loaded.server_params.max_model_length)
+        with self.assertRaisesRegex(ConfigError, r"NIAH need server_params\.max_model_length\s*$"):
+            self.load(old, mode="distributed")
+
+    def test_lm_eval_bar_reaches_the_controller(self):
+        loaded = self.load(_new_config(), thresholds=NEW_THRESHOLDS)
+        bench = loaded.bp_dict["inference_tests"]["lm_eval_gsm8k"]
+        self.assertEqual(bench["expected_results"], {"gsm8k": {"exact_match,flexible-extract": 0.95}})
+
+    def test_kinds_sglang_cannot_gate_fail_at_load(self):
+        cases = (
+            ((CELL, "mean_ttft_ms"), "min"),
+            ((CELL, "output_throughput_per_sec"), "max"),
+            ((CELL, "mfu"), "info"),
+            (("accuracy", "lm_eval", "lm_eval_gsm8k", "exact_match,flexible-extract"), "max"),
+        )
+        for path, kind in cases:
+            with self.subTest(path=path, kind=kind):
+                thresholds = copy.deepcopy(NEW_THRESHOLDS)
+                node = thresholds
+                for part in path:
+                    node = node[part]
+                node["kind"] = kind
+                with self.assertRaisesRegex(ConfigError, "these specs set another kind: thresholds"):
+                    self.load(_new_config(), thresholds=thresholds)
+
+    def test_view_helpers_on_a_loaded_config(self):
         cluster = {
-            'username': 'test',
-            'node_dict': {'n0': {'mgmt_ip': 'n0'}},
+            **CLUSTER,
+            "container": {"env": {"CLUSTER_ENV_VAR": "x"}, "runtime": {"args": {"volumes": ["/c:/c"]}}},
         }
+        loaded = self.load(_new_config(), thresholds=NEW_THRESHOLDS, cluster=cluster)
+        container = loader.orchestrator_container(cluster, loaded)
+        self.assertEqual(container["runtime"]["args"]["volumes"], ["/home/u:/home/u"])
+        self.assertEqual(container["env"]["CLUSTER_ENV_VAR"], "x")
+        self.assertEqual(container["env"]["HSA_FORCE_FINE_GRAIN_PCIE"], "1")
+        self.assertEqual(loaded.cell_key(1024, 1024, 64), CELL)
+        self.assertEqual(loaded.gpu_arch, "\u2014")
+        loaded.bind_gpu_type("mi325")
+        rows = {label: value for label, value, _link in sglang_run_card_display(loaded, {})}
+        self.assertEqual((rows["Model"], rows["GPU"], rows["TP"]), ("meta-llama/Llama-3.1-70B-Instruct", "mi325", "8"))
 
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'at least 2 cluster.json hosts'):
-                loader.load_variant(str(temp_config), cluster)
 
-    def test_disagg_fails_when_cluster_is_smaller_than_nnodes(self):
-        config_dir = Path(__file__).resolve().parents[4] / 'input' / 'config_file' / 'inference' / 'sglang'
-        config_path = config_dir / 'mi3xx_sglang_llama_70b_disaggregated.json'
-        raw = self._replace_changeme(json.loads(config_path.read_text(encoding='utf-8')))
-        raw['threshold_json'] = str((config_dir / raw['threshold_json']).resolve())
-        raw['server_params']['nnodes'] = '4'
-        cluster = {
-            'username': 'test',
-            'node_dict': {
-                'n0': {'mgmt_ip': 'n0'},
-                'n1': {'mgmt_ip': 'n1'},
-            },
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp_config = Path(tmp) / config_path.name
-            temp_config.write_text(json.dumps(raw), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'requests 4 nodes'):
-                loader.load_variant(str(temp_config), cluster)
+if __name__ == "__main__":
+    unittest.main()

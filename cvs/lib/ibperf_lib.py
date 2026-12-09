@@ -15,6 +15,7 @@ import xlsxwriter
 from collections import Counter
 from xlsxwriter.utility import xl_col_to_name
 
+from cvs.lib.host_configs_rundeck import nic_link_speed_cmd, parse_nic_link_speed_setting, parse_nic_links
 from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command
 from cvs.lib.preflight.scaleup_fabric import parse_afmctl_device_json
 from cvs.lib.utils_lib import *
@@ -57,6 +58,20 @@ _HIP_DEVICE_PROBE_SCRIPT = (
 )
 _HIP_DEVICE_PROBE_CMD = f'{_GPU_ENV_UNSET} sh -c {shlex.quote(_HIP_DEVICE_PROBE_SCRIPT)}'
 
+IBPERF_PATH_TYPES = ('loopback', 'nic_switch_nic', 'gpu_switch_gpu')
+# gpu_switch_gpu is what every run did before path types existed.
+DEFAULT_PATH_TYPES = ['gpu_switch_gpu']
+# ``list`` runs perftest -s once per msg_size_list entry; ``all`` runs one -a sweep.
+SWEEP_MODES = ('list', 'all')
+DEFAULT_SWEEP_MODE = 'list'
+LOOPBACK_ADDR = '127.0.0.1'
+# perftest -a walks 2 B to 8 MiB in powers of two.
+PERFTEST_ALL_SIZES_COUNT = 23
+PERFTEST_ALL_SIZES_LAST = 8388608
+PERFTEST_ALL_SIZES_BUDGET_S = 10
+PERFTEST_ERR_PATTERN = (
+    "Couldn't initialize ROCm device|Failed to init|Unable to open file descriptor|ERROR|FAIL|Segmentation fault"
+)
 DEFAULT_BW_TESTS = ['ib_write_bw', 'ib_read_bw', 'ib_send_bw']
 DEFAULT_LAT_TESTS = ['ib_write_lat', 'ib_send_lat']
 SUPPORTED_BW_TESTS = ('ib_write_bw', 'ib_read_bw', 'ib_send_bw')
@@ -243,14 +258,21 @@ def discover_afm_vpod_map(phdl, afmctl_path='afmctl'):
     return parse_afm_vpod_membership(phdl.exec(cmd, print_console=False))
 
 
-def resolve_ibperf_node_pairing(node_list, config_dict, cluster_dict, phdl_factory=None):
-    """Resolve pairing configuration and return pairs, leftovers, and discovery errors."""
+def resolve_ibperf_node_pairing(node_list, config_dict, cluster_dict, phdl_factory=None, require_pairs=True):
+    """Resolve pairing configuration and return pairs, leftovers, and discovery errors.
+
+    With ``require_pairs`` False (loopback-only runs, where every node runs on its own) no pairs are
+    formed and no vPOD discovery runs.
+    """
     mode = str(config_dict.get('pairing_mode', 'sequential')).strip().lower()
     source = str(config_dict.get('vpod_source', 'afm')).strip().lower()
     if mode not in IBPERF_PAIRING_MODES:
         raise ValueError(f'Invalid ibperf pairing_mode {mode!r}; allowed values: {IBPERF_PAIRING_MODES}')
     if source not in IBPERF_VPOD_SOURCES:
         raise ValueError(f'Invalid ibperf vpod_source {source!r}; allowed values: {IBPERF_VPOD_SOURCES}')
+
+    if not require_pairs:
+        return {'pairing_mode': mode, 'vpod_source': source, 'pairs': [], 'unpaired': list(node_list), 'errors': []}
 
     vpod_map = None
     errors = []
@@ -393,6 +415,89 @@ def configured_bw_tests(config):
 def configured_lat_tests(config):
     """Return the latency tests requested by the ibperf config dictionary."""
     return _configured_tests(config, 'ib_lat_test_list', DEFAULT_LAT_TESTS, SUPPORTED_LAT_TESTS)
+
+
+def configured_path_types(config):
+    """Return the path types requested by ``path_type_list``, or today's single path when the key is absent.
+
+    Raise ValueError for a non-list value, an unknown path type, a duplicate, or an empty list.
+    """
+    if 'path_type_list' not in config:
+        return list(DEFAULT_PATH_TYPES)
+
+    value = config['path_type_list']
+    if not isinstance(value, list):
+        raise ValueError(f'path_type_list must be a list of path types, got {value!r}')
+    if not value:
+        raise ValueError(f'path_type_list must name at least one path type; supported: {list(IBPERF_PATH_TYPES)}')
+
+    unknown = [path for path in value if not isinstance(path, str) or path not in IBPERF_PATH_TYPES]
+    if unknown:
+        raise ValueError(f'path_type_list has unsupported path types {unknown}; supported: {list(IBPERF_PATH_TYPES)}')
+
+    duplicates = sorted({path for path in value if value.count(path) > 1})
+    if duplicates:
+        raise ValueError(f'path_type_list lists path types more than once: {duplicates}')
+
+    return list(value)
+
+
+def configured_nic_link_speed(config):
+    """Return the fallback NIC link speed in Mb/s from ``nic_link_speed``, or None when unset.
+
+    Raise ValueError for a value that is not a positive integer.
+    """
+    value = config.get('nic_link_speed')
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return parse_nic_link_speed_setting(value)
+
+
+def resolve_path_bars(config):
+    """Return ``path_bars`` as ``{path_type: {link_speed_mbps: min_gbps}}`` with numeric keys and values.
+
+    An absent or empty ``path_bars`` returns an empty dict, so every path is recorded without gating.
+    Raise ValueError for an unknown path type, a speed that is not a positive integer in Mb/s, or a
+    bar that is not a positive finite number.
+    """
+    raw = config.get('path_bars')
+    if raw is None or raw == {}:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f'path_bars must map path type to link speed to Gbps, got {raw!r}')
+
+    bars = {}
+    for path, by_speed in raw.items():
+        if path not in IBPERF_PATH_TYPES:
+            raise ValueError(f'path_bars has unsupported path type {path!r}; supported: {list(IBPERF_PATH_TYPES)}')
+        if not isinstance(by_speed, dict):
+            raise ValueError(f'path_bars.{path} must map link speed in Mb/s to Gbps, got {by_speed!r}')
+        bars[path] = {}
+        for speed_key, bar in by_speed.items():
+            try:
+                speed = parse_nic_link_speed_setting(speed_key)
+            except ValueError:
+                raise ValueError(
+                    f'path_bars.{path} has link speed {speed_key!r}; keys must be positive integers in Mb/s (e.g. 400000)'
+                ) from None
+            try:
+                gbps = float(bar)
+            except (TypeError, ValueError):
+                gbps = math.nan
+            # NaN compares false against everything, so it would silently pass every GPU.
+            if not math.isfinite(gbps) or gbps <= 0:
+                raise ValueError(f'path_bars.{path}.{speed_key} must be a positive number of Gbps, got {bar!r}')
+            bars[path][speed] = gbps
+    return bars
+
+
+def find_unused_path_bars(path_bars, path_types):
+    """Return ``path_bars`` entries for path types outside ``path_type_list``, which are never gated.
+
+    Returns:
+        list of str: Path types in config iteration order, or an empty list.
+    """
+    return [path for path in (path_bars or {}) if path not in path_types]
 
 
 def _log_bw_summary(msg_size, res_dict, instance_no=None):
@@ -835,11 +940,11 @@ def wait_for_perftest_exit(phdl, app_name, timeout, nodes=None):
     return remaining
 
 
-def _perftest_cmd_file_line(cmd_parts, inst_count):
+def _perftest_cmd_file_line(cmd_parts, inst_count, role=None):
     """The redirect wraps the subshell so it does not hold the launch session's stdout open;
     ``\\$?`` stays escaped to survive the ``echo "..."`` into the command file.
     """
-    cmd = f'( {" ".join(cmd_parts)}; echo perftest_rc=\\$? ) > /tmp/ib_perf_{inst_count}_logs 2>&1 &'
+    cmd = f'( {" ".join(cmd_parts)}; echo perftest_rc=\\$? ) > {_perftest_log_path(inst_count, role)} 2>&1 &'
     return f'echo "{cmd}" >> /tmp/ib_cmds_file.txt'
 
 
@@ -850,7 +955,9 @@ def _fail_nonzero_perftest_rc(out_dict, instance_no):
             fail_test(f'perftest instance {instance_no} on node {node} exited with code {match.group(1)}')
 
 
-def get_ib_bw_pps(phdl, msg_size, cmd, instance_no=None, running=None, nodes=None):
+def get_ib_bw_pps(
+    phdl, msg_size, cmd, instance_no=None, running=None, nodes=None, result_timeout=None, expect_gpu_buffer=True
+):
     """Read BW/PPS from the perftest log of each required node.
 
     Every node in ``nodes`` must report a result (default: every node read). Only nodes in
@@ -858,17 +965,15 @@ def get_ib_bw_pps(phdl, msg_size, cmd, instance_no=None, running=None, nodes=Non
     never returns output fails without further polling unless it is in ``running``.
     """
     res_dict = {}
+    timeout = PERFTEST_BW_RESULT_TIMEOUT_S if result_timeout is None else result_timeout
 
     # Run some of the standard verifications
     out_dict = _exec_on_nodes(phdl, cmd, nodes)
-    err_pattern = (
-        "Couldn't initialize ROCm device|Failed to init|Unable to open file descriptor|ERROR|FAIL|Segmentation fault"
-    )
     for node in out_dict.keys():
-        if not re.search('bytes of GPU buffer', out_dict[node], re.I):
+        if expect_gpu_buffer and not re.search('bytes of GPU buffer', out_dict[node], re.I):
             fail_test(f'GPU Buffer allocation failed or Connection not setup for IB Test on node {node}')
 
-        if re.search(err_pattern, out_dict[node], re.I):
+        if re.search(PERFTEST_ERR_PATTERN, out_dict[node], re.I):
             fail_test(f'IB Test failed - Error patterns seen on node {node}')
 
     # Collect the BW, PPS numbers
@@ -887,15 +992,13 @@ def get_ib_bw_pps(phdl, msg_size, cmd, instance_no=None, running=None, nodes=Non
             log.debug('BW results for msg_size %s not ready on %s', msg_size, pending)
         return pending
 
-    poll_until(
-        collect, lambda nodes: not running.intersection(nodes), PERFTEST_BW_RESULT_TIMEOUT_S, PERFTEST_RESULT_POLL_S
-    )
+    poll_until(collect, lambda nodes: not running.intersection(nodes), timeout, PERFTEST_RESULT_POLL_S)
     _fail_nonzero_perftest_rc(out_dict, instance_no)
     for node in pending:
         if node not in out_dict:
             why = 'no output read from node'
         elif node in running:
-            why = f'no result within {PERFTEST_BW_RESULT_TIMEOUT_S}s'
+            why = f'no result within {timeout}s'
         else:
             why = 'perftest exited without a result'
         fail_test(f'ERROR !!! on node {node} Client did not complete for msg size {msg_size}: {why}')
@@ -904,25 +1007,33 @@ def get_ib_bw_pps(phdl, msg_size, cmd, instance_no=None, running=None, nodes=Non
     return res_dict
 
 
-def get_ib_lat_numb(phdl, msg_size, cmd, instance_no=None, result_nodes=None, running=None, nodes=None):
+def get_ib_lat_numb(
+    phdl,
+    msg_size,
+    cmd,
+    instance_no=None,
+    result_nodes=None,
+    running=None,
+    nodes=None,
+    result_timeout=None,
+    expect_gpu_buffer=True,
+):
     """Read latency from each node's perftest log; ``running`` and ``nodes`` work as in ``get_ib_bw_pps``.
 
     ``result_nodes`` (default: ``nodes``) are the nodes that must report a result.
     """
     res_dict = {}
+    timeout = PERFTEST_LAT_RESULT_TIMEOUT_S if result_timeout is None else result_timeout
 
     out_dict = _exec_on_nodes(phdl, cmd, nodes)
-    err_pattern = (
-        "Couldn't initialize ROCm device|Failed to init|Unable to open file descriptor|ERROR|FAIL|Segmentation fault"
-    )
     if result_nodes is not None:
         required_nodes = list(result_nodes)
     else:
         required_nodes = list(nodes if nodes is not None else out_dict)
     for node in out_dict:
-        if not re.search('bytes of GPU buffer', out_dict[node], re.I):
+        if expect_gpu_buffer and not re.search('bytes of GPU buffer', out_dict[node], re.I):
             fail_test(f'GPU Buffer allocation failed or Connection not setup for IB Test on node {node}')
-        if re.search(err_pattern, out_dict[node], re.I):
+        if re.search(PERFTEST_ERR_PATTERN, out_dict[node], re.I):
             fail_test(f'IB Test failed - Error patterns seen on node {node}')
 
     pattern = r"{}\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)".format(
@@ -943,14 +1054,253 @@ def get_ib_lat_numb(phdl, msg_size, cmd, instance_no=None, result_nodes=None, ru
             log.debug('Latency results for msg_size %s not ready on %s', msg_size, pending)
         return pending
 
-    poll_until(
-        collect, lambda nodes: not running.intersection(nodes), PERFTEST_LAT_RESULT_TIMEOUT_S, PERFTEST_RESULT_POLL_S
-    )
+    poll_until(collect, lambda nodes: not running.intersection(nodes), timeout, PERFTEST_RESULT_POLL_S)
     _fail_nonzero_perftest_rc(out_dict, instance_no)
     for node in pending:
         fail_test(f'ERROR !!! on node {node} Client did not complete for msg size {msg_size}')
     _log_lat_summary(msg_size, res_dict, instance_no)
     return res_dict
+
+
+def configured_sweep_mode(config):
+    """Return ``sweep_mode``: ``list`` (``-s`` per ``msg_size_list`` entry, the default) or ``all`` (``-a``).
+
+    Raise ValueError for any other value.
+    """
+    value = config.get('sweep_mode', DEFAULT_SWEEP_MODE)
+    if value not in SWEEP_MODES:
+        raise ValueError(f'sweep_mode must be one of {list(SWEEP_MODES)}, got {value!r}')
+    return value
+
+
+def perftest_timeouts(sweep_mode, duration=None):
+    """Return the exit and result-poll timeouts in seconds for a perftest run.
+
+    ``list`` mode keeps the fixed constants, and the bandwidth exit follows ``duration``. An ``all`` run walks
+    every size in one go, so it adds a budget per size to each constant instead of using ``duration``.
+    """
+    sweep = PERFTEST_ALL_SIZES_COUNT * PERFTEST_ALL_SIZES_BUDGET_S if sweep_mode == 'all' else 0
+    return {
+        'bw_exit': (0 if sweep_mode == 'all' else (duration or 0)) + PERFTEST_EXIT_SLACK_S + sweep,
+        'lat_exit': PERFTEST_LAT_EXIT_TIMEOUT_S + sweep,
+        'bw_result': PERFTEST_BW_RESULT_TIMEOUT_S + sweep,
+        'lat_result': PERFTEST_LAT_RESULT_TIMEOUT_S + sweep,
+    }
+
+
+# Rows are anchored at the line start: in an ``-a`` log size 2 would otherwise also match inside 32 or 512.
+_NUM = r'[0-9]+(?:\.[0-9]+)?'
+# [ \t] rather than \s, which would let one row run across the line break into the next row.
+_SP = r'[ \t]+'
+_BW_ROW_RE = re.compile(rf'^[ \t]*(\d+){_SP}\d+{_SP}{_NUM}{_SP}({_NUM}){_SP}({_NUM})[ \t]*$', re.M)
+_LAT_ROW_RE = re.compile(rf'^[ \t]*(\d+){_SP}\d+' + rf'{_SP}({_NUM})' * 7 + rf'(?:{_SP}{_NUM})*[ \t]*$', re.M)
+_LAT_KEYS = ('t_min', 't_max', 't_typical', 't_avg', 't_stdev', 't_99_pct', 't_99_9_pct')
+
+
+def parse_ib_bw_rows(text):
+    """Return ``{msg_size: {'bw': average Gbps, 'pps': message rate}}`` for every size row of a bandwidth log."""
+    return {int(m.group(1)): {'bw': m.group(2), 'pps': m.group(3)} for m in _BW_ROW_RE.finditer(text)}
+
+
+def parse_ib_lat_rows(text):
+    """Return ``{msg_size: {'t_min': ..., 't_99_9_pct': ...}}`` for every size row of a latency log."""
+    return {int(m.group(1)): dict(zip(_LAT_KEYS, m.groups()[1:])) for m in _LAT_ROW_RE.finditer(text)}
+
+
+def get_ib_sweep_rows(
+    phdl,
+    cmd,
+    parse_rows,
+    instance_no=None,
+    result_nodes=None,
+    running=None,
+    nodes=None,
+    result_timeout=None,
+    expect_gpu_buffer=True,
+):
+    """Read every message-size row of an ``-a`` run from each required node's perftest log.
+
+    ``nodes``, ``running`` and ``result_nodes`` work as in ``get_ib_lat_numb``. A node is done once the largest
+    size row appears or perftest has printed its exit code. Returns ``{node: {msg_size: row}}``.
+    """
+    timeout = PERFTEST_BW_RESULT_TIMEOUT_S if result_timeout is None else result_timeout
+    out_dict = _exec_on_nodes(phdl, cmd, nodes)
+    if result_nodes is not None:
+        required_nodes = list(result_nodes)
+    else:
+        required_nodes = list(nodes if nodes is not None else out_dict)
+    for node in out_dict:
+        if expect_gpu_buffer and not re.search('bytes of GPU buffer', out_dict[node], re.I):
+            fail_test(f'GPU Buffer allocation failed or Connection not setup for IB Test on node {node}')
+        if re.search(PERFTEST_ERR_PATTERN, out_dict[node], re.I):
+            fail_test(f'IB Test failed - Error patterns seen on node {node}')
+
+    pending = list(required_nodes)
+    running = set(pending if running is None else running)
+    rows = {}
+
+    def collect():
+        out_dict.update(_exec_on_nodes(phdl, cmd, nodes))
+        for node in list(pending):
+            text = out_dict.get(node, '')
+            parsed = parse_rows(text)
+            if PERFTEST_ALL_SIZES_LAST in parsed or 'perftest_rc=' in text:
+                rows[node] = parsed
+                pending.remove(node)
+        if pending:
+            log.debug('Sweep results not complete on %s', pending)
+        return pending
+
+    poll_until(collect, lambda nodes: not running.intersection(nodes), timeout, PERFTEST_RESULT_POLL_S)
+    _fail_nonzero_perftest_rc(out_dict, instance_no)
+    for node in pending:
+        fail_test(f'ERROR !!! on node {node} Client did not finish the all-sizes sweep within {timeout}s')
+    for node, parsed in rows.items():
+        if PERFTEST_ALL_SIZES_LAST not in parsed:
+            last = max(parsed) if parsed else 'none'
+            fail_test(
+                f'ERROR !!! on node {node} the all-sizes sweep ended before size {PERFTEST_ALL_SIZES_LAST}; last size read: {last}'
+            )
+    return {node: parsed for node, parsed in rows.items() if parsed}
+
+
+def _usable_speed(value):
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def get_instance_link_speeds(phdl, gpu_nic_dict, rdma_nic_dict):
+    """Return ``{node: {instance: link speed in Mb/s}}`` for the NIC each GPU instance runs on.
+
+    Instances follow the sorted GPU card order, as in the perftest runners. The speed is read from
+    ``/sys/class/net/<netdev>/speed``; an unreadable or unknown speed is None.
+    """
+    netdevs = {}
+    for node, cards in gpu_nic_dict.items():
+        for card, info in cards.items():
+            rdma_dev = info.get('rdma_dev')
+            netdev = (rdma_nic_dict.get(node, {}).get(rdma_dev) or {}).get('eth_device')
+            if netdev:
+                netdevs[(node, card)] = netdev
+    out_dict = phdl.exec(nic_link_speed_cmd(set(netdevs.values())), print_console=False)
+    links = {node: parse_nic_links(out) for node, out in out_dict.items()}
+    speeds = {}
+    for node in gpu_nic_dict:
+        speeds[node] = {}
+        for instance, card in enumerate(get_node_gpu_cards(gpu_nic_dict, node)):
+            netdev = netdevs.get((node, card))
+            speed = _usable_speed((links.get(node, {}).get(netdev) or {}).get('speed'))
+            if speed is None:
+                log.info('Link speed of %s on node %s is unreadable', netdev, node)
+            speeds[node][instance] = speed
+    return speeds
+
+
+def verify_path_peak_bw(bw_test, path_type, qp_count, results_by_size, instance_speeds, path_bars, expected_speed=None):
+    """Fail every GPU instance whose peak bandwidth over the sweep is below the bar for its path and NIC speed.
+
+    The guide passes a path when the average reaches the bar "at some point during the test", so each
+    instance is judged by its highest per-size average, within one QP count.
+
+    Args:
+        results_by_size (dict): ``{msg_size: {node: {instance: {'bw': ...}}}}``.
+        instance_speeds (dict): ``{node: {instance: link speed in Mb/s or None}}``.
+        path_bars (dict): ``{path_type: {link speed in Mb/s: min Gbps}}`` from ``resolve_path_bars``.
+        expected_speed (int): ``nic_link_speed`` in Mb/s, or None. When set, an instance whose NIC reports a
+            different speed fails, as in the platform suite, so a link that trained down cannot be gated
+            against a lower bar; an unreadable speed is taken to be this value.
+
+    A path with bars fails an instance whose NIC speed has no bar, or whose speed cannot be read with no
+    ``expected_speed``, instead of skipping it.
+
+    Returns:
+        list of dict: One verdict per instance, or None when the path has no bars. Each verdict has
+        node, instance, speed, bar (None when no bar matched), peak, size and ok.
+    """
+    bars = (path_bars or {}).get(path_type)
+    if not bars:
+        log.info('No path bar configured for %s %s qp=%s; not gated', bw_test, path_type, qp_count)
+        return None
+
+    peaks = {}
+    for size, per_node in results_by_size.items():
+        for node, instances in per_node.items():
+            for instance, result in instances.items():
+                try:
+                    bw = float(result['bw'])
+                except (KeyError, TypeError, ValueError):
+                    bw = math.nan
+                if not math.isfinite(bw):
+                    fail_test(
+                        f'Invalid BW {result!r} for {bw_test} {path_type} msg_size={size} on node {node} GPU {instance}'
+                    )
+                    continue
+                if (node, instance) not in peaks or bw > peaks[(node, instance)][0]:
+                    peaks[(node, instance)] = (bw, size)
+    if not peaks:
+        fail_test(f'No BW results for {bw_test} {path_type} qp={qp_count}; cannot verify the path bar')
+        return []
+
+    verdicts = []
+    for (node, instance), (peak, size) in sorted(peaks.items()):
+        speed = (instance_speeds.get(node) or {}).get(instance)
+        if expected_speed is not None:
+            if speed is None:
+                speed = expected_speed
+            elif speed != expected_speed:
+                fail_test(
+                    f'{bw_test} {path_type} qp={qp_count} on node {node} GPU {instance}: link speed {speed} Mb/s '
+                    f'does not match nic_link_speed {expected_speed} Mb/s'
+                )
+                verdicts.append(
+                    {
+                        'node': node,
+                        'instance': instance,
+                        'speed': speed,
+                        'bar': None,
+                        'peak': peak,
+                        'size': size,
+                        'ok': False,
+                    }
+                )
+                continue
+        bar = bars.get(speed)
+        if bar is None:
+            # A link that trained down, or whose speed cannot be read, must not slip past the gate.
+            if speed is None:
+                reason = 'its link speed could not be read and nic_link_speed is not set'
+            else:
+                reason = f'no {path_type} bar for a {speed} Mb/s NIC (path_bars has {sorted(bars)})'
+            fail_test(f'{bw_test} {path_type} qp={qp_count} on node {node} GPU {instance}: {reason}')
+            verdicts.append(
+                {
+                    'node': node,
+                    'instance': instance,
+                    'speed': speed,
+                    'bar': None,
+                    'peak': peak,
+                    'size': size,
+                    'ok': False,
+                }
+            )
+            continue
+        ok = peak >= bar
+        if not ok:
+            fail_test(
+                f'{bw_test} {path_type} qp={qp_count} on node {node} GPU {instance}: peak {peak:.2f} Gbps '
+                f'(at msg_size {size}) is below the {bar:g} Gbps bar for a {speed} Mb/s NIC'
+            )
+        verdicts.append(
+            {'node': node, 'instance': instance, 'speed': speed, 'bar': bar, 'peak': peak, 'size': size, 'ok': ok}
+        )
+    log.info(
+        'Path bar %s %s qp=%s: %d of %d instances met their bar',
+        bw_test,
+        path_type,
+        qp_count,
+        sum(v['ok'] for v in verdicts),
+        len(verdicts),
+    )
+    return verdicts
 
 
 def verify_expected_bw(bw_test, msg_size, qp_count, res_dict, expected_res):
@@ -1164,6 +1514,175 @@ def find_unmatched_thresholds(expected_res, msg_size_list, qp_count_list):
     return unmatched
 
 
+def _path_uses_gpu(path_type):
+    return path_type != 'nic_switch_nic'
+
+
+def _check_path_and_sweep(path_type, sweep_mode):
+    if path_type not in IBPERF_PATH_TYPES:
+        raise ValueError(f'Invalid ibperf path_type {path_type!r}; allowed values: {IBPERF_PATH_TYPES}')
+    if sweep_mode not in SWEEP_MODES:
+        raise ValueError(f'Invalid ibperf sweep_mode {sweep_mode!r}; allowed values: {SWEEP_MODES}')
+
+
+def _perftest_log_path(inst_count, role=None):
+    return f'/tmp/ib_perf_{inst_count}_logs' if role is None else f'/tmp/ib_perf_{role}_{inst_count}_logs'
+
+
+def _perftest_cmd_parts(
+    app_path,
+    test,
+    rdma_dev,
+    local_cpus,
+    hip_dev,
+    gid_index,
+    port_no,
+    msg_size,
+    sweep_mode,
+    use_gpu,
+    use_dmabuf,
+    bw=None,
+    target=None,
+):
+    """Return the argv of one perftest instance.
+
+    ``bw`` is ``(duration, qp_count)`` for a bandwidth test and None for a latency test. perftest rejects
+    ``-D`` together with ``-a``, so duration mode only applies to ``-s`` runs.
+    """
+    parts = ['numactl', f'--physcpubind={local_cpus}', '--localalloc', f'{app_path}/{test}', '-d', rdma_dev]
+    if use_gpu:
+        parts.append(f'--use_rocm={hip_dev}')
+        if use_dmabuf:
+            parts.append('--use_rocm_dmabuf')
+    parts += ['-x', str(gid_index)]
+    if bw is not None:
+        parts += ['--report_gbits', '-b']
+    parts.append('-F')
+    if bw is not None and sweep_mode == 'list':
+        parts += ['-D', str(bw[0])]
+    parts += ['-p', str(port_no)]
+    parts += ['-a'] if sweep_mode == 'all' else ['-s', str(msg_size)]
+    if bw is not None:
+        parts += ['-q', str(bw[1])]
+    if target is not None:
+        parts.append(target)
+    return parts
+
+
+def _prepare_loopback_nodes(nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, test_name):
+    """Keep the nodes whose GPU cards are fully mapped and match the most common card list.
+
+    Returns the same ``(roles, cards, excluded)`` as ``_prepare_pair_roles``; every kept node runs on its own.
+    When no node is usable it returns ``({}, [], nodes)``, so ``cards`` is only meaningful with non-empty roles.
+    """
+    node_cards = {}
+    for node in nodes:
+        cards = get_node_gpu_cards(gpu_nic_dict, node)
+        missing = [] if cards else ['GPU cards']
+        for card in cards:
+            if not gpu_nic_dict[node][card].get('rdma_dev'):
+                missing.append(f'{card} RDMA device')
+            if not gpu_numa_dict.get(node, {}).get(card, {}).get('local_cpulist'):
+                missing.append(f'{card} NUMA CPU list')
+            if hip_dev_dict.get(node, {}).get(card) is None:
+                missing.append(f'{card} HIP device')
+        if missing:
+            fail_test(
+                f'ibperf loopback node {node} has incomplete GPU mapping: {missing}; excluding it from {test_name}'
+            )
+            continue
+        node_cards[node] = tuple(cards)
+    if not node_cards:
+        return {}, [], list(nodes)
+    common = Counter(node_cards.values()).most_common(1)[0][0]
+    for node, cards in list(node_cards.items()):
+        if cards != common:
+            fail_test(
+                f'ibperf loopback node {node} has GPU cards {list(cards)}, but other nodes use {list(common)}; '
+                f'excluding it from {test_name}'
+            )
+            del node_cards[node]
+    roles = {node: None for node in nodes if node in node_cards}
+    return roles, list(common), [node for node in nodes if node not in roles]
+
+
+def _prepare_path_roles(path_type, node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, test_name):
+    if path_type == 'loopback':
+        return _prepare_loopback_nodes(nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, test_name)
+    if node_pairs is None:
+        node_pairs = build_ibperf_node_pairs(nodes)[0]
+    return _prepare_pair_roles(node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, test_name)
+
+
+def _reset_perftest_files(phdl, rocm_path):
+    phdl.exec('rm -rf /tmp/ib_cmds_file.txt', print_console=False)
+    phdl.exec('rm -rf /tmp/ib_perf*', print_console=False)
+    phdl.exec('touch /tmp/ib_cmds_file.txt', print_console=False)
+    if rocm_path:
+        log.debug('Setting LD_LIBRARY_PATH to %s/lib for perftest binaries', rocm_path)
+        phdl.exec(
+            f'echo "export LD_LIBRARY_PATH={rocm_path}/lib:$LD_LIBRARY_PATH" >> /tmp/ib_cmds_file.txt',
+            print_console=False,
+        )
+
+
+def _build_cmd_dict(path_type, roles, cards, app_port, make_parts):
+    """Return each node's command-file lines: a startup ``sleep`` and then one line per GPU instance.
+
+    ``make_parts(node, card, port_no, use_gpu, target)`` builds one instance. Paired paths give a server node
+    the plain command and a client node the server address. Loopback runs both sides on one node, server first,
+    the server on host memory and the client on the adjacent GPU, with role-named logs because both share the node.
+    """
+    cmd_dict = {}
+    for node, server_addr in roles.items():
+        if path_type == 'loopback':
+            lines = ['echo "sleep 1" >> /tmp/ib_cmds_file.txt']
+            for inst, card in enumerate(cards):
+                parts = make_parts(node, card, app_port + inst, False, None)
+                lines.append(_perftest_cmd_file_line(parts, inst, 'server'))
+            lines.append('echo "sleep 5" >> /tmp/ib_cmds_file.txt')
+            for inst, card in enumerate(cards):
+                parts = make_parts(node, card, app_port + inst, True, LOOPBACK_ADDR)
+                lines.append(_perftest_cmd_file_line(parts, inst, 'client'))
+        else:
+            lines = [
+                'echo "sleep 1" >> /tmp/ib_cmds_file.txt'
+                if server_addr is None
+                else 'echo "sleep 5" >> /tmp/ib_cmds_file.txt'
+            ]
+            for inst, card in enumerate(cards):
+                parts = make_parts(node, card, app_port + inst, _path_uses_gpu(path_type), server_addr)
+                lines.append(_perftest_cmd_file_line(parts, inst))
+        cmd_dict[node] = lines
+    return cmd_dict
+
+
+def _launch_perftest(phdl, test, cmd_dict):
+    # Get number of commands in cmd_dict - should be same for all nodes
+    node_list = list(cmd_dict.keys())
+    first_node_cmd_list = cmd_dict[node_list[0]]
+
+    for j in range(0, len(first_node_cmd_list)):
+        # exec_cmd_list runs cmd_list[i] on the i-th reachable host, so every host needs a slot.
+        cmd_list = [cmd_dict[node][j] if node in cmd_dict else 'true' for node in phdl.all.reachable_hosts]
+        phdl.exec_cmd_list(cmd_list, print_console=False)
+
+    # Clean up any stale instances from earlier runs (ignore if none running)
+    log.debug('Killing stale %s processes before starting test', test)
+    phdl.exec(f'killall {test} 2>/dev/null || true', print_console=False)
+    time.sleep(2)
+    phdl.exec(PERFTEST_LAUNCH_CMD, print_console=False)
+
+
+def _check_loopback_server_log(phdl, instance_no, nodes):
+    """Loopback results come from the client log; the server log is read only for errors and its exit code."""
+    out_dict = _exec_on_nodes(phdl, f'cat {_perftest_log_path(instance_no, "server")}', nodes)
+    for node, out in out_dict.items():
+        if re.search(PERFTEST_ERR_PATTERN, out, re.I):
+            fail_test(f'IB Test failed - Error patterns seen on loopback server of node {node}')
+    _fail_nonzero_perftest_rc(out_dict, instance_no)
+
+
 def run_ib_perf_bw_test(
     phdl,
     bw_test,
@@ -1180,145 +1699,107 @@ def run_ib_perf_bw_test(
     use_dmabuf=True,
     hip_dev_dict=None,
     node_pairs=None,
+    path_type='gpu_switch_gpu',
+    sweep_mode='list',
 ):
+    """Run one bandwidth test and return ``{node: {instance: {'bw': ..., 'pps': ...}}}``.
+
+    ``sweep_mode`` ``list`` runs ``-s msg_size`` for ``duration`` seconds. ``all`` runs one ``-a`` sweep
+    (``msg_size`` and ``duration`` are unused) and returns ``{msg_size: <that dict>}`` for every size read.
+    """
+    _check_path_and_sweep(path_type, sweep_mode)
     log.info(
-        '%s: msg_size=%s qp=%s start (%ss, %d nodes)',
+        '%s: path=%s msg_size=%s qp=%s start (%ss, %d nodes, sweep %s)',
         bw_test,
+        path_type,
         msg_size,
         qp_count,
         duration,
         len(bck_nic_dict),
+        sweep_mode,
     )
     if hip_dev_dict is None:
         hip_dev_dict = get_hip_device_dict(phdl, gpu_nic_dict)
     app_port = port_no
     result_dict = {}
-    cmd_dict = {}
-    phdl.exec('rm -rf /tmp/ib_cmds_file.txt', print_console=False)
-    phdl.exec('rm -rf /tmp/ib_perf*', print_console=False)
-    phdl.exec('touch /tmp/ib_cmds_file.txt', print_console=False)
-    if rocm_path:
-        log.debug('Setting LD_LIBRARY_PATH to %s/lib for perftest binaries', rocm_path)
-        phdl.exec(
-            f'echo "export LD_LIBRARY_PATH={rocm_path}/lib:$LD_LIBRARY_PATH" >> /tmp/ib_cmds_file.txt',
-            print_console=False,
-        )
+    _reset_perftest_files(phdl, rocm_path)
     nodes = list(bck_nic_dict.keys())
-    if node_pairs is None:
-        node_pairs = build_ibperf_node_pairs(nodes)[0]
-    roles, cards, excluded = _prepare_pair_roles(node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, bw_test)
+    roles, cards, excluded = _prepare_path_roles(
+        path_type, node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, bw_test
+    )
     if excluded:
         for node in excluded:
             bck_nic_dict.pop(node, None)
     if not roles:
         return result_dict
-    for node, server_addr in roles.items():
+    for node in roles:
         result_dict[node] = {}
-        cmd_dict[node] = []
-        if server_addr is None:
-            # server
-            cmd = 'echo "sleep 1" >> /tmp/ib_cmds_file.txt'
-            cmd_dict[node].append(cmd)
-            inst_count = 0
-            port_no = app_port
-            for card_no in cards:
-                rdma_dev = gpu_nic_dict[node][card_no]['rdma_dev']
-                cmd_parts = [
-                    "numactl",
-                    f'--physcpubind={gpu_numa_dict[node][card_no]["local_cpulist"]}',
-                    "--localalloc",
-                    f"{app_path}/{bw_test}",
-                    "-d",
-                    rdma_dev,
-                    f"--use_rocm={hip_dev_dict[node][card_no]}",
-                    *(["--use_rocm_dmabuf"] if use_dmabuf else []),
-                    "-x",
-                    str(gid_index),
-                    "--report_gbits",
-                    "-b",
-                    "-F",
-                    "-D",
-                    str(duration),
-                    "-p",
-                    str(port_no),
-                    "-s",
-                    str(msg_size),
-                    "-q",
-                    str(qp_count),
-                ]
-                cmd_dict[node].append(_perftest_cmd_file_line(cmd_parts, inst_count))
-                inst_count = inst_count + 1
-                port_no = port_no + 1
-        else:
-            # client
-            cmd = 'echo "sleep 5" >> /tmp/ib_cmds_file.txt'
-            cmd_dict[node].append(cmd)
-            inst_count = 0
-            port_no = app_port
-            for card_no in cards:
-                rdma_dev = gpu_nic_dict[node][card_no]['rdma_dev']
-                cmd_parts = [
-                    "numactl",
-                    f'--physcpubind={gpu_numa_dict[node][card_no]["local_cpulist"]}',
-                    "--localalloc",
-                    f"{app_path}/{bw_test}",
-                    "-d",
-                    rdma_dev,
-                    f"--use_rocm={hip_dev_dict[node][card_no]}",
-                    *(["--use_rocm_dmabuf"] if use_dmabuf else []),
-                    "-x",
-                    str(gid_index),
-                    "--report_gbits",
-                    "-b",
-                    "-F",
-                    "-D",
-                    str(duration),
-                    "-p",
-                    str(port_no),
-                    "-s",
-                    str(msg_size),
-                    "-q",
-                    str(qp_count),
-                    server_addr,
-                ]
-                cmd_dict[node].append(_perftest_cmd_file_line(cmd_parts, inst_count))
-                inst_count = inst_count + 1
-                port_no = port_no + 1
 
-    # Get number of commands in cmd_dict - should be same for all nodes
-    node_list = list(cmd_dict.keys())
-    first_node_cmd_list = cmd_dict[node_list[0]]
+    def make_parts(node, card_no, port, use_gpu, target):
+        return _perftest_cmd_parts(
+            app_path,
+            bw_test,
+            gpu_nic_dict[node][card_no]['rdma_dev'],
+            gpu_numa_dict[node][card_no]['local_cpulist'],
+            hip_dev_dict[node][card_no],
+            gid_index,
+            port,
+            msg_size,
+            sweep_mode,
+            use_gpu,
+            use_dmabuf,
+            bw=(duration, qp_count),
+            target=target,
+        )
 
-    for j in range(0, len(first_node_cmd_list)):
-        # exec_cmd_list runs cmd_list[i] on the i-th reachable host, so every host needs a slot.
-        cmd_list = [cmd_dict[node][j] if node in cmd_dict else 'true' for node in phdl.all.reachable_hosts]
-        phdl.exec_cmd_list(cmd_list, print_console=False)
+    _launch_perftest(phdl, bw_test, _build_cmd_dict(path_type, roles, cards, app_port, make_parts))
 
-    # Clean up any stale instances from earlier runs (ignore if none running)
-    log.debug('Killing stale %s processes before starting test', bw_test)
-    phdl.exec(f'killall {bw_test} 2>/dev/null || true', print_console=False)
-    time.sleep(2)
-    phdl.exec(PERFTEST_LAUNCH_CMD, print_console=False)
-
-    exit_timeout = duration + PERFTEST_EXIT_SLACK_S
-    unconfirmed = wait_for_perftest_exit(phdl, bw_test, exit_timeout, nodes=list(roles))
+    timeouts = perftest_timeouts(sweep_mode, duration)
+    unconfirmed = wait_for_perftest_exit(phdl, bw_test, timeouts['bw_exit'], nodes=list(roles))
     if unconfirmed:
-        log.warning('%s exit not confirmed on %s after %ss; reading logs anyway', bw_test, unconfirmed, exit_timeout)
+        log.warning(
+            '%s exit not confirmed on %s after %ss; reading logs anyway', bw_test, unconfirmed, timeouts['bw_exit']
+        )
 
-    for instance_no in range(0, inst_count):
+    loopback = path_type == 'loopback'
+    read_kwargs = {}
+    if sweep_mode == 'all':
+        read_kwargs['result_timeout'] = timeouts['bw_result']
+    if not _path_uses_gpu(path_type):
+        read_kwargs['expect_gpu_buffer'] = False
+    by_size = {}
+    for instance_no in range(0, len(cards)):
         try:
-            bw_pps_dict = get_ib_bw_pps(
-                phdl,
-                msg_size,
-                f'cat /tmp/ib_perf_{instance_no}_logs',
-                instance_no=instance_no,
-                running=unconfirmed,
-                nodes=list(roles),
-            )
-            for node in bw_pps_dict.keys():
-                result_dict[node][instance_no] = {}
-                result_dict[node][instance_no]['pps'] = bw_pps_dict[node]['pps']
-                result_dict[node][instance_no]['bw'] = bw_pps_dict[node]['bw']
+            log_cmd = f'cat {_perftest_log_path(instance_no, "client" if loopback else None)}'
+            if loopback:
+                _check_loopback_server_log(phdl, instance_no, list(roles))
+            if sweep_mode == 'all':
+                rows = get_ib_sweep_rows(
+                    phdl,
+                    log_cmd,
+                    parse_ib_bw_rows,
+                    instance_no=instance_no,
+                    running=unconfirmed,
+                    nodes=list(roles),
+                    **read_kwargs,
+                )
+                for node, sizes in rows.items():
+                    for size, row in sizes.items():
+                        by_size.setdefault(size, {}).setdefault(node, {})[instance_no] = row
+            else:
+                bw_pps_dict = get_ib_bw_pps(
+                    phdl,
+                    msg_size,
+                    log_cmd,
+                    instance_no=instance_no,
+                    running=unconfirmed,
+                    nodes=list(roles),
+                    **read_kwargs,
+                )
+                for node in bw_pps_dict.keys():
+                    result_dict[node][instance_no] = {}
+                    result_dict[node][instance_no]['pps'] = bw_pps_dict[node]['pps']
+                    result_dict[node][instance_no]['bw'] = bw_pps_dict[node]['bw']
         except Exception:
             log.error(
                 'Failed to collect BW/PPS for msg_size=%s qp_count=%s instance=%d',
@@ -1329,6 +1810,8 @@ def run_ib_perf_bw_test(
             )
             fail_test(f'BW/PPS results lost for msg_size={msg_size} qp_count={qp_count} instance={instance_no}')
 
+    if sweep_mode == 'all':
+        return dict(sorted(by_size.items()))
     _log_bw_run_done(bw_test, msg_size, qp_count, result_dict)
     return result_dict
 
@@ -1347,129 +1830,106 @@ def run_ib_perf_lat_test(
     use_dmabuf=True,
     hip_dev_dict=None,
     node_pairs=None,
+    path_type='gpu_switch_gpu',
+    sweep_mode='list',
 ):
-    log.info('%s: msg_size=%s start (%d nodes)', lat_test, msg_size, len(bck_nic_dict))
+    """Run one latency test and return ``{node: {instance: {'t_min': ..., ...}}}``.
+
+    ``sweep_mode`` ``all`` runs one ``-a`` sweep (``msg_size`` is unused) and returns ``{msg_size: <that dict>}``.
+    """
+    _check_path_and_sweep(path_type, sweep_mode)
+    log.info(
+        '%s: path=%s msg_size=%s start (%d nodes, sweep %s)',
+        lat_test,
+        path_type,
+        msg_size,
+        len(bck_nic_dict),
+        sweep_mode,
+    )
     if hip_dev_dict is None:
         hip_dev_dict = get_hip_device_dict(phdl, gpu_nic_dict)
     app_port = port_no
     result_dict = {}
-    cmd_dict = {}
-    phdl.exec('rm -rf /tmp/ib_cmds_file.txt', print_console=False)
-    phdl.exec('rm -rf /tmp/ib_perf*', print_console=False)
-    phdl.exec('touch /tmp/ib_cmds_file.txt', print_console=False)
-    if rocm_path:
-        log.debug('Setting LD_LIBRARY_PATH to %s/lib for perftest binaries', rocm_path)
-        phdl.exec(
-            f'echo "export LD_LIBRARY_PATH={rocm_path}/lib:$LD_LIBRARY_PATH" >> /tmp/ib_cmds_file.txt',
-            print_console=False,
-        )
+    _reset_perftest_files(phdl, rocm_path)
     nodes = list(bck_nic_dict.keys())
-    if node_pairs is None:
-        node_pairs = build_ibperf_node_pairs(nodes)[0]
-    roles, cards, excluded = _prepare_pair_roles(node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, lat_test)
+    roles, cards, excluded = _prepare_path_roles(
+        path_type, node_pairs, nodes, gpu_nic_dict, gpu_numa_dict, hip_dev_dict, lat_test
+    )
     if excluded:
         for node in excluded:
             bck_nic_dict.pop(node, None)
     if not roles:
         return result_dict
-    for node, server_addr in roles.items():
+    for node in roles:
         result_dict[node] = {}
-        cmd_dict[node] = []
-        if server_addr is None:
-            # server
-            cmd = 'echo "sleep 1" >> /tmp/ib_cmds_file.txt'
-            cmd_dict[node].append(cmd)
-            inst_count = 0
-            port_no = app_port
-            for card_no in cards:
-                rdma_dev = gpu_nic_dict[node][card_no]['rdma_dev']
-                cmd_parts = [
-                    "numactl",
-                    f'--physcpubind={gpu_numa_dict[node][card_no]["local_cpulist"]}',
-                    "--localalloc",
-                    f"{app_path}/{lat_test}",
-                    "-d",
-                    rdma_dev,
-                    f"--use_rocm={hip_dev_dict[node][card_no]}",
-                    *(["--use_rocm_dmabuf"] if use_dmabuf else []),
-                    "-x",
-                    str(gid_index),
-                    "-F",
-                    "-p",
-                    str(port_no),
-                    "-s",
-                    str(msg_size),
-                ]
-                cmd_dict[node].append(_perftest_cmd_file_line(cmd_parts, inst_count))
-                inst_count = inst_count + 1
-                port_no = port_no + 1
-        else:
-            # client
-            cmd = 'echo "sleep 5" >> /tmp/ib_cmds_file.txt'
-            cmd_dict[node].append(cmd)
-            inst_count = 0
-            port_no = app_port
-            for card_no in cards:
-                rdma_dev = gpu_nic_dict[node][card_no]['rdma_dev']
-                cmd_parts = [
-                    "numactl",
-                    f'--physcpubind={gpu_numa_dict[node][card_no]["local_cpulist"]}',
-                    "--localalloc",
-                    f"{app_path}/{lat_test}",
-                    "-d",
-                    rdma_dev,
-                    f"--use_rocm={hip_dev_dict[node][card_no]}",
-                    *(["--use_rocm_dmabuf"] if use_dmabuf else []),
-                    "-x",
-                    str(gid_index),
-                    "-F",
-                    "-p",
-                    str(port_no),
-                    "-s",
-                    str(msg_size),
-                    server_addr,
-                ]
-                cmd_dict[node].append(_perftest_cmd_file_line(cmd_parts, inst_count))
-                inst_count = inst_count + 1
-                port_no = port_no + 1
 
-    # Get number of commands in cmd_dict - should be same for all nodes
-    node_list = list(cmd_dict.keys())
-    first_node_cmd_list = cmd_dict[node_list[0]]
-
-    for j in range(0, len(first_node_cmd_list)):
-        cmd_list = [cmd_dict[node][j] if node in cmd_dict else 'true' for node in phdl.all.reachable_hosts]
-        phdl.exec_cmd_list(cmd_list, print_console=False)
-
-    # Clean up any stale instances from earlier runs (ignore if none running)
-    log.debug('Killing stale %s processes before starting test', lat_test)
-    phdl.exec(f'killall {lat_test} 2>/dev/null || true', print_console=False)
-    time.sleep(2)
-    phdl.exec(PERFTEST_LAUNCH_CMD, print_console=False)
-
-    unconfirmed = wait_for_perftest_exit(phdl, lat_test, PERFTEST_LAT_EXIT_TIMEOUT_S, nodes=list(roles))
-    if unconfirmed:
-        log.warning(
-            '%s exit not confirmed on %s after %ss; reading logs anyway',
+    def make_parts(node, card_no, port, use_gpu, target):
+        return _perftest_cmd_parts(
+            app_path,
             lat_test,
-            unconfirmed,
-            PERFTEST_LAT_EXIT_TIMEOUT_S,
+            gpu_nic_dict[node][card_no]['rdma_dev'],
+            gpu_numa_dict[node][card_no]['local_cpulist'],
+            hip_dev_dict[node][card_no],
+            gid_index,
+            port,
+            msg_size,
+            sweep_mode,
+            use_gpu,
+            use_dmabuf,
+            target=target,
         )
 
-    result_nodes = [node for node, server in roles.items() if server is not None] if lat_test == 'ib_read_lat' else None
-    for instance_no in range(0, inst_count):
+    _launch_perftest(phdl, lat_test, _build_cmd_dict(path_type, roles, cards, app_port, make_parts))
+
+    timeouts = perftest_timeouts(sweep_mode)
+    unconfirmed = wait_for_perftest_exit(phdl, lat_test, timeouts['lat_exit'], nodes=list(roles))
+    if unconfirmed:
+        log.warning(
+            '%s exit not confirmed on %s after %ss; reading logs anyway', lat_test, unconfirmed, timeouts['lat_exit']
+        )
+
+    loopback = path_type == 'loopback'
+    # Only the client side of a read test reports; in loopback every node runs its own client.
+    read_clients_only = lat_test == 'ib_read_lat' and not loopback
+    result_nodes = [node for node, server in roles.items() if server is not None] if read_clients_only else None
+    read_kwargs = {}
+    if sweep_mode == 'all':
+        read_kwargs['result_timeout'] = timeouts['lat_result']
+    if not _path_uses_gpu(path_type):
+        read_kwargs['expect_gpu_buffer'] = False
+    by_size = {}
+    for instance_no in range(0, len(cards)):
         try:
-            lat_dict = get_ib_lat_numb(
-                phdl,
-                msg_size,
-                f'cat /tmp/ib_perf_{instance_no}_logs',
-                instance_no=instance_no,
-                result_nodes=result_nodes,
-                running=unconfirmed,
-                nodes=list(roles),
-            )
-            for node, latency in lat_dict.items():
-                result_dict[node][instance_no] = latency
+            log_cmd = f'cat {_perftest_log_path(instance_no, "client" if loopback else None)}'
+            if loopback:
+                _check_loopback_server_log(phdl, instance_no, list(roles))
+            if sweep_mode == 'all':
+                rows = get_ib_sweep_rows(
+                    phdl,
+                    log_cmd,
+                    parse_ib_lat_rows,
+                    instance_no=instance_no,
+                    result_nodes=result_nodes,
+                    running=unconfirmed,
+                    nodes=list(roles),
+                    **read_kwargs,
+                )
+                for node, sizes in rows.items():
+                    for size, row in sizes.items():
+                        by_size.setdefault(size, {}).setdefault(node, {})[instance_no] = row
+            else:
+                lat_dict = get_ib_lat_numb(
+                    phdl,
+                    msg_size,
+                    log_cmd,
+                    instance_no=instance_no,
+                    result_nodes=result_nodes,
+                    running=unconfirmed,
+                    nodes=list(roles),
+                    **read_kwargs,
+                )
+                for node, latency in lat_dict.items():
+                    result_dict[node][instance_no] = latency
         except Exception:
             log.error(
                 'Failed to collect latency for msg_size=%s instance=%d',
@@ -1479,6 +1939,8 @@ def run_ib_perf_lat_test(
             )
             fail_test(f'Latency results lost for msg_size={msg_size} instance={instance_no}')
 
+    if sweep_mode == 'all':
+        return dict(sorted(by_size.items()))
     _log_lat_run_done(lat_test, msg_size, result_dict)
     return result_dict
 
@@ -1554,6 +2016,26 @@ def _dmabuf_heading_suffix(dmabuf_dict, app_name):
     return ' (DMA-BUF on)' if dmabuf_dict[app_name] else ' (DMA-BUF off)'
 
 
+# Short tags keep sheet names within the 31 characters Excel allows.
+IBPERF_PATH_TAGS = {'loopback': 'lb', 'nic_switch_nic': 'n2n', 'gpu_switch_gpu': 'g2g'}
+
+
+def _flatten_paths(res_dict):
+    """Turn ``{test: {path: results}}`` into ``({sheet label: results}, {sheet label: test})``.
+
+    A test that only ran the default path keeps its plain name, so its sheets are named as before.
+    """
+    flat = {}
+    label_test = {}
+    for test, by_path in res_dict.items():
+        only_default = list(by_path) == DEFAULT_PATH_TYPES
+        for path, results in by_path.items():
+            label = test if only_default else f'{test}_{IBPERF_PATH_TAGS.get(path, path)}'
+            flat[label] = results
+            label_test[label] = test
+    return flat, label_test
+
+
 def _result_gpu_list(node_results):
     """Return GPU instance indexes through the largest result index."""
     instances = [index for results in node_results for index in results]
@@ -1561,6 +2043,8 @@ def _result_gpu_list(node_results):
 
 
 def generate_ibperf_bw_chart(res_dict, excel_file='ib_bw_pps_perf.xlsx', dmabuf_dict=None):
+    """Write bandwidth sheets from ``{test: {path_type: {msg_size: {qp_count: {node: {gpu: {'bw', 'pps'}}}}}}}``."""
+    res_dict, label_test = _flatten_paths(res_dict)
     workbook = xlsxwriter.Workbook(excel_file)
 
     app_list = list(res_dict.keys())
@@ -1611,7 +2095,7 @@ def generate_ibperf_bw_chart(res_dict, excel_file='ib_bw_pps_perf.xlsx', dmabuf_
             bold = workbook.add_format({"bold": 1})
 
             heading = "Test {} - BW, MPPS Numbers for {} QPs{}".format(
-                app_name, qp_count, _dmabuf_heading_suffix(dmabuf_dict, app_name)
+                app_name, qp_count, _dmabuf_heading_suffix(dmabuf_dict, label_test[app_name])
             )
             worksheet.merge_range(f'A1:{xl_col_to_name(3 + 2 * len(gpu_no_list))}1', heading, merge_format)
 
@@ -1715,7 +2199,8 @@ def generate_ibperf_bw_chart(res_dict, excel_file='ib_bw_pps_perf.xlsx', dmabuf_
 
 
 def generate_ibperf_lat_chart(res_dict, excel_file='ib_lat_perf.xlsx', dmabuf_dict=None):
-    """Write latency measurements for nodes and GPU instances with available rows."""
+    """Write latency sheets from ``{test: {path_type: {msg_size: {node: {gpu: {...}}}}}}``, skipping missing rows."""
+    res_dict, label_test = _flatten_paths(res_dict)
     metrics = ('t_min', 't_max', 't_avg', 't_stdev', 't_99_pct')
     for app_name, sizes in res_dict.items():
         if not any(instances for nodes in sizes.values() for instances in nodes.values()):
@@ -1733,7 +2218,9 @@ def generate_ibperf_lat_chart(res_dict, excel_file='ib_lat_perf.xlsx', dmabuf_di
         sheet_name = app_name + '_lat'
         worksheet = workbook.add_worksheet(sheet_name)
         worksheet.merge_range(
-            'A1:Z1', f'Test {app_name} - latency results{_dmabuf_heading_suffix(dmabuf_dict, app_name)}', merge_format
+            'A1:Z1',
+            f'Test {app_name} - latency results{_dmabuf_heading_suffix(dmabuf_dict, label_test[app_name])}',
+            merge_format,
         )
         worksheet.merge_range('A2:A3', 'Node IP', bold)
         worksheet.merge_range('B2:B3', 'Msg Size', bold)

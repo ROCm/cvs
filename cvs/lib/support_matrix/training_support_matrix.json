@@ -142,6 +142,22 @@
           "unsupported_params": {}
         }
       }
-    }
+    },
+      "pytorch_vision": {
+        "models": {
+          "resnet18": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          },
+          "resnet50": {
+            "unsupported_gpu_arch": [],
+            "required_rocm_min_version": "",
+            "required_rocm_max_version": "",
+            "unsupported_params": {}
+          }
+        }
+      }
   }
 }

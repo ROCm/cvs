@@ -35,27 +35,27 @@ The suite reads the ``ibperf`` object. The shipped file is ``input/config_file/i
           "qp_count_list": [ "8", "16" ],
           "ib_bw_test_list": [ "ib_write_bw", "ib_send_bw" ],
           "ib_lat_test_list": [ "ib_write_lat", "ib_send_lat", "ib_read_lat" ],
-          "msg_size_list": [ 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536 ],
+          "msg_size_list": [ 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 8388608 ],
           "gid_index": "auto",
           "gid_type": "RoCE v2",
           "port_no": "1516",
           "duration": "10",
+          "sweep_mode": "list",
+          "nic_link_speed": "400000",
+          "path_bars": {
+            "loopback": { "400000": "390" },
+            "nic_switch_nic": { "400000": "770" },
+            "gpu_switch_gpu": { "400000": "770" }
+          },
           "verify_bw": "True",
-          "expected_results": {
-            "ib_write_bw": {
-              "8192": {
-                "8": "180.0",
-                "16": "200.0"
-              }
-            }
-          }
+          "expected_results": {}
         }
     }
 
 Which tests run
 ===============
 
-``configured_bw_tests`` reads ``ib_bw_test_list``. ``configured_lat_tests`` reads ``ib_lat_test_list``. Each name becomes one pytest case, ``test_ib_bw_perf[<name>]`` or ``test_ib_lat_perf[<name>]``.
+``configured_bw_tests`` reads ``ib_bw_test_list``. ``configured_lat_tests`` reads ``ib_lat_test_list``. Each name becomes one pytest case, ``test_ib_bw_perf[<name>]`` or ``test_ib_lat_perf[<name>]``. When ``path_type_list`` is set, each name runs once per path type and the case is ``test_ib_bw_perf[<name>-<path_type>]``.
 
 .. list-table::
    :widths: 3 7
@@ -121,7 +121,19 @@ Write ``install_perf_package``, ``install_system_packages``, and ``verify_bw`` a
      - Latency cases. See the table above.
    * - ``msg_size_list``
      - The perf tests error
-     - Message sizes in bytes, passed as perftest ``-s``, for both bandwidth and latency.
+     - Message sizes in bytes, passed as perftest ``-s``, for both bandwidth and latency. The shipped list ends at 8388608 (8 MiB), the largest size in the acceptance sweep. Not used when ``sweep_mode`` is ``all``.
+   * - ``sweep_mode``
+     - ``list``
+     - ``list`` runs perftest once per ``msg_size_list`` entry with ``-s``, and bandwidth runs last ``duration`` seconds. ``all`` runs one perftest ``-a`` run per test, path and QP count that walks every size from 2 B to 8 MiB. ``-a`` runs do not use ``duration``, because perftest rejects duration mode with ``-a``. Their exit and result waits grow with the number of sizes. Any other value fails at config load.
+   * - ``path_type_list``
+     - ``["gpu_switch_gpu"]``
+     - Network paths to run, each reported separately. See :ref:`ib-path-types`.
+   * - ``nic_link_speed``
+     - Unset
+     - Expected NIC link speed in Mb/s (for example ``"400000"``), the same unit and meaning as ``nic_link_speed`` in the platform host config. When set, a GPU instance whose NIC reports a different speed in ``/sys/class/net/<iface>/speed`` fails the ``path_bars`` check, and an unreadable speed is taken to be this value. When unset, the bar is chosen from the speed each NIC reports.
+   * - ``path_bars``
+     - No path is gated
+     - Minimum ``ib_write_bw`` Gbps per path type and NIC link speed. See :ref:`ib-path-types`.
    * - ``gid_index``
      - ``auto``
      - GID index passed as perftest ``-x``, checked on every selected NIC before launch. ``auto``, ``""``, or omitting the key selects the lowest index common to every NIC: ``gid_type`` with an IPv4-mapped address on RoCE, or the lowest populated index (normally 0) on InfiniBand. The shipped file uses ``auto``. To pin an index, set it as a string such as ``"1"``; on RoCE, use the RoCE v2 entry whose address is the NIC's IPv4 (``::ffff:a.b.c.d``) in ``show_gids`` or ``ibv_devinfo -v`` output. A pinned index that is missing, all-zero, or not ``gid_type`` on any NIC fails the test before launch.
@@ -149,7 +161,7 @@ JSON keys are strings. The checker stringifies the message size and the QP count
 
 Message sizes and QP counts in ``expected_results`` that are outside ``msg_size_list`` and ``qp_count_list`` log ``expected_results.<path> is not covered by msg_size_list/qp_count_list and will not be checked`` when ``verify_bw`` is on. A sweep point with no threshold logs ``No expected result configured for <test> msg_size=<size>; not gated`` and does not fail.
 
-The shipped sample gates only ``ib_write_bw`` at 8192 bytes for QP counts 8 and 16, at 180.0 Gbps and 200.0 Gbps. ``configured_bw_tests`` still runs ``ib_send_bw``, and ``configured_lat_tests`` still runs the three latency tests. Those cases are not gated by this sample. Replace the two numbers for your fabric. The checker uses the numbers in the file you pass. It does not keep a second threshold table.
+The shipped sample leaves ``expected_results`` empty, so no per-size threshold is applied. Add entries for your fabric. The checker uses the numbers in the file you pass. It does not keep a second threshold table. The path bars below are separate and are applied by ``verify_bw`` too.
 
 For ``ib_read_lat``, only the client side of each pair has results. An empty server result is skipped. Other latency tests fail a node that returns no rows.
 
@@ -185,3 +197,29 @@ The number of GPU instances follows GPU discovery. Both nodes of a pair must rep
 When GPU and backend-NIC PCI domains overlap, each GPU is paired only with an active NIC in its own domain (nearest bus, then nearest device). A GPU with no eligible NIC is left unmapped. The bandwidth or latency test then fails before perftest with ``No active backend RDMA NIC in the PCI domain of <card>``. If a domain has more GPUs than NICs, a NIC can be shared. That is logged (``shares NIC``) and the test still launches.
 
 ``HIP_VISIBLE_DEVICES``, ``ROCR_VISIBLE_DEVICES``, ``CUDA_VISIBLE_DEVICES``, and ``GPU_DEVICE_ORDINAL`` are cleared for the HIP device probe and for every perftest launch, so values set by a scheduler or in the cluster file ``env_vars`` do not change which GPU each perftest uses.
+
+.. _ib-path-types:
+
+Path types and path bars
+========================
+
+``path_type_list`` selects the paths every bandwidth and latency test runs over, following the AMD Instinct system acceptance guide. Each path is a separate pytest case, is reported separately in the Run Deck, and has its own Excel sheets.
+
+.. list-table::
+   :widths: 3 7
+   :header-rows: 1
+
+   * - Path type
+     - What runs
+   * - ``gpu_switch_gpu``
+     - GPU to switch to GPU between a node pair, each GPU on its PCIe-local NIC. This is the only path when ``path_type_list`` is omitted.
+   * - ``nic_switch_nic``
+     - NIC to switch to NIC between a node pair, with no GPU memory (no ``--use_rocm``).
+   * - ``loopback``
+     - GPU to its adjacent NIC on one node. Each node runs its own server on host memory and a client on the adjacent GPU, against ``127.0.0.1``, so no pairing is needed. With only ``loopback`` listed, ``ib_perf_bw_test`` forms no node pairs, but ``install_ibperf_tools`` still needs at least two nodes in the cluster file. With other paths too, ``loopback`` runs on every cluster node, and the other paths still run on the paired nodes only.
+
+``path_bars.<path_type>.<link speed in Mb/s>`` is the minimum ``ib_write_bw`` bandwidth in Gbps. With ``verify_bw`` on, a GPU instance passes when its highest average bandwidth over the sweep reaches the bar, as in the acceptance guide ("at some point during the test"). It is not the value at the largest size. With ``-s`` runs the peak is taken across the sizes of one QP count, so each QP count must reach the bar. A path with no entry is recorded but not gated and logs ``not gated``. On a path that has bars, a GPU instance whose NIC speed has no entry fails, and so does one whose speed cannot be read when ``nic_link_speed`` is unset. When ``nic_link_speed`` is set, an instance whose NIC reports another speed fails even if ``path_bars`` has an entry for that speed, so a link that trained down cannot pass against a lower bar. Only ``ib_write_bw`` is gated; the other tests run every path and report without a bar. A bad path type, speed or bar value fails at config load, and, when ``path_type_list`` is set, a bar for a path it does not run logs a warning.
+
+The link speed of each NIC is read from ``/sys/class/net/<iface>/speed`` on the NIC the GPU instance runs on. A failing instance reports ``peak <value> Gbps (at msg_size <size>) is below the <bar> Gbps bar for a <speed> Mb/s NIC``, with the node and GPU index. The Run Deck lists every gated instance under Path bars.
+
+Runs under ``loopback`` are one per GPU and NIC pair on each node. Loopback keeps the guide's ``-b`` bidirectional flag.

@@ -186,6 +186,21 @@ class BaremetalOrchestrator(Orchestrator):
             print_console=print_console,
         )
 
+    def exec_on_host_isolated(self, cmd, hosts, timeout=None, detailed=False, print_console=True):
+        """Execute on the host OS through a handle built for ``hosts`` alone.
+
+        ``exec_on_host`` reuses the shared ``all`` handle when ``hosts`` covers every configured
+        host, and that handle skips hosts already pruned as unreachable without retrying them.
+        This handle starts from ``hosts`` as given and is destroyed when the call returns, so a
+        host pruned from ``all`` is still tried, and ``all`` keeps its own reachable set: later
+        tests do not run on a node because this call reached it.
+        """
+        phandle = self._phandle(list(hosts))
+        try:
+            return phandle.exec(cmd, timeout=timeout, detailed=detailed, print_console=print_console)
+        finally:
+            phandle.destroy_clients()
+
     def sudo_prefix(self):
         """
         Return the command prefix needed for privileged commands, probing

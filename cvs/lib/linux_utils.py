@@ -7,6 +7,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import re
 from cvs.lib import rocm_plib
+from cvs.lib.topology import lldp as topology_lldp
 from cvs.lib.utils_lib import *
 
 # Some distros install rdma as /usr/sbin/rdma, which is off a non-root PATH.
@@ -382,8 +383,13 @@ def get_management_netdev_dict(phdl):
     return {node: parse_management_netdevs(out) for node, out in phdl.exec(MANAGEMENT_NETDEV_CMD).items()}
 
 
-def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
-    """Return the largest same-description RDMA netdev group, preferring the first on ties."""
+def backend_nic_groups(lshw_node, rdma_netdevs, excluded=()):
+    """Return ``[(description, netdevs), ...]`` for the largest same-description RDMA netdev groups.
+
+    More than one entry means a tie: several NIC models have the same, largest count,
+    so which of them is the backend fabric cannot be told from the node alone.
+    Groups keep the order in which their first netdev was seen.
+    """
     groups = {}
     for name in rdma_netdevs:
         if name in lshw_node and name not in excluded:
@@ -391,13 +397,20 @@ def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
     if not groups:
         return []
     largest = max(map(len, groups.values()))
-    tied = [description for description, names in groups.items() if len(names) == largest]
+    return [(description, names) for description, names in groups.items() if len(names) == largest]
+
+
+def select_backend_nics(lshw_node, rdma_netdevs, excluded=()):
+    """Return the largest same-description RDMA netdev group, preferring the first on ties."""
+    tied = backend_nic_groups(lshw_node, rdma_netdevs, excluded)
+    if not tied:
+        return []
     if len(tied) > 1:
         log.warning(
-            f'Tied backend NIC descriptions ({largest} NICs each): {tied}; '
-            f'keeping the first seen, {tied[0]!r}: {groups[tied[0]]}'
+            f'Tied backend NIC descriptions ({len(tied[0][1])} NICs each): {[d for d, _ in tied]}; '
+            f'keeping the first seen, {tied[0][0]!r}: {tied[0][1]}'
         )
-    return groups[tied[0]]
+    return tied[0][1]
 
 
 def get_backend_nic_dict(phdl, use_sudo=True, exclude_management=False):
@@ -629,58 +642,8 @@ def get_nic_ethtool_stats_dict(phdl, vendor=None):
 
 
 def get_lldp_dict(phdl):
-    """
-    Retrieve LLDP neighbor information from one or more nodes and return it as a dict.
-
-    This function runs:
-        sudo lldpcli show neighbors -f json
-    on each node via the provided phdl handle, which is expected to return a mapping of
-    node identifiers to the command's raw JSON output string. Each node's JSON output is
-    then converted to a Python dict via json_to_dict.
-
-    Args:
-        phdl: An execution handle/context that exposes `exec(cmd: str) -> Dict[str, str]`,
-              returning { "<node>": "<lldp-json-output>", ... }.
-
-    Returns:
-        dict: A mapping of node -> parsed LLDP neighbors data (as Python dict), e.g.:
-              {
-                "<node>": { ... parsed JSON from lldpcli ... },
-                ...
-              }
-
-    Notes:
-        - Requires lldpcli to be installed and accessible with sudo privileges.
-        - Assumes a helper function `json_to_dict` is available to parse/normalize the
-          LLDP JSON output; behavior depends on that function?s implementation.
-        - Output structure mirrors lldpcli JSON; fields may vary by lldpcli version.
-    """
-
-    lldp_dict = {}
-    lldp_installed = True
-    out_dict = phdl.exec('which lldpcli')
-    for node in out_dict.keys():
-        if not re.search('lldpcli', out_dict[node]):
-            lldp_installed = False
-    if lldp_installed is not True:
-        log.warning('Cannot get LLDP Dict as lldpcli is missing')
-        return {}
-        # try:
-        #    phdl.exec('sudo apt update -y')
-        #    phdl.exec('sudo DEBIAN_FRONTEND=noninteractive apt install -yq lldpd')
-        # except Exception as e:
-        #    print('Error installing LLDP with apt install - {}'.format(e))
-        #    return lldp_dict
-
-    log.info('Get LLDP dict')
-
-    # Execute lldpcli across nodes; expected shape: { node_name: "<json string>", ... }
-    out_dict = phdl.exec('sudo lldpcli show neighbors -f json')
-
-    # Convert each node's JSON string into a Python dictionary
-    for node in out_dict.keys():
-        lldp_dict[node] = json_to_dict(out_dict[node])
-    return lldp_dict
+    """Return raw LLDP data through the legacy execution handle."""
+    return topology_lldp.get_lldp_dict(phdl)
 
 
 def get_dns_dict(phdl):

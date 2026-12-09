@@ -5,8 +5,8 @@ from __future__ import annotations
 import subprocess
 from typing import Any, List, Mapping, Tuple
 
+from cvs.lib.report.platform_info import recorded_platform
 from cvs.lib.report.run_record import run_record_rows
-
 
 RunCardRow = Tuple[str, str, bool]
 
@@ -79,6 +79,7 @@ class ProvenanceCollector:
             "cluster_file": str(cluster) if cluster else "",
             "config_file": str(config_file) if config_file else "",
         }
+        provenance.update(recorded_platform(self.pytest_config))
         commit = GitMetadata.commit_short()
         branch = GitMetadata.branch_name()
         if commit:

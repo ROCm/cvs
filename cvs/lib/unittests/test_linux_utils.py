@@ -6,6 +6,31 @@ import unittest
 from unittest.mock import MagicMock, patch
 import cvs.lib.linux_utils as linux_utils
 from cvs.unittests.support import run_trusted
+from cvs.lib import html_lib
+from cvs.lib.topology.unittests.fixtures import lldp_interface, lldp_json
+
+
+class TestGetLldpDictShim(unittest.TestCase):
+    def test_raw_list_renders_legacy_table(self):
+        phdl = MagicMock()
+        raw = json.loads(
+            lldp_json(
+                [
+                    lldp_interface('benic0', 'leaf-a', 'aa:bb', 'Ethernet1'),
+                    lldp_interface('benic1', 'leaf-b', 'cc:dd', 'Ethernet2'),
+                ]
+            )
+        )
+        phdl.exec.side_effect = [{'nodeA': '/usr/bin/lldpcli'}, {'nodeA': json.dumps(raw)}]
+        result = linux_utils.get_lldp_dict(phdl)
+        self.assertEqual(result, {'nodeA': raw})
+        with tempfile.NamedTemporaryFile(mode='w+', encoding='utf-8') as stream:
+            html_lib.build_lldp_table(stream.name, result)
+            html = open(stream.name, encoding='utf-8').read()
+        for text in ('benic0', 'leaf-a', 'Ethernet1'):
+            self.assertIn(text, html)
+        phdl.exec.side_effect = [{'nodeA': ''}]
+        self.assertEqual(linux_utils.get_lldp_dict(phdl), {})
 
 
 class TestGetGpuNumaDict(unittest.TestCase):
@@ -416,6 +441,24 @@ class TestSelectBackendNics(unittest.TestCase):
         with patch.object(linux_utils.log, 'warning') as warning:
             self.assertEqual(linux_utils.select_backend_nics(lshw, ['eth0', 'eth1']), ['eth0'])
         warning.assert_called_once()
+
+
+class TestBackendNicGroups(unittest.TestCase):
+    def test_largest_group_only(self):
+        lshw = {'eth0': {'description': 'A'}, 'eth1': {'description': 'B'}, 'eth2': {'description': 'B'}}
+        self.assertEqual(linux_utils.backend_nic_groups(lshw, ['eth0', 'eth1', 'eth2']), [('B', ['eth1', 'eth2'])])
+
+    def test_tie_returns_every_group_in_first_seen_order(self):
+        lshw = {'eth0': {'description': 'B'}, 'eth1': {'description': 'A'}, 'eth2': {'description': 'C'}}
+        lshw['eth3'] = {'description': 'C'}
+        self.assertEqual(
+            linux_utils.backend_nic_groups(lshw, ['eth0', 'eth1', 'eth2', 'eth3'], excluded=['eth3']),
+            [('B', ['eth0']), ('A', ['eth1']), ('C', ['eth2'])],
+        )
+
+    def test_nothing_usable(self):
+        self.assertEqual(linux_utils.backend_nic_groups({}, ['eth0']), [])
+        self.assertEqual(linux_utils.backend_nic_groups({'eth0': {'description': 'A'}}, ['eth0'], ['eth0']), [])
 
 
 class TestParseManagementNetdevs(unittest.TestCase):

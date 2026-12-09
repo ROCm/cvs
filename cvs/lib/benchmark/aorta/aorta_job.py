@@ -114,6 +114,10 @@ class AortaJob:
             self.mode = "script" if len(self.hosts) == 1 else "torchrun"
         if self.mode == "script" and len(self.hosts) > 1:
             raise ValueError("master_launch_mode='script' requires one node; use auto or torchrun")
+        multi_node = self.config.multi_node
+        self.master_addr = multi_node.master_addr or self.node_vpc_ips.get(self.head_node) or self.head_node
+        self.master_port = multi_node.master_port
+        self.launch_env = {}
         self.run_id = uuid.uuid4().hex
         self.mount = PurePosixPath(self.config.container_mount_path)
         self.relative_work = PurePosixPath(".cvs-aorta") / self.run_id
@@ -122,7 +126,7 @@ class AortaJob:
         # shared relative path here would let one host's writes (scripts,
         # logs, pid files, trace archives) collide with another's.
         self.work_dirs = [self.mount / self.relative_work / f"node_{i}" for i in range(len(self.hosts))]
-        self.output_dir = Path(self.config.output_dir) / self.run_id
+        self.output_dir = Path(self.config.output_dir).expanduser().absolute() / self.run_id
         self.artifacts = {}
         self.collection_errors = {}
         self.trace_trees = {}
@@ -150,6 +154,11 @@ class AortaJob:
         if self.start_time is None:
             return 0
         return (self.end_time or time.time()) - self.start_time
+
+    @property
+    def ranks_per_node(self):
+        """Ranks per node: nproc_per_node=0 selects gpus_per_node."""
+        return self.config.multi_node.nproc_per_node or self.config.gpus_per_node
 
     def get_artifact(self, name):
         """Return a local parser artifact."""
@@ -294,7 +303,7 @@ class AortaJob:
             "torchrun",
             f"--nnodes={len(self.hosts)}",
             f"--node_rank={node_rank}",
-            f"--nproc_per_node={mn.nproc_per_node or self.config.gpus_per_node}",
+            f"--nproc_per_node={self.ranks_per_node}",
             f"--master_addr={shlex.quote(master_addr)}",
             f"--master_port={master_port}",
             *mn.extra_torchrun_args,
@@ -308,8 +317,42 @@ class AortaJob:
         parts.extend(mn.extra_train_args)
         return "bash -lc " + shlex.quote(" ".join(parts))
 
+    def _resolve_master_port(self):
+        """Probe once on the first node when no port is configured, then reuse it."""
+        if not self.master_port:
+            snippet = "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()"
+            output = self._exec(f"python3 -c {shlex.quote(snippet)}", hosts=[self.head_node])
+            self.master_port = int(output[self.head_node].strip())
+            if not 1024 <= self.master_port <= 65535:
+                raise ValueError("Invalid rendezvous port returned by head node")
+        return self.master_port
+
+    def _launch_env(self):
+        """Validate script GPU visibility and export its torchrun rank count as NPROC."""
+        if self.mode != "script":
+            return {}
+        env = {**self.config.container.env, **self.config.multi_node.extra_env}
+        visible = env.get("HIP_VISIBLE_DEVICES")
+        if visible:
+            devices = [device for device in str(visible).split(",") if device.strip()]
+            if len(devices) < self.ranks_per_node:
+                raise ValueError(
+                    f"Aorta HIP_VISIBLE_DEVICES has fewer entries ({len(devices)}) than "
+                    f"configured ranks per node ({self.ranks_per_node})"
+                )
+        return {"NPROC": str(self.ranks_per_node)}
+
     def build_launch_cmd(self):
-        """Resolve rendezvous on the first cluster node and build every rank's command."""
+        """Resolve rendezvous on the first cluster node for either mode and build every rank's command."""
+        self.launch_env = self._launch_env()
+        self._resolve_master_port()
+        log.info(
+            "Aorta %s mode rendezvous %s:%s with %s ranks per node",
+            self.mode,
+            self.master_addr,
+            self.master_port,
+            self.ranks_per_node,
+        )
         if self.mode == "script":
             config_path = self.mount / self.config.base_config
             # Launchers such as Aorta's launch_rocm.sh read only the YAML path and drop --override.
@@ -317,23 +360,24 @@ class AortaJob:
                 config_path = self._write_effective_config()
             self.launch_commands = [self._build_experiment_command(config_path)]
             return self.launch_commands
-        mn = self.config.multi_node
-        self.master_addr = mn.master_addr or self.node_vpc_ips.get(self.head_node) or self.head_node
-        self.master_port = mn.master_port
-        if not self.master_port:
-            snippet = "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()"
-            output = self._exec(f"python3 -c {shlex.quote(snippet)}", hosts=[self.head_node])
-            self.master_port = int(output[self.head_node].strip())
-            if not 1024 <= self.master_port <= 65535:
-                raise ValueError("Invalid rendezvous port returned by head node")
         self.launch_commands = [
             self._build_torchrun_command(rank, self.master_addr, self.master_port) for rank in range(len(self.hosts))
         ]
         return self.launch_commands
 
-    def _start_phase(self, commands, label):
+    def _start_phase(self, commands, label, launch_env=None):
         self._prepare_work_dirs()
         env = self._build_base_env()
+        if launch_env and "NPROC" in launch_env:
+            ranks = self.ranks_per_node
+            if "NPROC" in env and str(env["NPROC"]) != str(ranks):
+                log.warning(
+                    "Aorta config sets NPROC=%s but %s ranks per node are configured; launching %s",
+                    env["NPROC"],
+                    ranks,
+                    ranks,
+                )
+        env.update(launch_env or {})
         exports = [f"export {key}={shlex.quote(str(value))}" for key, value in env.items()]
         if "LD_LIBRARY_PATH" not in env:
             prefix = (
@@ -345,6 +389,12 @@ class AortaJob:
         self.log_paths = [str(path / f"{label}.log") for path in self.work_dirs]
         self.phase_logs[label] = list(self.log_paths)
         self.pid_paths = [str(path / f"{label}.pid") for path in self.work_dirs]
+        rendezvous_exports = []
+        if label == "benchmark":
+            rendezvous_exports = [
+                f"export MASTER_ADDR={shlex.quote(self.master_addr)}",
+                f"export MASTER_PORT={self.master_port}",
+            ]
         for rank, (path, command) in enumerate(zip(self.work_dirs, commands)):
             script = "\n".join(
                 [
@@ -354,8 +404,7 @@ class AortaJob:
                     f"cd {shlex.quote(str(self.mount))}",
                     *exports,
                     f"export NODE_RANK={rank}",
-                    f"export MASTER_ADDR={shlex.quote(getattr(self, 'master_addr', self.head_node))}",
-                    f"export MASTER_PORT={getattr(self, 'master_port', 0)}",
+                    *rendezvous_exports,
                     command,
                 ]
             )
@@ -447,7 +496,7 @@ class AortaJob:
         self.status = "running"
         self.started = True
         try:
-            self._start_phase(self.launch_commands, "benchmark")
+            self._start_phase(self.launch_commands, "benchmark", launch_env=self.launch_env)
         except Exception as exc:
             self.status = "failed"
             self.error_message = str(exc)
@@ -469,6 +518,18 @@ class AortaJob:
             raise
         finally:
             self.end_time = time.time()
+
+    def warn_on_rank_mismatch(self, parsed_ranks):
+        """Warn when parsed ranks differ from the launch, making per-GPU metrics unreliable."""
+        combined = self.mode == "torchrun" and self.config.multi_node.collect_traces
+        expected = self.ranks_per_node * (len(self.hosts) if combined else 1)
+        if parsed_ranks != expected:
+            log.warning(
+                "Aorta parsed %s ranks but expected %s (%s per node); per-GPU metrics are unreliable",
+                parsed_ranks,
+                expected,
+                self.ranks_per_node,
+            )
 
     def record_kernel_start(self):
         """Record each host's own clock before the GPU workload."""

@@ -29,6 +29,7 @@ class TestFrameworkParity(unittest.TestCase):
             headline_metric="client.output_throughput",
             ratio_metric_key="compare.vllm.output_throughput_ratio",
             ttft_metric_key="compare.vllm.mean_ttft_ms_ratio",
+            ttft_metric="client.mean_ttft_ms",
         )
         self.assertEqual(row["compare.vllm.output_throughput_ratio"], 2.0)
         self.assertEqual(row["compare.vllm.mean_ttft_ms_ratio"], 2.0)
@@ -59,7 +60,7 @@ class TestFrameworkParity(unittest.TestCase):
                     "actuals": {"client.output_throughput": 900.0},
                 }
             ]
-            panel = build_framework_parity_panel(current, ref, driver="vllm_atom")
+            panel = build_framework_parity_panel(current, ref, driver="vllm_atom", ttft_metric="client.mean_ttft_ms")
             self.assertIsNotNone(panel)
             self.assertEqual(panel["rows"][0]["compare.vllm.output_throughput_ratio"], 0.9)
 

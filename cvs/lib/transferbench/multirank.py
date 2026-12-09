@@ -9,7 +9,12 @@ so they live here rather than in any one suite.
 import re
 import shlex
 
+from cvs.lib import globals
+
+log = globals.log
+
 DEFAULT_SOCKET_MASTER_PORT = 31337
+
 
 # Appended to every per-node command so the exit code survives a parallel SSH
 # layer that discards it.
@@ -49,6 +54,20 @@ def validate_extra_env(extra_env):
             raise ValueError(f'extra_env[{key!r}] must not be null')
         normalized[key] = str(value)
     return normalized
+
+
+def resolve_socket_master_port(configured=None):
+    """Resolve the socket-comm master port from the configured value."""
+    raw = configured
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_SOCKET_MASTER_PORT
+    try:
+        port = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f'TransferBench master port must be an integer, got {raw!r}')
+    if not 1 <= port <= 65535:
+        raise ValueError(f'TransferBench master port must be between 1 and 65535, got {port}')
+    return port
 
 
 def sudo_executable_argument(executable):
@@ -92,6 +111,24 @@ def render_env_assignments(env):
     return rendered
 
 
+class DispatchRefused(ValueError):
+    """The dispatch will not start, and no rank has run.
+
+    Its own class so a caller can report it as one more way the run produced
+    no results, instead of letting it escape and abandon a run mid-flight.
+    Still a ValueError, because that is what callers written before it was
+    named already handle.
+    """
+
+
+class LaunchCapacityError(DispatchRefused):
+    """The parallel layer cannot start every rank of a collective at once."""
+
+
+class RankSetChanged(DispatchRefused):
+    """A node named in the caller's rank set is no longer reachable."""
+
+
 def build_command(
     binary,
     args,
@@ -133,6 +170,18 @@ def build_command(
     return f'bash -c {shlex.quote(inner_with_sentinel)}'
 
 
+def extract_exit_code(output, sentinel_re=EXIT_SENTINEL_RE):
+    """Return the exit code echoed by the sentinel, or None when absent."""
+    if not isinstance(output, str):
+        return None
+    match = None
+    for match in sentinel_re.finditer(output):
+        pass
+    if match is None:
+        return None
+    return int(match.group('code'))
+
+
 def resolve_master_node(reachable_hosts, preferred=None):
     """Pick the rank-0 node, preferring a caller-supplied one when reachable."""
     hosts = list(reachable_hosts)
@@ -148,12 +197,72 @@ def rank_order(reachable_hosts, master):
     return [master] + sorted(host for host in reachable_hosts if host != master)
 
 
-def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=None):
-    """Start one rank per reachable node in a single parallel call.
+def launch_capacity_shortfall(handle, host_count):
+    """Explain why these hosts cannot all be launched at once, or return None.
+
+    Only process-sharded execution can queue a rank: it runs shards through a
+    pool of worker processes, and a shard that does not get a worker waits,
+    which is fine for independent commands and fatal for a collective one.
+    Every other mode runs the whole fan-out in this process, so nothing can
+    be held back.
+
+    Whether that mode is in use is asked of the handle rather than re-derived
+    from the environment. The handle decides it from its own config *and* its
+    transport -- an HTTP agent, which is what managed compute uses, never
+    shards however the environment is tuned -- so recomputing the answer here
+    would both miss a real shortfall under a config override and refuse
+    launches that were never at risk.
+
+    The count is every reachable host, not just the ranked ones: shards are
+    cut over the whole host list, so a rank can sit in a queued shard even
+    when few hosts carry ranks. That makes the check conservative rather than
+    exact, which is the right direction for a deadlock.
+    """
+    if getattr(handle, 'sharder', None) is None:
+        return None
+    config = getattr(handle, 'config', None)
+    per_shard = getattr(config, 'hosts_per_shard', None)
+    workers = getattr(config, 'max_workers', None)
+    if not isinstance(per_shard, int) or not isinstance(workers, int):
+        # Nothing legible to judge by. This guard's false positive refuses a
+        # launch that would have worked, which is worse than the rare case it
+        # catches, so anything it cannot read is let through -- logged, because
+        # a guard that silently stops guarding is worse than one that is absent.
+        log.debug('launch-capacity guard inactive: handle config is not readable')
+        return None
+    per_shard = max(1, per_shard)
+    shards = -(-host_count // per_shard)
+    if shards <= workers:
+        return None
+    return (
+        f'{host_count} reachable hosts span {shards} SSH shards but only {workers} can run at once, '
+        f'so a rank in a queued shard would never start while the started ranks wait for it. '
+        f'Raise CVS_HOSTS_PER_SHARD (currently {per_shard}) or CVS_WORKERS_PER_CPU to launch every rank together.'
+    )
+
+
+def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=None, hosts=None, executor=None):
+    """Start one rank per participating node in a single parallel call.
 
     ``command_for_rank(rank, num_ranks, master_addr)`` renders one rank's shell
     command. All ranks must start together for the socket-comm bootstrap to
     complete, hence a single ``exec_cmd_list``.
+
+    ``hosts`` is the rank order itself, not a set: element 0 is rank 0, and
+    the sequence is used exactly as given. A caller whose payload addresses
+    ranks by number (a TransferBench transfer file does) must pass the same
+    sequence it numbered against, or the ranks it names resolve to other
+    hosts; an unordered container cannot express that and is refused. Nodes
+    outside it run a no-op and are left out of the result. Omitting it gives
+    every reachable node a rank, ordered by ``rank_order``.
+
+    ``executor`` is the handle the rank commands run through, and defaults to
+    ``orch.all`` -- the bare-host handle, which is not container-aware. A
+    caller whose discovery and staging go through the orchestrator's public
+    interface must pass ``orch`` here, or the ranks run on the host while the
+    file they read was staged inside the container. Preflight keeps the host
+    handle because the rest of its probes use it too, and splitting the two
+    would leave it reading a container's file from outside.
 
     This returns raw per-rank output; it does not interpret completion or
     success. ``exec_cmd_list`` discards exit codes, so a caller must recover
@@ -161,14 +270,58 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
     builds (``build_command`` already appends one) and must not treat
     non-empty output as success on its own.
     """
-    hosts = list(orch.all.reachable_hosts)
-    if not hosts:
+    reachable = list(orch.all.reachable_hosts)
+    if not reachable:
         return {}
-    master = resolve_master_node(hosts, preferred_master)
-    if not master:
-        return {}
-
-    ordered = rank_order(hosts, master)
+    # Every caller of this function is running the same socket-comm
+    # collective, whether or not it numbers its own ranks, so the guard is
+    # not keyed on that: the preflight smoketest dispatches the same way and
+    # deadlocks the same way.
+    shortfall = launch_capacity_shortfall(orch.all, len(reachable))
+    if shortfall:
+        # Socket-comm is collective: rank 0 waits for every other rank before
+        # any transfer starts. If the parallel layer can only run some shards
+        # at a time, the ranks in a queued shard never start, the started
+        # ranks wait for them, and the whole call dies at its timeout with no
+        # results. Refusing up front turns a silent multi-hour hang into a
+        # message naming the setting to change.
+        raise LaunchCapacityError(shortfall)
+    if hosts is not None:
+        # A set or a dict view has no element 0 to honour, so a caller that
+        # passes one gets a rank order chosen by iteration order -- the same
+        # silent mismatch the check below refuses, but surfacing as wrong
+        # measurements instead of an error.
+        if not isinstance(hosts, (list, tuple)):
+            raise TypeError(f'hosts must be an ordered sequence of nodes, got {type(hosts).__name__}')
+        if preferred_master is not None and hosts and preferred_master != hosts[0]:
+            # Both say who rank 0 is; honouring either silently would
+            # contradict the other, and the caller's numbering is already
+            # baked into whatever it staged.
+            raise ValueError(
+                f'preferred_master {preferred_master!r} contradicts the given rank order, whose rank 0 is {hosts[0]!r}'
+            )
+        # The caller numbered these ranks and may already have staged a file
+        # against that numbering. Re-deriving the order here would let a node
+        # pruned in the window between the two shift every later rank, so the
+        # file would name ranks belonging to other hosts. Refuse instead, and
+        # say so, rather than leaving TransferBench to reject a dangling rank.
+        lost = sorted(host for host in hosts if host not in set(reachable))
+        if lost:
+            raise RankSetChanged(
+                f'{", ".join(lost)} stopped being reachable after the ranks were numbered, '
+                'so the staged transfer file no longer matches the rank set'
+            )
+        ordered = list(hosts)
+        if not ordered:
+            return {}
+        # rank_order puts the master first, which is how the caller numbered.
+        master = ordered[0]
+    else:
+        participants = list(reachable)
+        master = resolve_master_node(participants, preferred_master)
+        if not master:
+            return {}
+        ordered = rank_order(participants, master)
     num_ranks = len(ordered)
     per_node = {}
     for rank, node in enumerate(ordered):
@@ -179,11 +332,22 @@ def dispatch_multi_rank(orch, command_for_rank, timeout=None, preferred_master=N
         }
 
     # exec_cmd_list aligns commands to reachable_hosts positionally, so the
-    # list is rebuilt in that order rather than in rank order.
-    cmd_by_reachable = [per_node[host]['command'] for host in hosts]
-    out_dict = orch.all.exec_cmd_list(cmd_by_reachable, timeout=timeout, print_console=False)
+    # list is rebuilt in that order rather than in rank order. A reachable
+    # host with no rank still needs its slot, and runs nothing.
+    no_rank = {host for host in reachable if host not in per_node}
+    cmd_by_reachable = [per_node[host]['command'] if host in per_node else 'true' for host in reachable]
+    runner = executor if executor is not None else orch.all
+    out_dict = runner.exec_cmd_list(cmd_by_reachable, timeout=timeout, print_console=False)
     for host, output in out_dict.items():
+        # A host that ran the no-op has no result to report.
+        if host in no_rank:
+            continue
         if host not in per_node:
-            per_node[host] = {'command': '', 'output': output}
+            # Not one of the ranks: the parallel layer appends every pruned
+            # host to the result dict, carrying its unreachable marker. The
+            # output is kept rather than dropped, but the record says it has
+            # no rank, so a caller judging each rank's completion can tell it
+            # apart from a rank that failed instead of reading it as one.
+            per_node[host] = {'command': '', 'output': output, 'rank': None}
         per_node[host]['output'] = output
     return per_node

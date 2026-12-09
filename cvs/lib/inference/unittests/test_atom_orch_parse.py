@@ -2,18 +2,18 @@
 Copyright 2025 Advanced Micro Devices, Inc.
 All rights reserved.
 
-Unit tests for AtomJob.parse_results (stock ``results`` artifact -> client.*).
+Unit tests for AtomJob.parse_results (stock ``results`` artifact -> shared metric names).
 No hardware: a fake orch returns committed fixture text.
 '''
 
 import json
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import patch
 
 from cvs.lib.inference.atom.atom_orch import AtomJob
+from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
 from cvs.lib.inference.utils.vllm_benchmark_scripts import clamped_bench_random_range_ratio_str
 
@@ -27,57 +27,12 @@ FAKE_CRED = "fake-cred"
 _PREFILLED_FABRIC = {"ib_hcas": ["mlx5_0"], "ib_netdev": "eth0"}
 
 
-def _fake_variant(
-    *,
-    driver="vllm",
-    nnodes="1",
-    pipeline_parallel_size="1",
-    master_addr="",
-    scaling_baseline_output_throughput="",
-    ib_netdev="eth0",
-    ib_hca_devices=None,
-    bench_extra_args="",
-):
-    params = SimpleNamespace(
-        driver=driver,
-        tensor_parallelism=str(_TP),
-        pipeline_parallel_size=pipeline_parallel_size,
-        nnodes=nnodes,
-        master_addr=master_addr,
-        master_port="29501",
-        scaling_baseline_output_throughput=scaling_baseline_output_throughput,
-        port_no="8000",
-        random_range_ratio="0.8",
-        random_prefix_len="0",
-        burstiness="1.0",
-        seed="0",
-        request_rate="inf",
-        tokenizer_mode="auto",
-        percentile_metrics="ttft,tpot,itl,e2el",
-        metric_percentiles="99",
-        base_url="http://0.0.0.0",
-        dataset_name="random",
-        backend="vllm",
-        max_model_length="8192",
-        bench_extra_args=bench_extra_args,
-        result_filename="results",
-    )
-    roles = SimpleNamespace(
-        server=SimpleNamespace(
-            serve_args={}, atom_args=[], sglang_args=[], env={}, ib_netdev=ib_netdev, ib_hca_devices=ib_hca_devices
-        )
-    )
-    paths = SimpleNamespace(log_dir="/LOGS", models_dir="/models")
-    model = SimpleNamespace(id="openai/gpt-oss-120b", precision="")
-    return SimpleNamespace(params=params, roles=roles, paths=paths, model=model)
-
-
 class TestATOMAtomOrchParse(unittest.TestCase):
     def test_parse_results_maps_client_metrics(self):
         raw = json.loads((_FIXTURES / "vllm_results_sample.json").read_text())
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": json.dumps(raw)}),
-            variant=_fake_variant(driver="vllm"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl=_ISL,
             osl=_OSL,
@@ -87,17 +42,17 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         out = job.parse_results()
         metrics = out["node0"]
         w = raw
-        self.assertIn("client.output_throughput", metrics)
-        self.assertIn("client.mean_ttft_ms", metrics)
-        self.assertAlmostEqual(metrics["client.per_gpu_throughput"], w["total_token_throughput"] / _TP)
-        self.assertAlmostEqual(metrics["client.output_tput_per_gpu"], w["output_throughput"] / _TP)
-        self.assertEqual(metrics["client.p99_ttft_ms"], w["p99_ttft_ms"])
+        self.assertIn("output_throughput", metrics)
+        self.assertIn("mean_ttft_ms", metrics)
+        self.assertAlmostEqual(metrics["per_gpu_throughput"], w["total_token_throughput"] / _TP)
+        self.assertAlmostEqual(metrics["output_throughput_per_gpu"], w["output_throughput"] / _TP)
+        self.assertEqual(metrics["p99_ttft_ms"], w["p99_ttft_ms"])
 
     def test_parse_results_w1_tail_metrics_from_widened_fixture(self):
         raw = json.loads((_FIXTURES / "vllm_results_widened.json").read_text())
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": json.dumps(raw)}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -105,14 +60,14 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             num_prompts=100,
         )
         metrics = job.parse_results()["node0"]
-        self.assertEqual(metrics["client.p95_tpot_ms"], raw["p95_tpot_ms"])
-        self.assertEqual(metrics["client.p99_ttft_ms"], raw["p99_ttft_ms"])
+        self.assertEqual(metrics["p95_tpot_ms"], raw["p95_tpot_ms"])
+        self.assertEqual(metrics["p99_ttft_ms"], raw["p99_ttft_ms"])
 
     def test_parse_results_atom_json_suffix(self):
         raw = json.loads((_FIXTURES / "vllm_results_sample.json").read_text())
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": json.dumps(raw)}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -121,13 +76,13 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         )
         self.assertTrue(job._result_artifact.endswith("/results.json"))
         out = job.parse_results()
-        self.assertIn("client.output_throughput", out["node0"])
+        self.assertIn("output_throughput", out["node0"])
 
     def test_run_client_clears_stale_result_artifact(self):
         orch = FakeOrch()
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -143,7 +98,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_parse_results_empty_artifact_raises(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": ""}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -156,7 +111,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_parse_results_invalid_json_raises(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "not-json"}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -167,26 +122,27 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             job.parse_results()
 
     def test_merged_serve_args_promotes_gpu_memory_util(self):
-        variant = _fake_variant(driver="vllm")
-        variant.roles.server.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
+        variant = make_variant(driver="vllm_atom", env={"CVS_GPU_MEMORY_UTIL": "0.92"})
         merged = AtomJob._merged_serve_args(variant)
-        self.assertEqual(merged["gpu-memory-utilization"], "0.92")
+        self.assertEqual(merged["gpu_memory_utilization"], "0.92")
 
     def test_merged_serve_args_skips_promotion_when_flag_present(self):
-        variant = _fake_variant(driver="vllm")
-        variant.roles.server.serve_args = {"gpu-memory-utilization": "0.75"}
-        variant.roles.server.env = {"CVS_GPU_MEMORY_UTIL": "0.92"}
+        variant = make_variant(
+            driver="vllm_atom",
+            engine_args={"gpu_memory_utilization": "0.75"},
+            env={"CVS_GPU_MEMORY_UTIL": "0.92"},
+        )
         merged = AtomJob._merged_serve_args(variant)
-        self.assertEqual(merged["gpu-memory-utilization"], "0.75")
+        self.assertEqual(merged["gpu_memory_utilization"], "0.75")
 
     def test_merged_serve_args_does_not_inject_enforce_eager(self):
-        variant = _fake_variant(driver="vllm_atom")
+        variant = make_variant(driver="vllm_atom")
         merged = AtomJob._merged_serve_args(variant)
-        self.assertNotIn("enforce-eager", merged)
+        self.assertNotIn("enforce_eager", merged)
 
     def test_build_server_cmd_exports_aiter_env_for_vllm_atom(self):
         orch = FakeOrch()
-        variant = _fake_variant(driver="vllm_atom")
+        variant = make_variant(driver="vllm_atom")
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -204,8 +160,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_build_server_cmd_reads_mounted_hf_token(self):
         orch = FakeOrch()
-        variant = _fake_variant(driver="vllm")
-        variant.roles.server.env = {"HF_TOKEN": "hf_secret_value", "CUSTOM_FLAG": "on"}
+        variant = make_variant(driver="vllm_atom", env={"HF_TOKEN": "hf_secret_value", "CUSTOM_FLAG": "on"})
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -223,20 +178,17 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         self.assertIn("server failed to start", rendered)
         self.assertIn("CUSTOM_FLAG", rendered)
 
-    def test_flatten_serve_args_omits_false_flags(self):
-        argv = AtomJob._flatten_serve_args({"enforce-eager": False, "trust-remote-code": True})
-        self.assertNotIn("--enforce-eager", argv)
-        self.assertIn("--trust-remote-code", argv)
-
     def test_build_server_cmd_suppresses_gpu_memory_env_vars(self):
         orch = FakeOrch()
-        variant = _fake_variant(driver="vllm")
-        variant.roles.server.env = {
-            "CVS_GPU_MEMORY_UTIL": "0.92",
-            "VLLM_GPU_MEMORY_UTIL": "0.91",
-            "VLLM_ENFORCE_EAGER": "1",
-            "CUSTOM_FLAG": "on",
-        }
+        variant = make_variant(
+            driver="vllm_atom",
+            env={
+                "CVS_GPU_MEMORY_UTIL": "0.92",
+                "VLLM_GPU_MEMORY_UTIL": "0.91",
+                "VLLM_ENFORCE_EAGER": "1",
+                "CUSTOM_FLAG": "on",
+            },
+        )
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -253,14 +205,11 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         self.assertNotIn("VLLM_ENFORCE_EAGER", env_cmd)
         self.assertIn("CUSTOM_FLAG", env_cmd)
 
-    def test_build_server_cmd_exports_mxfp4_triton_env(self):
+    def test_build_server_cmd_exports_container_env_triton_flags(self):
         orch = FakeOrch()
-        variant = _fake_variant(driver="atom")
-        variant.model.precision = "mxfp4"
-        variant.gpu_arch = "mi3xx"
         job = AtomJob(
             orch=orch,
-            variant=variant,
+            variant=make_variant(driver="atom", env={"ATOM_USE_TRITON_MOE": "1", "ATOM_USE_TRITON_GEMM": "1"}),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -272,29 +221,10 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         self.assertIn("ATOM_USE_TRITON_MOE=1", env_cmd)
         self.assertIn("ATOM_USE_TRITON_GEMM=1", env_cmd)
 
-    def test_build_server_cmd_skips_mxfp4_triton_env_on_mi355x(self):
-        orch = FakeOrch()
-        variant = _fake_variant(driver="atom")
-        variant.model.precision = "mxfp4"
-        variant.gpu_arch = "mi355x"
-        job = AtomJob(
-            orch=orch,
-            variant=variant,
-            hf_token=FAKE_CRED,
-            isl="1024",
-            osl="1024",
-            concurrency=128,
-            num_prompts=100,
-        )
-        job.build_server_cmd()
-        env_cmd = orch.commands[0][0]
-        self.assertNotIn("ATOM_USE_TRITON_MOE", env_cmd)
-        self.assertNotIn("ATOM_USE_TRITON_GEMM", env_cmd)
-
     def test_client_log_failures_traceback(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "Traceback (most recent call last):\n  boom"}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -308,7 +238,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_client_log_failures_launch_error(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "error: argument --foo: invalid choice"}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -320,7 +250,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_client_log_failures_failed_requests_over_cap(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "Failed requests: 3\n"}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -335,7 +265,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_client_log_failures_failed_requests_within_cap_warns(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "Failed requests: 1\n"}),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -349,7 +279,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_client_log_failures_skips_failed_requests_when_disabled(self):
         job = AtomJob(
             orch=FakeOrch(exec_return={"node0": "Failed requests: 99\n"}),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -377,7 +307,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
         job = AtomJob(
             orch=SeqOrch(),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="8192",
             osl="1024",
@@ -396,7 +326,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_vllm_client_argv_includes_disable_tqdm(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -408,7 +338,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_vllm_client_argv_clamps_range_ratio_that_exceeds_model_length(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token="tok",
             isl="1024",
             osl="8192",
@@ -426,7 +356,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_vllm_client_argv_keeps_range_ratio_when_it_fits(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token="tok",
             isl="128",
             osl="32",
@@ -441,7 +371,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_vllm_argv_uses_python_module_cli(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -454,7 +384,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_vllm_client_argv_honors_bench_extra_disable_tqdm(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="vllm_atom", bench_extra_args="--disable-tqdm"),
+            variant=make_variant(driver="vllm_atom", client_args={"disable_tqdm": True}),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -467,7 +397,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(exec_on_head_return={"node0": ""})
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -484,7 +414,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(exec_on_head_return={"node0": "OK\n"})
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="sglang"),
+            variant=make_variant(driver="sglang"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -499,7 +429,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(exec_on_head_return={"node0": "OK\n"})
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="vllm_atom"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -513,7 +443,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_early_failure_regexes(self):
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -561,7 +491,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(exec_return={"node0": crash}, exec_on_head_return={"node0": "NO\n"})
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="5000",
             osl="1024",
@@ -582,7 +512,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         secret = "hf_supersecretvalue"
         job = AtomJob(
             orch=FakeOrch(),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token="",
             isl="1024",
             osl="1024",
@@ -600,7 +530,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="atom", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1"),
+            variant=make_variant(driver="atom", nnodes=2, pp=2),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -618,9 +548,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_atom_spmd_env_and_dp_when_tp_allows(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = _fake_variant(driver="atom", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1")
-        variant.params.tensor_parallelism = "4"
-        variant.roles.server.atom_args = ["-tp", "4"]
+        variant = make_variant(driver="atom", tp=4, nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -639,9 +567,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_atom_tp8_multinode_couples_spmd_dp(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = _fake_variant(driver="atom", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1")
-        variant.params.tensor_parallelism = "8"
-        variant.roles.server.atom_args = ["-tp", "8"]
+        variant = make_variant(driver="atom", tp=8, nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -663,7 +589,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_atom_server_argv_does_not_inject_enforce_eager(self):
         job = AtomJob(
             orch=FakeOrch(hosts=["10.0.0.1"]),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="128",
             osl="32",
@@ -674,8 +600,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         self.assertNotIn("--enforce-eager", argv)
 
     def test_atom_server_argv_respects_config_pinned_enforce_eager(self):
-        variant = _fake_variant(driver="atom")
-        variant.roles.server.atom_args = ["-tp", "8", "--enforce-eager"]
+        variant = make_variant(driver="atom", engine_args={"enforce_eager": True})
         job = AtomJob(
             orch=FakeOrch(hosts=["10.0.0.1"]),
             variant=variant,
@@ -691,7 +616,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
     def test_atom_server_argv_injects_max_model_len_from_params(self):
         job = AtomJob(
             orch=FakeOrch(hosts=["10.0.0.1"]),
-            variant=_fake_variant(driver="atom"),
+            variant=make_variant(driver="atom"),
             hf_token=FAKE_CRED,
             isl="128",
             osl="32",
@@ -704,8 +629,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         self.assertEqual(argv[idxs[0] + 1], "8192")
 
     def test_atom_server_argv_respects_config_pinned_max_model_len(self):
-        variant = _fake_variant(driver="atom")
-        variant.roles.server.atom_args = ["-tp", "8", "--max-model-len", "4096"]
+        variant = make_variant(driver="atom", engine_args={"max_model_len": 4096})
         job = AtomJob(
             orch=FakeOrch(hosts=["10.0.0.1"]),
             variant=variant,
@@ -722,15 +646,12 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_atom_tp8_multinode_never_passes_vllm_flags(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = _fake_variant(driver="atom", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1")
-        variant.roles.server.atom_args = [
-            "-tp",
-            "8",
-            "--node-rank",
-            "1",
-            "--pipeline-parallel-size",
-            "2",
-        ]
+        variant = make_variant(
+            driver="atom",
+            nnodes=2,
+            pp=2,
+            engine_args={"pipeline_parallel_size": 2, "distributed_executor_backend": "mp"},
+        )
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -744,7 +665,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         joined = " ".join(argv)
         self.assertNotIn("--node-rank", joined)
         self.assertNotIn("--pipeline-parallel-size", joined)
-        self.assertNotIn("--master-addr", joined)
+        self.assertNotIn("--distributed-executor-backend", joined)
         self.assertIn("-tp 8", joined)
         job.start_server()
         launch_cmds = [c for c, hosts in orch.commands if hosts]
@@ -755,7 +676,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="atom", nnodes="2", pipeline_parallel_size="2"),
+            variant=make_variant(driver="atom", nnodes=2, pp=2),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -770,7 +691,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(driver="sglang", nnodes="1"),
+            variant=make_variant(driver="sglang", nnodes=1),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -799,7 +720,7 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         payload = json.dumps(raw)
         job = AtomJob(
             orch=FakeOrch(exec_on_head_return={"head": payload}),
-            variant=_fake_variant(driver="sglang"),
+            variant=make_variant(driver="sglang"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -808,12 +729,12 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         )
         self.assertTrue(job._result_artifact.endswith("/results.jsonl"))
         metrics = job.parse_results()["head"]
-        self.assertIn("client.output_throughput", metrics)
-        self.assertAlmostEqual(metrics["client.total_token_throughput"], 3000.0)
+        self.assertIn("output_throughput", metrics)
+        self.assertAlmostEqual(metrics["total_token_throughput"], 3000.0)
 
     def test_distributed_vllm_atom_pp2_passes_vllm_executor_flags(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = _fake_variant(driver="vllm_atom", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1")
+        variant = make_variant(driver="vllm_atom", nnodes=2, pp=2)
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -839,8 +760,12 @@ class TestATOMAtomOrchParse(unittest.TestCase):
 
     def test_distributed_sglang_pp2_passes_sglang_dist_flags(self):
         orch = FakeOrch(hosts=["10.0.0.1", "10.0.0.2"])
-        variant = _fake_variant(driver="sglang", nnodes="2", pipeline_parallel_size="2", master_addr="10.0.0.1")
-        variant.roles.server.sglang_args = ["--trust-remote-code"]
+        variant = make_variant(
+            driver="sglang",
+            nnodes=2,
+            pp=2,
+            engine_args={"trust_remote_code": True},
+        )
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -863,10 +788,10 @@ class TestATOMAtomOrchParse(unittest.TestCase):
         raw = json.loads((_FIXTURES / "vllm_results_sample.json").read_text())
         job = AtomJob(
             orch=FakeOrch(exec_on_head_return={"head": json.dumps(raw)}),
-            variant=_fake_variant(
+            variant=make_variant(
                 driver="atom",
-                nnodes="2",
-                scaling_baseline_output_throughput="100",
+                nnodes=2,
+                scaling_baseline_output_throughput=100.0,
             ),
             hf_token=FAKE_CRED,
             isl="1024",
@@ -875,9 +800,9 @@ class TestATOMAtomOrchParse(unittest.TestCase):
             num_prompts=100,
         )
         metrics = job.parse_results()["head"]
-        self.assertIn("scaling.efficiency_pct", metrics)
+        self.assertIn("scaling_efficiency_pct", metrics)
         expected = (raw["output_throughput"] / (100.0 * 2)) * 100.0
-        self.assertAlmostEqual(metrics["scaling.efficiency_pct"], expected)
+        self.assertAlmostEqual(metrics["scaling_efficiency_pct"], expected)
 
 
 class TestATOMAtomBuildServerCmd(unittest.TestCase):
@@ -897,11 +822,10 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
                 orch = FakeOrch()
                 job = AtomJob(
                     orch=orch,
-                    variant=_fake_variant(
+                    variant=make_variant(
                         driver="vllm_atom",
-                        nnodes="2",
-                        pipeline_parallel_size="2",
-                        master_addr="10.0.0.1",
+                        nnodes=2,
+                        pp=2,
                     ),
                     hf_token=FAKE_CRED,
                     isl="1024",
@@ -923,11 +847,10 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
         orch = FakeOrch()
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(
+            variant=make_variant(
                 driver="vllm_atom",
-                nnodes="2",
-                pipeline_parallel_size="2",
-                master_addr="10.0.0.1",
+                nnodes=2,
+                pp=2,
             ),
             hf_token=FAKE_CRED,
             isl="1024",
@@ -944,7 +867,7 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
         orch_single = FakeOrch()
         job_single = AtomJob(
             orch=orch_single,
-            variant=_fake_variant(driver="vllm"),
+            variant=make_variant(driver="vllm_atom"),
             hf_token=FAKE_CRED,
             isl="1024",
             osl="1024",
@@ -957,18 +880,17 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
 
     def test_server_env_ib_vars_override_discovered_fabric(self):
         orch = FakeOrch()
-        variant = _fake_variant(
+        variant = make_variant(
             driver="vllm_atom",
-            nnodes="2",
-            pipeline_parallel_size="2",
-            master_addr="10.0.0.1",
+            nnodes=2,
+            pp=2,
+            env={
+                "NCCL_IB_HCA": "ionic_0,ionic_1",
+                "NCCL_SOCKET_IFNAME": "ens3",
+                "GLOO_SOCKET_IFNAME": "ens3",
+                "GLOO_TCP_IFNAME": "ens3",
+            },
         )
-        variant.roles.server.env = {
-            "NCCL_IB_HCA": "ionic_0,ionic_1",
-            "NCCL_SOCKET_IFNAME": "ens3",
-            "GLOO_SOCKET_IFNAME": "ens3",
-            "GLOO_TCP_IFNAME": "ens3",
-        }
         job = AtomJob(
             orch=orch,
             variant=variant,
@@ -994,11 +916,10 @@ class TestATOMAtomBuildServerCmd(unittest.TestCase):
         orch = FakeOrch(hosts=["10.32.80.112", "10.32.80.113"])
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(
+            variant=make_variant(
                 driver="vllm_atom",
-                nnodes="2",
-                pipeline_parallel_size="2",
-                master_addr="10.32.80.112",
+                nnodes=2,
+                pp=2,
                 ib_netdev="auto",
                 ib_hca_devices="auto",
             ),
@@ -1054,11 +975,10 @@ class TestATOMAtomIsReady(unittest.TestCase):
         orch = _RecordingOrch(responder=_readiness_responder(exit_code=0))
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(
+            variant=make_variant(
                 driver="vllm_atom",
-                nnodes="2",
-                pipeline_parallel_size="2",
-                master_addr=head,
+                nnodes=2,
+                pp=2,
             ),
             hf_token=FAKE_CRED,
             isl="512",
@@ -1072,15 +992,13 @@ class TestATOMAtomIsReady(unittest.TestCase):
         self.assertTrue(any(hosts == [head] for _cmd, hosts in orch.calls))
 
     def test_multinode_vllm_atom_false_when_head_not_ready(self):
-        head = _RecordingOrch.hosts[0]
         orch = _RecordingOrch(responder=_readiness_responder(exit_code=1))
         job = AtomJob(
             orch=orch,
-            variant=_fake_variant(
+            variant=make_variant(
                 driver="vllm_atom",
-                nnodes="2",
-                pipeline_parallel_size="2",
-                master_addr=head,
+                nnodes=2,
+                pp=2,
             ),
             hf_token=FAKE_CRED,
             isl="512",

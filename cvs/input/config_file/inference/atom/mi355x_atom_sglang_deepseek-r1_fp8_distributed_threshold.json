@@ -100,7 +100,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
     }
@@ -206,7 +206,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
     }
@@ -312,7 +312,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -418,7 +418,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
     }
@@ -524,7 +524,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
     }
@@ -630,7 +630,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -736,7 +736,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 10
     }
@@ -842,7 +842,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 37
     }
@@ -948,7 +948,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -1054,7 +1054,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
     }
@@ -1160,7 +1160,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -1266,7 +1266,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -1372,7 +1372,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 11
     }
@@ -1478,7 +1478,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 39
     }
@@ -1584,7 +1584,7 @@
       "kind": "max",
       "value": 0
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "min",
       "value": 50
     }
@@ -1710,7 +1710,7 @@
       "kind": "max",
       "value": 1000000
     },
-    "scaling.efficiency_pct": {
+    "scaling_efficiency_pct": {
       "kind": "info",
       "value": 0.0
     }
