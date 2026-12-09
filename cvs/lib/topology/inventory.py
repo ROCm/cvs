@@ -229,6 +229,12 @@ def infer_gid_indices(tables_by_node, nics_by_node, override=None):
     NICs disagree still measures, instead of being refused for want of one
     index common to all of them.
 
+    ``override`` is a GID index already validated by
+    ``rdma_gid_lib.normalize_gid_index``, so it is a string of digits or None.
+    It is stored as given: the sysfs path and perftest's ``-x`` both take it
+    as text, and re-coercing it here would hide a caller passing something
+    that never went through that validator.
+
     Returns ``(indices_by_node, errors_by_node)``. A NIC with no usable index
     is absent from ``indices`` and named in ``errors``, so one unreadable NIC
     costs its own measurements and not the run.
@@ -240,7 +246,7 @@ def infer_gid_indices(tables_by_node, nics_by_node, override=None):
         errors[node] = []
         for nic in nics:
             if override is not None:
-                indices[node][nic] = str(override)
+                indices[node][nic] = override
                 continue
             index, failures = rdma_gid_lib.select_common_gid_index(tables_by_node, {node: [nic]})
             if index is not None:
