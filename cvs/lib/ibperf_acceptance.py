@@ -67,4 +67,22 @@ def keep_peak(best, per_node):
     return merged
 
 
-__all__ = ['keep_peak', 'path_slice_s', 'swapped_pairs', 'time_boxed_pairs']
+def peak_range(results_by_size, qp_count):
+    """Return ``(instances, lowest peak, highest peak)`` in Gbps for one QP count, or None without readable bw.
+
+    ``results_by_size`` is ``{msg_size: {qp_count: {node: {instance: {'bw': ...}}}}}``. Each GPU instance's
+    peak is its highest bw over every size; the range spans those peaks.
+    """
+    peaks = {}
+    for per_qp in (results_by_size or {}).values():
+        for node, instances in ((per_qp or {}).get(qp_count) or {}).items():
+            for instance, result in instances.items():
+                bw = _bw(result)
+                if math.isfinite(bw) and bw > peaks.get((node, instance), -math.inf):
+                    peaks[(node, instance)] = bw
+    if not peaks:
+        return None
+    return len(peaks), min(peaks.values()), max(peaks.values())
+
+
+__all__ = ['keep_peak', 'path_slice_s', 'peak_range', 'swapped_pairs', 'time_boxed_pairs']

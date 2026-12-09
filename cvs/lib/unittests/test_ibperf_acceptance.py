@@ -85,5 +85,20 @@ class TestKeepPeak(unittest.TestCase):
         self.assertEqual(ia.keep_peak(None, None), {})
 
 
+class TestPeakRange(unittest.TestCase):
+    def test_range_over_instance_peaks_for_one_qp(self):
+        results = {
+            2: {'1': {'n1': {0: {'bw': '100'}, 1: {'bw': '700'}}}, '8': {'n1': {0: {'bw': '999'}}}},
+            8388608: {'1': {'n1': {0: {'bw': '760'}, 1: {'bw': '650'}}, 'n2': {0: {'bw': 'nan'}}}},
+        }
+        self.assertEqual(ia.peak_range(results, '1'), (2, 700.0, 760.0))
+        self.assertEqual(ia.peak_range(results, '8'), (1, 999.0, 999.0))
+
+    def test_none_without_readable_bw(self):
+        self.assertIsNone(ia.peak_range({2: {'1': {'n1': {0: {'bw': None}}}}}, '1'))
+        self.assertIsNone(ia.peak_range({}, '1'))
+        self.assertIsNone(ia.peak_range({2: {'8': {}}}, '1'))
+
+
 if __name__ == '__main__':
     unittest.main()

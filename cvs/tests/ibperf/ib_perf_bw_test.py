@@ -254,6 +254,7 @@ def _run_perf_sweep(
     verify = _verify_enabled(config_dict)
     for sweep, (pairs, swapped) in enumerate(_sweep_plan(config_dict, perf_test, path_type, node_pairs)):
         roles = ' roles swapped' if swapped else ''
+        log.info('%s on %s: sweep %d%s', perf_test, path_type, sweep, roles)
         for msg_size in [None] if sweep_mode == 'all' else config_dict['msg_size_list']:
             label = 'all message sizes' if msg_size is None else msg_size
             for qp_count in qp_counts:
@@ -333,6 +334,19 @@ def test_ib_bw_perf(
         record,
         verify_size,
     )
+    # Logged as each case ends, so an interrupted run keeps the peaks it already measured.
+    for qp_count in config_dict['qp_count_list']:
+        span = ibperf_acceptance.peak_range(results, qp_count)
+        if span:
+            log.info(
+                '%s on %s qp=%s: peak %.2f to %.2f Gbps across %d GPU instances',
+                bw_test,
+                path_type,
+                qp_count,
+                span[1],
+                span[2],
+                span[0],
+            )
     if _verify_enabled(config_dict) and bw_test == 'ib_write_bw':
         _gate_path_bars(orch, bw_test, path_type, config_dict, setup, results, cvs_results_dict, ibperf_variant_config)
 

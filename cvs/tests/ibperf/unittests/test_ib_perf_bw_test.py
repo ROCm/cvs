@@ -480,6 +480,16 @@ class TestPathAwareBwTest(unittest.TestCase):
         )
         self.assertEqual([v['ok'] for gate in results['_ibperf']['gates'].values() for v in gate], [True])
 
+    def test_logs_each_sweep_and_the_peak_range(self, linux_utils, *_):
+        self._linux(linux_utils)
+        self.lib.run_ib_perf_bw_test.return_value = {8388608: {'n1': {0: {'bw': '381.5', 'pps': '1'}}}}
+        with self.assertLogs(ib_perf_bw_test.log, level='INFO') as logs:
+            self._call({'sweep_mode': 'all', 'qp_count_list': ['1']}, 'loopback')
+        self.assertIn('ib_write_bw on loopback: sweep 0', '\n'.join(logs.output))
+        self.assertIn(
+            'ib_write_bw on loopback qp=1: peak 381.50 to 381.50 Gbps across 1 GPU instances', '\n'.join(logs.output)
+        )
+
     def test_path_bar_gates_ib_write_bw_on_the_peak_across_sizes(self, linux_utils, *_):
         self._linux(linux_utils)
         self.lib.get_instance_link_speeds.return_value = {'n1': {0: 400000}}
