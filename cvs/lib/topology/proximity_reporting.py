@@ -21,15 +21,25 @@ UNIT = 'estimated switches'
 BEST_SWITCHES = 1
 
 
-def _cell_hover(result, left, right):
-    """Latency and its distance from the baseline, for one node pair's cell."""
-    baseline = result.get('baseline_us')
-    best = None
+def _best_latency_by_node_pair(result):
+    """Fastest measured latency between each node pair, in one pass.
+
+    Built once for the whole grid. Scanning every measured pair per cell made
+    the grid O(nodes^2 x pairs), which on a 256-node cluster is millions of
+    comparisons to render a table.
+    """
+    best = {}
     for (src, dst), latency in (result.get('latency_by_pair') or {}).items():
-        if {src[0], dst[0]} != {left, right}:
+        if src[0] == dst[0]:
             continue
-        if best is None or latency < best:
-            best = latency
+        key = tuple(sorted((src[0], dst[0])))
+        if key not in best or latency < best[key]:
+            best[key] = latency
+    return best
+
+
+def _cell_hover(baseline, best):
+    """Latency and its distance from the baseline, for one node pair's cell."""
     if best is None:
         return ''
     if baseline is None:
@@ -43,6 +53,8 @@ def node_grid(result):
     nodes = sorted({node for pair in hops for node in pair})
     if not nodes:
         return None
+    baseline = result.get('baseline_us')
+    best_latency = _best_latency_by_node_pair(result)
     values = []
     hover = []
     for left in nodes:
@@ -55,9 +67,10 @@ def node_grid(result):
                 value_row.append(None)
                 hover_row.append('')
                 continue
-            entry = hops.get(tuple(sorted((left, right))))
+            key = tuple(sorted((left, right)))
+            entry = hops.get(key)
             value_row.append(None if entry is None else entry['switches'])
-            hover_row.append('' if entry is None else _cell_hover(result, left, right))
+            hover_row.append('' if entry is None else _cell_hover(baseline, best_latency.get(key)))
         values.append(value_row)
         hover.append(hover_row)
     return build_heatmap(
