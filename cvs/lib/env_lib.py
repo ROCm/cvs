@@ -120,7 +120,13 @@ def redact_secrets(text):
 # ``export <name>=value`` requires it bare -- so anything outside this charset is
 # shell syntax rather than data: a key of ``X; rm -rf /`` would otherwise run the
 # rm on every node, because this prefix is prepended to every remote command.
-ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#
+# \A and \Z rather than ^ and $, because ``$`` also matches immediately BEFORE a
+# final newline: an anchored ``$`` pattern accepts "FOO\n" under re.match, which
+# is the hole that made the first version of this check useless. The TransferBench
+# callers share this constant, so it has to hold whichever matcher they reach for
+# instead of depending on every one of them picking fullmatch.
+ENV_VAR_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def env_var_problem(key, value):
@@ -212,6 +218,6 @@ def build_env_prefix(env_vars):
 
         # Case 3: Treat as a literal value (fully quoted)
         else:
-            exports.append(f"export {key}={shlex.quote(str(value))}")
+            exports.append(f"export {key}={shlex.quote(value)}")
 
     return " ; ".join(exports)

@@ -11,6 +11,7 @@ import re
 import pytest
 
 from cvs.lib import globals, transferbench_rundeck
+from cvs.lib.env_lib import ENV_VAR_NAME_RE
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.utils_lib import *
 from cvs.lib.transferbench.tool import (
@@ -23,7 +24,6 @@ from cvs.lib.transferbench.tool import (
 
 log = globals.log
 
-_ENV_VAR_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _TB_NUMA_ABORT_HINT = (
     "If the run aborted enumerating sparse NUMA CPU endpoints, set "
     "transferbench.num_cpu_devices or transferbench.env.NUM_CPU_DEVICES to the "
@@ -62,7 +62,7 @@ def _validate_tb_env(env_vars):
         raise ValueError('transferbench.env must be a mapping of environment variable names to values')
     normalized = {}
     for key, value in env_vars.items():
-        if not isinstance(key, str) or not _ENV_VAR_NAME_RE.fullmatch(key):
+        if not isinstance(key, str) or not ENV_VAR_NAME_RE.fullmatch(key):
             raise ValueError(f'Invalid environment variable name in transferbench.env: {key!r}')
         if value is None:
             raise ValueError(f'transferbench.env[{key!r}] must not be null')
