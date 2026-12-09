@@ -295,6 +295,9 @@ def test_nic_bandwidth(orch, topology_inventory, topology_state, config_dict, cl
             fail_test(f'CVS_TOPO_NICS matched no usable NIC on any node (left out {len(out_of_scope)} node(s))')
 
         matrix, pairs, problems, flags = {}, [], [], {}
+        # Bound before the run so the finally below can read it whatever happens:
+        # run_matrix can raise, and the records are most worth publishing then.
+        measured = set()
         attempted = len(by_node) >= 2
         try:
             if attempted:
@@ -339,12 +342,8 @@ def test_nic_bandwidth(orch, topology_inventory, topology_state, config_dict, cl
                 # Only where a measurement was actually started. Too few
                 # nodes to pair is not an incomplete measurement, and saying
                 # so would fail a node the run never had anything to ask of.
-                # Recomputed from the matrix rather than reusing the name
-                # bound above: run_matrix may have raised before it existed,
-                # and a NameError here would replace that error.
                 if attempted:
-                    done = {src[0] for src in matrix} | {dst[0] for row in matrix.values() for dst in row}
-                    for node in sorted(set(by_node) - set(node_failures) - done):
+                    for node in sorted(set(by_node) - set(node_failures) - measured):
                         node_failures.setdefault(node, ['the measurement did not complete'])
                 topology_state['nic_bandwidth'] = {
                     'matrix': matrix,
