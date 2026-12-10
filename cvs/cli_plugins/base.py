@@ -1,5 +1,7 @@
+import difflib
 import sys
 
+from cvs.cli_plugins.output import Printer
 from cvs.core.feature.status import STATUSES, STATUS_SWITCHES, cli_status_enabled
 
 
@@ -67,6 +69,17 @@ def parse_selector(text, keys):
             raise ValueError(f"--selector: {key} given twice")
         selected[key] = value.lower()
     return selected
+
+
+def check_selector_value(key, value, known):
+    """Raise ValueError when ``value`` is not one of ``known``, naming the closest known value."""
+    if value in known:
+        return
+    close = difflib.get_close_matches(value, known, n=1)
+    hint = f"; did you mean {close[0]}?" if close else ""
+    shown = Printer.shorten(known)
+    more = "; --show-selectors lists them all" if shown != ",".join(known) else ""
+    raise ValueError(f"unknown {key} {value!r}{hint} (known: {shown}{more})")
 
 
 class SubcommandPlugin(CliStatusMixin):

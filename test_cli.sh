@@ -69,10 +69,12 @@ run_test "cvs list" "$CVS list"
 run_test "cvs list -o wide" "$CVS list -o wide | grep -q '^PACKAGE'"
 run_test "cvs list -o json" "$CVS list -o json | python3 -c 'import json, sys; assert json.load(sys.stdin)[\"suites\"]'"
 run_test "cvs list -o yaml" "$CVS list -o yaml | grep -q '^suites:'"
-run_test "cvs list -l platform=mi300x" "$CVS list -l platform=mi300x | grep -q '•'"
+run_test "cvs list -l platform=mi300x" "$CVS list -l platform=mi300x | head -1 | grep -q '^PACKAGE'"
 run_test "cvs list -l scheduler=baremetal -o wide" "$CVS list -l scheduler=baremetal -o wide | grep -q '^PACKAGE'"
 run_test "cvs list rvs_cvs -o json" "$CVS list rvs_cvs -o json | python3 -c 'import json, sys; assert json.load(sys.stdin)[\"suites\"][0][\"tests\"]'"
 run_test "cvs list -l unknown platform fails" "! $CVS list -l platform=mi999x"
+run_test "cvs list -l category=inference" "$CVS list -l category=inference -o wide | grep -q vllm_single"
+run_test "cvs list --show-selectors" "$CVS list --show-selectors | grep -q '^category'"
 
 # Test: cvs list <test_name> for each test suite
 echo "Testing: cvs list <test_name> for each test suite"
@@ -97,6 +99,9 @@ run_test "cvs config list -o wide" "$CVS config list -o wide | head -1 | grep -q
 run_test "cvs config list -l suite=rccl_perf -o json" "$CVS config list -l suite=rccl_perf -o json | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"configs\"]'"
 run_test "cvs config list -o yaml" "$CVS config list health -o yaml | grep -q '^configs:'"
 run_test "cvs config list -l unknown suite fails" "! $CVS config list -l suite=no_such_suite"
+run_test "cvs config list -l unknown model suggests one" "$CVS config list -l model=gpt-oss-120 2>&1 | grep -q 'did you mean gpt-oss-120b'"
+run_test "cvs config list -l model=gpt-oss-120b" "$CVS config list -l model=gpt-oss-120b | grep -q '\.json'"
+run_test "cvs config list --show-selectors -o json" "$CVS config list --show-selectors -o json | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"selectors\"]'"
 run_test "cvs config copy -l platform=mi300x" "rm -rf /tmp/cvs_cli_config_copy_\$\$ && $CVS config copy -l platform=mi300x --output /tmp/cvs_cli_config_copy_\$\$ && rm -rf /tmp/cvs_cli_config_copy_\$\$"
 
 # Test: cvs copy-config --list
