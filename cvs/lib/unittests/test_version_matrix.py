@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from cvs.lib import version_matrix as vm
 
@@ -158,6 +158,40 @@ class TestInventoryParse(unittest.TestCase):
         self.assertEqual(inventory['bmc'], vm.DENIED)
         self.assertEqual(inventory['bios'], vm.NA)
         self.assertEqual(inventory['os'], vm.UNAVAILABLE)
+
+    def test_only_a_refusal_is_denied(self):
+        denied = (
+            'sudo: a password is required',
+            'sudo: a terminal is required to read the password',
+            'sudo: sorry, you must have a tty to run sudo',
+            'admin is not in the sudoers file',
+            'netlink error: Operation not permitted',
+            'ethtool: Permission denied',
+        )
+        unavailable = (
+            'Operation not supported',
+            'Input/output error',
+            'Cannot get module EEPROM information: No such device',
+            'sudo: afmctl: command not found',
+            'ipmitool: no such file or directory',
+            '',
+        )
+        for text in denied:
+            with self.subTest(text=text):
+                self.assertEqual(vm._section_sentinel(f'CVS_CMD_DENIED {text}'), vm.DENIED)
+        for text in unavailable:
+            with self.subTest(text=text):
+                self.assertEqual(vm._section_sentinel(f'CVS_CMD_DENIED {text}'), vm.UNAVAILABLE)
+
+    def test_a_list_is_not_a_sentinel(self):
+        self.assertFalse(vm.is_sentinel(['0.14.15', '0.14.16']))
+        self.assertFalse(vm.is_sentinel(None))
+        self.assertTrue(vm.is_sentinel(vm.DENIED))
+
+    def test_os_release_is_read_in_a_subshell(self):
+        script = vm.build_inventory_script([])
+        self.assertIn('( . /etc/os-release;', script)
+        self.assertNotIn('\n  . /etc/os-release\n', script)
 
     def test_bmc_firmware_revision(self):
         text = 'Firmware Revision         : 1.11\nManufacturer Name         : Supermicro\n'
@@ -315,6 +349,47 @@ class TestDrift(unittest.TestCase):
         self.assertEqual(grouped['nodes']['n2']['status'], 'fail')
         self.assertEqual(grouped['nodes']['n3']['status'], 'fail')
 
+    def test_devices_that_are_all_unreadable_for_one_reason_do_not_drift(self):
+        for kind in ('transceiver', 'nic'):
+            with self.subTest(kind=kind):
+                denied = {'eth0': vm.DENIED, 'eth1': vm.DENIED}
+                result = vm.evaluate_drift({'n1': _node(**{kind: denied}), 'n2': _node(**{kind: denied})}, 'n1')
+                self.assertEqual({info['status'] for info in result['nodes'].values()}, {'pass'})
+                self.assertEqual(result['messages'], [])
+
+    def test_unreadable_devices_that_differ_or_sit_beside_readable_ones_drift(self):
+        nic = _node()['nic']['eth0']
+        transceiver = _node()['transceiver']['eth0']
+        cases = {
+            'transceiver': (
+                {'eth0': vm.DENIED, 'eth1': vm.UNAVAILABLE},
+                {'eth0': transceiver, 'eth1': vm.DENIED},
+            ),
+            'nic': (
+                {'eth0': vm.UNAVAILABLE, 'eth1': vm.DENIED},
+                {'eth0': nic, 'eth1': vm.UNAVAILABLE},
+            ),
+        }
+        for kind, (mixed_reasons, partial) in cases.items():
+            for label, group in (('mixed reasons', mixed_reasons), ('partly readable', partial)):
+                with self.subTest(kind=kind, case=label):
+                    result = vm.evaluate_drift({'n1': _node(**{kind: group})}, 'n1')
+                    self.assertEqual(result['nodes']['n1']['status'], 'fail')
+                    self.assertIn(f'{kind} differs across devices', result['messages'][0])
+
+    def test_a_node_whose_devices_are_all_denied_still_differs_from_one_that_is_readable(self):
+        result = vm.evaluate_drift(
+            {'n1': _node(transceiver={'eth0': vm.DENIED}), 'n2': _node()},
+            'n1',
+        )
+        self.assertEqual(result['nodes']['n1']['status'], 'pass')
+        self.assertEqual(result['nodes']['n2']['status'], 'fail')
+
+    def test_ifoe_firmware_that_differs_between_devices_drifts_without_raising(self):
+        result = vm.evaluate_drift({'n1': _node(ifoe_fw=['0.14.15', '0.14.16'])}, 'n1')
+        self.assertEqual(result['nodes']['n1']['status'], 'fail')
+        self.assertIn('ifoe_fw differs across devices (0.14.15, 0.14.16)', result['messages'][0])
+
     def test_devices_on_one_node_must_agree(self):
         firmware = {
             '0': {'PLDM_BUNDLE': '01.26.01.03'},
@@ -421,6 +496,44 @@ class TestCompliance(unittest.TestCase):
         self.assertEqual(vm.evaluate_compliance({'n1': _node()}, by_status)['nodes']['n1']['bkc_id'], 'APP')
         by_order = _matrix([earlier, later])
         self.assertEqual(vm.evaluate_compliance({'n1': _node()}, by_order)['nodes']['n1']['bkc_id'], 'EARLY')
+
+    def test_a_full_match_beats_a_larger_row_the_node_only_nearly_matches(self):
+        nearly = _approved_components()
+        nearly['bios'] = ['9.9']
+        big = _row('BIG', components=nearly)
+        small = _row('SMALL', components={'bios': ['2.0a']})
+        for rows in ([big, small], [small, big]):
+            verdict = vm.evaluate_compliance({'n1': _node()}, _matrix(rows))['nodes']['n1']
+            self.assertEqual(verdict['verdict'], 'Compliant')
+            self.assertEqual(verdict['bkc_id'], 'SMALL')
+            self.assertFalse(verdict['fails'])
+
+    def test_a_smaller_approved_full_match_beats_a_larger_deprecated_one(self):
+        deprecated = _row('DEP', status='deprecated', components=_approved_components())
+        approved = _row('APP', components={'bios': ['2.0a']})
+        for rows in ([deprecated, approved], [approved, deprecated]):
+            verdict = vm.evaluate_compliance({'n1': _node()}, _matrix(rows))['nodes']['n1']
+            self.assertEqual(verdict['verdict'], 'Compliant')
+            self.assertEqual(verdict['bkc_id'], 'APP')
+
+    def test_without_a_full_match_the_row_with_fewest_misses_is_the_closest(self):
+        one_miss = _row('ONE', components={'bios': ['9.9'], 'rocm': ['7.14.1'], 'os': ['Ubuntu 22.04.5 LTS']})
+        two_misses = _row('TWO', components={**_approved_components(), 'bios': ['9.9'], 'rocm': ['9.9.9']})
+        for rows in ([one_miss, two_misses], [two_misses, one_miss]):
+            verdict = vm.evaluate_compliance({'n1': _node()}, _matrix(rows))['nodes']['n1']
+            self.assertEqual(verdict['verdict'], 'Not compliant')
+            self.assertEqual(verdict['bkc_id'], 'ONE')
+
+    def test_ifoe_firmware_from_several_devices_is_scored_without_raising(self):
+        both = _matrix([_row('BKC-A', components={'ifoe_fw': ['0.14.15', '0.14.16']})])
+        one = _matrix([_row('BKC-A', components={'ifoe_fw': ['0.14.15']})])
+        node = _node(ifoe_fw=['0.14.15', '0.14.16'])
+        listed = vm.evaluate_compliance({'n1': node}, both)['nodes']['n1']
+        self.assertEqual(listed['verdict'], 'Compliant')
+        self.assertTrue(any(item['kind'] == 'warn' and 'ifoe_fw' in item['message'] for item in listed['items']))
+        unlisted = vm.evaluate_compliance({'n1': node}, one)['nodes']['n1']
+        self.assertEqual(unlisted['verdict'], 'Not compliant')
+        self.assertIn('ifoe_fw: 0.14.16 (approved: 0.14.15)', unlisted['items'][0]['message'])
 
     def test_bios_and_bmc_are_scoped_to_the_vendor_and_board(self):
         supermicro = _flat(
@@ -705,7 +818,7 @@ class TestMatrixValidation(unittest.TestCase):
         self.assertEqual(list(mi4['skus']), ['MI455X'])
         self.assertEqual(mi4['bkcs'][0]['ifoe_fw'], [])
         self.assertEqual(mi4['bkcs'][0]['ifoe_kmod'], [])
-        self.assertNotIn('MI325X', json.dumps(mi4))
+        self.assertNotIn('mi325', json.dumps(mi4).lower())
         with self.assertRaises(vm.MatrixError):
             vm.load_matrix(_SAMPLE_DIR / 'mi4xx.json')
         self.assertEqual(mi3['schema_version'], '')
@@ -762,6 +875,26 @@ class TestMatrixValidation(unittest.TestCase):
         self.assertEqual(matrix['bkcs'][0]['bkc_id'], 'BKC-A')
         self.assertEqual(label, path)
 
+    def test_a_home_relative_path_is_expanded(self):
+        with tempfile.TemporaryDirectory() as home:
+            with open(os.path.join(home, 'site_matrix.json'), 'w', encoding='utf-8') as handle:
+                json.dump(
+                    {'schema_version': 1, 'platform': 'mi325', 'skus': _SKU, 'bkcs': [_flat('BKC-A', rocm=['7.14.1'])]},
+                    handle,
+                )
+            with open(os.path.join(home, 'expected.json'), 'w', encoding='utf-8') as handle:
+                json.dump({'expected': {'bios_version': '2.0a'}}, handle)
+            with patch.dict(os.environ, {'HOME': home}):
+                matrix, _label = vm.load_configured_matrix({'version_matrix_file': '~/site_matrix.json'})
+                document, _path = vm.load_golden_config({'expected_values_file': '~/expected.json'})
+        self.assertEqual(matrix['bkcs'][0]['bkc_id'], 'BKC-A')
+        self.assertEqual([item['key'] for item in vm.golden_checks(document)], ['bios'])
+
+    def test_a_missing_file_is_named_as_given(self):
+        with self.assertRaises(vm.MatrixError) as caught:
+            vm.load_matrix('/nonexistent/matrix.json')
+        self.assertIn('file not found', str(caught.exception))
+
     def test_blank_golden_path_loads_nothing(self):
         document, path = vm.load_golden_config({'expected_values_file': '  '})
         self.assertIsNone(document)
@@ -770,14 +903,39 @@ class TestMatrixValidation(unittest.TestCase):
         self.assertEqual(vm.golden_env_names(document), [])
         self.assertEqual(vm.evaluate_golden({'n1': _node()}, [])['skipped'], 'no expected values set')
 
-    def test_packaged_golden_template_loads(self):
-        document, _path = vm.load_golden_config({'expected_values_file': str(_SAMPLE_DIR / 'expected_values.json')})
-        checks = vm.golden_checks(document)
-        keys = {item['key'] for item in checks}
-        self.assertIn('bios', keys)
-        self.assertIn('gpu_fw.VCN', keys)
-        self.assertNotIn('env.ROCM_PATH', keys)
-        self.assertFalse(any(key.startswith('env.') for key in keys))
+    def test_packaged_golden_template_is_blank_and_checks_nothing(self):
+        path = _SAMPLE_DIR / 'expected_values.json'
+        document, _path = vm.load_golden_config({'expected_values_file': str(path)})
+        self.assertEqual(vm.golden_checks(document), [])
+        self.assertEqual(vm.golden_env_names(document), [])
+        self.assertEqual(vm.evaluate_golden({'n1': _node()}, [])['skipped'], 'no expected values set')
+
+        def filled(value):
+            if isinstance(value, dict):
+                return any(filled(item) for key, item in value.items() if not key.startswith('_'))
+            return value not in ('', None)
+
+        self.assertFalse(filled(json.loads(path.read_text())['expected']))
+
+    def test_packaged_golden_template_has_an_example_for_every_value(self):
+        expected = json.loads((_SAMPLE_DIR / 'expected_values.json').read_text())['expected']
+
+        def missing(section, prefix=''):
+            for key, value in section.items():
+                if key.startswith('_'):
+                    continue
+                if isinstance(value, dict):
+                    yield from missing(value, f'{prefix}{key}.')
+                elif f'_example_{key}' not in section and key not in ('required_env',):
+                    yield f'{prefix}{key}'
+
+        self.assertEqual(list(missing(expected)), [])
+
+    def test_mi4xx_example_sku_match_is_valid_once_uncommented(self):
+        mi4 = json.loads((_SAMPLE_DIR / 'mi4xx.json').read_text())
+        match = mi4['skus']['MI455X']['_example_match']
+        document = {'schema_version': 1, 'platform': 'mi455', 'skus': {'MI455X': {'match': match}}, 'bkcs': []}
+        self.assertEqual(vm.validate_matrix(document, 'fixture')['skus']['MI455X']['match'], match)
 
     def test_set_golden_value_fails_only_that_key(self):
         document = vm.validate_golden(
@@ -947,6 +1105,51 @@ class TestReport(unittest.TestCase):
                 ('FAIL', 'Unreachable: 1 node(s) not compared: n3'),
             ],
         )
+
+    def test_nothing_reachable_is_a_failure_not_a_pass(self):
+        matrix = _matrix([_row('BKC-A', components=_approved_components())])
+        checks = [{'key': 'bios', 'kind': 'scalar', 'approved': ['2.0a']}]
+        run = {
+            'inventories': {'n1': {}, 'n2': {}},
+            'sudo': {'n1': False, 'n2': False},
+            'matrix': matrix,
+            'drift': vm.drift_without_reference([], 'n1'),
+            'compliance': vm.evaluate_compliance({}, matrix),
+            'golden': vm.evaluate_golden({}, checks),
+            'enforce': False,
+            'unreachable': {'n1': 'refused', 'n2': 'refused'},
+        }
+        lines = vm.terminal_summary_lines(run)
+        self.assertEqual(
+            lines,
+            [
+                ('FAIL', 'Version drift: no reachable node to compare (reference n1)'),
+                ('FAIL', 'Version matrix: no reachable node to compare'),
+                ('FAIL', 'Expected values: no reachable node to compare'),
+                ('FAIL', 'Unreachable: 2 node(s) not compared: n1, n2'),
+            ],
+        )
+        page = vm.render_version_page(run)
+        self.assertNotIn('class="pass"', page)
+        self.assertNotIn('0 node(s)', page)
+        for title in ('Drift', 'Version matrix', 'Expected values'):
+            self.assertIn(f'<strong>{title}: FAIL</strong> · no reachable node to compare', page)
+
+    def test_ifoe_firmware_from_several_devices_does_not_break_the_page(self):
+        node = _node(ifoe_fw=['0.14.15', '0.14.16'])
+        matrix = _matrix([_row('BKC-A', components={'bios': ['2.0a']})])
+        page = vm.render_version_page(
+            {
+                'inventories': {'n1': node},
+                'sudo': {'n1': True},
+                'matrix': matrix,
+                'drift': vm.evaluate_drift({'n1': node}, 'n1'),
+                'compliance': vm.evaluate_compliance({'n1': node}, matrix),
+                'golden': {'skipped': 'expected_values_file not set', 'nodes': {}, 'messages': []},
+                'enforce': True,
+            }
+        )
+        self.assertIn('0.14.15, 0.14.16', page)
 
     def test_page_states_the_drift_verdict(self):
         def page_for(inventories):
