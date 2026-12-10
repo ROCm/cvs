@@ -1043,8 +1043,9 @@ class TestChecksAndModes(_Case):
         )
         niah_thresholds = copy.deepcopy(NEW_THRESHOLDS)
         niah_thresholds["accuracy"]["custom_eval"] = {"a": {"pass_rate": {"kind": "min", "value": 0.9}}}
-        with self.assertRaisesRegex(ConfigError, r"not implemented for SGLang: thresholds accuracy\.custom_eval;"):
-            self.load(_new_config(), mode="single", thresholds=niah_thresholds)
+        single = self.load(_new_config(), mode="single", thresholds=niah_thresholds)
+        self.assertEqual(list(single.accuracy.custom_eval), [])
+        self.assertEqual(loader.acc_cells_for_variant(single), [])
         self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
 
     def test_config_wide_settings_in_sweeps_fail_at_load(self):
