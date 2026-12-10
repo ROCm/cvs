@@ -298,5 +298,22 @@ class TestCtrlCAfterAStep(ExecuteCase):
         self.assertTrue(all(r.status == ex.NOT_RUN for r in execution.records[1:]))
 
 
+class TestSpurSteps(ExecuteCase):
+    def test_unnamed_steps_are_described_by_their_job(self):
+        class SpurTarget(FakeTarget):
+            def step_name(self, name):
+                return None
+
+            def step_prefix(self, name, gpus=True):
+                return ['spur', 'run', '--overlap']
+
+        fake = FakeCvsRun()
+        with mock.patch.object(ex, 'run_cvs', side_effect=fake), redirect_stdout(io.StringIO()) as out:
+            execution = ex.execute_plan(self.plan, self.attempt, None, target=SpurTarget())
+        self.assertTrue(all(r.step is None and r.status == ex.PASSED for r in execution.records))
+        self.assertIn('(installer, a step of job 4813)', out.getvalue())
+        self.assertEqual(fake.launches[0]['prefix'], ['spur', 'run', '--overlap'])
+
+
 if __name__ == '__main__':
     unittest.main()
