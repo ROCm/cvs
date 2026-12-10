@@ -278,6 +278,7 @@ class TestShippedConfigs(unittest.TestCase):
                     warnings.simplefilter("always")
                     loaded = loader.load_variant(write_filled_config(path, tmp), CLUSTER, mode)
                 self.assertEqual(len([w for w in caught if issubclass(w.category, FutureWarning)]), 1)
+                self.assertEqual(loader.resolve_old_sglang_keys(json.loads(path.read_text()), mode)[1], None)
                 self.assertEqual(loaded.server_params.ep, "v4_flash_distributed" in path.name)
                 if mode == "disaggregated":
                     named = "mori" if path.name.startswith("mi3xx_") else "mooncake"
