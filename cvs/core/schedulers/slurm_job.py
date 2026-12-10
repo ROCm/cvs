@@ -40,7 +40,8 @@ class JobGone(JobError):
 class Job:
     """One Slurm job: its state, owner, nodes, GPUs per node and time left."""
 
-    def __init__(self, job_id, state, user, nodes, gpus_per_node=0, time_left=None, gpu_counts=()):
+    def __init__(self, job_id, state, user, nodes, gpus_per_node=0, time_left=None, gpu_counts=(), kind='Slurm'):
+        self.kind = kind
         self.job_id = str(job_id)
         self.state = state
         self.user = user
@@ -60,7 +61,7 @@ class Job:
     def describe(self):
         gpus = f', {self.gpus_per_node} GPUs per node' if self.gpus_per_node else ''
         left = '' if self.time_left is None else f', {format_seconds(self.time_left)} left'
-        return f'Slurm job {self.job_id}: {self.node_count} nodes ({", ".join(self.nodes)}){gpus}{left}'
+        return f'{self.kind} job {self.job_id}: {self.node_count} nodes ({", ".join(self.nodes)}){gpus}{left}'
 
 
 def format_seconds(seconds):
