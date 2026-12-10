@@ -189,6 +189,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         self.assertIn(f"mkdir -m 700 {job.stage_dir}", command)
         self.assertIn(f"mkdir {job.stage_dir}/vision_tasks", command)
         self.assertNotIn("mkdir -p " + job.stage_dir, command)
+        runtime_command, *module_commands = module_commands
+        self.assertTrue(runtime_command.endswith(f"> {job.stage_dir}/training_runtime.py"), runtime_command)
         self.assertEqual(len(module_commands), len(modules))
         for name, module_command in zip(modules, module_commands):
             self.assertTrue(module_command.endswith(f"> {job.stage_dir}/vision_tasks/{name}"), module_command)

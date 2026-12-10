@@ -163,7 +163,8 @@ def _load_benchmark_without_torch():
     suite whether or not PyTorch is installed. The stand-ins are scoped to the import.
     """
     path = Path(__file__).resolve().parents[1] / "benchmark.py"
-    with torchless_modules():
+    common = Path(__file__).resolve().parents[2] / "pytorch_common"
+    with torchless_modules(), mock.patch.object(sys, "path", [str(common), *sys.path]):
         spec = importlib.util.spec_from_file_location("_benchmark_without_torch", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
