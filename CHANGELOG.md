@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cvs list -l` and `cvs config list -l` filter suites and sample configs by platform, scheduler, suite or model, and show each suite's support status; beta and preview suites need `CVS_BETA=1` or `CVS_PREVIEW=1`. See the CLI reference.
+- `cvs config copy -l` copies the sample configs for a suite, GPU or model, with their threshold files.
 - Platform `host_configs_cvs` adds the `test_host_kernel_params`, `test_host_os_tuning` and `test_host_persistent_env` host readiness tests. They read new optional `host.kernel_params`, `host.os_tuning` and `host.env` sections in the platform config, and a missing or disabled section skips its test. Existing configs run unchanged. See the platform configuration reference.
 - PyTorch Vision training suites `pytorch_vision_single` and `pytorch_vision_distributed` run eleven vision workloads (W1 to W11), from ResNet-50 classification to Qwen2.5-VL fine-tuning, on one node or across nodes. Configs are under `cvs/input/config_file/training/pytorch_vision/` and image recipes under `build_tools/pytorch_vision/`; `training.harness`, `training.task` and `training.task_options` select the workload. See the PyTorch Vision configuration reference.
 - The GPU metric poll records `gpu.max_used_vram`, the largest single-device used memory per poll (see `cvs/lib/utils/docs/gpu-metrics.md`), for suites that report per-GPU peak memory.
@@ -31,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preflight `connectivity_check.ifoe.aifm_mode` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
 
 ### Changed
+
+- `cvs run` stops when the suite is unsupported on the GPU or scheduler it runs on, or needs `CVS_BETA=1` or `CVS_PREVIEW=1`. Set `CVS_SUITE_GATE=OFF` to run anyway.
 
 - The training loss-curve renderer moved from `cvs/lib/training/jaxmaxtext/utils/loss_curve.py` to `cvs/lib/utils/loss_curve.py` so other training suites can share it; the jaxmaxtext suite imports it from there.
 - `install_rvs` installs RVS from `stable.repo.amd.com` (`amdrocm10-rvs`, under `/opt/rocm/extras-10`) on ROCm 10 or newer. ROCm 7.x keeps the previous repository.
