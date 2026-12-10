@@ -45,6 +45,20 @@ class TestSingleTokenRequest(unittest.TestCase):
         self.assertEqual(body, {"prompt": "hi", "max_tokens": 128, "stream": True})
 
 
+class TestBudgetProblem(unittest.TestCase):
+    def test_a_budget_below_two_is_refused_for_either_field(self):
+        for body in ({"max_tokens": 1}, {"max_tokens": 0}, {"max_completion_tokens": 1}):
+            with self.subTest(body=body):
+                self.assertIn("at least 2", vllm_disagg_proxy.budget_problem(body))
+
+    def test_a_budget_of_two_or_more_passes(self):
+        self.assertIsNone(vllm_disagg_proxy.budget_problem({"max_tokens": 2}))
+        self.assertIsNone(vllm_disagg_proxy.budget_problem({"prompt": "hi"}))
+
+    def test_the_field_the_decode_leg_reads_is_the_one_checked(self):
+        self.assertIsNone(vllm_disagg_proxy.budget_problem({"max_completion_tokens": 8, "max_tokens": 1}))
+
+
 class TestMooncakeRequests(unittest.TestCase):
     def test_prefill_request_parks_the_kv_cache_for_a_remote_decode(self):
         request = vllm_disagg_proxy.mooncake_prefill_request({"prompt": "hi", "max_tokens": 128}, "xfer-1")

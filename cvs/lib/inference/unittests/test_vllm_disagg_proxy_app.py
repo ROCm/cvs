@@ -234,6 +234,16 @@ class TestNixlFlow(ProxyCase):
 
         self.assertEqual((status, payload), (429, b'{"error": "busy"}'))
 
+    async def test_a_budget_of_one_token_is_refused_before_either_instance_is_asked(self):
+        prefill, decode = FakeInstance("prefill"), FakeInstance("decode")
+        client = await self.start(MORIIO, prefill, decode)
+
+        status, _, payload = await self.complete(client, {"prompt": "hi", "max_tokens": 1})
+
+        self.assertEqual(status, 400)
+        self.assertIn(b"max_tokens must be at least 2", payload)
+        self.assertEqual((prefill.requests, decode.requests), ([], []))
+
     async def test_a_body_that_is_not_json_is_a_bad_request(self):
         prefill, decode = FakeInstance("prefill"), FakeInstance("decode")
         client = await self.start(NIXL, prefill, decode)

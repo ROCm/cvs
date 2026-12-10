@@ -155,6 +155,15 @@ def nixl_decode_request(body, prefill_reply):
     return request
 
 
+def budget_problem(body):
+    """A budget below two cannot be served: the MoRIIO decode leg takes one token off it, leaving zero."""
+    field = "max_completion_tokens" if "max_completion_tokens" in body else "max_tokens"
+    budget = body.get(field)
+    if isinstance(budget, int) and budget < 2:
+        return f"{field} must be at least 2 through the disaggregated proxy"
+    return None
+
+
 def moriio_request_id(prefill, decode, unique):
     """The request ID each side parses the peer's handshake address from; ``unique`` is 32 hex digits."""
     return f"___prefill_addr_{prefill['zmq_address']}___decode_addr_{decode['zmq_address']}_{unique}"
@@ -369,6 +378,9 @@ def build_app(connector, prefill_url, decode_url, bootstrap_port=None, registry=
             body = await request.json()
         except ValueError as exc:
             return web.json_response({"error": f"request body is not JSON: {exc}"}, status=400)
+        problem = budget_problem(body)
+        if problem:
+            return web.json_response({"error": problem}, status=400)
         try:
             plan = await make_plan(session, request, body)
         except Unavailable as exc:
