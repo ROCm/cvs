@@ -336,5 +336,25 @@ class TestJobProvenance(TestDetectInJob):
         self.assertIn('did not run on the nodes of job 4813 as checked', str(ctx.exception))
 
 
+class TestNodeFactsFile(unittest.TestCase):
+    def test_found_by_name_or_by_short_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('g38.json', 'g39.cluster.example.json'):
+                open(os.path.join(folder, name), 'w', encoding='utf-8').close()
+            self.assertEqual(os.path.basename(facts_mod._node_facts_file(folder, 'g38')), 'g38.json')
+            self.assertEqual(os.path.basename(facts_mod._node_facts_file(folder, 'g39')), 'g39.cluster.example.json')
+            self.assertEqual(os.path.basename(facts_mod._node_facts_file(folder, 'g38.cluster.example')), 'g38.json')
+            with self.assertRaises(FactsError) as ctx:
+                facts_mod._node_facts_file(folder, 'g40')
+            self.assertIn('wrote no facts for g40; it wrote: g38.json, g39.cluster.example.json', str(ctx.exception))
+
+    def test_two_files_with_the_same_short_name_are_not_guessed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('g38.a.json', 'g38.b.json'):
+                open(os.path.join(folder, name), 'w', encoding='utf-8').close()
+            with self.assertRaises(FactsError):
+                facts_mod._node_facts_file(folder, 'g38')
+
+
 if __name__ == '__main__':
     unittest.main()

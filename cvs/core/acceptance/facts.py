@@ -138,6 +138,23 @@ def _check_provenance(path, data, identity, golden_node, now):
     return {key: prov.get(key) for key in PROVENANCE_KEYS}
 
 
+def _node_facts_file(folder, node):
+    """The facts file the detection step wrote for ``node``.
+
+    A node names its file as the scheduler names it, else by its hostname, which can be the long
+    form of the name the job lists; one file with the same short name is that node's.
+    """
+    path = os.path.join(folder, f'{node}.json')
+    if os.path.isfile(path):
+        return path
+    written = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    short = node.split('.')[0]
+    same = [name for name in written if name.endswith('.json') and name[: -len('.json')].split('.')[0] == short]
+    if len(same) == 1:
+        return os.path.join(folder, same[0])
+    raise FactsError(f'the detection step wrote no facts for {node}; it wrote: {", ".join(written) or "nothing"}')
+
+
 def _detect_in_job(attempt, target, golden_node, workspace_file):
     """Read the facts on every node of the job as one step and save the golden node's file as ``workspace_file``."""
     template = os.path.join(attempt.workspace, TEMPLATE_NAME)
@@ -158,10 +175,7 @@ def _detect_in_job(attempt, target, golden_node, workspace_file):
     if code != 0:
         raise FactsError(f'fact detection failed (exit {code}); see its output above')
     node = golden_node or target.nodes[0]
-    path = os.path.join(folder, f'{node}.json')
-    if not os.path.isfile(path):
-        written = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-        raise FactsError(f'the detection step wrote no facts for {node}; it wrote: {", ".join(written) or "nothing"}')
+    path = _node_facts_file(folder, node)
     _, data = _read_facts(path)
     prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
     if prov.get('node_list_sha256') != target.job.node_list_sha256():
