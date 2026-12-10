@@ -50,10 +50,10 @@ sits beside the config you pass to ``--config_file``:
   SINGLE_DIR=~/input/config_file/inference/atom/single
   mkdir -p "$SINGLE_DIR"
 
-  cvs config copy inference/atom/mi3xx_atom_deepseek-r1_fp8_single.json \
-    --output "$SINGLE_DIR/mi3xx_atom_deepseek-r1_fp8_single.json"
-  cvs config copy inference/atom/mi325x_atom_deepseek-r1_fp8_single_threshold.json \
-    --output "$SINGLE_DIR/mi325x_atom_deepseek-r1_fp8_single_threshold.json"
+  cvs config copy inference/atom/mi3xx_atom_deepseek-r1_fp8_single_perf.json \
+    --output "$SINGLE_DIR/mi3xx_atom_deepseek-r1_fp8_single_perf.json"
+  cvs config copy inference/atom/mi325x_atom_deepseek-r1_fp8_single_perf_threshold.json \
+    --output "$SINGLE_DIR/mi325x_atom_deepseek-r1_fp8_single_perf_threshold.json"
   cvs config copy cluster_file/atom_cluster.json --output ~/input/cluster_file/atom_cluster.json
 
 Config stems use ``mi3xx_*`` (gfx942) or ``mi355x_*`` (gfx950). Threshold
@@ -108,7 +108,7 @@ Single-node W1 (``driver=atom``):
 
   cvs run atom \
     --cluster_file ~/input/cluster_file/atom_cluster.json \
-    --config_file "$SINGLE_DIR/mi3xx_atom_deepseek-r1_fp8_single.json" \
+    --config_file "$SINGLE_DIR/mi3xx_atom_deepseek-r1_fp8_single_perf.json" \
     -vvv
 
 Multinode PP (``driver=vllm_atom``):
@@ -120,11 +120,12 @@ Multinode PP (``driver=vllm_atom``):
     --config_file ~/input/config_file/inference/atom/distributed/mi3xx_atom_vllm_deepseek-r1_fp8_distributed.json \
     --html ~/cvs_results/atom-w1-distributed.html --self-contained-html -vvv
 
-Each config file is one run shape, so there is no profile option. To run
-MTP-3 speculative decode, point ``--config_file`` at a config whose
-``server_params.engine_args`` sets ``method`` to ``mtp`` and
-``num_speculative_tokens`` to ``3``. ``cvs run atom`` fails when the
-``CVS_CONFIG_PROFILE`` variable from an earlier release is still set.
+Each config file is one run shape, so there is no profile option. The native
+single-node DeepSeek-R1, Qwen 3.5 and GLM-5.2 stems ship a ``_perf`` file and
+an ``_mtp3`` file. Point ``--config_file`` at the ``_mtp3`` file, with its own
+threshold file beside it, to run MTP-3 speculative decode. ``cvs run atom``
+fails when the ``CVS_CONFIG_PROFILE`` variable from an earlier release is
+still set.
 
 vLLM and SGLang parity configs live in ``inference/atom/`` (for example
 ``mi3xx_atom_vllm_deepseek-r1_fp8_single.json``) and run with ``cvs run atom``,

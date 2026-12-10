@@ -24,7 +24,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     server_session_key,
 )
 from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS, METRIC_TIER_ORDER
-from cvs.lib.inference.atom.unittests.shipped_configs import load_shipped, shipped_config_paths
+from cvs.lib.inference.atom.unittests.shipped_configs import ATOM_CONFIG_DIR, load_shipped, shipped_config_paths
 from cvs.lib.inference.atom.unittests.atom_variants import make_variant
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS
 
@@ -979,6 +979,33 @@ class TestShippedConfigs(unittest.TestCase):
                 loaded = load_shipped(path.name)
                 self.assertTrue(loaded.runs)
                 self.assertEqual(set(loaded.runs), set(loaded.sweeps))
+
+    def test_no_shipped_config_holds_profiles(self):
+        for path in shipped_config_paths():
+            with self.subTest(config=path.name):
+                body = json.loads(path.read_text(encoding="utf-8"))
+                self.assertNotIn("profiles", body)
+                self.assertNotIn("default_profile", body)
+
+    def test_every_split_profile_config_names_a_threshold_file_for_its_own_profile(self):
+        split = [path for path in shipped_config_paths() if path.stem.endswith(("_perf", "_mtp3"))]
+        self.assertEqual(len(split), 10)
+        for path in split:
+            with self.subTest(config=path.name):
+                profile = path.stem.rsplit("_", 1)[1]
+                threshold_name = json.loads(path.read_text(encoding="utf-8"))["threshold_json"]
+                self.assertTrue(threshold_name.endswith(f"_{profile}_threshold.json"))
+                self.assertTrue((ATOM_CONFIG_DIR / threshold_name).is_file())
+
+    def test_a_split_mtp3_config_adds_speculative_decoding_to_its_perf_config(self):
+        for stem in ("mi3xx_atom_deepseek-r1_fp8_single", "mi355x_atom_qwen3.5-397b-a17b_fp8_single"):
+            with self.subTest(stem=stem):
+                perf = load_shipped(f"{stem}_perf.json")
+                mtp3 = load_shipped(f"{stem}_mtp3.json")
+                self.assertNotIn("method", perf.server_params.engine_args)
+                self.assertEqual(mtp3.server_params.engine_args["method"], "mtp")
+                self.assertFalse(perf.accuracy.mtp_quality.enabled)
+                self.assertTrue(mtp3.accuracy.mtp_quality.enabled)
 
     def test_a_shipped_config_warns_once_and_names_its_old_keys(self):
         name = "mi3xx_atom_vllm_deepseek-r1_fp8_single.json"
