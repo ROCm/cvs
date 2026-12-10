@@ -1,5 +1,6 @@
 {
   "_comment": "SGLang distributed Llama 3.1 70B workload, TP=8 and PP=2 across two nodes.",
+  "_comment_gpu": "The thresholds this config names are for MI35X GPUs (MI355X); the run card shows the GPU type CVS detects.",
   "hf_id": "meta-llama/Llama-3.1-70B-Instruct",
   "enforce_thresholds": false,
   "threshold_json": "mi355_sglang_llama_70b_threshold.json",
@@ -14,6 +15,13 @@
     "name": "sglang_container",
     "_image_example": "rocm/sgl-dev:v0.5.23-rocm10-mi35x-20261120",
     "image": "<changeme>",
+    "_comment_rdma_hca": "NCCL_IB_HCA lists the RDMA devices NCCL uses between nodes, as verbs device names from ibv_devinfo -l; every name must exist on every node.",
+    "_comment_socket_interfaces": "NCCL_SOCKET_IFNAME is the interface NCCL uses for bootstrap traffic; GLOO_SOCKET_IFNAME is the interface Gloo uses; both must be reachable from every node; the multinode env scripts set GLOO_TCP_IFNAME from GLOO_SOCKET_IFNAME.",
+    "_comment_gid_index": "NCCL_IB_GID_INDEX is the RoCE GID index NCCL uses on the RDMA devices; show_gids lists the RoCE v2 entry.",
+    "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO); NCCL_DEBUG_SUBSYS picks the subsystems it logs.",
+    "_comment_nccl_channels": "NCCL_MIN_NCHANNELS and NCCL_MAX_NCHANNELS bound how many channels NCCL opens for each collective.",
+    "_comment_nccl_rdma": "NCCL_DMABUF_ENABLE registers GPU memory for RDMA through dma-buf; NCCL_IB_PCI_RELAXED_ORDERING turns PCIe relaxed ordering for RDMA traffic on (1) or off (0).",
+    "_comment_aiter": "SGLANG_USE_AITER turns the ROCm AITER kernels on.",
     "env": {
       "NCCL_IB_HCA": "<changeme>",
       "NCCL_SOCKET_IFNAME": "<changeme>",
@@ -64,11 +72,13 @@
   "server_params": {
     "model": "<changeme>",
     "_model_example": "meta-llama/Llama-3.1-70B-Instruct",
+    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; pp is the pipeline-parallel size, the stages the layers are split into; nnodes is the hosts the server spans; port is the HTTP port the client sends requests to; master_port is the distributed-init port on the head node.",
     "tp": 8,
     "pp": 2,
     "port": 8010,
     "master_port": 40001,
     "nnodes": 2,
+    "_comment_engine_args": "engine_args pass straight to sglang.launch_server as flags: attention_backend picks the attention kernels; disable_custom_all_reduce turns SGLang's custom all-reduce off; mem_fraction_static is the fraction of GPU memory for weights and KV cache; log_level is the server log level.",
     "engine_args": {
       "attention_backend": "aiter",
       "disable_custom_all_reduce": true,
@@ -76,6 +86,7 @@
       "log_level": "info"
     }
   },
+  "_comment_load": "num_prompts is the requests sent per cell; random_range_ratio is the shortest prompt as a fraction of ISL and OSL, so 1.0 keeps every prompt at exactly ISL input and OSL output tokens.",
   "benchmark_params": {
     "num_prompts": 100,
     "random_range_ratio": 0.5
@@ -126,6 +137,7 @@
     }
   },
   "sglang": {
+    "_comment": "model_num_params and peak_gpu_tflops feed the mfu metric (model FLOPs utilization).",
     "model_num_params": 70000000000,
     "peak_gpu_tflops": 2615
   }

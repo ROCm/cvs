@@ -1,5 +1,6 @@
 {
   "_comment": "SGLang single-node Llama 3.1 70B workload.",
+  "_comment_gpu": "The thresholds this config names are for MI30X GPUs (MI300X or MI325X); the run card shows the GPU type CVS detects.",
   "hf_id": "meta-llama/Llama-3.1-70B-Instruct",
   "enforce_thresholds": false,
   "threshold_json": "mi325_sglang_llama_70b_threshold.json",
@@ -14,6 +15,9 @@
     "name": "sglang_container",
     "_image_example": "rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120",
     "image": "<changeme>",
+    "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO).",
+    "_comment_aiter": "SGLANG_USE_AITER turns the ROCm AITER kernels on.",
+    "_comment_env_other": "AMDGCN_USE_BUFFER_OPS makes Triton kernels use AMD buffer load and store instructions; ROCM_QUICK_REDUCE_QUANTIZATION sets the quantization of the quick tensor-parallel all-reduce.",
     "env": {
       "NCCL_DEBUG": "ERROR",
       "SGLANG_USE_AITER": "1",
@@ -40,17 +44,20 @@
   },
   "server_params": {
     "model": "meta-llama/Llama-3.1-70B-Instruct",
+    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; pp is the pipeline-parallel size, the stages the layers are split into; port is the HTTP port the client sends requests to.",
     "tp": 8,
     "pp": 1,
     "port": 8000,
     "master_port": 40001,
     "nnodes": 1,
+    "_comment_engine_args": "engine_args pass straight to sglang.launch_server as flags: attention_backend picks the attention kernels; mem_fraction_static is the fraction of GPU memory for weights and KV cache; log_level is the server log level.",
     "engine_args": {
       "attention_backend": "aiter",
       "mem_fraction_static": 0.85,
       "log_level": "info"
     }
   },
+  "_comment_load": "num_prompts is the requests sent per cell; random_range_ratio is the shortest prompt as a fraction of ISL and OSL, so 1.0 keeps every prompt at exactly ISL input and OSL output tokens.",
   "benchmark_params": {
     "num_prompts": 25,
     "random_range_ratio": 0.5
@@ -102,6 +109,7 @@
     }
   },
   "sglang": {
+    "_comment": "model_num_params and peak_gpu_tflops feed the mfu metric (model FLOPs utilization).",
     "model_num_params": 70000000000,
     "peak_gpu_tflops": 2615
   }
