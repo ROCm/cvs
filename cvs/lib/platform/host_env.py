@@ -24,13 +24,25 @@ _LINE_RE = re.compile(r'^(.*?):(\d+):(.*)$')
 _SESSION_RE = re.compile(r'^(.*?):(set|unset):(.*)$')
 
 
+def _without_unquoted_comment(raw):
+    '''Drop a ``#`` comment that sits outside quotes. A ``#`` inside quotes is part of the value.'''
+    quote = ''
+    for index, char in enumerate(raw):
+        if char in '"\'' and not quote:
+            quote = char
+        elif char == quote:
+            quote = ''
+        elif char == '#' and not quote and index > 0 and raw[index - 1].isspace():
+            return raw[:index]
+    return raw
+
+
 def parse_env_value(raw):
     '''Return ``(value, dynamic)``. A dynamic value expands ``$`` or backticks, so it cannot be read statically.'''
-    raw = raw.strip()
+    raw = _without_unquoted_comment(raw.strip()).strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in '"\'':
         inner = raw[1:-1]
         return inner, raw[0] == '"' and ('$' in inner or '`' in inner)
-    raw = re.split(r'\s+#', raw, maxsplit=1)[0].strip()
     return raw, '$' in raw or '`' in raw
 
 

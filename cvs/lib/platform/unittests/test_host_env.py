@@ -40,6 +40,10 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(parse_env_value('"1"'), ('1', False))
         self.assertEqual(parse_env_value("'a b'"), ('a b', False))
         self.assertEqual(parse_env_value('1 # note'), ('1', False))
+        self.assertEqual(parse_env_value('"1" # note'), ('1', False))
+        self.assertEqual(parse_env_value("'0' # note"), ('0', False))
+        self.assertEqual(parse_env_value('"1 # not a comment"'), ('1 # not a comment', False))
+        self.assertEqual(parse_env_value('"$X" # note'), ('$X', True))
 
     def test_expansion_marks_a_value_dynamic(self):
         self.assertEqual(parse_env_value('$HOME/x'), ('$HOME/x', True))
