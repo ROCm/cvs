@@ -6,17 +6,17 @@
 schema_version: 1
 suites:
   vllm_disagg_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/vllm/*_disaggregated*.json":
   vllm_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/vllm/*_distributed*.json":
   vllm_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {mi45xx: beta}
     schedulers: {}
     configs:
       "inference/vllm/*_single*.json":

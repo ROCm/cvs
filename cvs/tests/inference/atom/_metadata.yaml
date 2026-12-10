@@ -4,5 +4,5 @@
 schema_version: 1
 suites:
   atom:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}

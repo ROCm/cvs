@@ -259,7 +259,10 @@ class SuiteMetadata:
         return parts["platforms"][p][0], parts["schedulers"][s][0]
 
     def platform_name(self, value):
-        """The known platform ``value`` stands for: mi455x names mi45xx; a value matching none or several is returned as is."""
+        """The known platform ``value`` stands for, or ``value`` itself when it matches none or several.
+
+        For example, mi300 gives mi300x; mi35x matches both mi350x and mi355x, so it stays mi35x.
+        """
         names = expand(value, self.platforms)
         return names[0] if len(names) == 1 else value
 

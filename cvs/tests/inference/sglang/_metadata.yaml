@@ -6,19 +6,19 @@
 schema_version: 1
 suites:
   sglang_disagg_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/sglang/*_disaggregated.json":
       "inference/sglang/*_threshold.json":
   sglang_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/sglang/*_distributed.json":
       "inference/sglang/*_threshold.json":
   sglang_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/sglang/*_single.json":

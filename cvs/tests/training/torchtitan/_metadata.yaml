@@ -7,12 +7,12 @@
 schema_version: 1
 suites:
   torchtitan_distributed:
-    platforms: {mi300x: beta, mi325x: beta, mi350x: beta, mi45xx: unsupported}
+    platforms: {mi300x: beta, mi325x: beta, mi355x: supported}
     schedulers: {}
     configs:
       "training/torchtitan/*_distributed*.json":
   torchtitan_single:
-    platforms: {mi300x: beta, mi325x: beta, mi350x: beta, mi45xx: unsupported}
+    platforms: {mi300x: beta, mi325x: beta, mi355x: supported}
     schedulers: {}
     configs:
       "training/torchtitan/*_single*.json":

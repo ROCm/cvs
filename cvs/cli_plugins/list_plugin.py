@@ -14,6 +14,8 @@ from cvs.extension import ExtensionConfig, CORE_PKG_NAME, CORE_TESTS_DIR
 
 
 SCHEDULER_ALIASES = {"k8s": "kubernetes", "baremetal": "bare_metal"}
+# Table cells only; json, yaml and the metadata files keep the Scheduler value.
+SCHEDULER_SHORT_NAMES = {"kubernetes": "k8s"}
 SELECTOR_KEYS = ("platform", "scheduler", "category")
 
 
@@ -304,18 +306,19 @@ class ListPlugin(SubcommandPlugin):
 
     @staticmethod
     def _columns(metadata):
-        def names(statuses, known):
+        def names(statuses, known, short_names=None):
+            shown = {name: (short_names or {}).get(name, name) for name in statuses}
             # Every known name present means no filter on this part, so supported names fold into "all".
             if list(statuses) == known and "supported" in statuses.values():
-                return ",".join(["all"] + [f"{n}({s})" for n, s in statuses.items() if s != "supported"])
-            return ",".join(n if s == "supported" else f"{n}({s})" for n, s in statuses.items())
+                return ",".join(["all"] + [f"{shown[n]}({s})" for n, s in statuses.items() if s != "supported"])
+            return ",".join(shown[n] if s == "supported" else f"{shown[n]}({s})" for n, s in statuses.items())
 
         return (
             ("PACKAGE", lambda row: row["package"]),
             ("CATEGORY", lambda row: row["category"]),
             ("SUITE", lambda row: row["name"]),
             ("PLATFORMS", lambda row: names(row["platforms"], metadata.platforms)),
-            ("SCHEDULERS", lambda row: names(row["schedulers"], metadata.schedulers)),
+            ("SCHEDULERS", lambda row: names(row["schedulers"], metadata.schedulers, SCHEDULER_SHORT_NAMES)),
         )
 
     @staticmethod

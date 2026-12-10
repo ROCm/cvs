@@ -15,6 +15,7 @@ CONFIG_DIR = os.path.join(CVS_DIR, "input", "config_file")
 
 
 def _core_suites():
+    """Suites of the cvs package only; an installed extension adds suites whose metadata is not shipped here."""
     with mock.patch("cvs.cli_plugins.list_plugin.ExtensionConfig") as extension_config:
         extension_config.return_value.get_tests_dirs.return_value = []
         modules = ListPlugin.discover_tests()[CORE_PKG_NAME]

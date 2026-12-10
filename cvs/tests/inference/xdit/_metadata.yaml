@@ -6,37 +6,37 @@
 schema_version: 1
 suites:
   xdit_flux_dev_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*flux*_dev_distributed*.json":
   xdit_flux_dev_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*flux*_dev_single*.json":
   xdit_wan21_t2v_14b_diffusers_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*wan21_t2v_14b_diffusers_distributed*.json":
   xdit_wan21_t2v_14b_diffusers_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*wan21_t2v_14b_diffusers_single*.json":
   xdit_wan22_14b_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*wan22_14b_single*.json":
   xdit_wan22_i2v_14b_diffusers_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*wan22_14b_diffusers_distributed*.json":
   xdit_wan22_i2v_14b_diffusers_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "inference/xdit/*wan22_14b_diffusers_single*.json":

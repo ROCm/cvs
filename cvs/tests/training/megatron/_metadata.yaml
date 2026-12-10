@@ -6,12 +6,12 @@
 schema_version: 1
 suites:
   megatron_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "training/megatron/*_distributed*.json":
   megatron_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "training/megatron/*_single*.json":
