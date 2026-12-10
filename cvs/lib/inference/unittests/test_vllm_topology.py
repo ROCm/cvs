@@ -2,12 +2,16 @@ import unittest
 from types import SimpleNamespace
 
 from cvs.cli_plugins.list_plugin import ListPlugin
-from cvs.lib.inference.vllm_topology import build_vllm_targets, scope_vllm_cluster
+from cvs.lib.inference.vllm_topology import build_vllm_targets, resolve_vllm_topology, scope_vllm_cluster
 
 
-def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1):
+def _variant(pp="1", ray=False, ib_netdev=None, env=None, dp=1, disaggregation=False):
     return SimpleNamespace(
-        server_params=SimpleNamespace(pp=int(pp), dp=dp),
+        server_params=SimpleNamespace(
+            pp=int(pp),
+            dp=dp,
+            model_fields_set={"prefill_port"} if disaggregation else set(),
+        ),
         vllm=SimpleNamespace(distributed_executor_backend="ray" if ray else "mp"),
         ib_netdev=ib_netdev,
         container=SimpleNamespace(env=dict(env or {})),
@@ -86,4 +90,44 @@ class TestVllmTopology(unittest.TestCase):
         tests = ListPlugin.discover_tests()["cvs"]
         self.assertIn("vllm_single", tests)
         self.assertIn("vllm_distributed", tests)
+        self.assertIn("vllm_disagg_distributed", tests)
         self.assertNotIn("vllm", tests)
+
+
+class TestVllmDisaggregatedTopology(unittest.TestCase):
+    def test_two_hosts_become_single_host_prefill_and_decode(self):
+        topology = resolve_vllm_topology("disaggregated", _variant(), ["node0", "node1"])
+        self.assertEqual(topology.prefill.hosts, ("node0",))
+        self.assertEqual(topology.decode.hosts, ("node1",))
+        self.assertEqual((topology.prefill.mode, topology.decode.mode), ("single", "single"))
+        self.assertEqual(topology.hosts, ("node0", "node1"))
+        self.assertEqual(topology.nnodes, 2)
+        self.assertEqual(topology.target_groups, (("node0",), ("node1",)))
+
+    def test_even_host_count_splits_in_half_into_distributed_groups(self):
+        variant = _variant(pp="2", env={"NCCL_SOCKET_IFNAME": "eno0"})
+        hosts = ["node0", "node1", "node2", "node3"]
+        targets, pp = build_vllm_targets("disaggregated", variant, hosts)
+        self.assertEqual(targets, (("node0", "node1"), ("node2", "node3")))
+        self.assertEqual(pp, 2)
+
+    def test_requires_two_hosts(self):
+        with self.assertRaisesRegex(ValueError, "at least two hosts"):
+            resolve_vllm_topology("disaggregated", _variant(), ["node0"])
+
+    def test_odd_host_count_is_refused(self):
+        variant = _variant(pp="2", env={"NCCL_SOCKET_IFNAME": "eno0"})
+        with self.assertRaisesRegex(ValueError, "splits 3 hosts evenly"):
+            resolve_vllm_topology("disaggregated", variant, ["node0", "node1", "node2"])
+
+    def test_role_errors_name_the_role_and_host_count(self):
+        with self.assertRaisesRegex(ValueError, r"prefill group of 2 hosts: .*server_params.pp>1"):
+            resolve_vllm_topology("disaggregated", _variant(), ["node0", "node1", "node2", "node3"])
+
+    def test_other_suites_reject_disaggregation_fields(self):
+        for mode in ("single", "distributed"):
+            with (
+                self.subTest(mode=mode, field="prefill_port"),
+                self.assertRaisesRegex(ValueError, "apply only to the vllm_disagg_distributed suite"),
+            ):
+                resolve_vllm_topology(mode, _variant(disaggregation=True), ["node0"])

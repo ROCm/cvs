@@ -8,8 +8,7 @@ import time
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.vllm_config_loader import load_variant
-from cvs.parsers.schemas import container_ib_hcas
+from cvs.lib.inference.utils.vllm_config_loader import MORIIO_CONNECTOR, connector_of, load_variant
 from cvs.lib.inference.utils.vllm_metrics import (
     METRIC_REGISTRY,
     VLLM_RESULTS_COLUMNS,
@@ -19,6 +18,7 @@ from cvs.lib.inference.utils.vllm_metrics import (
 )
 from cvs.lib.inference.utils.vllm_server_metrics import to_prom_metrics
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
+from cvs.lib.inference.vllm_disagg_job import VllmDisaggJob, is_disaggregated
 from cvs.lib.inference.vllm_job import VllmJob, scrape_vllm_metrics
 from cvs.lib.inference.vllm_wide_ep import (
     GPU_COUNT_CMD,
@@ -30,15 +30,15 @@ from cvs.lib.inference.vllm_wide_ep import (
     wide_ep_gpu_failures,
     wide_ep_uses_mori,
 )
+from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
+from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
 from cvs.lib.utils.gpu import (
     agg_readings,
     capture_gpu_metrics,
     start_gpu_poller,
     stop_and_collect_gpu_poller,
 )
-from cvs.lib.report.benchmark_metric_registry import record_benchmark_metric_rows
-from cvs.lib.support_matrix.support_matrix_lib import run_support_matrix_gate, served_model_name
-
+from cvs.parsers.schemas import container_ib_hcas
 
 log = globals.log
 
@@ -104,14 +104,24 @@ def support_matrix_gate(orch, variant_config, lifecycle, request):
         pytest.fail("support matrix gate blocked this run: " + "; ".join(result.violations))
 
 
+def _mori_needed_by(variant_config):
+    """What in the config needs mori in the container: a MoRI all-to-all backend on a wide-EP run, a MoRIIO KV connector."""
+    needed_by = []
+    if wide_ep_enabled(variant_config) and wide_ep_uses_mori(variant_config):
+        needed_by.append("the MoRI all2all backend")
+    if is_disaggregated(variant_config) and connector_of(variant_config.server_params) == MORIIO_CONNECTOR:
+        needed_by.append("server_params.kv_transfer_backend mori")
+    return needed_by
+
+
 def wide_ep_mori(orch, variant_config, lifecycle, request):
-    """Wide-EP with a MoRI all-to-all backend: check that every node's container can import mori."""
+    """Check that every node's container can import mori when a MoRI all-to-all backend or the MoRIIO KV connector
+    needs it; on a miss the run stops here and the later stages skip."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if not wide_ep_enabled(variant_config):
-        pytest.skip("wide-EP is not enabled (needs server_params.ep and server_params.dp > 1)")
-    if not wide_ep_uses_mori(variant_config):
-        pytest.skip("engine_args.all2all_backend is not a mori backend")
+    needed_by = _mori_needed_by(variant_config)
+    if not needed_by:
+        pytest.skip("neither a MoRI all2all backend on a wide-EP run nor the MoRIIO KV connector is configured")
     started = time.monotonic()
     try:
         out = orch.exec(MORI_CHECK_CMD, timeout=MORI_CHECK_TIMEOUT_SEC, detailed=True)
@@ -119,10 +129,17 @@ def wide_ep_mori(orch, variant_config, lifecycle, request):
         lifecycle.failed = True
         raise
     lifecycle.record(request.node.nodeid, "wide_ep_mori", time.monotonic() - started)
-    failures = mori_failures(out)
+    failures = mori_failures(out, " and ".join(needed_by))
     if failures:
         lifecycle.failed = True
-        pytest.fail("wide-EP mori check failed:\n" + "\n".join(failures))
+        pytest.fail("mori check failed:\n" + "\n".join(failures))
+
+
+def _new_job(orch, variant_config, **kwargs):
+    """The job for the suite the variant is bound to: one disaggregated job, or one plain server job."""
+    if is_disaggregated(variant_config):
+        return VllmDisaggJob(orch=orch, variant=variant_config, **kwargs)
+    return VllmJob(orch=orch, variant=variant_config, **kwargs)
 
 
 def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
@@ -135,12 +152,39 @@ def _check_wide_ep_gpus(orch, variant_config, nnodes, lifecycle, request):
         pytest.fail("wide-EP GPU count check failed:\n" + "\n".join(failures))
 
 
+def _check_disagg_gpus(orch, variant_config, vllm_targets, lifecycle, request):
+    """Each role's hosts must show the GPUs its instance spreads over them."""
+    params = variant_config.server_params
+    # wide_ep_gpu_failures counts the GPUs of the whole group, which for a role is every tensor and pipeline rank.
+    gpus_per_role = params.tp * params.pp
+    started = time.monotonic()
+    failures = []
+    for role, hosts in zip(("prefill", "decode"), vllm_targets):
+        out = orch.exec(GPU_COUNT_CMD, hosts=list(hosts), timeout=GPU_COUNT_TIMEOUT_SEC)
+        failures += [
+            f"{role}: {line}"
+            for line in wide_ep_gpu_failures(
+                out,
+                tp=gpus_per_role,
+                nnodes=len(hosts),
+                needs="the role needs server_params.tp * server_params.pp / hosts",
+            )
+        ]
+    lifecycle.record(request.node.nodeid, "topology_discovery", time.monotonic() - started)
+    if failures:
+        lifecycle.failed = True
+        pytest.fail("disaggregated GPU count check failed:\n" + "\n".join(failures))
+
+
 def discover_topology(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    if wide_ep_enabled(variant_config):
+    disaggregated = is_disaggregated(variant_config)
+    if disaggregated:
+        _check_disagg_gpus(orch, variant_config, vllm_targets, lifecycle, request)
+    elif wide_ep_enabled(variant_config):
         _check_wide_ep_gpus(orch, variant_config, len(vllm_targets[0]), lifecycle, request)
-    if len(vllm_targets[0]) == 1:
+    if not disaggregated and len(vllm_targets[0]) == 1:
         lifecycle.ib_hcas = []
         return
     from cvs.lib.utils.ib_discovery import discover_ib_hca_names, validate_ib_hca_preflight
@@ -253,9 +297,9 @@ def _record_junit_metrics(node, actuals_by_host):
 def openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, request):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
-    job = VllmJob(
-        orch=orch,
-        variant=variant_config,
+    job = _new_job(
+        orch,
+        variant_config,
         isl=_SMOKE_ISL,
         osl=_SMOKE_OSL,
         concurrency=1,
@@ -281,6 +325,104 @@ def openai_compatible_smoke(orch, variant_config, vllm_targets, lifecycle, reque
     log.info("OpenAI-compatible smoke results:\n%s", "\n".join(summary))
 
 
+def _cell_job(orch, variant_config, run, lifecycle):
+    return _new_job(
+        orch,
+        variant_config,
+        isl=run.cell.isl,
+        osl=run.cell.osl,
+        concurrency=run.cell.concurrency,
+        num_prompts=run.benchmark_params["num_prompts"],
+        benchmark_params=run.benchmark_params,
+        ib_hcas=getattr(lifecycle, "ib_hcas", []),
+    )
+
+
+def _launched_job(lifecycle):
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    job = getattr(lifecycle, "live_server_job", None)
+    if job is None:
+        pytest.skip("no disaggregated servers were launched")
+    return job
+
+
+def _run_launch_step(lifecycle, request, label, step):
+    started = time.monotonic()
+    try:
+        step()
+    except Exception:
+        lifecycle.failed = True
+        job = getattr(lifecycle, "live_server_job", None)
+        _clear_live_server(lifecycle)
+        if job is not None:
+            job.dump_server_log()
+        raise
+    lifecycle.record(request.node.nodeid, label, time.monotonic() - started)
+
+
+def launch_prefill_servers(orch, variant_config, lifecycle, request):
+    """Launch the prefill instance for the first sweep cell; later cells with the same server signature reuse it."""
+    if lifecycle.failed:
+        pytest.skip("a prior lifecycle stage failed")
+    runs = variant_config.resolved_runs()
+    if not runs:
+        pytest.skip("the config has no runs")
+    _clear_live_server(lifecycle)
+    job = _cell_job(orch, variant_config, runs[0], lifecycle)
+    lifecycle.live_server_job = job
+
+    def step():
+        job.stop_server()
+        job.build_server_cmd()
+        lifecycle.launch_gpu_before = _gpu_snap(orch)
+        lifecycle.launch_started = time.monotonic()
+        job.start_prefill()
+
+    _run_launch_step(lifecycle, request, "prefill_launch", step)
+
+
+def launch_decode_servers(lifecycle, request):
+    job = _launched_job(lifecycle)
+    _run_launch_step(lifecycle, request, "decode_launch", job.start_decode)
+
+
+def poll_for_server_ready(orch, lifecycle, request):
+    """Wait for both instances to answer, and record the model load time and memory from the prefill launch on."""
+    job = _launched_job(lifecycle)
+
+    def step():
+        job.wait_servers_ready()
+        elapsed = time.monotonic() - lifecycle.launch_started
+        load_s, load_mb = _load_measurements(lifecycle.launch_gpu_before, _gpu_snap(orch), elapsed)
+        lifecycle.model_load_s = load_s
+        lifecycle.model_load_memory_mb = load_mb
+
+    _run_launch_step(lifecycle, request, "server_ready", step)
+
+
+def launch_proxy_router(lifecycle, request):
+    job = _launched_job(lifecycle)
+
+    def step():
+        job.start_proxy()
+        lifecycle.live_server_sig = job.server_signature()
+
+    _run_launch_step(lifecycle, request, "proxy_router_launch", step)
+
+
+def disagg_openai_smoke(lifecycle, request):
+    """Check the OpenAI-compatible endpoints answer through the live proxy."""
+    job = _launched_job(lifecycle)
+    summary = []
+
+    def step():
+        summary.extend(job.probe_openai_endpoints())
+
+    _run_launch_step(lifecycle, request, "openai_smoke", step)
+    log.info("OpenAI-compatible smoke results:\n%s", "\n".join(summary))
+
+
 def vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecycle, request, subtests):
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
@@ -291,16 +433,7 @@ def vllm_inference(orch, variant_config, vllm_targets, run, inf_res_dict, lifecy
     load_mb = None
     poll_readings = []
     try:
-        job = VllmJob(
-            orch=orch,
-            variant=variant_config,
-            isl=isl,
-            osl=osl,
-            concurrency=run.cell.concurrency,
-            num_prompts=run.benchmark_params["num_prompts"],
-            benchmark_params=run.benchmark_params,
-            ib_hcas=getattr(lifecycle, "ib_hcas", []),
-        )
+        job = _cell_job(orch, variant_config, run, lifecycle)
         signature = job.server_signature()
         measurements = _live_server_measurements(lifecycle, signature)
         if measurements is not None:

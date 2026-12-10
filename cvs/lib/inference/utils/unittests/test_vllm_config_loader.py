@@ -12,23 +12,25 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 from pydantic import ValidationError
 
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
-from cvs.parsers.schemas import keep_sweep_cells
 from cvs.lib.inference.utils.serving_flags import merged_container
 from cvs.lib.inference.utils.vllm_config_loader import (
+    DISAGG_SERVER_FIELDS,
     VllmConfig,
+    connector_of,
     load_variant,
     resolve_old_vllm_keys,
 )
 from cvs.lib.inference.utils.vllm_metrics import METRICS_BY_NAME
 from cvs.lib.inference.utils.vllm_verification import evaluate_metric_verdicts
-from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.inference.vllm_job import VllmJob
-from cvs.lib.inference.vllm_topology import EffectiveVllmTopology
-from cvs.parsers.schemas import UNIFIED_GATED_METRICS, validation_problem_lines
+from cvs.lib.inference.vllm_topology import EffectiveDisaggTopology, EffectiveVllmTopology
+from cvs.lib.utils.config_loader import ConfigError
+from cvs.parsers.schemas import UNIFIED_GATED_METRICS, keep_sweep_cells, validation_problem_lines
 from cvs.unittests.support import FAKE_CRED, write_filled_config
 
 CELL = "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16"
@@ -149,15 +151,6 @@ class TestVllmConfigModel(unittest.TestCase):
                 "benchmark_params": {"num_prompts": 320, "scaling_baseline_output_throughput": 900.0}
             },
             "server_params.prefill_nnodes": {"server_params": {"model": "m", "tp": 8, "prefill_nnodes": 1}},
-            "server_params.prefill_engine_args": {
-                "server_params": {"model": "m", "tp": 8, "prefill_engine_args": {"max_num_seqs": 64}}
-            },
-            "server_params.decode_engine_args": {
-                "server_params": {"model": "m", "tp": 8, "decode_engine_args": {"max_num_seqs": 256}}
-            },
-            "server_params.kv_transfer_backend": {
-                "server_params": {"model": "m", "tp": 8, "kv_transfer_backend": "nixl"}
-            },
         }
         for path, overrides in cases.items():
             with self.subTest(path=path):
@@ -191,10 +184,10 @@ class TestVllmConfigModel(unittest.TestCase):
             accuracy={"quant_parity": {"enabled": True}},
             thresholds={CELL: {"mfu": {"kind": "min", "value": 1}}},
         )
-        raw["server_params"]["prefill_nnodes"] = 1
+        raw["benchmark_params"]["scaling_baseline_output_throughput"] = 900.0
         lines = problems(raw)
         self.assertEqual(len(lines), 1)
-        for name in ("server_params.prefill_nnodes", "accuracy.quant_parity", "mfu"):
+        for name in ("benchmark_params.scaling_baseline_output_throughput", "accuracy.quant_parity", "mfu"):
             self.assertIn(name, lines[0])
 
     def test_vllm_wide_ep_layout(self):
@@ -292,6 +285,170 @@ class TestVllmConfigModel(unittest.TestCase):
                         load_variant(path, {}, warn=False)
 
 
+def disagg_config(engine_args=None, **server_extra):
+    raw = new_config()
+    raw["server_params"]["engine_args"] = dict(engine_args or {})
+    raw["server_params"].update({"kv_transfer_backend": "mori", **server_extra})
+    return raw
+
+
+def bound_disagg_config(prefill_hosts, decode_hosts, pipeline_parallel_size=1, **server_extra):
+    config = validate(disagg_config(**server_extra))
+    config.bind_effective_topology(
+        EffectiveDisaggTopology(
+            prefill=EffectiveVllmTopology("distributed", tuple(prefill_hosts), pipeline_parallel_size),
+            decode=EffectiveVllmTopology("distributed", tuple(decode_hosts), pipeline_parallel_size),
+        ),
+        suite="disaggregated",
+    )
+    return config
+
+
+class TestConnectorOf(unittest.TestCase):
+    def test_each_backend_names_its_connector_and_no_backend_names_none(self):
+        for backend, connector in (
+            ("mooncake", "MooncakeConnector"),
+            ("mori", "MoRIIOConnector"),
+            ("nixl", "NixlConnector"),
+        ):
+            with self.subTest(backend=backend):
+                self.assertEqual(connector_of(SimpleNamespace(kv_transfer_backend=backend)), connector)
+        self.assertIsNone(connector_of(SimpleNamespace(kv_transfer_backend=None)))
+
+
+class TestDisaggregationKeys(unittest.TestCase):
+    def test_defaults_when_keys_are_absent(self):
+        server = validate(new_config()).server_params
+        self.assertEqual((server.prefill_port, server.decode_port), (8100, 8200))
+        self.assertEqual((server.kv_transfer_backend, server.kv_connector_extra_config), (None, {}))
+        self.assertEqual(
+            (server.bootstrap_port, server.proxy_ping_port, server.handshake_port, server.notify_port),
+            (8998, 36367, 6301, 61005),
+        )
+        self.assertEqual(server.prefill_engine_args, {})
+
+    def test_valid_keys_are_kept(self):
+        raw = disagg_config(
+            prefill_port=9100,
+            prefill_engine_args={"max_num_seqs": 64},
+            decode_engine_args={"max_num_seqs": 256},
+            kv_transfer_backend="mooncake",
+            kv_connector_extra_config={"num_workers": 4},
+            bootstrap_port=9000,
+        )
+        self.assertEqual(problems(raw), [])
+        server = validate(raw).server_params
+        self.assertEqual((server.prefill_port, server.decode_port), (9100, 8200))
+        self.assertEqual(server.decode_engine_args, {"max_num_seqs": 256})
+        self.assertEqual(
+            (server.kv_transfer_backend, server.kv_connector_extra_config, server.bootstrap_port),
+            ("mooncake", {"num_workers": 4}, 9000),
+        )
+
+    def test_invalid_keys_are_rejected(self):
+        bad = {
+            "port clash with proxy": disagg_config(prefill_port=8888),
+            "ports clash between roles": disagg_config(prefill_port=8300, decode_port=8300),
+            "harness flag in role args": disagg_config(prefill_engine_args={"port": 9}),
+            "false flag in role args": disagg_config(decode_engine_args={"enforce_eager": False}),
+            "unknown connector": disagg_config(kv_transfer_backend="lmcache"),
+            "nixl side channel clashes with a role port": disagg_config(
+                kv_transfer_backend="nixl", side_channel_port=8100
+            ),
+            "nixl side channel clashes with the proxy": disagg_config(
+                kv_transfer_backend="nixl", side_channel_port=8888
+            ),
+            "mooncake bootstrap port clashes with a role port": disagg_config(
+                kv_transfer_backend="mooncake", bootstrap_port=8100
+            ),
+            "mooncake bootstrap port clashes with the proxy": disagg_config(
+                kv_transfer_backend="mooncake", bootstrap_port=8888
+            ),
+            "moriio managed option": disagg_config(kv_connector_extra_config={"proxy_ip": "10.0.0.1"}),
+            "moriio ports clash": disagg_config(handshake_port=8100),
+            "moriio ping port clashes with the proxy": disagg_config(proxy_ping_port=8888),
+        }
+        for name, raw in bad.items():
+            with self.subTest(name=name):
+                self.assertTrue(problems(raw))
+
+    def test_nixl_connector_and_side_channel_port_are_kept(self):
+        raw = disagg_config(kv_transfer_backend="nixl", side_channel_port=5700)
+        self.assertEqual(problems(raw), [])
+        server = validate(raw).server_params
+        self.assertEqual((server.kv_transfer_backend, server.side_channel_port), ("nixl", 5700))
+        self.assertEqual(validate(new_config()).server_params.side_channel_port, 5600)
+
+    def test_moriio_port_clash_names_the_two_ports_and_their_value(self):
+        with self.assertRaisesRegex(
+            ValidationError,
+            "server_params.prefill_port and server_params.handshake_port are both 8100",
+        ):
+            validate(disagg_config(handshake_port=8100))
+
+    def test_side_channel_port_only_matters_for_nixl(self):
+        self.assertEqual(problems(disagg_config(side_channel_port=8100)), [])
+
+    def test_bootstrap_port_only_matters_for_mooncake(self):
+        self.assertEqual(problems(disagg_config(bootstrap_port=8100)), [])
+
+    def test_the_suite_check_runs_the_port_checks_the_load_check_skipped(self):
+        config = validate(new_config())
+        self.assertFalse(DISAGG_SERVER_FIELDS & set(config.server_params.model_fields_set))
+        config.server_params.kv_transfer_backend = "nixl"
+        config.server_params.port = config.server_params.prefill_port
+        with self.assertRaisesRegex(ValueError, "server_params.port .* must differ"):
+            config.check_disaggregation_connector()
+
+    def test_mooncake_may_set_the_options_moriio_manages(self):
+        raw = disagg_config(
+            kv_transfer_backend="mooncake", kv_connector_extra_config={"proxy_ip": "x"}, handshake_port=8100
+        )
+        self.assertEqual(problems(raw), [])
+
+    def test_kv_transfer_config_in_engine_args_is_refused_by_the_suite_not_at_load(self):
+        transfer = {"kv_transfer_config": {"kv_connector": "NixlConnector", "kv_role": "kv_both"}}
+        for where, raw in {
+            "server_params.engine_args": disagg_config(engine_args=transfer),
+            "server_params.prefill_engine_args": disagg_config(prefill_engine_args=transfer),
+            "server_params.decode_engine_args": disagg_config(decode_engine_args=transfer),
+        }.items():
+            with self.subTest(where=where):
+                self.assertEqual(problems(raw), [])
+                with self.assertRaisesRegex(ValueError, f"{where} sets kv_transfer_config.*Remove it from {where}"):
+                    validate(raw).check_disaggregation_connector()
+
+    def test_config_without_kv_transfer_config_passes_the_suite_check(self):
+        for raw in (disagg_config(), disagg_config(kv_transfer_backend="mooncake")):
+            validate(raw).check_disaggregation_connector()
+
+    def test_disaggregated_run_needs_a_transfer_backend(self):
+        with self.assertRaisesRegex(ValueError, "need server_params.kv_transfer_backend: one of mooncake, mori, nixl"):
+            validate(disagg_config(kv_transfer_backend=None)).check_disaggregation_connector()
+
+    def test_moriio_serves_one_host_per_role(self):
+        bound_disagg_config(["a"], ["b"]).check_disaggregation_connector()
+        for prefill, decode, named in ((["a", "b"], ["c"], "prefill"), (["a"], ["b", "c"], "decode")):
+            with (
+                self.subTest(named=named),
+                self.assertRaisesRegex(
+                    ValueError,
+                    f"the CVS proxy registers one MoRIIOConnector host per role, but the {named} role spans several "
+                    "hosts.*MooncakeConnector or NixlConnector",
+                ),
+            ):
+                bound_disagg_config(prefill, decode).check_disaggregation_connector()
+        with self.assertRaisesRegex(ValueError, "the prefill and decode role spans"):
+            bound_disagg_config(["a", "b"], ["c", "d"]).check_disaggregation_connector()
+
+    def test_mooncake_and_nixl_serve_roles_over_several_hosts(self):
+        for backend in ("mooncake", "nixl"):
+            with self.subTest(backend=backend):
+                bound_disagg_config(
+                    ["a", "b"], ["c", "d"], kv_transfer_backend=backend
+                ).check_disaggregation_connector()
+
+
 class TestVerdicts(unittest.TestCase):
     def test_vllm_missing_value_as_on_main(self):
         config = validate(new_config())
@@ -318,7 +475,7 @@ class TestVerdicts(unittest.TestCase):
 class TestShippedConfigs(unittest.TestCase):
     def test_vllm_shipped_configs_load(self):
         templates = sorted(path for path in SHIPPED.glob("mi*_vllm_*.json") if "threshold" not in path.name)
-        self.assertEqual(len(templates), 34)
+        self.assertEqual(len(templates), 35)
         for template in templates:
             with self.subTest(config=template.name), tempfile.TemporaryDirectory() as tmp:
                 path = write_filled_config(template, tmp)

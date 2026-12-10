@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "extends": "vllm",
+  "profile_id": "vllm_disagg_distributed_rundeck",
+  "suite_id": "vllm",
+  "report_basename": "vllm_disagg_distributed_run_deck",
+  "title": "vLLM Run Deck · Disaggregated",
+  "subtitle": "vLLM · disaggregated prefill/decode lab performance summary",
+  "lifecycle": {
+    "session_labels": [
+      "container_launch",
+      "topology_discovery",
+      "model_fetch",
+      "prefill_launch",
+      "decode_launch",
+      "server_ready",
+      "proxy_router_launch",
+      "openai_smoke",
+      "teardown"
+    ]
+  },
+  "viewer": {
+    "interactivity": {
+      "enabled": false
+    }
+  }
+}
