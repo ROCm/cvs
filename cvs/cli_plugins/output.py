@@ -6,6 +6,7 @@ import sys
 import yaml
 
 OUTPUT_FORMATS = ("wide", "json", "yaml")
+VALUES_WIDTH = 100
 
 
 class Printer:
@@ -37,3 +38,29 @@ class Printer:
                 print("  ".join(text.ljust(width) for text, width in zip(line, widths)).rstrip())
         elif empty:
             print(empty, file=sys.stderr)
+
+    def render_selectors(self, rows):
+        """Print -l keys and their values, rows of {"key", "values", optional "aliases": {alias: value}}.
+
+        wide cuts a long value list at VALUES_WIDTH characters; json and yaml keep every value.
+        """
+
+        def values(row):
+            aliases = {}
+            for alias, value in (row.get("aliases") or {}).items():
+                aliases.setdefault(value, []).append(alias)
+            shown = [f"{value} ({','.join(aliases[value])})" if value in aliases else value for value in row["values"]]
+            return self.shorten(shown) or "-"
+
+        self.render(rows, (("KEY", lambda row: row["key"]), ("VALUES", values)))
+
+    @staticmethod
+    def shorten(values, width=VALUES_WIDTH):
+        """``values`` joined by commas, cut before ``width`` characters with a (+N more) count."""
+        text = ""
+        for i, value in enumerate(values):
+            joined = f"{text},{value}" if text else value
+            if text and len(joined) > width:
+                return f"{text},... (+{len(values) - i} more)"
+            text = joined
+        return text

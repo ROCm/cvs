@@ -365,6 +365,32 @@ class TestListStatuses(unittest.TestCase):
                 code = e.code
         return code, out.getvalue(), err.getvalue()
 
+    def test_category_keeps_suites_in_it_and_below(self):
+        _, out, _ = self._list(selector="category=inference", output_format="wide")
+        self.assertEqual([line.split()[2] for line in out.splitlines()[1:]], ["vllm_single"])
+        _, out, _ = self._list(selector="category=inference/vllm")
+        self.assertIn("vllm_single", out)
+        self.assertNotIn("rccl_perf", out)
+        code, _, err = self._list(selector="category=infer")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "unknown category 'infer'; did you mean inference? (known: health,inference,inference/vllm,rccl)", err
+        )
+
+    def test_show_selectors(self):
+        _, out, _ = self._list(show_selectors=True)
+        lines = [line.split(None, 1) for line in out.splitlines()]
+        self.assertEqual(lines[0], ["KEY", "VALUES"])
+        self.assertEqual(lines[2], ["scheduler", "bare_metal (baremetal),slurm,kubernetes (k8s)"])
+        self.assertEqual(lines[3], ["category", "health,inference,inference/vllm,rccl"])
+        _, out, _ = self._list(selector="category=rccl", output_format="json", show_selectors=True)
+        rows = {row["key"]: row for row in json.loads(out)["selectors"]}
+        self.assertEqual(rows["category"]["values"], ["rccl"])
+        self.assertEqual(rows["scheduler"]["aliases"], {"k8s": "kubernetes", "baremetal": "bare_metal"})
+        code, _, err = self._list("rccl_perf", show_selectors=True)
+        self.assertEqual(code, 2)
+        self.assertIn("drop the suite name", err)
+
     def test_plain_list_does_not_read_metadata(self):
         with mock.patch("cvs.cli_plugins.list_plugin.SuiteMetadata.load", side_effect=AssertionError):
             code, out, err = self._list()
@@ -400,11 +426,23 @@ class TestListStatuses(unittest.TestCase):
         self.assertIn("mi355x(beta)", out)
         self.assertEqual(err, "")
 
-    def test_filter_keeps_the_plain_layout_without_o(self):
+    def test_filter_alone_shows_the_short_table_plus_each_filtered_part(self):
+        _, out, _ = self._list(selector="category=rccl")
+        self.assertEqual(
+            [line.split() for line in out.splitlines()],
+            [["PACKAGE", "CATEGORY", "SUITE"], ["cvs", "rccl", "rccl_perf"]],
+        )
         _, out, _ = self._list(selector="platform=mi355x")
-        self.assertIn("    • rvs_cvs\n", out)
-        self.assertNotIn("rccl_perf", out)
-        self.assertIn("Total: 2 test suites across 1 package(s)", out)
+        self.assertEqual(
+            [line.split() for line in out.splitlines()],
+            [
+                ["PACKAGE", "CATEGORY", "SUITE", "PLATFORMS"],
+                ["cvs", "health", "rvs_cvs", "mi355x"],
+                ["cvs", "inference/vllm", "vllm_single", "mi355x"],
+            ],
+        )
+        _, out, _ = self._list(selector="scheduler=slurm")
+        self.assertEqual(out.split("\n")[0].split(), ["PACKAGE", "CATEGORY", "SUITE", "SCHEDULERS"])
 
     def test_json_and_yaml_match_and_follow_the_filters(self):
         _, as_json, _ = self._list(selector="scheduler=slurm", output_format="json")
@@ -430,7 +468,7 @@ class TestListStatuses(unittest.TestCase):
         self.assertEqual(err.strip(), "No test suites match the filters.")
         code, _, err = self._list(selector="scheduler=pbs", output_format="json")
         self.assertEqual(code, 1)
-        self.assertIn("unknown scheduler 'pbs'; known: bare_metal, slurm, kubernetes", err)
+        self.assertIn("unknown scheduler 'pbs' (known: bare_metal,slurm,kubernetes)", err)
         code, _, err = self._list(selector="gpu=mi355x")
         self.assertEqual(code, 1)
         self.assertIn("--selector: unknown key 'gpu'; keys: platform, scheduler", err)

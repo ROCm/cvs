@@ -142,27 +142,53 @@ def _validate_arch_tokens(data, known, fname):
                     )
 
 
-def find_model_entry(matrix, framework, model):
-    '''Return the model entry dict for ``(framework, model)``, or None if absent.
+def _framework_models(matrix, framework):
+    fw_block = (matrix.get("frameworks") or {}).get(str(framework or "").strip().lower())
+    return (fw_block or {}).get("models") or {}
+
+
+def find_model_key(matrix, framework, model):
+    '''Return the model key for ``(framework, model)``, or None if absent.
 
     Matches the normalized model name against the model key or any of its
     ``aliases``.
     '''
-    fw_block = (matrix.get("frameworks") or {}).get(str(framework or "").strip().lower())
-    if not fw_block:
-        return None
-    models = fw_block.get("models") or {}
-    wanted = _norm_model(model)
+    wanted = norm_model(model)
     if not wanted:
         return None
-    for key, entry in models.items():
+    for key, entry in _framework_models(matrix, framework).items():
         candidates = [key] + list(entry.get("aliases") or [])
-        if any(_norm_model(c) == wanted for c in candidates):
-            return entry
+        if any(norm_model(c) == wanted for c in candidates):
+            return key
     return None
 
 
-def _norm_model(name):
+def find_model_entry(matrix, framework, model):
+    '''Return the model entry dict for ``(framework, model)``, or None if absent.'''
+    key = find_model_key(matrix, framework, model)
+    return _framework_models(matrix, framework)[key] if key else None
+
+
+def model_names(matrix, framework, variant_config):
+    '''(label, names) of the model a variant config serves.
+
+    ``label`` is the matrix model key when ``matrix`` lists the model for
+    ``framework``, else the lower-cased basename of served_model_name(); "" when the config
+    names no model. ``names`` holds the normalized served name, model key and
+    aliases, so a selector matches any spelling the matrix knows.
+    '''
+    served = served_model_name(variant_config)
+    if not served:
+        return "", set()
+    names = {norm_model(served)}
+    key = find_model_key(matrix, framework, served)
+    if not key:
+        return served.rsplit("/", 1)[-1].lower(), names
+    aliases = _framework_models(matrix, framework)[key].get("aliases") or []
+    return key, names | {norm_model(name) for name in [key, *aliases]}
+
+
+def norm_model(name):
     '''Normalize a model identifier for lenient matching.
 
     Lower-cases, takes the basename of a path or HF ``org/model`` id, and drops

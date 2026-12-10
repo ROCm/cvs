@@ -245,6 +245,9 @@ class TestConfigSelector(unittest.TestCase):
             ("tests/health/rvs_cvs.py", "def test_a(): pass\n"),
             ("tests/health/install/install_rvs.py", "def test_a(): pass\n"),
             ("tests/ompi/install_ompi.py", "def test_a(): pass\n"),
+            ("tests/inference/vllm/vllm_single.py", "def test_a(): pass\n"),
+            ("config_file/inference/vllm/mi3xx_llama_single.json", '{"model": {"id": "amd/Llama-3.3-70B-FP8"}}'),
+            ("config_file/inference/vllm/mi3xx_qwen_single.json", '{"model_name": "/root/models/Qwen3-32B"}'),
             (
                 "tests/rccl/_metadata.yaml",
                 """
@@ -272,7 +275,9 @@ class TestConfigSelector(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(textwrap.dedent(text))
+        matrix = {"frameworks": {"vllm": {"models": {"llama-3.3-70b-fp8": {"aliases": ["amd/Llama-3.3-70B-FP8"]}}}}}
         for target, value in (
+            ("cvs.cli_plugins.config_plugin.load_matrix", matrix),
             ("cvs.cli_plugins.list_plugin.ListPlugin.get_tests_dirs", [("cvs", "cvs.tests", self.tests)]),
             ("cvs.cli_plugins.config_files.find_config_roots", [self.config_root, self.cluster_root]),
         ):
@@ -286,9 +291,14 @@ class TestConfigSelector(unittest.TestCase):
         subparsers = argparse.ArgumentParser().add_subparsers()
         self.plugin.get_parser(subparsers)
 
-    def _run(self, command, selector, path=None, output_format=None, **copy_args):
+    def _run(self, command, selector, path=None, output_format=None, show_selectors=False, **copy_args):
         args = argparse.Namespace(
-            config_command=command, path=path, selector=selector, output_format=output_format, **copy_args
+            config_command=command,
+            path=path,
+            selector=selector,
+            output_format=output_format,
+            show_selectors=show_selectors,
+            **copy_args,
         )
         out, err = io.StringIO(), io.StringIO()
         code = None
@@ -362,7 +372,13 @@ class TestConfigSelector(unittest.TestCase):
         self.assertEqual(sorted(rows), ["rccl/install.json", "rccl/mi300x_perf.json", "rccl/perf.json"])
         self.assertEqual(
             rows["rccl/mi300x_perf.json"],
-            {"config": "rccl/mi300x_perf.json", "threshold": None, "suites": ["rccl_perf"], "platforms": ["mi300x"]},
+            {
+                "config": "rccl/mi300x_perf.json",
+                "model": None,
+                "threshold": None,
+                "suites": ["rccl_perf"],
+                "platforms": ["mi300x"],
+            },
         )
         self.assertEqual(rows["rccl/perf.json"]["threshold"], "mi355x_perf_threshold.json")
         self.assertEqual(rows["rccl/install.json"]["suites"], ["rccl_perf", "rccl_regression"])
@@ -374,6 +390,7 @@ class TestConfigSelector(unittest.TestCase):
                 "configs": [
                     {
                         "config": "health/rvs.json",
+                        "model": None,
                         "threshold": None,
                         "suites": ["install_rvs", "rvs_cvs"],
                         "platforms": ["mi300x", "mi355x"],
@@ -383,9 +400,9 @@ class TestConfigSelector(unittest.TestCase):
         )
         _, out, _ = self._run("list", None, path="rccl", output_format="wide")
         lines = [line.split() for line in out.splitlines()]
-        self.assertEqual(lines[0], ["CONFIG", "THRESHOLD", "SUITES", "PLATFORMS"])
-        self.assertIn(["rccl/install.json", "-", "rccl_perf,rccl_regression", "all"], lines)
-        self.assertIn(["rccl/perf.json", "mi355x_perf_threshold.json", "rccl_perf", "all"], lines)
+        self.assertEqual(lines[0], ["CONFIG", "MODEL", "THRESHOLD", "SUITES", "PLATFORMS"])
+        self.assertIn(["rccl/install.json", "-", "-", "rccl_perf,rccl_regression", "all"], lines)
+        self.assertIn(["rccl/perf.json", "-", "mi355x_perf_threshold.json", "rccl_perf", "all"], lines)
         self.assertNotIn("threshold.json", " ".join(line[0] for line in lines))
         self.assertNotIn("cluster.json", out)
         _, out, err = self._run("list", "suite=install_ompi", output_format="wide")
@@ -394,8 +411,15 @@ class TestConfigSelector(unittest.TestCase):
 
     def test_selector_hides_threshold_files_from_the_list(self):
         _, out, _ = self._run("list", "suite=rccl_perf")
-        self.assertIn("rccl/perf.json", out)
-        self.assertNotIn("threshold.json", out)
+        self.assertEqual(
+            [line.split() for line in out.splitlines()],
+            [
+                ["CONFIG", "THRESHOLD", "SUITES"],
+                ["rccl/install.json", "-", "rccl_perf,rccl_regression"],
+                ["rccl/mi300x_perf.json", "-", "rccl_perf"],
+                ["rccl/perf.json", "mi355x_perf_threshold.json", "rccl_perf"],
+            ],
+        )
         _, out, _ = self._run("list", None, path="rccl")
         self.assertIn("rccl/mi355x_perf_threshold.json", out)
 
@@ -406,6 +430,52 @@ class TestConfigSelector(unittest.TestCase):
         copied = sorted(os.path.relpath(os.path.join(d, f), output) for d, _, fs in os.walk(output) for f in fs)
         self.assertIn("config_file/rccl/perf.json", copied)
         self.assertIn("config_file/rccl/mi355x_perf_threshold.json", copied)
+
+    def test_model_selects_by_the_matrix_key_or_an_alias_exactly(self):
+        for model in ("llama-3.3-70b-fp8", "LLAMA_3.3_70B_FP8", "amd/Llama-3.3-70B-FP8"):
+            with self.subTest(model=model):
+                _, out, _ = self._run("list", f"model={model}", output_format="json")
+                rows = json.loads(out)["configs"]
+                self.assertEqual([row["config"] for row in rows], ["inference/vllm/mi3xx_llama_single.json"])
+                self.assertEqual(rows[0]["model"], "llama-3.3-70b-fp8")
+        _, out, _ = self._run("list", "model=qwen3-32b")
+        self.assertIn("inference/vllm/mi3xx_qwen_single.json", out)
+        code, out, err = self._run("list", "model=llama-3.3-70b", output_format="wide")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "unknown model 'llama-3.3-70b'; did you mean llama-3.3-70b-fp8? (known: llama-3.3-70b-fp8,qwen3-32b)", err
+        )
+
+    def test_a_known_model_no_config_of_the_suite_runs_matches_nothing(self):
+        code, out, err = self._run("list", "suite=rccl_perf,model=qwen3-32b")
+        self.assertEqual((code, out, err), (None, "", "No sample configs match.\n"))
+
+    def test_selector_alone_adds_a_column_per_filtered_key(self):
+        for selector, header in (
+            ("platform=mi300x", ["CONFIG", "THRESHOLD", "PLATFORMS"]),
+            ("model=qwen3-32b", ["CONFIG", "MODEL", "THRESHOLD"]),
+            ("suite=rccl_perf,platform=mi300x", ["CONFIG", "THRESHOLD", "SUITES", "PLATFORMS"]),
+        ):
+            with self.subTest(selector=selector):
+                _, out, _ = self._run("list", selector)
+                self.assertEqual(out.splitlines()[0].split(), header)
+
+    def test_show_selectors_lists_values_within_the_filter(self):
+        _, out, _ = self._run("list", None, path="inference", show_selectors=True)
+        self.assertEqual(
+            [line.split(None, 1) for line in out.splitlines()],
+            [
+                ["KEY", "VALUES"],
+                ["suite", "vllm_single"],
+                ["platform", "mi300x,mi355x"],
+                ["model", "llama-3.3-70b-fp8,qwen3-32b"],
+            ],
+        )
+        _, out, _ = self._run("list", "suite=rccl_perf", output_format="yaml", show_selectors=True)
+        rows = {row["key"]: row["values"] for row in yaml.safe_load(out)["selectors"]}
+        self.assertEqual(
+            rows, {"suite": ["rccl_perf", "rccl_regression"], "platform": ["mi300x", "mi355x"], "model": []}
+        )
 
     def test_copy_copies_the_filtered_set(self):
         output = os.path.join(self.base, "out")
@@ -435,6 +505,7 @@ class TestConfigSelector(unittest.TestCase):
         self.plugin.get_parser(parser.add_subparsers())
         self.assertEqual(parser.parse_args(["config", "list", "-l", "suite=a"]).selector, "suite=a")
         self.assertEqual(parser.parse_args(["config", "list", "-o", "json"]).output_format, "json")
+        self.assertTrue(parser.parse_args(["config", "list", "--show-selectors"]).show_selectors)
         args = parser.parse_args(["config", "copy", "--selector", "platform=b", "--output", "o"])
         self.assertEqual((args.selector, args.output), ("platform=b", "o"))
 

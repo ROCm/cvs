@@ -7,14 +7,14 @@ from io import StringIO
 import contextlib
 
 from . import config_files
-from .base import SubcommandPlugin, parse_selector
+from .base import SubcommandPlugin, check_selector_value, parse_selector
 from .output import OUTPUT_FORMATS, Printer
 from cvs.core.feature.suite_metadata import KINDS, SKIP_DIRS, MetadataError, SuiteMetadata
 from cvs.extension import ExtensionConfig, CORE_PKG_NAME, CORE_TESTS_DIR
 
 
 SCHEDULER_ALIASES = {"k8s": "kubernetes", "baremetal": "bare_metal"}
-SELECTOR_KEYS = ("platform", "scheduler")
+SELECTOR_KEYS = ("platform", "scheduler", "category")
 
 
 class ListPlugin(SubcommandPlugin):
@@ -153,7 +153,18 @@ class ListPlugin(SubcommandPlugin):
         if selector:
             print(f"Warning: --selector is ignored when a suite is named; ignoring '{selector}'.", file=sys.stderr)
 
-    def list_tests(self, test_name=None, cluster_file=None, config_file=None, selector=None, output_format=None):
+    def list_tests(
+        self,
+        test_name=None,
+        cluster_file=None,
+        config_file=None,
+        selector=None,
+        output_format=None,
+        show_selectors=False,
+    ):
+        if test_name and show_selectors:
+            print("Error: --show-selectors lists the keys for every suite; drop the suite name", file=sys.stderr)
+            sys.exit(2)
         if test_name:
             self._require_existing_files(cluster_file, config_file)
             self._warn_selector_ignored(selector)
@@ -213,12 +224,23 @@ class ListPlugin(SubcommandPlugin):
                 print(output)
         else:
             self._warn_files_ignored(cluster_file, config_file)
-            if not (selector or output_format):
+            if not (selector or output_format or show_selectors):
                 self._print_suites(self.test_map)
                 return
-            self._list_with_metadata(selector, output_format)
+            self._list_with_metadata(selector, output_format, show_selectors)
 
-    def _list_with_metadata(self, selector, output_format):
+    @staticmethod
+    def _categories(places, suites):
+        """Categories of ``suites`` and their parents, e.g. inference and inference/vllm."""
+        found = set()
+        for suite in suites:
+            parts = places[suite][1].split("/")
+            found.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+        return sorted(found - {"."})
+
+    def _list_with_metadata(self, selector, output_format, show_selectors=False):
+        short = output_format is None
+        output_format = output_format or "wide"
         hidden = {}
         try:
             selected = parse_selector(selector, SELECTOR_KEYS) if selector else {}
@@ -226,6 +248,10 @@ class ListPlugin(SubcommandPlugin):
             scheduler = SCHEDULER_ALIASES.get(selected.get("scheduler"), selected.get("scheduler"))
             places = self._suite_places()
             metadata = self.load_suite_metadata(places)
+            if platform:
+                check_selector_value("platform", platform, metadata.platforms)
+            if scheduler:
+                check_selector_value("scheduler", scheduler, metadata.schedulers)
             if platform or scheduler:
                 visible, hidden = metadata.visible_suites(platform, scheduler)
                 parts = {
@@ -233,6 +259,15 @@ class ListPlugin(SubcommandPlugin):
                 }
             else:
                 parts = {suite: metadata.resolve(suite) for suite in places}
+            category = selected.get("category")
+            if category:
+                check_selector_value("category", category, self._categories(places, places))
+
+                def in_category(suite):
+                    return places[suite][1] == category or places[suite][1].startswith(category + "/")
+
+                parts = {suite: part for suite, part in parts.items() if in_category(suite)}
+                hidden = {suite: switches for suite, switches in hidden.items() if in_category(suite)}
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
@@ -240,16 +275,21 @@ class ListPlugin(SubcommandPlugin):
             (self._suite_row(suite, places[suite], parts[suite]) for suite in parts),
             key=lambda row: (row["package"], row["category"], row["name"]),
         )
-        if output_format is None:
-            self._print_suites(
-                {
-                    pkg: {s: m for s, m in tests.items() if s in parts}
-                    for pkg, tests in self.test_map.items()
-                    if any(s in parts for s in tests)
-                }
+        if show_selectors:
+            Printer(output_format, "selectors").render_selectors(
+                [
+                    {"key": "platform", "values": metadata.platforms},
+                    {"key": "scheduler", "values": metadata.schedulers, "aliases": SCHEDULER_ALIASES},
+                    {"key": "category", "values": self._categories(places, parts)},
+                ]
             )
         else:
-            Printer(output_format, "suites").render(rows, self._columns(metadata), "No test suites match the filters.")
+            columns = self._columns(metadata)
+            if short:
+                columns = columns[:3] + tuple(
+                    column for value, column in zip((platform, scheduler), columns[3:]) if value
+                )
+            Printer(output_format, "suites").render(rows, columns, "No test suites match the filters.")
         if hidden:
             print(self._hidden_hint(hidden), file=sys.stderr)
 
@@ -332,14 +372,20 @@ class ListPlugin(SubcommandPlugin):
         parser.add_argument(
             "-l",
             "--selector",
-            help="Only suites allowed there: platform=<gpu>,scheduler=<name>, e.g. platform=mi355x,scheduler=k8s",
+            help="Only suites allowed there or in a category: platform=<gpu>,scheduler=<name>,category=<category>, "
+            "e.g. platform=mi355x,scheduler=k8s",
+        )
+        parser.add_argument(
+            "--show-selectors",
+            action="store_true",
+            help="List the -l keys and their values; -o json or yaml lists every value",
         )
         parser.add_argument(
             "-o",
             "--output-format",
             dest="output_format",
             choices=OUTPUT_FORMATS,
-            help="Show statuses: wide, json or yaml",
+            help="Show statuses: wide, json or yaml (-l alone shows package, category, suite and the filtered parts)",
         )
         parser.set_defaults(_plugin=self)
         return parser
@@ -352,7 +398,9 @@ List Commands:
   cvs list -o wide                   Every suite with its platform and scheduler support
   cvs list -l platform=mi355x        Only suites allowed on MI355X (CVS_BETA=1 / CVS_PREVIEW=1 add more)
   cvs list -l scheduler=slurm -o json
-                                     Suites allowed on Slurm, as JSON"""
+                                     Suites allowed on Slurm, as JSON
+  cvs list -l category=inference     Only inference suites
+  cvs list --show-selectors          The -l keys and their values"""
 
     def run(self, args):
         self.list_tests(
@@ -361,4 +409,5 @@ List Commands:
             config_file=args.config_file,
             selector=args.selector,
             output_format=args.output_format,
+            show_selectors=getattr(args, "show_selectors", False),
         )

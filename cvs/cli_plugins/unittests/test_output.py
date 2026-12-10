@@ -32,6 +32,31 @@ class TestPrinter(unittest.TestCase):
         self.assertEqual(yaml.safe_load(render("yaml", ROWS)[0]), {"items": ROWS})
         self.assertEqual(json.loads(render("json", [], "nothing")[0]), {"items": []})
 
+    def test_shorten_cuts_long_lists_with_a_count(self):
+        self.assertEqual(Printer.shorten(["a", "b"]), "a,b")
+        self.assertEqual(Printer.shorten(["aaaa", "bbbb", "cccc"], width=9), "aaaa,bbbb,... (+1 more)")
+        self.assertEqual(Printer.shorten(["a" * 20, "b"], width=5), "aaaaaaaaaaaaaaaaaaaa,... (+1 more)")
+        self.assertEqual(Printer.shorten([]), "")
+
+    def test_render_selectors(self):
+        rows = [
+            {"key": "scheduler", "values": ["bare_metal", "slurm"], "aliases": {"baremetal": "bare_metal"}},
+            {"key": "model", "values": [f"m{i:02}" for i in range(40)]},
+            {"key": "suite", "values": []},
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            Printer("wide", "selectors").render_selectors(rows)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0].split(), ["KEY", "VALUES"])
+        self.assertEqual(lines[1].split(), ["scheduler", "bare_metal", "(baremetal),slurm"])
+        self.assertTrue(lines[2].endswith(",... (+15 more)"))
+        self.assertEqual(lines[3].split(), ["suite", "-"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            Printer("json", "selectors").render_selectors(rows)
+        self.assertEqual(json.loads(out.getvalue()), {"selectors": rows})
+
     def test_unknown_format(self):
         self.assertEqual(OUTPUT_FORMATS, ("wide", "json", "yaml"))
         with self.assertRaisesRegex(ValueError, "unknown output format 'csv'"):
