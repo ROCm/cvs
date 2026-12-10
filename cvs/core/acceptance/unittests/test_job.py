@@ -47,8 +47,8 @@ class TestOpenJob(JobCase):
 
     def test_every_check_names_itself(self):
         cases = (
-            ({'scheduler': Scheduler.SPUR}, '--job_id is not supported on SPUR yet'),
-            ({'scheduler': Scheduler.BARE_METAL}, '--job_id needs a Slurm cluster, but CVS detects bare_metal'),
+            ({'scheduler': Scheduler.SPUR}, '--job_id on SPUR runs inside the allocation'),
+            ({'scheduler': Scheduler.BARE_METAL}, '--job_id needs a Slurm or SPUR cluster, but CVS detects bare_metal'),
             ({'job': running_job(state='PENDING')}, 'job 4813 is PENDING, not RUNNING'),
             ({'job': running_job(user='other')}, 'job 4813 belongs to other, not me'),
             ({'cluster': {'node_dict': {'tus1-p3-g38': {}, '10.0.0.9': {}}}}, 'names nodes outside job 4813: 10.0.0.9'),
@@ -333,6 +333,59 @@ class TestTime(unittest.TestCase):
                 self.assertEqual(is_short, short)
                 self.assertIn(text, message)
                 self.assertIn('add up to 2h 00m (guide times, not CVS run times)', message)
+
+
+SPUR_SHELL = {'SPUR_JOB_ID': '4813', 'SPUR_NODES': 'tus1-p3-g[38-39]', 'SLURM_GPUS_PER_NODE': '8'}
+
+
+class TestSpur(JobCase):
+    def open_spur(self, env=SPUR_SHELL, **kwargs):
+        with mock.patch.dict(os.environ, env), mock.patch.object(jb, 'detect_scheduler', return_value=Scheduler.SPUR):
+            return jb.open_job('4813', **kwargs)
+
+    def test_inside_the_allocation(self):
+        target = self.open_spur()
+        self.assertEqual((target.scheduler, target.job_id, target.nodes), ('spur', '4813', NODES))
+        self.assertTrue(target.describe().startswith('SPUR job 4813: 2 nodes'))
+        self.assertEqual(
+            target.step_prefix('rvs_cvs'),
+            ['spur', 'run', '--overlap', '-N', '2', '-n', '2', '--ntasks-per-node', '1', '--mpi=none']
+            + ['--gpus-per-node', '8'],
+        )
+        self.assertIsNone(target.step_name('rvs_cvs'))
+        self.assertIsNone(target.ended())
+
+    def test_cluster_file_and_golden_node_are_checked_as_on_slurm(self):
+        with self.assertRaises(JobError) as ctx:
+            self.open_spur(golden_node='tus1-p3-g40')
+        self.assertIn('--golden_node tus1-p3-g40 is not a node of job 4813', str(ctx.exception))
+        with self.assertRaises(JobError) as ctx:
+            self.open_spur(cluster={'node_dict': {'10.0.0.9': {}}})
+        self.assertIn('names nodes outside job 4813: 10.0.0.9', str(ctx.exception))
+
+    def test_unknown_gpu_count_is_a_warning(self):
+        err = unittest.mock.MagicMock()
+        env = {'SPUR_JOB_ID': '4813', 'SPUR_NODES': 'tus1-p3-g[38-39]'}
+        with mock.patch('sys.stderr', err):
+            target = self.open_spur(env=env)
+        self.assertEqual(target.job.gpus_per_node, 0)
+        self.assertIn('does not say how many GPUs a node has', ''.join(c.args[0] for c in err.write.call_args_list))
+
+    def test_cancel_leaves_the_step_to_spur_run(self):
+        target = self.open_spur()
+        with mock.patch.object(jb.slurm_job, 'cancel_step') as cancel, mock.patch('sys.stdout'):
+            target.cancel('rvs_cvs')
+        cancel.assert_not_called()
+
+    def test_environment_keeps_the_allocation(self):
+        target = self.open_spur()
+        env = target.step_environment({**SPUR_SHELL, 'SLURM_STEP_ID': '0', 'SRUN_OUTPUT': 'x'})
+        self.assertEqual(env, SPUR_SHELL)
+
+    def test_time_note(self):
+        message, short = jb.time_note(self.open_spur(), FakePlan(FakeRun('2 h')))
+        self.assertIn('time left not known on SPUR', message)
+        self.assertFalse(short)
 
 
 if __name__ == '__main__':

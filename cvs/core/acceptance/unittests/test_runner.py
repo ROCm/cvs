@@ -434,6 +434,22 @@ class TestJobMode(RunnerCase):
         self.assertEqual(code, runner.EXIT_STOPPED)
         self.assertIn('is a name cvs accept uses in the attempt folder', err)
 
+    def test_on_spur_inside_the_allocation(self):
+        spur = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8, time_left=None, kind='SPUR')
+        with mock.patch.object(runner, 'open_job', return_value=JobTarget(spur, scheduler='spur')):
+            code, out, err = self.run_accept(cluster_file=None, job_id='4813', dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        self.assertIn('time left not known on SPUR', out)
+        runs = [launch for launch in self.launches if launch[0][0] == 'run']
+        self.assertTrue(all(prefix[:2] == ['spur', 'run'] for _, prefix, _ in runs))
+        summary_path = os.path.join(
+            self.dir, DEFAULT_WORKSPACE, self.attempts()[-1], 'acceptance_compliance_summary.json'
+        )
+        with open(summary_path, encoding='utf-8') as handle:
+            summary = json.load(handle)
+        self.assertEqual(summary['evidence']['test_environment']['cluster']['scheduler'], 'spur')
+        self.assertIsNone(summary['suite_runs'][0]['step'])
+
     def test_neither_a_cluster_file_nor_a_job(self):
         code, _, err = self.run_accept(cluster_file=None)
         self.assertEqual(code, runner.EXIT_STOPPED)

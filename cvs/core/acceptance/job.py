@@ -4,11 +4,13 @@ All rights reserved. This notice is intended as a precaution against inadvertent
 The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 
-cvs accept --job_id: the operator's Slurm job, checked before anything runs.
+cvs accept --job_id: the operator's Slurm job or SPUR allocation, checked before anything runs.
 
-The operator allocates the nodes. cvs accept stays on the submit host, outside any step (a
-salloc shell or batch script of the job is fine), and runs each node-side action as a step of
-that job, one at a time. It never cancels the job: the allocation belongs to the operator.
+The operator allocates the nodes. cvs accept stays outside any step and runs each node-side
+action as a step of that job, one at a time. On Slurm it runs on a submit host (a salloc shell
+or batch script of the job is fine) and starts steps with srun --jobid; on SPUR it runs in the
+allocation's shell or batch script and starts them with spur run. It never cancels the job: the
+allocation belongs to the operator.
 '''
 
 import getpass
@@ -21,7 +23,7 @@ import uuid
 
 from cvs.core.acceptance.launcher import capture_command, cvs_executable
 from cvs.core.scheduler import SCHEDULER_ENV_VAR, Scheduler, detect_scheduler
-from cvs.core.schedulers import slurm_job
+from cvs.core.schedulers import slurm_job, spur_job
 from cvs.core.schedulers.slurm_job import JobError, JobGone
 
 _DURATION_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(min|h|d)\b')
@@ -42,17 +44,21 @@ def current_user():
 
 
 class JobTarget:
-    """The Slurm job an attempt runs in, and how each of its steps is started.
+    """The job an attempt runs in, and how each of its steps is started.
 
-    Step names carry a token of this attempt, so cancelling one never finds another attempt's
-    step in the same job.
+    On Slurm, step names carry a token of this attempt, so cancelling one never finds another
+    attempt's step in the same job. SPUR steps are unnamed: they are stopped through spur run,
+    and the job cannot be read again after a step.
     """
 
-    scheduler = 'slurm'
-
-    def __init__(self, job, token=None):
+    def __init__(self, job, token=None, scheduler='slurm'):
         self.job = job
         self.token = token or uuid.uuid4().hex[:8]
+        self.scheduler = scheduler
+
+    @property
+    def spur(self):
+        return self.scheduler == 'spur'
 
     @property
     def job_id(self):
@@ -69,17 +75,23 @@ class JobTarget:
         return f'{self.token}:{name}'
 
     def step_prefix(self, name, gpus=True):
-        """The srun options that start ``name`` as a step on every node of the job."""
+        """The srun or spur run options that start ``name`` as a step on every node of the job."""
+        if self.spur:
+            return spur_job.step_command(self.job, gpus)
         return slurm_job.step_command(self.job, self._step(name), gpus)
 
     def step_environment(self, environ):
-        return slurm_job.step_environment(environ)
+        return spur_job.step_environment(environ) if self.spur else slurm_job.step_environment(environ)
 
     def step_name(self, name):
-        return slurm_job.step_name(self._step(name))
+        """The step's name in the job, or None on SPUR, whose steps are unnamed."""
+        return None if self.spur else slurm_job.step_name(self._step(name))
 
     def cancel(self, name):
         """Cancel the running step of ``name``, never the job; a failure is printed, not raised."""
+        if self.spur:
+            print(f'Stopping the spur run step of {name}; allocation {self.job_id} keeps running', flush=True)
+            return
         try:
             step = slurm_job.running_step(self.job_id, self._step(name))
             if step:
@@ -138,8 +150,11 @@ class JobTarget:
         """Why the job can take no more steps for this attempt, or None while it still can.
 
         A job that runs on other nodes than the ones checked (requeued) counts as ended. A query
-        that fails is not proof the job ended, so it is a warning and the run goes on.
+        that fails is not proof the job ended, so it is a warning and the run goes on. A SPUR
+        allocation is not read again: a step that cannot start fails its suite instead.
         """
+        if self.spur:
+            return None
         try:
             job = slurm_job.read_job(self.job_id)
         except JobGone as exc:
@@ -204,7 +219,10 @@ def time_note(target, plan):
     """
     left = target.job.time_left
     minimum = guide_minimum_seconds(plan)
-    left_text = 'no time limit' if left is None else f'{slurm_job.format_seconds(left)} left'
+    if target.spur:
+        left_text = 'time left not known on SPUR'
+    else:
+        left_text = 'no time limit' if left is None else f'{slurm_job.format_seconds(left)} left'
     message = (
         f'Job {target.job_id}: {left_text}; the guide\'s minimum run times of the planned suites add up to '
         f'{slurm_job.format_seconds(minimum)} (guide times, not CVS run times)'
@@ -227,34 +245,45 @@ def open_job(job_id, cluster=None, golden_node=None):
         )
     scheduler = detect_scheduler()
     if scheduler == Scheduler.SPUR:
-        raise JobError('--job_id is not supported on SPUR yet; run cvs accept over SSH with --cluster_file')
-    if scheduler != Scheduler.SLURM:
+        job = spur_job.allocation_job(job_id, os.environ, current_user())
+        if not job.gpus_per_node:
+            print(
+                f'WARNING: SPUR allocation {job_id} does not say how many GPUs a node has '
+                '(SPUR_GPUS_PER_NODE or SLURM_GPUS_PER_NODE); its steps request none',
+                file=sys.stderr,
+                flush=True,
+            )
+        target = JobTarget(job, scheduler='spur')
+    elif scheduler == Scheduler.SLURM:
+        shell_job = os.environ.get('SLURM_JOB_ID')
+        if shell_job and shell_job != str(job_id):
+            raise JobError(
+                f'--job_id {job_id} is not the job of this shell (SLURM_JOB_ID={shell_job}); '
+                'pass this allocation, or run cvs accept outside it'
+            )
+        job = slurm_job.read_job(job_id)
+        slurm_job.require_usable(job, current_user())
+        if len(job.gpu_counts) > 1:
+            print(
+                f'WARNING: the nodes of job {job_id} have different GPU counts '
+                f'({", ".join(map(str, job.gpu_counts))}); '
+                + (
+                    f'every step requests {job.gpus_per_node} GPUs per node, so nodes with more run on part of '
+                    'their GPUs'
+                    if job.gpus_per_node
+                    else "no step requests GPUs, so they get Slurm's default"
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+        target = JobTarget(job)
+    else:
         forced = f' ({SCHEDULER_ENV_VAR} is set)' if os.environ.get(SCHEDULER_ENV_VAR) else ''
-        raise JobError(f'--job_id needs a Slurm cluster, but CVS detects {scheduler.value}{forced}')
-    shell_job = os.environ.get('SLURM_JOB_ID')
-    if shell_job and shell_job != str(job_id):
-        raise JobError(
-            f'--job_id {job_id} is not the job of this shell (SLURM_JOB_ID={shell_job}); '
-            'pass this allocation, or run cvs accept outside it'
-        )
-    job = slurm_job.read_job(job_id)
-    slurm_job.require_usable(job, current_user())
-    if len(job.gpu_counts) > 1:
-        print(
-            f'WARNING: the nodes of job {job_id} have different GPU counts '
-            f'({", ".join(map(str, job.gpu_counts))}); '
-            + (
-                f'every step requests {job.gpus_per_node} GPUs per node, so nodes with more run on part of their GPUs'
-                if job.gpus_per_node
-                else "no step requests GPUs, so they get Slurm's default"
-            ),
-            file=sys.stderr,
-            flush=True,
-        )
+        raise JobError(f'--job_id needs a Slurm or SPUR cluster, but CVS detects {scheduler.value}{forced}')
     node_dict = (cluster or {}).get('node_dict') or {}
     outside = sorted(set(node_dict) - set(job.nodes))
     if outside:
         raise JobError(f'the cluster file names nodes outside job {job_id}: {", ".join(outside)}')
     if golden_node and golden_node not in job.nodes:
         raise JobError(f'--golden_node {golden_node} is not a node of job {job_id} ({", ".join(job.nodes)})')
-    return JobTarget(job)
+    return target

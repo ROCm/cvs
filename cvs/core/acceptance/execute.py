@@ -107,7 +107,7 @@ def _run(record, attempt, cluster_file, position, total, target=None):
     launch = {'env': pytest_environment()}
     if target:
         record.step = target.step_name(run.name)
-        kind += f', step {record.step} of job {target.job_id}'
+        kind += f', step {record.step} of job {target.job_id}' if record.step else f', a step of job {target.job_id}'
         launch = {
             'env': target.step_environment(launch['env']),
             'prefix': target.step_prefix(run.name),
