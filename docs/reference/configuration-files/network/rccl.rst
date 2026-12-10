@@ -301,6 +301,36 @@ The following collectives can be specified in the ``results`` block; each name m
 - ``alltoallv_perf``: variable-sized all-to-all exchange.
 - ``broadcast_perf``: one-to-all data broadcast.
 
+``rccl_acceptance_config.json``
+===============================
+
+``rccl_acceptance`` reads ``rccl/rccl_acceptance_config.json``. It has the same fields as ``rccl_config.json``, without ``regression`` and ``results``, plus:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Field
+     - Meaning
+   * - ``profile``
+     - ``"acceptance"``. Required by ``rccl_acceptance``; no other value is accepted.
+   * - ``acceptance.duration_s``
+     - Total sweep time in seconds. The profile fixes it at 36000 (10 hours).
+   * - ``acceptance.monotonic_tolerance_pct``
+     - How far, in percent, a message size's bus bandwidth may fall below the best smaller size before the run fails. Default ``5.0``.
+   * - ``acceptance.monotonic_gate_min_size``
+     - Smallest message size, in bytes, that the bus-bandwidth check gates. Default ``1073741824`` (1 GiB). RCCL changes algorithm and protocol at smaller sizes, so dips below this size are logged and listed in ``rccl_acceptance_summary.json`` without failing the run.
+
+The profile fixes these keys. Leave them out or set them to the profile's value; any other value fails the run:
+
+- ``mpi_params.no_of_nodes``: the number of nodes in the cluster file.
+- ``rccl_test_params.rccl_collective``: ``all_reduce_perf``, ``all_gather_perf``, ``scatter_perf``, ``gather_perf``, ``reduce_scatter_perf``, ``sendrecv_perf``, ``alltoall_perf``, ``alltoallv_perf``.
+- ``rccl_test_params``: ``start_msg_size`` ``8``, ``end_msg_size`` ``16g``, ``step_function`` ``2``, ``threads_per_gpu`` ``1``, ``no_of_cycles`` ``1``.
+- ``cvs_params``: ``verify_bus_bw``, ``verify_bw_dip`` and ``verify_lat_dip`` ``"False"``.
+- ``acceptance.duration_s``: ``36000``.
+
+Each cycle writes its rccl-tests results next to ``cvs_params.rccl_result_file`` with a ``_cycleNNN`` suffix. The run directory also gets ``rccl_acceptance_summary.json``, which lists every collective run with its cycle, time and status.
+
 Regression testing
 ==================
 

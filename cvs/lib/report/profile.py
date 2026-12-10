@@ -32,6 +32,7 @@ PROFILE_STEM_ALIASES: dict[str, str] = {
     "rccl_perf": "rccl",
     "rccl_regression": "rccl",
     "rccl_pairwise": "rccl",
+    "rccl_acceptance": "rccl",
     "xdit_flux_dev_single": "xdit",
     "xdit_flux_dev_distributed": "xdit",
     "xdit_wan22_14b_single": "xdit",

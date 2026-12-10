@@ -11,6 +11,7 @@ RCCL tests validate collective communication bandwidth and correctness across AM
 - ``rccl_perf`` runs configured collectives across ``rccl_test_params.data_types``.
 - ``rccl_regression`` runs the Cartesian product of the ``regression`` environment axes and collectives.
 - ``rccl_pairwise`` runs Phase 0 reference sanity, Phase 1 reference/candidate pairs, and a Phase 2 incremental group.
+- ``rccl_acceptance`` runs the multi-node RCCL test from the `AMD Instinct System Acceptance guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/>`__: the guide's collectives on every node in the cluster file, cycle after cycle, for 10 hours. See :ref:`rccl-acceptance-sweep`.
 
 .. _rccl-set-up-config:
 
@@ -146,6 +147,20 @@ Run on bare metal or with the container backend
      cvs generate heatmap --actual /tmp/rccl_perf_results.json --reference /path/to/golden_reference.json --output /var/www/html/cvs/rccl_heatmap.html --title "RCCL Performance Comparison"
 
 Each ``cvs run`` writes its pytest HTML report and log as described in :ref:`pytest-html-report-and-bundle`. Pass ``--workspace <shared path>`` to choose where the run directory is created.
+
+.. _rccl-acceptance-sweep:
+
+Run the acceptance sweep
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``rccl_acceptance`` reads ``rccl/rccl_acceptance_config.json``, which sets ``"profile": "acceptance"``. The profile fixes the guide's values: every node in the cluster file, the guide's collectives, message sizes from 8 bytes to 16 GB, and a 10-hour sweep. A config that sets one of these keys to a different value fails before anything runs. Edit only the paths and environment settings, as for ``rccl_perf``.
+
+.. code:: bash
+
+  cvs config copy rccl/rccl_acceptance_config.json --output ~/cvs_workspace/rccl/rccl_acceptance_config.json
+  cvs run rccl_acceptance --cluster_file <cluster.json> --config_file ~/cvs_workspace/rccl/rccl_acceptance_config.json
+
+The sweep fails on a launch failure or hang, corrupted results, errors in the RCCL output or dmesg, or bus bandwidth that falls as message size grows from 1 GiB up (``acceptance.monotonic_tolerance_pct`` and ``acceptance.monotonic_gate_min_size``). Dips at smaller sizes are logged but do not fail the run. The guide's ``all_reduce`` bars are two-node figures, so they do not gate this full-cluster sweep; check them with ``rccl_perf`` or ``rccl_pairwise``.
 
 .. _rccl-run-managed:
 
