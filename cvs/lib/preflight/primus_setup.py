@@ -3,7 +3,7 @@ Automatic Primus repository and virtualenv setup for node_smoke preflight.
 
 When ``node_smoke.auto_setup`` is enabled (default), clones or updates Primus
 on each reachable node and ensures the configured venv has the minimal deps
-for ``node_smoke`` (ROCm PyTorch).  Primus on ``dev/preflight-direct-test``
+for ``node_smoke`` (ROCm PyTorch and numpy).  Primus on ``dev/preflight-direct-test``
 is run from the git checkout via ``runner/primus-cli`` — there is no
 ``setup.py`` / ``pyproject.toml`` to ``pip install -e .``.
 """
@@ -31,7 +31,7 @@ _SHELL_ERROR_RE = re.compile(
 )
 _ROCM_INDEX_RE = re.compile(r"rocm(\d+)\.(\d+)", re.IGNORECASE)
 
-# Primus preflight-direct docs: node_smoke needs torch (ROCm build) only.
+# Primus preflight-direct docs: node_smoke needs ROCm torch; Tier 3 distributed init also needs numpy.
 _DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/rocm7.2"
 _SETUP_OK_MARKER = "CVS_PRIMUS_SETUP_OK"
 
@@ -121,17 +121,18 @@ def _venv_python_quoted(venv_activate):
 
 
 def _torch_hip_check_script(expected_mm):
-    """Python snippet: exit 0 only when installed torch HIP major.minor matches.
+    """Python snippet: exit 0 only when numpy imports and torch HIP major.minor matches.
 
     Import success is not enough. A ROCm 6.4 wheel imports on a newer host and
     crashes on the first kernel launch, so the check has to read ``torch.version.hip``.
+    numpy is probed too: a venv with torch alone passes Tier 1 and 2 and fails Tier 3.
     """
     if not re.fullmatch(r"\d+\.\d+", expected_mm or ""):
         raise ValueError("expected ROCm major.minor is required")
     return (
         "import sys\n"
         "try:\n"
-        "    import torch\n"
+        "    import numpy, torch\n"
         "except Exception:\n"
         "    sys.exit(1)\n"
         "hip = getattr(getattr(torch, 'version', None), 'hip', None)\n"
@@ -161,7 +162,7 @@ def _torch_reinstall_shell(python_q, index_q):
     # when this snippet is spliced into ``create_venv && ... && verify``.
     return (
         f"{{ {python_q} -m pip uninstall -y torch || true; "
-        f"{python_q} -m pip install torch --index-url {index_q} --no-cache-dir; }}"
+        f"{python_q} -m pip install torch numpy --index-url {index_q} --no-cache-dir; }}"
     )
 
 
@@ -172,10 +173,10 @@ def build_primus_verify_command(*, primus_dir: str, venv_activate: str, torch_pi
     prefix = f"test -f {primus_q}/runner/primus-cli && test -f {activate_q}"
     expected_mm = rocm_major_minor_from_index_url(torch_pip_index_url)
     if not expected_mm:
-        return f"{prefix} && bash -c 'source {activate_q} && cd {primus_q} && python -c \"import torch\"'"
+        return f"{prefix} && bash -c 'source {activate_q} && cd {primus_q} && python -c \"import numpy, torch\"'"
     python_q = _venv_python_quoted(venv_activate)
     check = _torch_hip_match_shell(python_q, expected_mm)
-    mismatch = f"echo 'torch HIP build does not match rocm{expected_mm}' >&2"
+    mismatch = f"echo 'torch/numpy missing or torch HIP build does not match rocm{expected_mm}' >&2"
     return f"{prefix} && {{ {check} || {{ {mismatch}; exit 1; }}; }}"
 
 
@@ -203,7 +204,7 @@ def build_wait_for_shared_primus_command(
         python_q = _venv_python_quoted(venv_activate)
         torch_ready = f"{_torch_hip_match_shell(python_q, expected_mm)} 2>/dev/null"
     else:
-        torch_ready = f". {activate_q} && python -c \"import torch\" 2>/dev/null"
+        torch_ready = f". {activate_q} && python -c \"import numpy, torch\" 2>/dev/null"
     # Flat shell (no nested bash -c) so SSH quoting stays intact across nodes.
     return (
         f"i=0; while [ $i -lt {attempts} ]; do "
@@ -239,7 +240,7 @@ def build_primus_venv_install_command(
         install = f"bash -c 'source {activate_q} && cd {primus_q} && pip install -r requirements.txt --no-cache-dir'"
         verify_index = ""
     else:
-        # minimal: ROCm torch only (Primus node_smoke). No pip install -e .
+        # minimal: ROCm torch + numpy (Primus node_smoke). No pip install -e .
         # Reinstall when the wheel is missing or importable but built for another
         # ROCm/HIP. An index with no rocm<major>.<minor> cannot check HIP, so leave
         # an importable torch in place. Uninstalling first would empty the shared
@@ -250,7 +251,7 @@ def build_primus_venv_install_command(
         if expected_mm:
             ready = _torch_hip_match_shell(python_q, expected_mm)
         else:
-            ready = f"{python_q} -c {shlex.quote('import torch')}"
+            ready = f"{python_q} -c {shlex.quote('import numpy, torch')}"
         install = f"if ! {ready} 2>/dev/null; then {reinstall}; fi"
         verify_index = torch_pip_index_url
 
@@ -289,7 +290,7 @@ def parse_setup_output(output: str) -> Dict[str, Any]:
     if _PIP_ERROR_RE.search(text) or re.search(r"\bpip\b.*\berror\b", text, re.IGNORECASE):
         return {"status": "FAIL", "errors": ["pip install failed during Primus setup"]}
     if "No module named 'torch'" in text or "ModuleNotFoundError" in text:
-        return {"status": "FAIL", "errors": ["torch not available in venv after setup"]}
+        return {"status": "FAIL", "errors": ["torch or numpy not available in venv after setup"]}
     if not text:
         return {"status": "FAIL", "errors": ["empty setup output"]}
     return {"status": "FAIL", "errors": ["setup did not report success"]}

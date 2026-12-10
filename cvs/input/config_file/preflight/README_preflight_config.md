@@ -443,9 +443,9 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
 - **`shared_install`** (default: `true`)
   - Leader node clones/installs on shared NFS home; other nodes wait (recommended for shared home)
 - **`pip_install_mode`** (default: `"minimal"`)
-  - `"minimal"` — ROCm PyTorch only; `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
+  - `"minimal"` — ROCm torch + numpy from `torch_pip_index_url`; `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
 - **`torch_pip_index_url`** (default: `"https://download.pytorch.org/whl/rocm7.2"`)
-  - PyTorch wheel index for minimal install; match your ROCm version
+  - PyTorch wheel index for minimal install; match your ROCm version; it must also serve numpy (the download.pytorch.org/whl/rocmX.Y indexes do)
   - auto_setup reinstalls an importable torch whose HIP major.minor does not match `rocm<major>.<minor>` in this URL
   - An older wheel that imports, then crashes on the first kernel, is replaced. An index URL without that token reinstalls only when torch does not import.
 - **`primus_git_url`** (default: `"https://github.com/AMD-AIG-AIMA/Primus.git"`)
