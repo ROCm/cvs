@@ -17,6 +17,8 @@ from pathlib import Path
 import numpy as np
 
 
+# The orchestrator reads stdout, so the result is one line: this sentinel, a
+# single space, then a JSON object. The job splits on the first occurrence.
 DATA_OK = "PYTORCH_TRAINING_DATA "
 # WikiText marks each article with a level-one heading line such as " = Valkyria Chronicles III = ".
 _WIKITEXT_ARTICLE = re.compile(r"^ = [^=].* = \n?$")
