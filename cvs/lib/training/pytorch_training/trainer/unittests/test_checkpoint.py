@@ -1,4 +1,5 @@
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -7,6 +8,7 @@ try:
 
     from cvs.lib.training.pytorch_training.trainer.checkpoint import (
         _REPLICATED_FILE,
+        checkpoint_roundtrip,
         _load_replicated,
         _merge_replicated,
         _split_replicated,
@@ -44,6 +46,15 @@ class TestReplicatedState(unittest.TestCase):
             torch.save({"step": _Payload()}, Path(directory) / _REPLICATED_FILE)
             with self.assertRaisesRegex(Exception, "Weights only load failed"):
                 _load_replicated(directory)
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestRoundtripArguments(unittest.TestCase):
+    def test_a_round_trip_with_no_replayed_step_is_refused_before_anything_is_written(self):
+        args = types.SimpleNamespace(resume_steps=0, checkpoint_dir="/must/not/be/created")
+        with self.assertRaisesRegex(ValueError, "resume_steps >= 1, got 0"):
+            checkpoint_roundtrip(None, None, None, None, 0, args, 0, 0, 1, "cpu")
+        self.assertFalse(Path(args.checkpoint_dir).exists())
 
 
 if __name__ == "__main__":
