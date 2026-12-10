@@ -19,6 +19,11 @@ def fmt_num(value: Any, digits: int = 1) -> str:
     return f"{f:.{digits}f}"
 
 
+def upper_first(text: str) -> str:
+    """Uppercase the first character and leave the rest as written, unlike str.capitalize."""
+    return text[:1].upper() + text[1:]
+
+
 def status_badge_html(status: str) -> str:
     labels = {"pass": "PASS", "fail": "FAIL", "record": "RECORD", "na": "N/A"}
     return (

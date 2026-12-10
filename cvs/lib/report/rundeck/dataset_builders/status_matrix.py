@@ -97,9 +97,11 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from cvs.lib.report.formatting import upper_first
 from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.panel_shell import artifact_link_records
 from cvs.lib.report.rundeck.dataset_builders.registry import register_dataset_builder
+from cvs.lib.report.types import DEFAULT_GROUP_LABEL
 
 _STATUSES = ("pass", "fail", "na")
 _DIRECTIONS = ("higher", "lower")
@@ -317,7 +319,8 @@ def _bump(bucket, status):
 
 def _group_label(profile):
     '''Word a profile uses for a column of the matrix. Health decks call it a group.'''
-    return str((profile or {}).get("group_label") or "group").strip() or "group"
+    label = str(profile.get("group_label") or "").strip()
+    return label or DEFAULT_GROUP_LABEL
 
 
 def _ranked(counts, label_key):
@@ -579,7 +582,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
         ("Cluster", str(meta.get("cluster") or "—"), False),
         (version_label, str(meta.get("version") or "—"), False),
         ("Suite", str(meta.get("suite") or "—"), False),
-        (f"{label.capitalize()}s", str(len(group_names)), False),
+        (f"{upper_first(label)}s", str(len(group_names)), False),
         ("Nodes", str(len(node_labels)), False),
         ("Passed", f"{n_pass} node×{label}", False),
         ("Failed", f"{n_fail} node×{label}", False),

@@ -104,6 +104,18 @@ class TestStatusMatrixBuilder(unittest.TestCase):
         self.assertEqual(card["Passed"], "3 node×check")
         self.assertEqual(card["Failed"], "1 node×check")
 
+    def test_group_label_keeps_its_own_capitalisation(self):
+        out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": "GPU test"})
+        card = {row[0]: row[1] for row in out["run_card_display"]}
+        self.assertEqual(out["group_label"], "GPU test")
+        self.assertEqual(card["GPU tests"], "3")
+
+    def test_non_string_group_label_falls_back_to_group(self):
+        for value in (None, 0, ""):
+            with self.subTest(value=value):
+                out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": value})
+                self.assertEqual(out["group_label"], "group")
+
     def test_blank_group_label_falls_back_to_group(self):
         out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": "  "})
         self.assertEqual(out["group_label"], "group")

@@ -178,6 +178,31 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertNotIn("<th>Group</th>", html)
         self.assertIn("version_drift", html)
 
+    def test_overview_keeps_the_label_capitalisation_in_the_table_title(self):
+        overview = {
+            "group_label": "GPU test",
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "g1", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("<th>GPU test</th>", html)
+        self.assertNotIn("Gpu test", html)
+
+    def test_overview_escapes_the_label_in_every_place_it_is_printed(self):
+        overview = {
+            "group_label": "<b>x</b>",
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "g1", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertNotIn("<b>x</b>", html)
+        self.assertIn("node × &lt;b&gt;x&lt;/b&gt;", html)
+        self.assertIn("<th>&lt;b&gt;x&lt;/b&gt;</th>", html)
+
     def test_overview_defaults_to_group_without_a_label(self):
         overview = {
             "pass_rate": 0.5,

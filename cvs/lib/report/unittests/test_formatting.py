@@ -2,7 +2,7 @@
 
 import unittest
 
-from cvs.lib.report.formatting import link_or_text_html
+from cvs.lib.report.formatting import link_or_text_html, upper_first
 
 
 class TestLinkOrTextHtml(unittest.TestCase):
@@ -24,6 +24,18 @@ class TestLinkOrTextHtml(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(link_or_text_html("", "Pytest report"), "\u2014")
+
+
+class TestUpperFirst(unittest.TestCase):
+    def test_uppercases_only_the_first_character(self):
+        self.assertEqual(upper_first("check"), "Check")
+
+    def test_leaves_the_rest_as_written(self):
+        self.assertEqual(upper_first("GPU test"), "GPU test")
+        self.assertEqual(upper_first("gPU"), "GPU")
+
+    def test_empty_string(self):
+        self.assertEqual(upper_first(""), "")
 
 
 if __name__ == "__main__":
