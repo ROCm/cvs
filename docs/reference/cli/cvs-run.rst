@@ -132,6 +132,28 @@ List config directories grouped by category (``config_file_dirs:``, ``cluster_fi
 
 List template files grouped by parent directory. Optional ``path`` scopes to a subdirectory or file prefix (for example ``platform``, ``rccl``).
 
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Option
+     - Description
+   * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
+     - List only the sample test configs that match every term. Keys: ``suite``, ``platform`` and ``model``. A config with no GPU prefix in its file name (``mi300x_``, ``mi35x_``, ``mi3xx_``) serves every platform. ``model`` matches the model name exactly, ignoring case, separators and any path or ``org/`` prefix, or any name the support matrix lists for it.
+   * - ``-o``, ``--output-format FORMAT``
+     - ``wide``, ``json`` or ``yaml``: list each sample config with its model, threshold file, suites and platforms.
+   * - ``--show-selectors``
+     - List each selector key with the values that occur in the listed configs. ``wide`` cuts long lists; ``json`` and ``yaml`` list every value.
+
+Without ``-l`` or ``-o``, the output is unchanged from 0.3.0. With ``-l`` alone, a table shows ``CONFIG`` and ``THRESHOLD`` plus a column for each filtered key; ``-o wide`` shows every column. With ``-l`` or ``-o``, only sample test configs are listed: no threshold files as rows and no cluster file templates. A suite hidden by its status (see :ref:`cli-suite-support-status`) contributes no configs; with ``-l suite=`` a note names the switch that shows them. An unknown value fails, naming the closest known one. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. ``--show-selectors`` lists the suites, platforms and models ``-l`` accepts.
+
+.. code-block:: console
+
+   $ cvs config list -l model=gpt-oss-120b
+   CONFIG                                                         MODEL         THRESHOLD
+   inference/atom/mi3xx_atom_vllm_gpt-oss-120b_mxfp4_single.json  gpt-oss-120b  mi325x_atom_vllm_gpt-oss-120b_mxfp4_single_threshold.json
+   inference/vllm/mi3xx_vllm_gpt-oss-120b_mxfp4_single.json       gpt-oss-120b  mi325x_vllm_gpt-oss-120b_mxfp4_single_threshold.json
+
 ``copy [path] --output PATH``
 -----------------------------
 
@@ -149,8 +171,10 @@ Copy bundled templates into your workspace.
      - Copy all templates, preserving directory structure.
    * - ``--force``
      - Overwrite existing destination files.
+   * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
+     - Copy the sample configs ``cvs config list -l`` lists, with the threshold file each one names, preserving directory structure. Cannot be combined with ``path`` or ``--all``.
 
-Positional ``path`` is optional: omit for bulk operations with ``--all``; specify a template path for a single-file copy (for example ``platform/host_config.json``).
+Positional ``path`` is optional: omit for bulk operations with ``--all`` or ``-l``; specify a template path for a single-file copy (for example ``platform/host_config.json``).
 
 See :doc:`/how-to/configure/test-suite-config/index` and :doc:`/how-to/configure/cluster-config`.
 
@@ -214,6 +238,14 @@ All other pytest flags pass through. Run ``pytest --help`` for the full list.
 ``bare_metal``. ``CVS_WORKSPACE`` supplies the workspace when ``--workspace``
 is omitted. See :doc:`/how-to/run-on-managed-compute` for managed runs.
 
+Before it starts, ``cvs run`` checks the suite's status (see
+:ref:`cli-suite-support-status`) on the detected scheduler and on the GPU of the
+cluster file's first node, or of the local node in a Slurm or SPUR job step. It
+stops when the suite is unsupported there, when it needs ``CVS_BETA=1`` or
+``CVS_PREVIEW=1`` and that is not set, or when the GPU is not recognized. The
+error names the status and the metadata file that sets it, or the GPU's PCI IDs.
+Set ``CVS_SUITE_GATE=OFF`` to print the reason and run anyway.
+
 See :doc:`/how-to/test-suites/index`.
 
 ``cvs consolidate-report``
@@ -264,8 +296,64 @@ Optional options:
      - Cluster file for parameterized test collection.
    * - ``--config_file PATH``
      - Config file for parameterized test collection.
+   * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
+     - List only the suites that match every term. Keys: ``platform`` (for example ``mi355x``), ``scheduler`` (``bare_metal``, ``slurm``, ``spur``, ``kubernetes``; aliases ``baremetal`` and ``k8s``) and ``category`` (for example ``inference``, which also matches ``inference/vllm``).
+   * - ``-o``, ``--output-format FORMAT``
+     - ``wide``, ``json`` or ``yaml``: show each suite's status per platform and scheduler. With a suite name, adds the suite's statuses to its test list.
+   * - ``--show-selectors``
+     - List each selector key with its values among the listed suites. ``wide`` cuts long lists; ``json`` and ``yaml`` list every value. Cannot be combined with a suite name.
 
-With no arguments, lists all suites (same catalog as ``cvs run`` with no arguments). With a suite name, lists test functions in that suite.
+With no arguments, lists all suites (same catalog as ``cvs run`` with no arguments). With a suite name, lists test functions in that suite. Both outputs are unchanged from 0.3.0.
+
+With ``-l`` alone, a table shows ``PACKAGE``, ``CATEGORY`` and ``SUITE``, plus ``PLATFORMS`` or ``SCHEDULERS`` when that key is filtered. ``-o wide`` shows every column; a name without a suffix is supported, others carry their status, and ``all`` stands for every supported name. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. An unknown value fails, naming the closest known one.
+
+.. code-block:: console
+
+   $ cvs list -l platform=mi355x,category=training
+   1 suite hidden; set CVS_BETA=1 to show it
+   PACKAGE  CATEGORY             SUITE                   PLATFORMS
+   cvs      training/jaxmaxtext  jaxmaxtext_distributed  mi355x
+   cvs      training/jaxmaxtext  jaxmaxtext_single       mi355x
+   ...
+
+   $ CVS_BETA=1 cvs list -l platform=mi300x,category=training/torchtitan
+   PACKAGE  CATEGORY             SUITE                   PLATFORMS
+   cvs      training/torchtitan  torchtitan_distributed  mi300x(beta)
+   cvs      training/torchtitan  torchtitan_single       mi300x(beta)
+
+Run ``--show-selectors`` first to see the values ``-l`` accepts:
+
+.. code-block:: console
+
+   $ cvs list -l category=training --show-selectors
+   KEY        VALUES
+   platform   mi300x,mi325x,mi350x,mi355x,...
+   scheduler  bare_metal (baremetal),slurm,spur,kubernetes (k8s)
+   category   training,training/jaxmaxtext,training/megatron,training/pytorch_vision,training/torchtitan
+
+.. _cli-suite-support-status:
+
+Suite support status
+--------------------
+
+Each suite has a status on every platform and scheduler:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Status
+     - Listed by ``cvs list -l`` and ``cvs config list -l``, and run by ``cvs run``
+   * - ``supported``
+     - Always.
+   * - ``beta``
+     - When ``CVS_BETA=1`` is set.
+   * - ``preview``
+     - When ``CVS_PREVIEW=1`` is set.
+   * - ``unsupported``
+     - Never.
+
+When a filter hides suites, one line on stderr gives their count and the switch that shows them. ``-o`` without ``-l`` shows every status.
 
 See :doc:`/how-to/test-suites/index`.
 
