@@ -160,8 +160,9 @@ Every sweep saves model and optimizer state with
 ``torch.distributed.checkpoint`` (DCP), trains ``checkpoint.resume_steps``
 more steps, reloads, and replays the same steps.
 ``checkpoint_state_match`` is 1 only when an exact bit fingerprint of every
-shard matches after the reload. ``checkpoint_loss_delta`` is the largest
-difference between the original and the replayed losses.
+shard matches after the reload, and every shipped threshold fails the sweep
+when it is 0. ``checkpoint_loss_delta`` is the largest difference between the
+original and the replayed losses.
 
 Checkpoints go to node-local disk (``checkpoint.directory``, mounted from
 ``<changeme-local-scratch-host-path>``), because a 70B checkpoint with

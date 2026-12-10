@@ -16,7 +16,8 @@
       "kind": "info"
     },
     "training.checkpoint_state_match": {
-      "kind": "info"
+      "kind": "min",
+      "value": 1
     },
     "training.checkpoint_loss_delta": {
       "kind": "info"

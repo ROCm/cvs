@@ -7,6 +7,7 @@ try:
 
     from cvs.lib.training.pytorch_training.train import (
         _REPLICATED_FILE,
+        _dequantize,
         _load_replicated,
         _merge_replicated,
         _split_replicated,
@@ -44,6 +45,26 @@ class TestReplicatedState(unittest.TestCase):
             torch.save({"step": _Payload()}, Path(directory) / _REPLICATED_FILE)
             with self.assertRaisesRegex(Exception, "Weights only load failed"):
                 _load_replicated(directory)
+
+
+@unittest.skipIf(torch is None, "needs torch")
+class TestDequantize(unittest.TestCase):
+    def test_an_fp8_weight_is_multiplied_by_its_scale_and_the_scales_are_dropped(self):
+        raw = torch.tensor([[1.0, -2.0], [0.5, 4.0]]).to(torch.float8_e4m3fn)
+        embed = torch.ones(3, 2, dtype=torch.bfloat16)
+        state = {
+            "model.layers.0.mlp.down_proj.weight": raw,
+            "model.layers.0.mlp.down_proj.weight_scale": torch.tensor(0.25),
+            "model.layers.0.mlp.down_proj.input_scale": torch.tensor(1.0),
+            "model.layers.0.self_attn.kv_scale": torch.tensor(1.0),
+            "model.embed_tokens.weight": embed,
+        }
+        _dequantize(state)
+        self.assertEqual(set(state), {"model.layers.0.mlp.down_proj.weight", "model.embed_tokens.weight"})
+        torch.testing.assert_close(
+            state["model.layers.0.mlp.down_proj.weight"], torch.tensor([[0.25, -0.5], [0.125, 1.0]])
+        )
+        self.assertIs(state["model.embed_tokens.weight"], embed)
 
 
 if __name__ == "__main__":

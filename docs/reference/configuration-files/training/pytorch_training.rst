@@ -15,8 +15,9 @@ training suites:
 
 Files live in ``cvs/input/config_file/training/pytorch_training/`` and are
 named ``<gpu>_pytorch_training_<model>-<precision>_<mode>_<profile>_config.json``
-with a matching ``_threshold.json``. Every shipped threshold starts as
-``"kind": "info"`` (record-only) until repeated measured runs set real gates.
+with a matching ``_threshold.json``. Every shipped threshold gates
+``checkpoint_state_match`` (at least 1). The rest start as ``"kind": "info"``
+(record-only) until repeated measured runs set real gates.
 
 Top-level fields
 ================

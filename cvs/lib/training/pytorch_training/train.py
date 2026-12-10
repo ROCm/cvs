@@ -429,6 +429,22 @@ def _init_random_weights(model, config):
                 param.zero_()
 
 
+def _dequantize(state):
+    """Fold each FP8 weight's scale into the weight and drop the inference-only scales.
+
+    A quantized checkpoint (Llama-3.3-70B-FP8) stores every linear as FP8 values
+    plus a separate weight_scale; the values alone are off by that factor, and a
+    non-strict load would skip the scale keys without complaint.
+    """
+    for key in [k for k in state if k.endswith(".weight_scale")]:
+        scale = state.pop(key)
+        weight = key.removesuffix("_scale")
+        state[weight] = state[weight].to(torch.float32) * scale.to(torch.float32)
+    for key in [k for k in state if k.endswith((".input_scale", ".kv_scale"))]:
+        del state[key]
+    return state
+
+
 def _load_pretrained(model, args, rank):
     from safetensors.torch import load_file
     from torch.distributed.checkpoint.state_dict import StateDictOptions, set_model_state_dict
@@ -440,8 +456,10 @@ def _load_pretrained(model, args, rank):
             raise FileNotFoundError(f"init=pretrained but {args.model_path} has no safetensors weights")
         dtype = torch.float32 if args.master_weights == "fp32" else torch.bfloat16
         for path in files:
-            for key, value in load_file(str(path)).items():
-                state[key] = value.to(dtype)
+            state.update(load_file(str(path)))
+        _dequantize(state)
+        for key in list(state):
+            state[key] = state[key].to(dtype)
     options = StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False)
     result = set_model_state_dict(model, state, options=options)
     missing = [k for k in getattr(result, "missing_keys", []) if "lm_head" not in k]
