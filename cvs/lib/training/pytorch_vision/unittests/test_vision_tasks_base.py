@@ -65,12 +65,12 @@ class TestPackageLayout(unittest.TestCase):
                 spec = importlib.util.spec_from_file_location("benchmark", Path(stage) / "benchmark.py")
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-                names = ["base"]
+                names = ["base", "vim", "detection", "segmentation"]
                 loaded = {name: module._vision_task_module(name) for name in names}
                 self.assertEqual({m.__name__ for m in loaded.values()}, {f"vision_tasks.{n}" for n in names})
                 self.assertIs(module._vision_task_module("base"), loaded["base"])
                 self.assertEqual(sys.path.count(stage), 1)
-                self.assertEqual(sorted(loaded["base"].TASKS), [])
+                self.assertEqual(sorted(loaded["base"].TASKS), ["detection", "segmentation"])
 
 
 class TestWrapWithoutTorch(unittest.TestCase):
