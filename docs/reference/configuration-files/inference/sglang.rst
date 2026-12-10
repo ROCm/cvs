@@ -407,7 +407,8 @@ threshold files gate that SGLang reports in that mode and the cell leaves out. P
 E2E latency are left out, because ``sglang.bench_serving`` before v0.5.14 does not print all
 three. An empty cell gets no ``info`` specs, so with ``enforce_thresholds`` true it fails. An
 ``info`` spec never gates its value, but a metric the client does not print fails its row, as it
-does for ``min`` and ``max`` specs.
+does for ``min`` and ``max`` specs. With ``enforce_thresholds`` true, a metric with no value fails
+its row too, such as ``success_rate`` when a run completes no requests.
 
 .. _sglang-accuracy:
 
