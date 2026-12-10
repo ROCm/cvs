@@ -1224,21 +1224,32 @@ class TestChecksAndModes(_Case):
         )
 
     def test_kinds_sglang_cannot_gate_fail_at_load(self):
+        perf = "or records them as info; these specs set another kind: thresholds ISL"
+        accuracy = "accuracy bars take kind min; these specs set another kind: thresholds accuracy"
         cases = (
-            ((CELL, "mean_ttft_ms"), "min"),
-            ((CELL, "output_throughput"), "max"),
-            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "max"),
-            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "info"),
+            ((CELL, "mean_ttft_ms"), "min", perf),
+            ((CELL, "output_throughput"), "max", perf),
+            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "max", accuracy),
+            (("accuracy", "lm_eval", "lm_eval_gsm8k", GSM8K_SCORE), "info", accuracy),
         )
-        for path, kind in cases:
+        for path, kind, message in cases:
             with self.subTest(path=path, kind=kind):
                 thresholds = copy.deepcopy(NEW_THRESHOLDS)
                 node = thresholds
                 for part in path:
                     node = node[part]
                 node["kind"] = kind
-                with self.assertRaisesRegex(ConfigError, "these specs set another kind: thresholds"):
+                with self.assertRaises(ConfigError) as caught:
                     self.load(_new_config(), thresholds=thresholds)
+                self.assertIn(message, str(caught.exception))
+                self.assertEqual(str(caught.exception).count("these specs set another kind"), 1)
+        both = copy.deepcopy(NEW_THRESHOLDS)
+        both[CELL]["mean_ttft_ms"]["kind"] = "min"
+        both["accuracy"]["lm_eval"]["lm_eval_gsm8k"][GSM8K_SCORE]["kind"] = "info"
+        with self.assertRaises(ConfigError) as caught:
+            self.load(_new_config(), thresholds=both)
+        self.assertIn(perf, str(caught.exception))
+        self.assertIn(accuracy, str(caught.exception))
 
     def test_view_helpers_on_a_loaded_config(self):
         cluster = {
@@ -1429,16 +1440,20 @@ class TestMetricNames(_Case):
                     ConfigError, rf"not implemented for SGLang: thresholds {re.escape(CELL)}\.{metric};"
                 ):
                     self.load(_mode_config(mode), mode=mode, thresholds=thresholds)
-        thresholds = copy.deepcopy(NEW_THRESHOLDS)
-        thresholds[CELL].update(
-            {metric: {"kind": "max", "value": 1} for metric in ("mean_itl_ms", "p95_e2el_ms")}
-            | {"output_throughput_per_gpu": {"kind": "min", "value": 1}}
-        )
-        self.load(_mode_config("disaggregated"), mode="disaggregated", thresholds=thresholds)
+
+    def test_reported_specs_load(self):
+        disaggregated = copy.deepcopy(NEW_THRESHOLDS)
+        written = {metric: {"kind": "max", "value": 1} for metric in ("mean_itl_ms", "p95_e2el_ms")}
+        written["output_throughput_per_gpu"] = {"kind": "min", "value": 1}
+        disaggregated[CELL].update(written)
+        loaded = self.load(_mode_config("disaggregated"), mode="disaggregated", thresholds=disaggregated)
+        self.assertEqual({metric: loaded.thresholds.get(CELL)[metric] for metric in written}, written)
         unrun = copy.deepcopy(NEW_THRESHOLDS)
         unrun[CELL_8K]["output_throughput_per_gpu"] = {"kind": "min", "value": 1}
         unrun[CELL]["p99_e2el_ms"] = {"kind": "max", "value": 1}
-        self.load(_new_config(), mode="distributed", thresholds=unrun)
+        loaded = self.load(_new_config(), mode="distributed", thresholds=unrun)
+        self.assertEqual(loaded.thresholds.get(CELL)["p99_e2el_ms"], {"kind": "max", "value": 1})
+        self.assertEqual(loaded.thresholds.get(CELL_8K)["output_throughput_per_gpu"], {"kind": "min", "value": 1})
         counts = copy.deepcopy(NEW_THRESHOLDS)
         counts[CELL]["successful_requests"] = {"kind": "min", "value": 100}
         loaded = self.load(_mode_config("single"), mode="single", thresholds=counts)

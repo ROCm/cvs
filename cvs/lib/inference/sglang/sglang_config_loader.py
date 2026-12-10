@@ -100,9 +100,9 @@ _LM_EVAL_FIELDS = frozenset(
         "exec_timeout_sec",
     }
 )
-# SGLang clients before v0.5.8 print no P90 or P99 E2E line and before v0.5.14 no P95
-# one, so filling them would fail every cell on those images; a written spec still gates.
-_CLIENT_VERSION_METRICS = frozenset({"p90_e2el_ms", "p95_e2el_ms", "p99_e2el_ms"})
+# sglang.bench_serving before v0.5.8 prints no P90 or P99 E2E line and before v0.5.14 no
+# P95 one, so filling them would fail every cell on those images; a written spec still gates.
+_UNFILLED_METRICS = frozenset({"p90_e2el_ms", "p95_e2el_ms", "p99_e2el_ms"})
 _NIAH_SETTINGS = ("num_prompts", "seed", "enable_thinking")
 # The prefill flags SGLang's disaggregated controller reads; any other role flag is not run yet.
 _LONG_CONTEXT_FLAGS = ("chunked_prefill_size", "max_prefill_tokens")
@@ -127,31 +127,40 @@ SglangBlock = create_model(
 
 
 def _gated_kinds(config):
-    """Specs whose kind SGLang can't gate: perf direction comes from the metric name, accuracy bars are minimums."""
-    wrong = []
+    """Perf and accuracy specs whose kind SGLang can't gate, as two lists.
+
+    Perf direction comes from the metric name, and a perf spec may also be ``info``;
+    accuracy bars are minimums.
+    """
+    perf = []
     for cell_key, cell in config.thresholds.cells.items():
         for metric, spec in cell.items():
             if spec.kind not in ("info", "max" if _is_sglang_latency_metric(metric) else "min"):
-                wrong.append(f"thresholds {cell_key}.{metric}")
+                perf.append(f"thresholds {cell_key}.{metric}")
+    accuracy = []
     for section in ("lm_eval", "custom_eval"):
         for entry_id, cell in getattr(config.thresholds.accuracy, section).items():
-            wrong.extend(
+            accuracy.extend(
                 f"thresholds accuracy.{section}.{entry_id}.{m}" for m, spec in cell.items() if spec.kind != "min"
             )
-    return wrong
+    return perf, accuracy
 
 
 def _check_sglang(self):
     refuse_false(self.server_params.engine_args, "server_params.engine_args")
     if self.server_params.max_model_length is not None and "context_length" in self.server_params.engine_args:
         raise ValueError("set the context length once: server_params.max_model_length or engine_args.context_length")
-    wrong = _gated_kinds(self)
-    if wrong:
-        raise ValueError(
-            f"SGLang gates latency metrics as max and every other metric as min, or records them as info; "
-            f"these specs set another kind: "
-            f"{', '.join(wrong)}"
+    perf, accuracy = _gated_kinds(self)
+    problems = []
+    if perf:
+        problems.append(
+            "SGLang gates latency metrics as max and every other metric as min, or records them as info; "
+            f"these specs set another kind: {', '.join(perf)}"
         )
+    if accuracy:
+        problems.append(f"SGLang accuracy bars take kind min; these specs set another kind: {', '.join(accuracy)}")
+    if problems:
+        raise ValueError("; ".join(problems))
     unscored = [
         f"accuracy.lm_eval.{task_id}.{LM_EVAL_SPECS[task_id]['default_metric_key']}"
         for task_id, cell in self.thresholds.accuracy.lm_eval.items()
@@ -1145,7 +1154,7 @@ def _resolve_and_fill(raw, mode):
         for key, cell in thresholds.items()
         if not isinstance(cell, dict) or any(not metric.startswith("_") for metric in cell)
     }
-    filled = fill_info_specs(written, (UNIFIED_GATED_METRICS & reported_metrics(mode)) - _CLIENT_VERSION_METRICS)
+    filled = fill_info_specs(written, (UNIFIED_GATED_METRICS & reported_metrics(mode)) - _UNFILLED_METRICS)
     return {**converted, "thresholds": {**thresholds, **filled}}, message
 
 
