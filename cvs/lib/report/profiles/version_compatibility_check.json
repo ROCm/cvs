@@ -14,9 +14,7 @@
   },
   "lifecycle": {
     "session_labels": [
-      "version_drift",
-      "version_matrix",
-      "expected_values"
+      "inventory_collection"
     ]
   }
 }
