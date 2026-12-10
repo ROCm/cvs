@@ -6,8 +6,10 @@ from unittest import mock
 
 from cvs.core.acceptance import collect as cl
 from cvs.core.acceptance.attempt import Attempt
+from cvs.core.acceptance.outcome import REQ_FAILED, judge_requirement
 from cvs.core.acceptance.plan import SETUP_TESTS, build_plan
 from cvs.core.acceptance.unittests.fixtures import AcceptanceCase
+from cvs.core.acceptance.unittests.test_outcome import FakeRecord, cases_of
 from cvs.core.acceptance.unittests.test_plan import multi_suite_manifest
 
 
@@ -141,6 +143,17 @@ class TestCheckSelections(CollectCase):
         with self.assertRaises(cl.CollectError) as ctx:
             self.check({'suite_a': (0, 'x.py::test_a\n'), 'rccl_perf': (0, RCCL)})
         self.assertIn('suite_a: test_b not collected', str(ctx.exception))
+
+    def test_a_whole_suite_run_still_fails_a_named_case_with_no_result(self):
+        run = self.plan.suites[0]
+        run.requirements[0].tests[:] = ['*']
+        self.check({'suite_a': (0, 'x.py::test_a\nx.py::test_b[1]\nx.py::test_b[2]\n'), 'rccl_perf': (0, RCCL)})
+        self.assertEqual(run.expected_cases, ['test_a', 'test_b[1]', 'test_b[2]'])
+        named = next(req for req in run.requirements if 'test_b' in req.tests)
+        cases = cases_of(('test_a', 'passed', None), ('test_b[1]', 'passed', None))
+        result = judge_requirement(named, FakeRecord(), cases, run.expected_cases)
+        self.assertEqual(result.status, REQ_FAILED)
+        self.assertEqual(result.test_results['test_b[2]'], 'did not run')
 
     def test_expected_cases_are_the_collected_cases_of_the_selection(self):
         self.check({'rccl_perf': (0, RCCL)})

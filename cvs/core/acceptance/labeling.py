@@ -16,8 +16,8 @@ import json
 import os
 
 from cvs.core.acceptance.generate import _fillable
-from cvs.core.acceptance.manifest import is_pending, strip_comments
-from cvs.input.generate.suite_config_json import GenerationError, _parent, match_overrides
+from cvs.core.acceptance.manifest import is_pending, is_pending_spec, strip_comments
+from cvs.input.generate.suite_config_json import ROOT, GenerationError, _parent, match_overrides, override_entries
 from cvs.lib.utils.placeholders import format_path, is_placeholder
 
 AMD_ACCEPTANCE = 'AMD Acceptance'
@@ -82,14 +82,14 @@ def _fields(config, overrides):
 
     The whole map is matched at once, so a dotted key wins over a flat key on the same field,
     exactly as in the generated config. When a key matches nothing (a canonical key on a
-    swapped config), the other keys are still matched one by one and only that key is
-    compared by its spelling.
+    swapped config), the other keys are still matched one by one, dotted keys first so they
+    still win, and only that key is compared by its spelling.
     """
     try:
         planned = match_overrides(config, overrides)
     except GenerationError:
         fields = {}
-        for key, value in overrides.items():
+        for key, value in sorted(override_entries(overrides), key=lambda entry: not _is_exact(entry[0])):
             try:
                 single = match_overrides(config, {key: value})
             except GenerationError:
@@ -100,6 +100,11 @@ def _fields(config, overrides):
                     fields.setdefault(parts, (spec, entry_value))
         return fields
     return {parts: (key, value) for key, matches, value in planned for parts in matches}
+
+
+def _is_exact(key):
+    """True for a key that sets one field: dotted, indexed, or a top-level name written as ``.name``."""
+    return key.startswith(ROOT) or '.' in key or '[' in key
 
 
 def _shipped(config, parts):
@@ -135,13 +140,17 @@ def _merged(blocks):
 
 
 def _merged_thresholds(blocks):
-    """Threshold overrides merged cell by metric, as the generator merges them into the threshold copy."""
+    """Threshold overrides merged cell by metric, as the generator merges them into the threshold copy.
+
+    A pending spec is left out on both sides: the generator writes nothing for it.
+    """
     merged = {}
     for block in blocks:
         for cell, metrics in strip_comments(block or {}).items():
             if isinstance(metrics, dict):
-                merged.setdefault(cell, {}).update(metrics)
-    return merged
+                set_now = {metric: spec for metric, spec in metrics.items() if not is_pending_spec(spec)}
+                merged.setdefault(cell, {}).update(set_now)
+    return {cell: metrics for cell, metrics in merged.items() if metrics}
 
 
 def _overrides(plan, canonical):
