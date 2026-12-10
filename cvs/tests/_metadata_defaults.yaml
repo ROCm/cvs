@@ -10,8 +10,9 @@ platforms:
   mi325x: supported
   mi350x: supported
   mi355x: supported
-  mi450x: preview
-  mi455x: preview
+  # MI450X and MI455X: same compute, bandwidth and connectivity, and amd-smi
+  # reports the same device and subsystem IDs for both.
+  mi45xx: beta
 
 # Same names as the Scheduler values in cvs/core/scheduler.py.
 schedulers:

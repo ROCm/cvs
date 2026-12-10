@@ -1,10 +1,17 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
 # Which sample configs each suite in this folder takes; patterns use fnmatch.
 # Without platforms, a config's GPUs come from its file-name prefix.
 schema_version: 1
 suites:
   jaxmaxtext_distributed:
+    platforms: {mi45xx: unsupported}
+    schedulers: {}
     configs:
       "training/jaxmaxtext/*_distributed*.json":
   jaxmaxtext_single:
+    platforms: {mi45xx: unsupported}
+    schedulers: {}
     configs:
       "training/jaxmaxtext/*_single*.json":

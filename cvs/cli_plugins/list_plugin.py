@@ -249,6 +249,7 @@ class ListPlugin(SubcommandPlugin):
             places = self._suite_places()
             metadata = self.load_suite_metadata(places)
             if platform:
+                platform = metadata.platform_name(platform)
                 check_selector_value("platform", platform, metadata.platforms)
             if scheduler:
                 check_selector_value("scheduler", scheduler, metadata.schedulers)

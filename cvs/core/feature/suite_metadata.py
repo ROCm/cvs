@@ -31,14 +31,19 @@ class MetadataError(ValueError):
 def expand(pattern, known):
     """Known platforms matched by ``pattern``.
 
-    An exact name such as mi455x matches itself. A family such as mi35x or mi4xx
-    matches any digit where it has an x in a digit position.
+    An x in a digit position matches any digit, on either side: the family mi4xx
+    matches mi450x, and the known name mi45xx, which stands for MI450X and MI455X,
+    matches mi4xx and mi455x.
     """
     m = PLATFORM_PATTERN.fullmatch(str(pattern))
     if not m:
         return []
-    rx = re.compile("mi" + m.group(1).replace("x", "[0-9]") + "x")
-    return [name for name in known if rx.fullmatch(name)]
+    found = []
+    for name in known:
+        n = PLATFORM_PATTERN.fullmatch(name)
+        if n and all(a == b or "x" in (a, b) for a, b in zip(m.group(1), n.group(1))):
+            found.append(name)
+    return found
 
 
 def _read(path):
@@ -252,6 +257,11 @@ class SuiteMetadata:
         (p,) = self._names("platforms", platform)
         (s,) = self._names("schedulers", scheduler)
         return parts["platforms"][p][0], parts["schedulers"][s][0]
+
+    def platform_name(self, value):
+        """The known platform ``value`` stands for: mi455x names mi45xx; a value matching none or several is returned as is."""
+        names = expand(value, self.platforms)
+        return names[0] if len(names) == 1 else value
 
     def _names(self, kind, value):
         known = getattr(self, kind)

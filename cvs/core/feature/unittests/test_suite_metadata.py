@@ -61,6 +61,26 @@ class TestExpand(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertEqual(expand(pattern, KNOWN), expected)
 
+    def test_platform_name_maps_a_value_to_its_one_known_platform(self):
+        metadata = SuiteMetadata({"mi300x": "supported", "mi355x": "supported", "mi45xx": "beta"}, {}, {}, [], {})
+        for value, expected in (("mi455x", "mi45xx"), ("mi4xx", "mi45xx"), ("mi300x", "mi300x"), ("mi3xx", "mi3xx")):
+            with self.subTest(value=value):
+                self.assertEqual(metadata.platform_name(value), expected)
+        self.assertEqual(metadata.platform_name("gfx942"), "gfx942")
+
+    def test_a_known_family_name_overlaps_patterns(self):
+        known = ["mi300x", "mi355x", "mi45xx"]
+        for pattern, expected in (
+            ("mi45xx", ["mi45xx"]),
+            ("mi455x", ["mi45xx"]),
+            ("mi450x", ["mi45xx"]),
+            ("mi4xx", ["mi45xx"]),
+            ("mi460x", []),
+            ("mi3xx", ["mi300x", "mi355x"]),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(expand(pattern, known), expected)
+
 
 class TestLoadRules(_Tree):
     def assertRefused(self, regex):

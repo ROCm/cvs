@@ -2,6 +2,8 @@ import os
 import unittest
 from unittest import mock
 
+import yaml
+
 import cvs
 from cvs.cli_plugins.list_plugin import CORE_PKG_NAME, ListPlugin
 from cvs.core.feature.suite_metadata import SuiteMetadata, expand
@@ -38,6 +40,15 @@ class TestShippedMetadata(unittest.TestCase):
                 self.assertEqual(list(parts["platforms"]), self.metadata.platforms)
                 self.assertEqual(list(parts["schedulers"]), self.metadata.schedulers)
 
+    def test_every_suite_has_an_entry_in_its_folder(self):
+        for suite, directory in self.suites.items():
+            path = os.path.join(directory, "_metadata.yaml")
+            with self.subTest(suite=suite):
+                self.assertTrue(os.path.isfile(path), f"{suite}: add {os.path.relpath(path, CVS_DIR)}")
+                with open(path) as f:
+                    listed = yaml.safe_load(f).get("suites") or {}
+                self.assertIn(suite, listed, f"{suite}: no entry in {os.path.relpath(path, CVS_DIR)}")
+
     def test_platform_prefixed_configs_list_only_matching_platforms(self):
         for entry in self.metadata.configs:
             prefix = os.path.basename(entry["pattern"]).split("_", 1)[0]
@@ -53,6 +64,22 @@ class TestShippedMetadata(unittest.TestCase):
                 if config.endswith(".json"):
                     with self.subTest(config=config):
                         self.assertTrue(self.metadata.config_owner(config)[0])
+
+    def test_a_suite_is_supported_only_on_gpus_its_sample_configs_cover(self):
+        covered = {}
+        for dirpath, _, files in os.walk(CONFIG_DIR):
+            for name in files:
+                config = os.path.relpath(os.path.join(dirpath, name), CONFIG_DIR).replace(os.sep, "/")
+                if config.endswith(".json") and not config.endswith("threshold.json"):
+                    suites, platforms = self.metadata.config_owner(config)
+                    for suite in suites:
+                        covered.setdefault(suite, set()).update(platforms)
+        self.assertIn("rccl_perf", covered)
+        for suite, platforms in covered.items():
+            statuses = self.metadata.resolve(suite)["platforms"]
+            for platform in set(self.metadata.platforms) - platforms:
+                with self.subTest(suite=suite, platform=platform):
+                    self.assertNotEqual(statuses[platform][0], "supported")
 
 
 if __name__ == "__main__":
