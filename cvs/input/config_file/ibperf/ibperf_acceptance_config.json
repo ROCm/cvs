@@ -1,0 +1,71 @@
+{
+    "ibperf": {
+        "profile": "acceptance",
+        "_comment_profile": "Runs ib_perf_bw_test as the AMD Instinct System Acceptance guide's OFED performance tests: five tests, each for acceptance.test_duration_s split equally across the three paths, with server and client roles swapped halfway through each path. The profile pins the test lists, path_type_list, path_bars, sweep_mode, qp_count_list, verify_bw and acceptance.test_duration_s; a pinned key set to another value fails the run. Other keys stay configurable.",
+        "acceptance": {
+            "test_duration_s": "7200",
+            "_comment_test_duration_s": "Seconds per test across all paths (guide: 2 hours each). Pinned by the profile."
+        },
+        "install_perf_package": "True",
+        "_comment_install_perf_package": "String \"True\" or \"False\" (not a JSON boolean). True: install_ibperf_tools clones perftest from GitHub into install_dir and builds it with ROCm on the head node. False: skip the build and use the perftest already in <install_dir>/perftest.",
+        "install_system_packages": "False",
+        "_comment_install_system_packages": "String \"True\" or \"False\"; used only when install_perf_package is True. True: sudo apt install the perftest build and runtime packages, lshw and iproute2 on every node (skipped in SPUR/Slurm job steps; in a container, needs sudo in the image). Either way, install fails if numactl, lshw, rdma, libibverbs or librdmacm is missing on any node (after apt when True). Install always fails on a node without amd-smi (PATH or /opt/rocm/bin), which apt never installs.",
+        "install_dir": "/home/{user-id}/",
+        "_comment_install_dir": "Directory shared by every node at the same path; perftest is built on the head node and run from <install_dir>/perftest/bin on every node. {user-id} becomes the cluster file username.",
+        "rocm_dir": "<changeme>",
+        "_comment_rocm_dir": "ROCm install path on every node, such as /opt/rocm. Set a path, or \"\" to auto-detect /opt/rocm/core-* and then /opt/rocm. A path without lib/libamdhip64.so falls back to auto-detect.",
+        "require_dmabuf": "True",
+        "_comment_require_dmabuf": "True/1/yes/on (default) or False/0/no/off. True: fail before launching if perftest on any node lacks --use_rocm_dmabuf. False: run without DMA-BUF (recorded in results).",
+        "pairing_mode": "sequential",
+        "_comment_pairing_mode": "Server/client node pairing: sequential (cluster file order), inter_vpod (each pair spans two vPODs - scale-out), intra_vpod (pairs within one vPOD)",
+        "vpod_source": "afm",
+        "_comment_vpod_source": "vPOD discovery for inter_vpod/intra_vpod: afm (sudo -n afmctl show device --json; vPOD = scaleup_fabric physical_pod.id + virtual_pod.id) or cluster_file (node_dict[<node>].vpod_id)",
+        "afmctl_path": "afmctl",
+        "_comment_afmctl_path": "afmctl binary run through passwordless sudo -n; often /usr/sbin/afmctl. A bare name is looked up on PATH.",
+        "qp_count_list": [
+            "1"
+        ],
+        "_comment_qp_count_list": "Pinned by the acceptance profile: the guide's commands use perftest's default of one queue pair.",
+        "ib_bw_test_list": [
+            "ib_write_bw",
+            "ib_send_bw"
+        ],
+        "_comment_ib_bw_test_list": "Pinned by the acceptance profile: the guide's bandwidth tests.",
+        "ib_lat_test_list": [
+            "ib_write_lat",
+            "ib_send_lat",
+            "ib_read_lat"
+        ],
+        "_comment_ib_lat_test_list": "Pinned by the acceptance profile: the guide's latency tests. No latency thresholds; results are recorded.",
+        "gid_index": "auto",
+        "_comment_gid_index": "GID index for perftest -x, checked against gid_type on every NIC before launch; \"auto\" picks the lowest index usable on every NIC. To pin one, set it as a string such as \"1\": on RoCE, the RoCE v2 entry whose address is the NIC's IPv4 (::ffff:a.b.c.d) in show_gids or ibv_devinfo -v -d <dev>.",
+        "gid_type": "RoCE v2",
+        "_comment_gid_type": "Expected sysfs GID type for gid_index: RoCE v2 (default) or IB/RoCE v1; 'any' disables the type check. Not enforced on InfiniBand link layers.",
+        "port_no": "1516",
+        "_comment_port_no": "First TCP port; each GPU uses the next one. Clients must reach their server on port_no up to port_no + GPU count - 1.",
+        "verify_bw": "True",
+        "_comment_verify_bw": "Pinned by the acceptance profile: ib_write_bw is gated on path_bars.",
+        "sweep_mode": "all",
+        "_comment_sweep_mode": "Pinned by the acceptance profile: each run is perftest -a (2 B to 8 MiB), repeated for the test's time on each path.",
+        "nic_link_speed": "400000",
+        "_comment_nic_link_speed": "Expected NIC link speed in Mb/s, same unit as nic_link_speed in the platform host config. 400000 is 400 Gb/s. When set, a GPU instance whose NIC reports a different speed in /sys/class/net/<iface>/speed fails the path bar check, so a link that trained down cannot be gated against a lower bar. A speed that cannot be read is taken to be this value. Remove the key to pick the bar from the speed each NIC reports.",
+        "path_bars": {
+            "loopback": {
+                "400000": "390"
+            },
+            "nic_switch_nic": {
+                "400000": "770"
+            },
+            "gpu_switch_gpu": {
+                "400000": "770"
+            }
+        },
+        "_comment_path_bars": "Pinned by the acceptance profile: the guide's ib_write_bw bars in Gbps per 400G NIC (loopback 390, switched paths 770), passed when an instance reaches the bar at any size in any sweep.",
+        "path_type_list": [
+            "loopback",
+            "nic_switch_nic",
+            "gpu_switch_gpu"
+        ],
+        "_comment_path_type_list": "Pinned by the acceptance profile: GPU to adjacent NIC (loopback), NIC to switch to NIC, and GPU to switch to GPU."
+    }
+}

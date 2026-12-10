@@ -944,12 +944,12 @@ class RcclJob:
     @property
     def perf_result_path(self):
         """Path for this collective's combined performance results."""
-        return self._derived_json_path(self.result_file, self.test_name)
+        return self.derived_json_path(self.result_file, self.test_name)
 
     @property
     def regression_result_path(self):
         """Path for this collective and regression parameter combination."""
-        return self._derived_json_path(self.result_file, *self._regression_name_parts(self.test_name))
+        return self.derived_json_path(self.result_file, *self._regression_name_parts(self.test_name))
 
     def _regression_name_parts(self, collective):
         name_parts = [collective]
@@ -964,7 +964,8 @@ class RcclJob:
         return str(self.perf_result_path)
 
     @staticmethod
-    def _derived_json_path(base_path, *name_parts):
+    def derived_json_path(base_path, *name_parts):
+        """Path next to ``base_path`` named ``<stem>_<part>_<part>.json``, with each part URL-quoted."""
         base_path = Path(base_path)
         suffix = '_'.join(quote(str(part), safe='') for part in name_parts)
         return base_path.with_name(f'{base_path.stem}_{suffix}.json')
@@ -1000,16 +1001,16 @@ class RcclJob:
 
         artifacts = []
         for collective in collectives:
-            combined = self._derived_json_path(self.result_file, collective)
+            combined = self.derived_json_path(self.result_file, collective)
             artifacts.extend(
                 [
                     (combined, f'collective {collective!r} combined results'),
-                    (self._derived_json_path(combined, 'aggregated'), f'collective {collective!r} aggregated results'),
-                    (self._derived_json_path(combined, 'topology_check'), f'collective {collective!r} topology audit'),
+                    (self.derived_json_path(combined, 'aggregated'), f'collective {collective!r} aggregated results'),
+                    (self.derived_json_path(combined, 'topology_check'), f'collective {collective!r} topology audit'),
                 ]
             )
             artifacts.extend(
-                (self._derived_json_path(combined, dtype), f'collective {collective!r} dtype {dtype!r}')
+                (self.derived_json_path(combined, dtype), f'collective {collective!r} dtype {dtype!r}')
                 for dtype in data_types
             )
         self._check_result_path_collisions(artifacts)
@@ -1017,12 +1018,12 @@ class RcclJob:
     def _validate_regression_result_paths(self):
         artifacts = []
         for collective in self._configured_collectives():
-            result_path = self._derived_json_path(self.result_file, *self._regression_name_parts(collective))
+            result_path = self.derived_json_path(self.result_file, *self._regression_name_parts(collective))
             artifacts.extend(
                 (
                     (result_path, f'collective {collective!r} regression results'),
                     (
-                        self._derived_json_path(result_path, 'topology_check'),
+                        self.derived_json_path(result_path, 'topology_check'),
                         f'collective {collective!r} regression topology audit',
                     ),
                 )
@@ -1335,7 +1336,7 @@ class RcclJob:
 
     def _save_topology_checks(self, result_file):
         """Persist the audit beside the producer results, including checks before an aborted run."""
-        path = str(self._derived_json_path(result_file, 'topology_check'))
+        path = str(self.derived_json_path(result_file, 'topology_check'))
         payload = {'mode': self.topology_check_mode, 'checks': self.topology_checks}
         if not self.save_results(path, payload, 'rccl_topology_check'):
             log.error('Failed to save topology checks to %s on head node %s', path, self.head_node)
@@ -1407,7 +1408,7 @@ class RcclJob:
 
         try:
             for dtype in data_types:
-                dtype_file = str(self._derived_json_path(base_path, dtype))
+                dtype_file = str(self.derived_json_path(base_path, dtype))
                 results, validated = self._run_perf_dtype(dtype, dtype_file)
                 if results is None:
                     return raw_results
@@ -1489,7 +1490,7 @@ class RcclJob:
         try:
             aggregated = self.aggregate_results(validated_results)
             log.info(f'Aggregation passed: {len(aggregated)} RcclTestsAggregated schema validation passed')
-            path = str(self._derived_json_path(base_path, 'aggregated'))
+            path = str(self.derived_json_path(base_path, 'aggregated'))
             payload = [result.model_dump() for result in aggregated]
             if self.save_results(path, payload, 'aggregated_rccl_results'):
                 log.info(f'Saved aggregated results to {path}')
