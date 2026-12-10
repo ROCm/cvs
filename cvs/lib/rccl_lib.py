@@ -59,18 +59,23 @@ class RcclVerifier:
     """Pass/fail checks on one RCCL result set. Log scan is separate (stdout).
 
     expected is None when nothing is configured and {} when the collective has no published threshold.
+    reference_paths lists the searched config paths for missing-reference messages.
     """
 
     DEFAULT_BUS_BW_TOLERANCE = 1.0
     DEFAULT_VERIFY_BUS_BW = 'True'
 
-    def __init__(self, test_name, results, expected=None, cvs_params=None, resolver_failed=False):
+    def __init__(self, test_name, results, expected=None, cvs_params=None, resolver_failed=False, reference_paths=None):
         self.test_name = test_name
         self.results = results
         self.expected = expected
         self.cvs_params = cvs_params or {}
         self.resolver_failed = resolver_failed
+        self.reference_paths = tuple(reference_paths) if reference_paths else (f'rccl.results.{test_name}',)
         self.verdicts = []
+
+    def _reference_label(self):
+        return ' or '.join(self.reference_paths)
 
     def _record(self, check, row, passed, message, actual=None, threshold=None, unit=None):
         """Keep each comparison while preserving fail_test side effects."""
@@ -239,8 +244,7 @@ class RcclVerifier:
                 record_key,
                 None,
                 False,
-                f'No reference message sizes for {label} dip check of {self.test_name} '
-                f'in rccl.results.{self.test_name}',
+                f'No reference message sizes for {label} dip check of {self.test_name} in {self._reference_label()}',
             )
             return
         if not self.results:
@@ -284,7 +288,7 @@ class RcclVerifier:
                     'bus_bw',
                     None,
                     False,
-                    f'No bus bandwidth thresholds for {self.test_name} in rccl.results.{self.test_name}',
+                    f'No bus bandwidth thresholds for {self.test_name} in {self._reference_label()}',
                 )
         if re.search('True', self.cvs_params.get('verify_bw_dip', 'False'), re.I):
             self.check_bw_dip()
@@ -823,6 +827,7 @@ class RcclJob:
         vpc_node_list,
         env_overrides=None,
         expected_results=None,
+        require_reference=True,
     ):
         if not cluster_node_list:
             raise ValueError('cluster_node_list must contain at least one node')
@@ -837,6 +842,7 @@ class RcclJob:
         self.vpc_node_list = vpc_node_list
         self.env_overrides = env_overrides
         self.expected_results = cvs_params.get('results', {}) if expected_results is None else expected_results
+        self.require_reference = bool(require_reference)
 
         self.no_of_nodes = int(mpi_params.get('no_of_nodes', 2))
         self.no_of_local_ranks = int(mpi_params.get('no_of_local_ranks', 8))
@@ -889,6 +895,7 @@ class RcclJob:
         vpc_node_list,
         *,
         env_overrides=None,
+        require_reference=True,
     ):
         """Build a job directly from the grouped RCCL configuration."""
         expected_results = config_dict.get('results')
@@ -911,6 +918,7 @@ class RcclJob:
             cluster_node_list=cluster_node_list,
             vpc_node_list=vpc_node_list,
             env_overrides=env_overrides,
+            require_reference=require_reference,
         )
 
     def prepare(self):
@@ -1383,7 +1391,7 @@ class RcclJob:
         error_count_before = len(globals.error_list)
         expected = self._expected_results(['float'])
         resolver_failed = len(globals.error_list) > error_count_before
-        self._verify_results(result_out, expected, resolver_failed)
+        self._verify_results(result_out, expected, resolver_failed, ['float'])
         return result_out
 
     def run_perf(self):
@@ -1431,7 +1439,7 @@ class RcclJob:
         error_count_before = len(globals.error_list)
         expected = self._expected_results(data_types)
         resolver_failed = len(globals.error_list) > error_count_before
-        self._verify_results(verification_results, expected, resolver_failed)
+        self._verify_results(verification_results, expected, resolver_failed, data_types)
         return raw_results
 
     def _run_perf_dtype(self, dtype, result_file):
@@ -1522,11 +1530,7 @@ class RcclJob:
         log.info(f'Converted {len(results)} aggregated results for verification')
         return results
 
-    def _expected_results(self, data_types):
-        """Resolve NIC/rank references, falling back to flat thresholds; {} means no published threshold, None means none configured."""
-        if not isinstance(self.expected_results, dict):
-            fail_test('Invalid rccl.results; expected a dictionary of collectives')
-            return None
+    def _reference_key(self, data_types):
         nic_model = self.cvs_params.get('nic_model', 'ainic')
         if re.search('ainic|pensando|amd', nic_model, re.I):
             nic_type = 'ainic'
@@ -1536,27 +1540,49 @@ class RcclJob:
             nic_type = 'connectx'
         else:
             nic_type = 'ainic'
+        if self.fabric == SCALE_UP:
+            nic_type = SCALE_UP
+        result_key = f'{self.test_name}-{"_".join(data_types)}-{self.no_of_global_ranks}'
+        return nic_type, result_key, nic_model
+
+    def _reference_paths(self, data_types):
+        namespace, result_key, _ = self._reference_key(data_types)
+        path = f'rccl.results.{namespace}.{result_key}'
+        if self.fabric == SCALE_UP or not self.require_reference:
+            return (path,)
+        return (path, f'rccl.results.{self.test_name}')
+
+    def _expected_results(self, data_types):
+        """Resolve NIC/rank then flat thresholds; {} is not gated, None fails the missing-reference gate."""
+        if not isinstance(self.expected_results, dict):
+            fail_test('Invalid rccl.results; expected a dictionary of collectives')
+            return None
+        nic_type, result_key, nic_model = self._reference_key(data_types)
+        path = f'rccl.results.{nic_type}.{result_key}'
         log.info(f'Detected NIC type: {nic_type} from nic_model: {nic_model}')
         if self.fabric == SCALE_UP:
             # Scale-up traffic never reaches the NIC, so NIC-keyed references don't describe it.
-            log.info(f'fabric is {SCALE_UP}; looking in rccl.results.{SCALE_UP} instead of rccl.results.{nic_type}')
-            nic_type = SCALE_UP
-
-        result_key = f'{self.test_name}-{"_".join(data_types)}-{self.no_of_global_ranks}'
-        log.info(f'Looking up results with key: {result_key} in nic_type: {nic_type}')
+            log.info(f'fabric is {SCALE_UP}; looking in rccl.results.{SCALE_UP} instead of NIC-keyed references')
+        log.info(f'Looking up {path} (nic_model: {nic_model}, fabric: {self.fabric})')
         nic_results = self.expected_results.get(nic_type, {})
         if isinstance(nic_results, dict) and result_key in nic_results:
-            log.info(f'Found expected results: {nic_type}/{result_key}')
-            return self._normalize_thresholds(nic_results[result_key], f'rccl.results.{nic_type}.{result_key}')
+            log.info(f'Found expected results: {path}')
+            return self._normalize_thresholds(nic_results[result_key], path)
+        if self.require_reference and self.fabric != SCALE_UP and self.test_name in self.expected_results:
+            return self._normalize_thresholds(self.expected_results[self.test_name], f'rccl.results.{self.test_name}')
+        if not self.require_reference:
+            log.warning(
+                f'No bus bandwidth reference at {path} for {self.no_of_global_ranks} ranks; '
+                'bus_bw is not gated for this run'
+            )
+            return {}
         if self.fabric == SCALE_UP:
             log.warning(
                 f'No scale-up reference at rccl.results.{SCALE_UP}.{result_key}; '
                 'NIC-keyed and flat references describe scale-out runs and are not used'
             )
             return None
-        if self.test_name not in self.expected_results:
-            return None
-        return self._normalize_thresholds(self.expected_results[self.test_name], f'rccl.results.{self.test_name}')
+        return None
 
     @staticmethod
     def _normalize_thresholds(entry, path):
@@ -1581,8 +1607,9 @@ class RcclJob:
                 fail_test(f'Invalid bus bandwidth threshold in {path}.{size}: {error}')
         return expected or None
 
-    def _verify_results(self, results, expected, resolver_failed=False):
-        verifier = RcclVerifier(self.test_name, results, expected, self.cvs_params, resolver_failed)
+    def _verify_results(self, results, expected, resolver_failed=False, data_types=None):
+        paths = self._reference_paths(data_types) if data_types else None
+        verifier = RcclVerifier(self.test_name, results, expected, self.cvs_params, resolver_failed, paths)
         verifier.check()
         self.verdicts = verifier.verdicts
 
