@@ -8,7 +8,7 @@ Tests performed (in order):
 1. test_stage_dataset                 - Stage the dataset onto the node (training.dataset_staging)
 2. test_launch_container              - Launch the training container
 3. test_support_matrix_gate           - Stop if a sweep's model or precision is unsupported on this GPU/ROCm
-4. test_verify_environment            - Verify torch/torchvision/GPU count and arch
+4. test_verify_environment            - Verify GPUs and the Python modules the harness needs
 5. test_real_data_smoke[sweep]        - rocAL smoke profiles only: short real-data run
 6. test_training[sweep]               - Run one training sweep and parse its metrics
 7. test_rocal_overhead_comparisons    - Require the rocAL CPU/GPU and augmentation baselines
@@ -24,9 +24,12 @@ step_time_{mean,p50,p95}_ms, peak_memory_{allocated,reserved,used}_gb,
 data_loader_images_per_sec, checkpoint_{save,load}_seconds,
 checkpoint_state_match, gradient_accumulation_overhead_pct,
 augmentation_overhead_pct, rocal_cpu_overhead_pct,
-precision_parity_{loss,grad_norm}_delta_pct, top1_accuracy_pct,
-top5_accuracy_pct, eval_loss, loss_step_{100,500,1000,5000}, energy_kwh,
-images_per_kwh.
+precision_parity_{loss,grad_norm}_delta_pct, eval_loss,
+loss_step_{100,500,1000,5000}, energy_kwh, images_per_kwh, and the task's
+quality readings: top1/top5_accuracy_pct (classification), map_50_95_pct and
+map_50_pct (detection), miou_pct and pixel_accuracy_pct (segmentation),
+vlm_benchmark_score_pct with tokens_per_sec and multimodal_samples_per_sec
+(vlm_sft).
 
 This is the SINGLE-NODE variant - the config must set
 ``training.distributed: false`` and the cluster file must contain exactly one
@@ -35,7 +38,7 @@ node. Sweeps are parametrized in conftest.py from the config's
 
 Example usage:
   cvs run pytorch_vision_single --cluster_file <cluster>.json \
-      --config_file <mi325x_pytorch_vision_resnet50_single.json> \
+      --config_file <mi325x_pytorch_vision_resnet50_single_smoke_config.json> \
       --html log_dir/<out>.html --self-contained-html --capture=tee-sys
 '''
 
@@ -67,7 +70,7 @@ def test_verify_environment(orch, variant_config, lifecycle, request):
 def test_real_data_smoke(  # noqa: PLR0913
     orch, variant_config, sweep_name, training_results, loss_series, lifecycle, request
 ):
-    """rocAL smoke profiles only: prove real ImageNet flows end to end before
+    """rocAL smoke profiles only: prove real data flows end to end before
     any longer profile is trusted. Skipped outside ``run_mode=smoke``."""
     return _common.real_data_smoke(orch, variant_config, sweep_name, training_results, loss_series, lifecycle, request)
 
