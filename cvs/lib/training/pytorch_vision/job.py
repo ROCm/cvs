@@ -1,7 +1,5 @@
 """Container-orchestrated PyTorch Vision training job."""
 
-import base64
-import gzip
 import json
 import math
 import os
@@ -12,12 +10,26 @@ import uuid
 from pathlib import Path
 
 from cvs.lib import globals
-from cvs.lib.training.pytorch_vision.utils.metrics import (
-    compute_scaling_efficiency,
-    codecarbon_tracking_active,
-    parse_codecarbon_metrics,
-    to_training_metrics,
+from cvs.lib.training.pytorch_common.host import (
+    BoundedHostHandle,
+    claim_dir_command,
+    host_verbs_command,
+    normalized_hardware_name,
+    output_text,
+    rdma_device_names,
+    remove_owned_dir_command,
+    reporting_exit_status,
+    require_success,
+    stop_run_command,
+    with_exit_status,
+    write_file_command,
 )
+from cvs.lib.training.pytorch_common.metrics import (
+    codecarbon_tracking_active,
+    compute_scaling_efficiency,
+    parse_codecarbon_metrics,
+)
+from cvs.lib.training.pytorch_vision.utils.metrics import to_training_metrics
 from cvs.lib.utils.gpu import agg_readings, start_gpu_poller, stop_and_collect_gpu_poller
 
 
@@ -34,153 +46,6 @@ WARMUP_OK = "PYTORCH_VISION_WARMUP_OK"
 # The benchmark prints ``PYTORCH_VISION_OK <json>``; the trailing space is part of
 # the marker and separates it from the payload, so keep it.
 RUN_OK = "PYTORCH_VISION_OK "
-# The per-host launch command path has no structured exit status, so each node's
-# command prints its own after it finishes; a node killed or timed out prints none.
-_EXIT_STATUS = "PYTORCH_VISION_EXIT_STATUS="
-_EXIT_STATUS_LINE = re.compile(rf"^{_EXIT_STATUS}(\d+)$", re.M)
-# Fragment of the kernel-log scan command that verify_lib issues (``_DMESG_ISO_CMD``
-# in cvs/lib/verify_lib.py). _BoundedHostHandle recognises the scan by it, so a
-# change to that command must change this too; test_job checks the two still match.
-_DMESG_SCAN = "dmesg --time-format iso -x"
-
-
-# Replaces the image's libibverbs with the host copy named by CVS_HOST_LIBIBVERBS.
-# Each target is written beside itself and renamed over, so a process that has the
-# old library loaded keeps its mapping instead of reading a half-written file.
-_HOST_VERBS_SCRIPT = r"""
-import os, shutil, tempfile
-src = os.environ["CVS_HOST_LIBIBVERBS"]
-if not os.path.isfile(src) or os.path.getsize(src) == 0:
-    raise SystemExit(f"host libibverbs is not mounted at {src}")
-links = [p for p in ("/usr/lib/x86_64-linux-gnu/libibverbs.so.1", "/lib/x86_64-linux-gnu/libibverbs.so.1") if os.path.lexists(p)]
-if not links:
-    raise SystemExit("the image has no libibverbs.so.1; multi-node RDMA needs rdma-core (libibverbs1, ibverbs-providers) in the image")
-src_real = os.path.realpath(src)
-for target in sorted({os.path.realpath(link) for link in links} - {src_real}):
-    fd, staged = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".cvs-libibverbs-")
-    try:
-        with os.fdopen(fd, "wb") as out, open(src, "rb") as data:
-            shutil.copyfileobj(data, out)
-        shutil.copymode(target, staged)
-        os.replace(staged, target)
-    except BaseException:
-        os.unlink(staged)
-        raise
-"""
-_OPEN_RDMA_DEVICES_SCRIPT = r"""
-import ctypes, os
-expected = [name for name in os.environ["CVS_RDMA_DEVICES"].split(",") if name]
-try:
-    lib = ctypes.CDLL("libibverbs.so.1")
-except OSError as exc:
-    raise SystemExit(f"cannot load libibverbs.so.1 ({exc}); multi-node RDMA needs rdma-core in the image")
-lib.ibv_get_device_list.argtypes = [ctypes.POINTER(ctypes.c_int)]
-lib.ibv_get_device_list.restype = ctypes.POINTER(ctypes.c_void_p)
-lib.ibv_get_device_name.argtypes = [ctypes.c_void_p]
-lib.ibv_get_device_name.restype = ctypes.c_char_p
-lib.ibv_open_device.argtypes = [ctypes.c_void_p]
-lib.ibv_open_device.restype = ctypes.c_void_p
-lib.ibv_close_device.argtypes = [ctypes.c_void_p]
-count = ctypes.c_int()
-devices = lib.ibv_get_device_list(ctypes.byref(count))
-if not devices:
-    raise SystemExit("ibv_get_device_list returned no devices")
-opened = []
-for index in range(count.value):
-    name = lib.ibv_get_device_name(devices[index]).decode()
-    if name not in expected:
-        continue
-    context = lib.ibv_open_device(devices[index])
-    if not context:
-        raise SystemExit(f"ibv_open_device failed for {name}")
-    lib.ibv_close_device(context)
-    opened.append(name)
-missing = [name for name in expected if name not in opened]
-if missing:
-    raise SystemExit(f"RDMA devices named by NCCL_IB_HCA did not open: {missing}; opened {sorted(opened)}")
-print("RDMA_DEVICES " + " ".join(sorted(opened)))
-"""
-
-
-def _normalized_hardware_name(value):
-    return re.sub(r"[^A-Z0-9]", "", str(value).upper())
-
-
-def _output_text(result):
-    if isinstance(result, dict):
-        return result.get("output") or result.get("stdout") or ""
-    return str(result or "")
-
-
-def _with_exit_status(host_output):
-    """``{"output", "exit_code"}`` for one node of a per-host launch; ``exit_code`` is
-    ``None`` when the command never reported one."""
-    text = _output_text(host_output)
-    statuses = _EXIT_STATUS_LINE.findall(text)
-    return {
-        "output": _EXIT_STATUS_LINE.sub("", text),
-        "exit_code": int(statuses[-1]) if statuses else None,
-    }
-
-
-def image_ids(orch, image):
-    """Map each host to its local ID for ``image``.
-
-    The ID changes only when the image is rebuilt, retagged, or committed, so
-    equal IDs before and after a run show the run left the image as it found it.
-    An empty string means the host could not report one.
-    """
-    command = f"{orch.sudo_prefix()}docker image inspect --format '{{{{.Id}}}}' {shlex.quote(image)}"
-    result = orch.all.exec(command, timeout=30, detailed=True, print_console=False)
-    ids = {}
-    for host, host_result in (result or {}).items():
-        # Only a structured zero exit shows the host reported an ID; a bare string
-        # or a missing exit code is treated as no answer.
-        if not isinstance(host_result, dict) or host_result.get("exit_code", 1) != 0:
-            ids[host] = ""
-            continue
-        lines = _output_text(host_result).strip().splitlines()
-        ids[host] = lines[-1].strip() if lines else ""
-    return ids
-
-
-class _BoundedHostHandle:
-    def __init__(self, handle, expected_hosts):
-        self._handle = handle
-        self._expected_hosts = set(expected_hosts)
-
-    def exec(self, command, print_console=False):
-        # Kernel-log scans must stay out of the run log, so print_console is
-        # accepted for the shared verify_lib caller and always forced off.
-        del print_console
-        if _DMESG_SCAN in command:
-            # Scheduler-managed runs execute host commands through /bin/sh (dash on
-            # Ubuntu), which has no `set -o pipefail`; SSH mode got bash from the login
-            # shell. Run the pipeline under bash explicitly so both modes behave alike.
-            # The awk filter drops the same known noise the shared scan drops:
-            # ALLOWED|DENIED (verify_lib._DMESG_ISO_CMD) and the IPVS line that
-            # verify_lib classifies as a known, harmless message.
-            command = "bash -c " + shlex.quote(
-                f"set -o pipefail; sudo -n {_DMESG_SCAN} | "
-                "awk '$0 !~ /ALLOWED|DENIED|IPVS: .*no destination available/'"
-            )
-        else:
-            command = command.replace("sudo dmesg", "sudo -n dmesg").replace("| sudo tee ", "| sudo -n tee ")
-        result = self._handle.exec(
-            command,
-            timeout=60,
-            detailed=True,
-            print_console=False,
-        )
-        missing = self._expected_hosts - set(result or {})
-        failures = {
-            host: _output_text(host_result)[-1000:]
-            for host, host_result in (result or {}).items()
-            if not isinstance(host_result, dict) or host_result.get("exit_code") != 0
-        }
-        if missing or failures:
-            raise RuntimeError(f"bounded host command failed: missing={sorted(missing)}, failures={failures}")
-        return {host: _output_text(host_result) for host, host_result in result.items()}
 
 
 class PyTorchVisionJob:
@@ -223,10 +88,6 @@ class PyTorchVisionJob:
         self.monitor_metrics = {}
         self.run_elapsed_seconds = None
 
-    @property
-    def _owner_file(self):
-        return f"{self.stage_dir}/.owner"
-
     def stage_benchmark(self):
         if getattr(self.variant.training, "trainer", "staged") == "image":
             # The container is expected to carry the trainer. Fail here, before
@@ -238,22 +99,17 @@ class PyTorchVisionJob:
             self._require_success(result, f"find image trainer {self.benchmark_path}")
             return
 
-        def _write(source, target):
-            encoded = base64.b64encode(gzip.compress(source.read_bytes(), compresslevel=9)).decode("ascii")
-            return f"printf %s {shlex.quote(encoded)} | base64 -d | gzip -d > {shlex.quote(target)}"
-
         # mkdir without -p fails when the directory exists, so a second job can
         # never write into one it does not own.
         command = (
-            f"mkdir -p {shlex.quote(self.output_dir)} && mkdir -m 700 {shlex.quote(self.stage_dir)} && "
-            f"printf %s {shlex.quote(self._stage_token)} > {shlex.quote(self._owner_file)} && "
-            f"{_write(Path(__file__).with_name('benchmark.py'), self.benchmark_path)} && "
+            f"mkdir -p {shlex.quote(self.output_dir)} && {claim_dir_command(self.stage_dir, self._stage_token)} && "
+            f"{write_file_command(Path(__file__).with_name('benchmark.py'), self.benchmark_path)} && "
             f"mkdir {shlex.quote(self.stage_dir + '/' + _TASKS_PACKAGE)}"
         )
         result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
         self._require_success(result, "stage PyTorch Vision benchmark.py")
         result = self.orch.exec(
-            _write(_RUNTIME_SOURCE, f"{self.stage_dir}/training_runtime.py"),
+            write_file_command(_RUNTIME_SOURCE, f"{self.stage_dir}/training_runtime.py"),
             timeout=30,
             detailed=True,
             print_console=False,
@@ -262,7 +118,7 @@ class PyTorchVisionJob:
         # One exec per module: the payloads together exceed the SSH request limit.
         for module in sorted(Path(__file__).with_name(_TASKS_PACKAGE).glob("*.py")):
             target = f"{self.stage_dir}/{_TASKS_PACKAGE}/{module.name}"
-            result = self.orch.exec(_write(module, target), timeout=30, detailed=True, print_console=False)
+            result = self.orch.exec(write_file_command(module, target), timeout=30, detailed=True, print_console=False)
             self._require_success(result, f"stage PyTorch Vision {_TASKS_PACKAGE}/{module.name}")
 
     def remove_staged_files(self):
@@ -274,11 +130,7 @@ class PyTorchVisionJob:
         # Cleanup also runs when staging failed on some hosts. Only a directory that
         # carries this job's token was created by it; any other, including one that
         # made `mkdir` refuse, is left alone.
-        owner = shlex.quote(self._owner_file)
-        command = (
-            f'if [ "$(cat {owner} 2>/dev/null)" = {shlex.quote(self._stage_token)} ]; '
-            f"then rm -rf {shlex.quote(self.stage_dir)}; fi"
-        )
+        command = remove_owned_dir_command(self.stage_dir, self._stage_token)
         result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
         self._require_success(result, "remove staged PyTorch Vision scripts")
 
@@ -312,7 +164,7 @@ class PyTorchVisionJob:
             marker = next(
                 (
                     line.removeprefix("PYTORCH_VISION_ENV ")
-                    for line in _output_text(host_result).splitlines()
+                    for line in output_text(host_result).splitlines()
                     if line.startswith("PYTORCH_VISION_ENV ")
                 ),
                 None,
@@ -333,8 +185,8 @@ class PyTorchVisionJob:
                 raise RuntimeError(
                     f"{self.workload} requires at least {expected} visible GPUs on {host}, found {info['gpus']}"
                 )
-            expected_arch = _normalized_hardware_name(self.variant.gpu_arch)
-            mismatches = [name for name in info["devices"] if expected_arch not in _normalized_hardware_name(name)]
+            expected_arch = normalized_hardware_name(self.variant.gpu_arch)
+            mismatches = [name for name in info["devices"] if expected_arch not in normalized_hardware_name(name)]
             if mismatches:
                 raise RuntimeError(
                     f"{self.workload} config requires {self.variant.gpu_arch} on {host}, found devices {info['devices']}"
@@ -370,23 +222,8 @@ class PyTorchVisionJob:
         library than the image ships, and loading their provider into the older one
         crashes inside it.
         """
-        hca = str(self.variant.training.env_vars.get("NCCL_IB_HCA", "")).strip()
-        # NCCL_IB_HCA entries may carry a port (mlx5_0:1); "^" excludes and "=" matches
-        # exactly, so only a plain inclusion list names devices that must open.
-        if not hca or hca.startswith("^"):
-            raise RuntimeError(
-                f"distributed PyTorch Vision requires NCCL_IB_HCA to list the RDMA devices to use; got {hca!r}"
-            )
-        names = [part.split(":", 1)[0].strip() for part in hca.lstrip("=").split(",") if part.strip()]
-        if any(not re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in names):
-            raise RuntimeError(f"NCCL_IB_HCA names an invalid RDMA device: {hca!r}")
-        host_library = self.variant.training.host_libibverbs
-        script = _HOST_VERBS_SCRIPT if host_library else ""
-        script += _OPEN_RDMA_DEVICES_SCRIPT
-        command = (
-            f"export CVS_RDMA_DEVICES={shlex.quote(','.join(names))} "
-            f"CVS_HOST_LIBIBVERBS={shlex.quote(host_library or '')}; python3 -c {shlex.quote(script)}"
-        )
+        names = rdma_device_names(self.variant.training.env_vars.get("NCCL_IB_HCA"), "PyTorch Vision")
+        command = host_verbs_command(names, self.variant.training.host_libibverbs)
         result = self.orch.exec(command, timeout=60, detailed=True, print_console=False)
         self._require_success(result, "open the RDMA devices named by NCCL_IB_HCA")
 
@@ -674,10 +511,10 @@ class PyTorchVisionJob:
             # cmd_list[i] runs on hosts[i], which is the only way each node
             # can receive its own --node-rank.
             result = self.orch.exec_cmd_list(
-                [f"( {self.build_command(node_rank=i)} ); echo {_EXIT_STATUS}$?" for i in range(self.num_nodes)],
+                [reporting_exit_status(self.build_command(node_rank=i)) for i in range(self.num_nodes)],
                 timeout=timeout,
             )
-            return {host: _with_exit_status(output) for host, output in (result or {}).items()}
+            return {host: with_exit_status(output) for host, output in (result or {}).items()}
         return self.orch.exec(self.build_command(), timeout=timeout, detailed=True)
 
     @staticmethod
@@ -689,7 +526,7 @@ class PyTorchVisionJob:
         lands there too. Rank 0 prints WARMUP_OK as the measured window opens,
         so a failure inside that window is never relaunched.
         """
-        outputs = [_output_text(host_result) for host_result in (result or {}).values()]
+        outputs = [output_text(host_result) for host_result in (result or {}).values()]
         return bool(outputs) and not any(WARMUP_OK in text or RUN_OK in text for text in outputs)
 
     def _check_measured_steps(self, raw, metrics, host):
@@ -756,7 +593,7 @@ class PyTorchVisionJob:
         handle = getattr(self.orch, "all", None)
         if handle is None or not hasattr(handle, "exec"):
             raise RuntimeError("container orchestrator does not expose a host execution handle")
-        self._dmesg_window = DmesgWindow(_BoundedHostHandle(handle, self.orch.hosts), label, use_markers=True)
+        self._dmesg_window = DmesgWindow(BoundedHostHandle(handle, self.orch.hosts), label, use_markers=True)
         self._dmesg_window.open()
         self.training_start_time = self._dmesg_window.start_time
 
@@ -778,7 +615,7 @@ class PyTorchVisionJob:
         self._require_success(result, f"read training log for {self.sweep_name}")
         matches = {}
         for host, host_result in result.items():
-            text = _output_text(host_result)
+            text = output_text(host_result)
             found = [name for name, pattern in patterns.items() if re.search(pattern, text, re.IGNORECASE)]
             if found:
                 matches[host] = found
@@ -796,7 +633,7 @@ class PyTorchVisionJob:
 
         parsed = {}
         for host, host_result in result.items():
-            text = _output_text(host_result).strip()
+            text = output_text(host_result).strip()
             if not text:
                 raise RuntimeError(f"empty result artifact on {host}: {self.result_path}")
             try:
@@ -978,25 +815,8 @@ class PyTorchVisionJob:
         # environment (see build_command), not anything on its command line: a child
         # that never receives ``--output`` is still ours, and an unrelated process that
         # merely reads this run's artifact is not.
-        source = Path(__file__).with_name("stop_run.py").read_text()
-        command = f"python3 -c {shlex.quote(source)} {shlex.quote(_RUN_ENV)} {shlex.quote(self.run_id)}"
-        result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
+        result = self.orch.exec(stop_run_command(_RUN_ENV, self.run_id), timeout=30, detailed=True, print_console=False)
         self._require_success(result, f"stop PyTorch Vision processes for {self.sweep_name}")
 
     def _require_success(self, result, action):
-        """Every host of this run must answer with a structured exit status of zero.
-
-        A host that did not answer, a reply with no exit status, and a bare string
-        are all failures. Checking only the hosts that answered would let one
-        successful reply satisfy a two-node run.
-        """
-        if not result:
-            raise RuntimeError(f"{action} returned no host results")
-        missing = sorted(set(self.orch.hosts) - set(result))
-        failures = {}
-        for host, host_result in result.items():
-            exit_code = host_result.get("exit_code") if isinstance(host_result, dict) else None
-            if exit_code != 0:
-                failures[host] = _output_text(host_result)[-1500:]
-        if missing or failures:
-            raise RuntimeError(f"{action} failed: missing={missing}, failures={failures}")
+        require_success(result, self.orch.hosts, action)

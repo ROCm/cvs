@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from cvs.lib.training.pytorch_vision import job as job_module
-from cvs.lib.training.pytorch_vision import stop_run
-from cvs.lib.training.pytorch_vision.job import _BoundedHostHandle, image_ids, PyTorchVisionJob
+from cvs.lib.training.pytorch_common import stop_run
+from cvs.lib.training.pytorch_vision.job import PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import ARTIFACT_METRICS
 
 
@@ -303,38 +303,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "remove staged PyTorch Vision scripts failed"):
             PyTorchVisionJob(orch, _variant(), "w1").remove_staged_files()
 
-    def test_reads_the_image_id_for_every_host(self):
-        orch = FakeOrchestrator(
-            {
-                "node0": {"exit_code": 0, "output": "sha256:aaa\n"},
-                "node1": {"exit_code": 0, "output": "noise\nsha256:bbb\n"},
-            }
-        )
-        orch.sudo_prefix = lambda: "sudo -n "
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": "sha256:aaa", "node1": "sha256:bbb"})
-        self.assertEqual(orch.commands[-1][0], "sudo -n docker image inspect --format '{{.Id}}' cvs/img:1")
-
-    def test_a_host_that_cannot_report_an_image_id_gets_an_empty_one(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "No such image"}})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_a_bare_string_reply_is_not_an_image_id(self):
-        orch = FakeOrchestrator({"node0": "sha256:aaa\n"})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_a_reply_without_an_exit_code_is_not_an_image_id(self):
-        orch = FakeOrchestrator({"node0": {"output": "sha256:aaa\n"}})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_dmesg_fragment_matches_the_shared_scan_command(self):
-        from cvs.lib import verify_lib
-        from cvs.lib.training.pytorch_vision.job import _DMESG_SCAN
-
-        self.assertIn(_DMESG_SCAN, verify_lib._DMESG_ISO_CMD)
-
     def test_image_trainer_uses_the_container_script(self):
         variant = _variant()
         variant.training.trainer = "image"
@@ -552,21 +520,21 @@ class TestPyTorchVisionJob(unittest.TestCase):
 
     def test_a_distributed_launch_reports_every_node_exit_status(self):
         job, result, commands = self._distributed_launch(
-            {"node0": "rank0 log\nPYTORCH_VISION_EXIT_STATUS=0\n", "node1": "PYTORCH_VISION_EXIT_STATUS=0\n"}
+            {"node0": "rank0 log\nCVS_TRAINING_EXIT_STATUS=0\n", "node1": "CVS_TRAINING_EXIT_STATUS=0\n"}
         )
         self.assertEqual(
             result, {"node0": {"output": "rank0 log\n\n", "exit_code": 0}, "node1": {"output": "\n", "exit_code": 0}}
         )
-        self.assertTrue(all(command.endswith("); echo PYTORCH_VISION_EXIT_STATUS=$?") for command in commands))
+        self.assertTrue(all(command.endswith("); echo CVS_TRAINING_EXIT_STATUS=$?") for command in commands))
         job._require_success(result, "run")
 
     def test_a_distributed_node_that_failed_or_never_reported_fails_the_launch(self):
         job, result, _ = self._distributed_launch(
-            {"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "Traceback\nPYTORCH_VISION_EXIT_STATUS=1\n"}
+            {"node0": "CVS_TRAINING_EXIT_STATUS=0\n", "node1": "Traceback\nCVS_TRAINING_EXIT_STATUS=1\n"}
         )
         with self.assertRaisesRegex(RuntimeError, "node1"):
             job._require_success(result, "run")
-        job, result, _ = self._distributed_launch({"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "killed"})
+        job, result, _ = self._distributed_launch({"node0": "CVS_TRAINING_EXIT_STATUS=0\n", "node1": "killed"})
         self.assertIsNone(result["node1"]["exit_code"])
         with self.assertRaisesRegex(RuntimeError, "node1"):
             job._require_success(result, "run")
@@ -1033,28 +1001,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def test_dmesg_scan_requires_an_opened_window(self):
         with self.assertRaisesRegex(RuntimeError, "start marker"):
             PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1").scan_dmesg_for_errors()
-
-    def test_bounded_host_handle_forces_noninteractive_sudo(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 0, "output": "clean"}})
-        output = _BoundedHostHandle(orch, orch.hosts).exec(
-            "sudo dmesg --time-format iso -x",
-            print_console=False,
-        )
-        self.assertEqual(output, {"node0": "clean"})
-        command, kwargs = orch.commands[-1]
-        self.assertIn("sudo -n dmesg", command)
-        self.assertIn("IPVS: .*no destination available", command)
-        # Scheduler-managed runs execute host commands via /bin/sh (dash), which has no
-        # `set -o pipefail`: the pipeline must be wrapped in an explicit bash.
-        self.assertTrue(command.startswith("bash -c "), command)
-        self.assertEqual(kwargs["timeout"], 60)
-        self.assertTrue(kwargs["detailed"])
-        self.assertFalse(kwargs["print_console"])
-
-    def test_bounded_host_handle_rejects_remote_failure(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "denied"}})
-        with self.assertRaisesRegex(RuntimeError, "denied"):
-            _BoundedHostHandle(orch, orch.hosts).exec("sudo dmesg")
 
     def test_rejects_invalid_environment_name(self):
         variant = _variant()
