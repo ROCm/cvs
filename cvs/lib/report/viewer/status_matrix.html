@@ -244,7 +244,12 @@ function selected(id) {
 
 function cellStatus(cell) {
   const status = String((cell && cell.status) || "na").toLowerCase();
-  return status === "pass" || status === "fail" || status === "warn" ? status : "na";
+  return status === "pass" || status === "fail" ? status : "na";
+}
+
+function itemStatus(status) {
+  const value = String(status || "na").toLowerCase();
+  return value === "pass" || value === "fail" || value === "warn" ? value : "na";
 }
 
 // A cell is only ever pass, fail or na; warn lives on its items. Keep a cell for the Warn filter
@@ -253,7 +258,7 @@ function cellMatchesStatus(cell, status) {
   if (!status || cellStatus(cell) === status) return true;
   if (status !== "warn") return false;
   const items = cell && Array.isArray(cell.items) ? cell.items : [];
-  return items.some(item => cellStatus({status: item && item.status}) === "warn");
+  return items.some(item => itemStatus(item && item.status) === "warn");
 }
 
 function nodeColor(matrix, node) {
@@ -310,11 +315,16 @@ function groupWord(matrix) {
   return String((matrix && matrix.group_label) || "group");
 }
 
+function groupTitle(matrix) {
+  const word = groupWord(matrix);
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
 function applyGroupLabel(matrix) {
   const word = groupWord(matrix);
   document.querySelectorAll(".unit-label").forEach(el => { el.textContent = "node × " + word; });
   $("matrix-hint").textContent = "Click a cell to focus that node and " + word + ".";
-  $("group-label").textContent = word.charAt(0).toUpperCase() + word.slice(1);
+  $("group-label").textContent = groupTitle(matrix);
 }
 
 function renderMeta(matrix, counts, shown) {
@@ -768,7 +778,7 @@ function renderDetails(matrix) {
         node: entry.node,
         group: entry.group,
         name: item.name || "",
-        status: cellStatus({status: item.status || entry.cell.status}),
+        status: itemStatus(item.status || entry.cell.status),
         message: item.message || "",
         links: links
       });
@@ -795,7 +805,7 @@ function renderDetails(matrix) {
     + "</td><td><span class='chip chip-" + row.status + "'>" + (row.status === "na" ? "n/a" : row.status) + "</span></td><td class='msg'>"
     + esc(row.message) + "</td>" + (hasLinks ? "<td>" + row.links + "</td>" : "") + "</tr>"
   ).join("");
-  table.innerHTML = "<thead><tr><th>Node</th><th>Group</th><th>Item</th><th>Status</th><th>Message</th>"
+  table.innerHTML = "<thead><tr><th>Node</th><th>" + esc(groupTitle(matrix)) + "</th><th>Item</th><th>Status</th><th>Message</th>"
     + (hasLinks ? "<th>Logs</th>" : "") + "</tr></thead><tbody>" + body + "</tbody>";
 }
 
