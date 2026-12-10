@@ -62,6 +62,9 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
 .cvs-context { font-size: 12px; color: var(--f-text-3); }
 .cvs-back { font-size: 12px; font-weight: 500; color: var(--f-text-2); text-decoration: none; white-space: nowrap; }
 .cvs-back:hover { color: var(--f-text); text-decoration: underline; }
+.cvs-theme-toggle { margin-left: auto; min-height: 32px; padding: 6px 10px; border: 1px solid var(--f-border);
+  border-radius: 6px; background: transparent; color: var(--f-text); font: 500 12px var(--f-body); cursor: pointer; }
+.cvs-theme-toggle:hover { background: var(--f-surface-2); }
 @media (max-width: 640px) {
   .cvs-divider, .cvs-context { display: none; }
   .cvs-brand { font-size: 16px; }
@@ -69,9 +72,6 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
 """
 
 _DECK_CSS = """
-.cvs-theme-toggle { margin-left: auto; min-height: 32px; padding: 6px 10px; border: 1px solid var(--f-border);
-  border-radius: 6px; background: transparent; color: var(--f-text); font: 500 12px var(--f-body); cursor: pointer; }
-.cvs-theme-toggle:hover { background: var(--f-surface-2); }
 h1 { font-weight: 500; letter-spacing: -0.035em; }
 .subtitle, .notes, .muted, .summary-meta { color: var(--f-text-3); }
 .panel { border-radius: 8px; box-shadow: none; }
@@ -134,7 +134,14 @@ THEME_BOOT_SCRIPT = (
 
 _TOGGLE_JS = (
     "var r=document.documentElement,t=r.dataset.theme==='light'?'dark':'light';"
-    "r.dataset.theme=t;try{localStorage.setItem('%s',t)}catch(e){}" % THEME_STORAGE_KEY
+    "r.dataset.theme=t;try{localStorage.setItem('%s',t)}catch(e){}"
+    "window.dispatchEvent(new Event('cvs-theme-change'))" % THEME_STORAGE_KEY
+)
+
+# Chart.js colours are set in script, so viewers read the theme tokens from the page when they draw.
+_THEME_COLOR_SCRIPT = (
+    "<script>window.cvsTheme={color:function(name){"
+    "return getComputedStyle(document.documentElement).getPropertyValue(name).trim()}}</script>"
 )
 
 _BRAND_MARK = (
@@ -156,10 +163,10 @@ def tokens_css(light=True):
 def theme_css(page="deck"):
     '''Stylesheet that themes a deck (``page="deck"``) or a viewer (``page="viewer"``).
 
-    It must come after the page's own stylesheet, so that its rules win.
+    Both follow the light and dark theme. It must come after the page's own stylesheet, so that its rules win.
     '''
     deck = page == "deck"
-    return tokens_css(light=deck) + _BASE_CSS + _STATUS_MARKS_CSS + (_DECK_CSS if deck else "") + _PRINT_CSS
+    return tokens_css() + _BASE_CSS + _STATUS_MARKS_CSS + (_DECK_CSS if deck else "") + _PRINT_CSS
 
 
 def header_html(context, toggle=False):
@@ -179,9 +186,10 @@ def header_html(context, toggle=False):
 
 
 def theme_viewer(template):
-    '''A viewer template with its theme stylesheet and CVS header filled in.'''
-    return template.replace("__THEME_HEAD__", "<style>%s</style>" % theme_css("viewer")).replace(
-        "__THEME_HEADER__", header_html("Run Deck viewer")
+    '''A viewer template with its theme boot script, stylesheet, colour helper and CVS header filled in.'''
+    head = THEME_BOOT_SCRIPT + "<style>%s</style>" % theme_css("viewer") + _THEME_COLOR_SCRIPT
+    return template.replace("__THEME_HEAD__", head).replace(
+        "__THEME_HEADER__", header_html("Run Deck viewer", toggle=True)
     )
 
 

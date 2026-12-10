@@ -27,18 +27,20 @@ class TestThemeCss(unittest.TestCase):
         self.assertIn(".cvs-header", css)
         self.assertIn("@media print", css)
 
-    def test_viewer_theme_stays_dark_and_leaves_deck_components_alone(self):
+    def test_viewer_theme_follows_the_page_theme_and_leaves_deck_components_alone(self):
         css = theme.theme_css("viewer")
-        self.assertNotIn("data-theme='light'", css)
-        self.assertNotIn(".cvs-theme-toggle", css)
+        self.assertIn(":root[data-theme='light']", css)
+        self.assertIn(".cvs-theme-toggle", css)
         self.assertNotIn(".summary-stat", css)
         self.assertIn(".status-badge.status-fail::before", css)
         self.assertIn(".cvs-header", css)
 
-    def test_viewer_template_gets_the_viewer_theme_and_header(self):
+    def test_viewer_template_gets_the_boot_script_theme_colour_helper_and_header(self):
         page = theme.theme_viewer("<head>__THEME_HEAD__</head><body>__THEME_HEADER__</body>")
-        self.assertIn("<style>%s</style></head>" % theme.theme_css("viewer"), page)
-        self.assertIn("<body>%s</body>" % theme.header_html("Run Deck viewer"), page)
+        self.assertIn(theme.THEME_BOOT_SCRIPT + "<style>%s</style>" % theme.theme_css("viewer"), page)
+        self.assertIn("window.cvsTheme={color:function(name){", page)
+        self.assertIn("<body>%s</body>" % theme.header_html("Run Deck viewer", toggle=True), page)
+        self.assertNotIn("__THEME_", page)
 
     def test_deck_stylesheet_ends_with_the_theme(self):
         self.assertTrue(theme.report_css().endswith(theme.theme_css("deck")))
@@ -57,6 +59,7 @@ class TestHeader(unittest.TestCase):
         self.assertIn('class="cvs-theme-toggle"', header)
         handler = header.split('onclick="', 1)[1].split('">', 1)[0]
         self.assertIn("localStorage.setItem('cvs-theme',t)", handler)
+        self.assertIn("window.dispatchEvent(new Event('cvs-theme-change'))", handler)
         self.assertNotIn('"', handler)
 
     def test_boot_script_reads_the_shared_theme_key(self):
