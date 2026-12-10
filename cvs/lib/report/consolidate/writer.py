@@ -171,7 +171,11 @@ def _render_page(template, css_files, js_files, page_data, title=None):
 
 def render_index(page_data):
     '''The overview page, with its data embedded so it opens from disk without a server.'''
-    return _render_page("overview.html", ("overview.css",), ("shared.js", "overview.js"), page_data)
+    css, js = ["overview.css"], ["shared.js", "overview.js"]
+    if page_data.get("acceptance"):
+        css.append("acceptance.css")
+        js.insert(1, "acceptance.js")
+    return _render_page("overview.html", css, js, page_data)
 
 
 def render_suite_page(page_data):

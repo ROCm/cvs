@@ -2,15 +2,18 @@
 
 import argparse
 import io
+import json
 import logging
+import os
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
 from cvs.cli_plugins.consolidate_report_plugin import ConsolidateReportPlugin
-from cvs.lib.report.consolidate.unittests.deck_fixtures import deck, write_run
+from cvs.lib.report.consolidate.unittests.deck_fixtures import acceptance_summary, deck, write_run
 
 
 class TestConsolidateReportPlugin(unittest.TestCase):
@@ -78,6 +81,43 @@ class TestConsolidateReportPlugin(unittest.TestCase):
         code, stderr = self.run_failing_command("--log-dir", str(self.tmp / "missing"))
         self.assertEqual(code, 1)
         self.assertIn("Error: Directory not found", stderr)
+
+    def test_acceptance_summary_is_off_by_default(self):
+        self.assertIsNone(self.parse("--log-dir", "d").acceptance_summary)
+
+    def test_acceptance_summary_reaches_the_report(self):
+        run = self.tmp / "accept-1"
+        write_run(run / "suites", "rvs_cvs", deck("rvs_cvs"))
+        summary = run / "acceptance_compliance_summary.json"
+        summary.write_text(json.dumps(acceptance_summary()), encoding="utf-8")
+        output = self.run_command(
+            "--log-dir", str(run), "--acceptance_summary", str(summary), "--output", str(self.tmp / "out")
+        )
+        with zipfile.ZipFile(next((self.tmp / "out").glob("consolidated_report_*.zip"))) as out:
+            names = out.namelist()
+        self.assertTrue(any(name.endswith("/acceptance/acceptance_compliance_summary.json") for name in names))
+        self.assertIn("The manifest copy acceptance_manifest.json was not found", output)
+
+    def test_a_bad_acceptance_summary_exits_1(self):
+        write_run(self.tmp / "ws", "rvs_cvs", deck("rvs_cvs"))
+        code, stderr = self.run_failing_command(
+            "--log-dir", str(self.tmp / "ws"), "--acceptance_summary", str(self.tmp / "missing.json")
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Error: Cannot read the acceptance summary", stderr)
+
+    def help_text(self, preview):
+        parser = argparse.ArgumentParser()
+        with patch.dict(os.environ):
+            os.environ.pop("CVS_PREVIEW", None)
+            if preview:
+                os.environ["CVS_PREVIEW"] = "1"
+            subparser = self.plugin.get_parser(parser.add_subparsers(dest="command"))
+        return subparser.format_help()
+
+    def test_the_flag_is_listed_in_help_only_with_the_preview_switch(self):
+        self.assertNotIn("--acceptance_summary", self.help_text(preview=False))
+        self.assertIn("--acceptance_summary", self.help_text(preview=True))
 
     def test_empty_directory_exits_1(self):
         (self.tmp / "empty").mkdir()

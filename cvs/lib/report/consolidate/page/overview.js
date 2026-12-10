@@ -67,6 +67,10 @@
       h('div', { class: 'snapshot-time' }, h('span', { class: 'eyebrow' }, 'Runs from'), h('span', { class: 'mono' }, summary.generated)));
   }
 
+  function acceptancePanel() {
+    return data.acceptance && typeof cvsAcceptance !== 'undefined' ? cvsAcceptance.section(data.acceptance) : null;
+  }
+
   function summaryPanel() {
     var counts = suiteCounts(suites);
     var verdict = VERDICT[summary.verdict] || [summary.verdict, ''];
@@ -416,6 +420,6 @@
 
   var app = document.getElementById('app');
   add(app, [cvsPage.siteHeader('Consolidated qualification report'), h('main', { id: 'main', class: 'report', tabindex: '-1' },
-    intro(), summaryPanel(), warningsNote(), workspace(), recommendationsPanel(), footer())]);
+    intro(), acceptancePanel(), summaryPanel(), warningsNote(), workspace(), recommendationsPanel(), footer())]);
   update();
 }());

@@ -14,6 +14,7 @@ UNREADABLE_FILE = "unreadable_file"
 MISSING_FIELD = "missing_field"
 TIED_TIMESTAMP = "tied_timestamp"
 UNKNOWN_SUITE_ID = "unknown_suite_id"
+ACCEPTANCE_FILE_MISSING = "acceptance_file_missing"
 
 
 class WarningLog:

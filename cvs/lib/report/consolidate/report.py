@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from cvs.lib import globals
-from cvs.lib.report.consolidate import areas, discovery, normalize, rollup, writer
+from cvs.lib.report.consolidate import acceptance, areas, discovery, normalize, rollup, writer
 from cvs.lib.report.consolidate.warning_log import INVALID_DECK, MISSING_FIELD, UNKNOWN_SUITE_ID, WarningLog
 from cvs.lib.report.rundeck.publish_helpers import cvs_version
 
@@ -76,13 +76,17 @@ def variant_id(deck):
     return _UNSAFE_ID.sub("_", deck.stem or "").strip("._") or "unknown"
 
 
-def consolidate(log_dirs, output_dir=None):
+def consolidate(log_dirs, output_dir=None, acceptance_summary=None):
     '''Write one consolidated report zip over every Run Deck under ``log_dirs`` and return a ConsolidationResult.
 
     The zip goes to ``output_dir``; by default the searched directory, or the current
     directory when several are searched.
+
+    ``acceptance_summary`` is the path of a ``cvs accept`` summary. When given, the overview opens with
+    its acceptance section; without it the report has none.
     '''
     roots = resolve_log_dirs(log_dirs)
+    acceptance_input = _read_acceptance(acceptance_summary)
     if output_dir:
         output = Path(output_dir).expanduser().resolve()
     else:
@@ -112,7 +116,7 @@ def consolidate(log_dirs, output_dir=None):
     try:
         report_root = work / name
         report_root.mkdir()
-        summary = build_report(decks, report_root, warnings)
+        summary = build_report(decks, report_root, warnings, acceptance_input)
         zip_path = writer.write_zip(report_root, output)
     except OSError as exc:
         raise ConsolidationError("Could not write the consolidated report: %s" % exc) from exc
@@ -126,10 +130,10 @@ def consolidate(log_dirs, output_dir=None):
     return ConsolidationResult(zip_path, summary, found, duplicates)
 
 
-def build_report(decks, report_root, warnings):
+def build_report(decks, report_root, warnings, acceptance_input=None):
     '''Write ``index.html``, ``summary.json``, the details files, and every run's files under ``report_root``.
 
-    Returns the summary.
+    ``acceptance_input`` is the ``(path, summary)`` pair from ``_read_acceptance``. Returns the summary.
     '''
     groups = {}
     for deck in decks:
@@ -164,6 +168,8 @@ def build_report(decks, report_root, warnings):
         "built": datetime.now(timezone.utc).strftime(rollup.LEGACY_TIME),
         "cvs_version": version,
     }
+    if acceptance_input:
+        page_data["acceptance"] = _acceptance_section(acceptance_input, decks, suites, report_root, warnings)
     (report_root / "index.html").write_text(writer.render_index(page_data), encoding="utf-8")
 
     by_area = Counter(suite["category"] for suite in suites)
@@ -178,6 +184,23 @@ def build_report(decks, report_root, warnings):
         unavailable,
     )
     return summary
+
+
+def _read_acceptance(path):
+    if not path:
+        return None
+    try:
+        return Path(path).expanduser(), acceptance.load_summary(path)
+    except acceptance.AcceptanceSummaryError as exc:
+        raise ConsolidationError(str(exc)) from exc
+
+
+def _acceptance_section(acceptance_input, decks, suites, report_root, warnings):
+    path, summary = acceptance_input
+    suite_pages = {suite["id"]: suite["suiteUrl"] for suite in suites if suite.get("suiteUrl")}
+    bundle_suites = {deck.source.name: variant_id(deck) for deck in decks if deck.in_bundle}
+    links = acceptance.place_inputs(path, summary, report_root, warnings)
+    return acceptance.build_section(summary, suite_pages, bundle_suites, links)
 
 
 def _public(suite):

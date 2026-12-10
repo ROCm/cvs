@@ -163,6 +163,16 @@ class TestRenderIndex(unittest.TestCase):
         self.assertIn(tokens_css(), page)
         self.assertLess(page.index("var cvsPage"), page.index("cvsPage.siteHeader("))
 
+    def test_acceptance_code_is_included_only_with_acceptance_data(self):
+        plain = writer.render_index({"summary": {}, "details": {}, "areas": []})
+        self.assertNotIn("cvsAcceptance", plain.split("function acceptancePanel", 1)[0])
+        self.assertNotIn(".acc-verdict", plain)
+
+        page = writer.render_index({"summary": {}, "details": {}, "areas": [], "acceptance": {"label": "x"}})
+        self.assertIn(".acc-verdict", page)
+        self.assertLess(page.index("var cvsPage"), page.index("var cvsAcceptance"))
+        self.assertLess(page.index("var cvsAcceptance"), page.index("cvsAcceptance.section("))
+
 
 class TestRenderSuitePage(unittest.TestCase):
     def page_data(self, name="RVS"):
