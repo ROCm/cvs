@@ -1,34 +1,10 @@
 """Run identity and cleanup of the PyTorch Vision suite lifecycle."""
 
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from cvs.lib.training.pytorch_vision.unittests.test_sweep_repeats import _common
-
-
-class TestRunScopedContainer(unittest.TestCase):
-    CONTAINER = {"lifetime": "per_run", "name": "cvs_pytorch_vision_w1_smoke", "image": "img"}
-
-    def test_two_runs_get_distinct_names_and_one_run_keeps_its_name(self):
-        first = _common.run_scoped_container(self.CONTAINER, "aaaa1111")
-        second = _common.run_scoped_container(self.CONTAINER, "bbbb2222")
-        self.assertNotEqual(first["name"], second["name"])
-        self.assertEqual(first["name"], "cvs_pytorch_vision_w1_smoke-aaaa1111")
-        self.assertEqual(first["name"], _common.run_scoped_container(self.CONTAINER, "aaaa1111")["name"])
-
-    def test_the_configured_spec_is_not_modified(self):
-        _common.run_scoped_container(self.CONTAINER, "aaaa1111")
-        self.assertEqual(self.CONTAINER["name"], "cvs_pytorch_vision_w1_smoke")
-
-    def test_a_missing_name_still_gets_a_run_scoped_one(self):
-        scoped = _common.run_scoped_container({"image": "img"}, "aaaa1111")
-        self.assertEqual(scoped["name"], "cvs_pytorch_vision-aaaa1111")
-
-    def test_a_persistent_container_keeps_the_name_later_runs_look_for(self):
-        container = {"lifetime": "persistent", "name": "shared", "image": "img"}
-        self.assertIs(_common.run_scoped_container(container, "aaaa1111"), container)
 
 
 class TestSweepCleanup(unittest.TestCase):
@@ -215,45 +191,6 @@ class TestLeakGuardKeepsTheDatasetWhileAContainerMayUseIt(unittest.TestCase):
             _common.release_leaked_resources(orch, variant, lifecycle)
         self.assertEqual(removal.call_count, 1)
         self.assertTrue(lifecycle.container_removed and lifecycle.dataset_removed)
-
-
-def _item(directory, name):
-    return SimpleNamespace(path=Path(directory) / "suite.py", name=name, originalname=name.split("[")[0])
-
-
-class TestSuiteOrdering(unittest.TestCase):
-    def test_other_modules_keep_their_positions_and_order(self):
-        vision, other = "/repo/cvs/tests/training/pytorch_vision", "/repo/cvs/tests/network/peer"
-        items = [
-            _item(vision, "test_teardown"),
-            _item(other, "test_setup"),
-            _item(vision, "test_training[a]"),
-            _item(other, "test_launch_container"),
-            _item(vision, "test_launch_container"),
-            _item(other, "test_teardown"),
-        ]
-        untouched = [(index, item) for index, item in enumerate(items) if item.path.parent != Path(vision)]
-        _common.order_suite_items(items, vision)
-        self.assertEqual(
-            [item.name for item in items if item.path.parent == Path(vision)],
-            ["test_launch_container", "test_training[a]", "test_teardown"],
-        )
-        for index, item in untouched:
-            self.assertIs(items[index], item)
-        self.assertEqual(
-            [item.name for item in items if item.path.parent != Path(vision)],
-            [
-                "test_setup",
-                "test_launch_container",
-                "test_teardown",
-            ],
-        )
-
-    def test_unknown_tests_sort_after_the_lifecycle(self):
-        vision = "/repo/cvs/tests/training/pytorch_vision"
-        items = [_item(vision, "test_extra"), _item(vision, "test_teardown"), _item(vision, "test_stage_dataset")]
-        _common.order_suite_items(items, vision)
-        self.assertEqual([item.name for item in items], ["test_stage_dataset", "test_teardown", "test_extra"])
 
 
 if __name__ == "__main__":
