@@ -11,6 +11,10 @@ workspace and is shared by every attempt. It is detected when missing (or with
 --redetect) and otherwise reused, but only when it was read for this cluster file: facts
 from another cluster would fill every config with the wrong values. Each attempt keeps a
 copy of the facts it ran with.
+
+With a Slurm job the facts are read as a step on every node (detected_config_json --local), and
+the golden node's file is used; the others stay in the attempt's facts folder. A saved file is then
+reused only when it was read on the same nodes, which a hash of the job's node list shows.
 '''
 
 import hashlib
@@ -22,7 +26,18 @@ from cvs.core.acceptance.launcher import generator_environment, run_cvs
 
 FACTS_NAME = 'detected_config_inputs.json'
 TEMPLATE_NAME = 'detected_config_template.json'
+FACTS_DIR = 'facts'
 GENERATED_AT_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+PROVENANCE_KEYS = (
+    'source_node',
+    'source',
+    'verified',
+    'cluster_file_sha256',
+    'scheduler',
+    'job_id',
+    'node_list_sha256',
+    'generated_at',
+)
 
 
 class FactsError(Exception):
@@ -74,8 +89,11 @@ def _set_aside(path):
     return target
 
 
-def _check_provenance(path, data, cluster_sha, golden_node, now):
-    """The provenance of a reused file; raise FactsError when it was read for another cluster or node."""
+def _check_provenance(path, data, identity, golden_node, now):
+    """The provenance of a reused file; raise FactsError when it was read for another cluster or node.
+
+    ``identity`` is ``(key, value)``: the cluster file's hash over SSH, the job's node-list hash in a job.
+    """
     prov = data.get('_provenance')
     if not isinstance(prov, dict) and golden_node:
         raise FactsError(
@@ -89,14 +107,19 @@ def _check_provenance(path, data, cluster_sha, golden_node, now):
         )
         return {'source_node': None, 'source': 'unknown', 'verified': False, 'cluster_file_sha256': None}
     problems = []
-    if prov.get('cluster_file_sha256') != cluster_sha:
-        problems.append('it was detected with a different cluster file')
+    key, value = identity
+    if prov.get(key) != value:
+        problems.append(
+            'it was detected with a different cluster file'
+            if key == 'cluster_file_sha256'
+            else 'it was read on other nodes than this job\'s'
+        )
     if golden_node and prov.get('source_node') != golden_node:
         problems.append(f'it was read from {prov.get("source_node")}, not from --golden_node {golden_node}')
     if problems:
         raise FactsError(
             f'{path} does not match this run: {"; ".join(problems)}. Pass --redetect to detect the facts again '
-            '(the old file is kept), or use the cluster file it was detected with'
+            '(the old file is kept), or run with the cluster file or nodes it was detected with'
         )
     generated = prov.get('generated_at')
     try:
@@ -107,20 +130,61 @@ def _check_provenance(path, data, cluster_sha, golden_node, now):
     print(f'Reusing {path} (read from {prov.get("source_node")}{age})', flush=True)
     if not prov.get('verified'):
         print('WARNING: those facts come from a node nobody vouched for (no --golden_node when detected)', flush=True)
-    return {key: prov.get(key) for key in ('source_node', 'source', 'verified', 'cluster_file_sha256', 'generated_at')}
+    return {key: prov.get(key) for key in PROVENANCE_KEYS}
 
 
-def prepare_facts(attempt, cluster_file, golden_node=None, redetect=False, now=None):
-    """Detect or reuse the workspace's facts file, copy it into the attempt and return Facts."""
+def _detect_in_job(attempt, target, golden_node, workspace_file):
+    """Read the facts on every node of the job as one step and save the golden node's file as ``workspace_file``."""
+    template = os.path.join(attempt.workspace, TEMPLATE_NAME)
+    if not os.path.exists(template):
+        print('Writing the detection template on this host: cvs generate detected_config_json --template ' + template)
+        code = run_cvs('generate', 'detected_config_json', '--template', template, env=generator_environment())
+        if code != 0:
+            raise FactsError(f'writing the detection template failed (exit {code}); see its output above')
+    folder = os.path.join(attempt.path, FACTS_DIR)
+    command = ['generate', 'detected_config_json', '--local', '--template', template, '--output_dir', folder]
+    print(f'Detecting the cluster facts on every node of job {target.job_id}: cvs ' + ' '.join(command), flush=True)
+    code = run_cvs(
+        *command,
+        env=target.step_environment(generator_environment()),
+        prefix=target.step_prefix('facts'),
+        on_interrupt=lambda: target.cancel('facts'),
+    )
+    if code != 0:
+        raise FactsError(f'fact detection failed (exit {code}); see its output above')
+    node = golden_node or target.nodes[0]
+    path = os.path.join(folder, f'{node}.json')
+    if not os.path.isfile(path):
+        written = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        raise FactsError(f'the detection step wrote no facts for {node}; it wrote: {", ".join(written) or "nothing"}')
+    _, data = _read_facts(path)
+    prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
+    prov.update(source='golden_node' if golden_node else 'head_node', verified=bool(golden_node))
+    data['_provenance'] = prov
+    with open(workspace_file, 'w', encoding='utf-8') as handle:
+        json.dump(data, handle, indent=2)
+        handle.write('\n')
+
+
+def prepare_facts(attempt, cluster_file, golden_node=None, redetect=False, now=None, target=None):
+    """Detect or reuse the workspace's facts file, copy it into the attempt and return Facts.
+
+    With ``target`` (a Slurm job) the facts are read as a step of the job instead of over SSH.
+    """
     now = now or datetime.now(timezone.utc)
     workspace_file = os.path.join(attempt.workspace, FACTS_NAME)
-    with open(cluster_file, 'rb') as handle:
-        cluster_sha = hashlib.sha256(handle.read()).hexdigest()
+    if target:
+        identity = ('node_list_sha256', target.job.node_list_sha256())
+    else:
+        with open(cluster_file, 'rb') as handle:
+            identity = ('cluster_file_sha256', hashlib.sha256(handle.read()).hexdigest())
 
     if redetect and os.path.exists(workspace_file):
         print(f'--redetect: kept the old facts file as {_set_aside(workspace_file)}', flush=True)
     reused = os.path.exists(workspace_file)
-    if not reused:
+    if not reused and target:
+        _detect_in_job(attempt, target, golden_node, workspace_file)
+    elif not reused:
         command = ['generate', 'detected_config_json']
         command += ['--template', os.path.join(attempt.workspace, TEMPLATE_NAME), '--cluster_file', cluster_file]
         if golden_node:
@@ -133,12 +197,10 @@ def prepare_facts(attempt, cluster_file, golden_node=None, redetect=False, now=N
 
     raw, data = _read_facts(workspace_file)
     if reused:
-        provenance = _check_provenance(workspace_file, data, cluster_sha, golden_node, now)
+        provenance = _check_provenance(workspace_file, data, identity, golden_node, now)
     else:
         prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
-        provenance = {
-            key: prov.get(key) for key in ('source_node', 'source', 'verified', 'cluster_file_sha256', 'generated_at')
-        }
+        provenance = {key: prov.get(key) for key in PROVENANCE_KEYS}
     provenance['reused'] = reused
     provenance['file'] = workspace_file
 

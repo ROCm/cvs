@@ -20,7 +20,7 @@ from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY, SUMMAR
 from cvs.core.acceptance.evidence import collect_evidence
 from cvs.core.acceptance.collect import CollectError, check_selections
 from cvs.core.acceptance.execute import execute_plan
-from cvs.core.acceptance.facts import FactsError, prepare_facts
+from cvs.core.acceptance.facts import FACTS_DIR, FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
 from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
@@ -35,7 +35,7 @@ EXIT_FAILED = 1
 EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
 # Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
-RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', REPORT_DIR)
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', FACTS_DIR, REPORT_DIR)
 
 
 class AcceptError(Exception):
