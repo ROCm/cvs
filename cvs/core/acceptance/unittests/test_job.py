@@ -1,4 +1,6 @@
 import os
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -118,6 +120,97 @@ class TestJobTarget(unittest.TestCase):
             side = {'side_effect': found} if isinstance(found, Exception) else {'return_value': found}
             with self.subTest(expected=expected), mock.patch.object(jb.slurm_job, 'read_job', **side):
                 self.assertEqual(self.target.ended(), expected)
+
+
+class TestNodeCheck(unittest.TestCase):
+    """The check step's real bash script, run once per node by a stand-in for srun."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cvs = os.path.join(self.tmp.name, 'cvs')
+        self.write_cvs('cvs: 0.4.0')
+        self.target = jb.JobTarget(running_job())
+
+    def write_cvs(self, version):
+        with open(self.cvs, 'w', encoding='utf-8') as handle:
+            handle.write(f'#!/bin/sh\necho "{version}"\n')
+        os.chmod(self.cvs, 0o700)
+
+    def check(self, per_node=None, code=0, nodes=2):
+        """Run check_nodes; ``per_node`` edits the script for node i, as a node that sees something else."""
+
+        def capture(command, env=None):
+            if command[0] != 'srun':
+                done = subprocess.run(command, capture_output=True, text=True, check=False)
+                return done.returncode, done.stdout
+            script = command[-1]
+            out = ''
+            for index in range(nodes):
+                text = per_node(index, script) if per_node else script
+                out += subprocess.run(['bash', '-c', text], capture_output=True, text=True, check=False).stdout
+            return code, out
+
+        with (
+            mock.patch.object(jb, 'cvs_executable', return_value=self.cvs),
+            mock.patch.object(jb, 'capture_command', side_effect=capture),
+            mock.patch('sys.stdout'),
+        ):
+            self.target.check_nodes(self.tmp.name)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, jb.MARKER_NAME)))
+
+    def test_every_node_sees_the_folder_and_runs_this_cvs(self):
+        self.check()
+
+    def test_a_node_without_the_shared_folder(self):
+        def elsewhere(index, script):
+            return script.replace(self.tmp.name, '/node-local') if index == 1 else script
+
+        with self.assertRaises(JobError) as ctx:
+            self.check(per_node=elsewhere)
+        self.assertIn('cannot see the attempt folder (the workspace must be shared storage)', str(ctx.exception))
+
+    def test_a_node_with_another_cvs(self):
+        other = os.path.join(self.tmp.name, 'other_cvs')
+        with open(other, 'w', encoding='utf-8') as handle:
+            handle.write('#!/bin/sh\necho "cvs: 0.3.0"\n')
+        os.chmod(other, 0o700)
+
+        def older(index, script):
+            return script.replace(self.cvs, other) if index == 0 else script
+
+        with self.assertRaises(JobError) as ctx:
+            self.check(per_node=older)
+        self.assertIn('runs cvs: 0.3.0, not cvs: 0.4.0', str(ctx.exception))
+
+    def test_too_few_answers_or_a_failed_step(self):
+        for kwargs in ({'nodes': 1}, {'code': 1}):
+            with self.subTest(**kwargs), self.assertRaises(JobError) as ctx:
+                self.check(**kwargs)
+            self.assertIn('nodes answered the check step', str(ctx.exception))
+
+    def test_the_step_uses_no_gpus_and_the_step_environment(self):
+        calls = []
+
+        def capture(command, env=None):
+            calls.append((command, env))
+            if command[0] != 'srun':
+                return 0, 'cvs: 0.4.0\n'
+            with open(os.path.join(self.tmp.name, jb.MARKER_NAME), encoding='utf-8') as handle:
+                token = handle.read()
+            return 0, ''.join(f'n{i}|{token}|cvs: 0.4.0 \n' for i in range(2))
+
+        with (
+            mock.patch.object(jb, 'cvs_executable', return_value=self.cvs),
+            mock.patch.object(jb, 'capture_command', side_effect=capture),
+            mock.patch.dict(os.environ, {'SLURM_NTASKS': '1'}),
+            mock.patch('sys.stdout'),
+        ):
+            self.target.check_nodes(self.tmp.name)
+        command, env = calls[1]
+        self.assertIn('--job-name=cvs-accept:node_check', command)
+        self.assertFalse(any(arg.startswith('--gpus-per-node') for arg in command))
+        self.assertNotIn('SLURM_NTASKS', env)
 
 
 if __name__ == '__main__':
