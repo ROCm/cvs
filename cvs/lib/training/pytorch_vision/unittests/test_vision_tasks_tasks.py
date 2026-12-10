@@ -51,6 +51,58 @@ class TestEvaluationSetsAreNeverTruncatedSilently(unittest.TestCase):
             self.assertEqual(len(segmentation._Ade20k(root, "val", 8, False, *_MEAN_STD, limit=2)), 2)
             self.assertEqual(len(segmentation._Ade20k(root, "val", 8, False, *_MEAN_STD)), 3)
 
+    def test_chartqa_names_the_split_that_is_too_short(self):
+        vlm = _module("vlm")
+        rows = [{"image": {"bytes": b""}, "query": f"q{i}", "label": ["a"]} for i in range(4)]
+        parquet = SimpleNamespace(read_table=lambda _file, columns: SimpleNamespace(to_pylist=lambda: rows))
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "test-00000.parquet").touch()
+            with mock.patch.dict(
+                sys.modules, {"pyarrow": SimpleNamespace(parquet=parquet), "pyarrow.parquet": parquet}
+            ):
+                with self.assertRaisesRegex(ValueError, "ChartQA test has 4 samples, fewer than the 6 requested"):
+                    vlm._chartqa_rows(root, "test", 6)
+                self.assertEqual(len(vlm._chartqa_rows(root, "test", 3)), 3)
+                self.assertEqual(len(vlm._chartqa_rows(root, "test")), 4)
+                with self.assertRaisesRegex(FileNotFoundError, "no ChartQA val parquet"):
+                    vlm._chartqa_rows(root, "val")
+
+
+class TestVlmEvaluationShares(unittest.TestCase):
+    def test_every_sample_is_scored_once_at_any_world_size(self):
+        eval_share = _module("vlm")._eval_share
+        for count, world_size, batch in ((128, 40, 4), (128, 16, 4), (64, 8, 4), (7, 8, 2), (1, 5, 1)):
+            with self.subTest(count=count, world_size=world_size):
+                shares = [eval_share(count, rank, world_size, batch) for rank in range(world_size)]
+                scored = sorted(i for share, _ in shares for i in share)
+                self.assertEqual(scored, list(range(count)))
+                rounds = {rounds for _, rounds in shares}
+                self.assertEqual(len(rounds), 1)
+                self.assertGreaterEqual(rounds.pop() * batch, max(len(share) for share, _ in shares))
+
+
+class TestRelaxedMatch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.match = staticmethod(_module("vlm")._relaxed_match)
+
+    def test_numbers_match_within_five_percent(self):
+        self.assertTrue(self.match("104", ["100"]))
+        self.assertFalse(self.match("106", ["100"]))
+        self.assertTrue(self.match("1,050", ["1000"]))
+        self.assertTrue(self.match("50%", ["52"]))
+
+    def test_zero_only_matches_zero(self):
+        self.assertTrue(self.match("0", ["0"]))
+        self.assertFalse(self.match("0.1", ["0"]))
+
+    def test_text_is_an_exact_match_ignoring_case_and_a_trailing_period(self):
+        self.assertTrue(self.match("Blue.", ["blue"]))
+        self.assertFalse(self.match("blue-ish", ["blue"]))
+
+    def test_any_reference_answer_may_match(self):
+        self.assertTrue(self.match("7", ["3", "7"]))
+
 
 @unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
 class TestNoSilentZeros(unittest.TestCase):
