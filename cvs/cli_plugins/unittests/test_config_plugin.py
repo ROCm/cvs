@@ -261,7 +261,8 @@ class TestConfigSelector(unittest.TestCase):
                 """,
             ),
             ("config_file/rccl/mi300x_perf.json", "{}"),
-            ("config_file/rccl/perf.json", "{}"),
+            ("config_file/rccl/perf.json", '{"threshold_json": "mi355x_perf_threshold.json"}'),
+            ("config_file/rccl/mi355x_perf_threshold.json", "{}"),
             ("config_file/rccl/regression.json", "{}"),
             ("config_file/rccl/install.json", "{}"),
             ("config_file/health/rvs.json", "{}"),
@@ -355,14 +356,15 @@ class TestConfigSelector(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(message, err)
 
-    def test_output_formats_show_each_config_with_its_suites_and_platforms(self):
+    def test_output_formats_show_each_config_with_its_threshold_suites_and_platforms(self):
         _, out, _ = self._run("list", "platform=mi300x", path="rccl", output_format="json")
         rows = {row["config"]: row for row in json.loads(out)["configs"]}
         self.assertEqual(sorted(rows), ["rccl/install.json", "rccl/mi300x_perf.json", "rccl/perf.json"])
         self.assertEqual(
             rows["rccl/mi300x_perf.json"],
-            {"config": "rccl/mi300x_perf.json", "suites": ["rccl_perf"], "platforms": ["mi300x"]},
+            {"config": "rccl/mi300x_perf.json", "threshold": None, "suites": ["rccl_perf"], "platforms": ["mi300x"]},
         )
+        self.assertEqual(rows["rccl/perf.json"]["threshold"], "mi355x_perf_threshold.json")
         self.assertEqual(rows["rccl/install.json"]["suites"], ["rccl_perf", "rccl_regression"])
         self.assertEqual(rows["rccl/install.json"]["platforms"], ["mi300x", "mi355x"])
         _, out, _ = self._run("list", None, path="health", output_format="yaml")
@@ -372,6 +374,7 @@ class TestConfigSelector(unittest.TestCase):
                 "configs": [
                     {
                         "config": "health/rvs.json",
+                        "threshold": None,
                         "suites": ["install_rvs", "rvs_cvs"],
                         "platforms": ["mi300x", "mi355x"],
                     }
@@ -379,24 +382,45 @@ class TestConfigSelector(unittest.TestCase):
             },
         )
         _, out, _ = self._run("list", None, path="rccl", output_format="wide")
-        lines = out.splitlines()
-        self.assertEqual(lines[0].split(), ["CONFIG", "SUITES", "PLATFORMS"])
-        self.assertIn(["rccl/install.json", "rccl_perf,rccl_regression", "all"], [line.split() for line in lines])
-        self.assertIn(["rccl/mi300x_perf.json", "rccl_perf", "mi300x"], [line.split() for line in lines])
+        lines = [line.split() for line in out.splitlines()]
+        self.assertEqual(lines[0], ["CONFIG", "THRESHOLD", "SUITES", "PLATFORMS"])
+        self.assertIn(["rccl/install.json", "-", "rccl_perf,rccl_regression", "all"], lines)
+        self.assertIn(["rccl/perf.json", "mi355x_perf_threshold.json", "rccl_perf", "all"], lines)
+        self.assertNotIn("threshold.json", " ".join(line[0] for line in lines))
         self.assertNotIn("cluster.json", out)
         _, out, err = self._run("list", "suite=install_ompi", output_format="wide")
         self.assertEqual(out, "")
         self.assertIn("No sample configs match.", err)
 
+    def test_selector_hides_threshold_files_from_the_list(self):
+        _, out, _ = self._run("list", "suite=rccl_perf")
+        self.assertIn("rccl/perf.json", out)
+        self.assertNotIn("threshold.json", out)
+        _, out, _ = self._run("list", None, path="rccl")
+        self.assertIn("rccl/mi355x_perf_threshold.json", out)
+
+    def test_copy_brings_the_threshold_file_a_config_names(self):
+        output = os.path.join(self.base, "out")
+        code, _, _ = self._run("copy", "suite=rccl_perf,platform=mi300x", output=output, all=False, force=False)
+        self.assertIsNone(code)
+        copied = sorted(os.path.relpath(os.path.join(d, f), output) for d, _, fs in os.walk(output) for f in fs)
+        self.assertIn("config_file/rccl/perf.json", copied)
+        self.assertIn("config_file/rccl/mi355x_perf_threshold.json", copied)
+
     def test_copy_copies_the_filtered_set(self):
         output = os.path.join(self.base, "out")
         code, out, _ = self._run("copy", "suite=rccl_perf", output=output, all=False, force=False)
         self.assertIsNone(code)
-        self.assertIn("Copied 3 config files", out)
+        self.assertIn("Copied 4 config files", out)
         copied = sorted(os.path.relpath(os.path.join(d, f), output) for d, _, fs in os.walk(output) for f in fs)
         self.assertEqual(
             copied,
-            ["config_file/rccl/install.json", "config_file/rccl/mi300x_perf.json", "config_file/rccl/perf.json"],
+            [
+                "config_file/rccl/install.json",
+                "config_file/rccl/mi300x_perf.json",
+                "config_file/rccl/mi355x_perf_threshold.json",
+                "config_file/rccl/perf.json",
+            ],
         )
 
     def test_copy_refuses_a_selector_with_a_path_or_all(self):

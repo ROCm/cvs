@@ -109,6 +109,8 @@ class TestLoadRules(_Tree):
             ("suites: {rccl_perf: {owner: me}}\n", r"suites.rccl_perf: unknown key\(s\) owner"),
             ("suites: {rccl_perf: {platforms: {mi3xx: beta}}}\n", "unknown name 'mi3xx'"),
             ("suites: {rccl_perf: {configs: {rccl/missing.json: {platforms: [mi300x]}}}}\n", "no such config"),
+            ("suites: {rccl_perf: {configs: {rccl/*_nope.json: }}}\n", "no such config"),
+            ("suites: {rccl_perf: {configs: {rccl/rccl_config.json: [mi300x]}}}\n", "must be a mapping"),
             (
                 "suites: {rccl_perf: {configs: {rccl/rccl_config.json: {platforms: [mi9xx]}}}}\n",
                 "matches no known platform",
@@ -121,11 +123,37 @@ class TestLoadRules(_Tree):
                 self.write("tests/rccl/_metadata.yaml", "schema_version: 1\n" + text)
                 self.assertRefused(regex)
 
-    def test_config_listed_twice(self):
-        listing = "  {name}:\n    configs:\n      other.json: {{platforms: [mi300x]}}\n"
-        self.write("tests/rccl/_metadata.yaml", "schema_version: 1\nsuites:\n" + listing.format(name="rccl_perf"))
-        self.write("tests/health/_metadata.yaml", "schema_version: 1\nsuites:\n" + listing.format(name="rvs_cvs"))
-        self.assertRefused("already listed in")
+    def test_config_listed_by_two_suites_serves_both(self):
+        listing = "  {name}:\n    configs:\n      other.json: {{platforms: [{gpu}]}}\n"
+        self.write(
+            "tests/rccl/_metadata.yaml", "schema_version: 1\nsuites:\n" + listing.format(name="rccl_perf", gpu="mi355x")
+        )
+        self.write(
+            "tests/health/_metadata.yaml", "schema_version: 1\nsuites:\n" + listing.format(name="rvs_cvs", gpu="mi300x")
+        )
+        self.assertEqual(self.load().config_owner("other.json"), (["rccl_perf", "rvs_cvs"], ["mi300x", "mi355x"]))
+
+    def test_patterns_and_platforms_from_the_file_name(self):
+        self.write("configs/rccl/mi300x_perf_single.json", "{}")
+        self.write(
+            "tests/rccl/_metadata.yaml",
+            """
+            schema_version: 1
+            suites:
+              rccl_perf:
+                configs:
+                  "rccl/*_single*.json":
+              rccl_regression:
+                configs:
+                  "*/rccl_config.json": {}
+            """,
+        )
+        metadata = self.load()
+        self.assertEqual(metadata.config_owner("rccl/mi300x_perf_single.json"), (["rccl_perf"], ["mi300x"]))
+        self.assertEqual(metadata.config_owner("rccl/mi300x_single.json"), (["rccl_perf"], ["mi300x"]))
+        self.assertEqual(metadata.config_owner("rccl/rccl_config.json"), (["rccl_regression"], KNOWN_HERE))
+        self.assertEqual(metadata.config_owner("rccl/other.json"), (["rccl_perf", "rccl_regression"], KNOWN_HERE))
+        self.assertEqual(metadata.configs[0]["platforms"], None)
 
     def test_config_may_be_under_any_config_dir(self):
         self.write("ext/configs/ext_only.json", "{}")
@@ -135,7 +163,7 @@ class TestLoadRules(_Tree):
         )
         self.assertRefused("no such config")
         metadata = self.load(extra_configs=[os.path.join(self.base, "ext", "configs")])
-        self.assertEqual(metadata.configs["ext_only.json"]["platforms"], ["mi300x"])
+        self.assertEqual(metadata.config_owner("ext_only.json"), (["rccl_perf"], ["mi300x"]))
 
     def test_skipped_directories_are_not_read(self):
         self.write("tests/rccl/unittests/_metadata.yaml", "not: valid")

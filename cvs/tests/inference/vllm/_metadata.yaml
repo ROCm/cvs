@@ -1,0 +1,10 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  vllm_distributed:
+    configs:
+      "inference/vllm/*_distributed*.json":
+  vllm_single:
+    configs:
+      "inference/vllm/*_single*.json":

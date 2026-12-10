@@ -1,0 +1,12 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  aorta_distributed:
+    configs:
+      "benchmark/aorta/*_distributed.json":
+      "benchmark/aorta/*_threshold.json":
+  aorta_single:
+    configs:
+      "benchmark/aorta/*_single.json":
+      "benchmark/aorta/*_threshold.json":

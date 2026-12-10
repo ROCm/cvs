@@ -1,0 +1,17 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  install_rccl_tests:
+    configs:
+      "rccl/rccl_tests_install_config.json":
+  rccl_pairwise:
+    configs:
+      "rccl/rccl_config.json":
+  rccl_perf:
+    configs:
+      "rccl/rccl_config.json":
+      "rccl/*_rccl_single_node_config.json":
+  rccl_regression:
+    configs:
+      "rccl/rccl_config.json":

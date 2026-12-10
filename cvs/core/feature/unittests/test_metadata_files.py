@@ -39,12 +39,20 @@ class TestShippedMetadata(unittest.TestCase):
                 self.assertEqual(list(parts["schedulers"]), self.metadata.schedulers)
 
     def test_platform_prefixed_configs_list_only_matching_platforms(self):
-        for config, listed in self.metadata.configs.items():
-            prefix = os.path.basename(config).split("_", 1)[0]
+        for entry in self.metadata.configs:
+            prefix = os.path.basename(entry["pattern"]).split("_", 1)[0]
             prefixed = expand(prefix, self.metadata.platforms)
-            if prefixed:
-                with self.subTest(config=config):
-                    self.assertLessEqual(set(listed["platforms"]), set(prefixed))
+            if prefixed and entry["platforms"] is not None:
+                with self.subTest(config=entry["pattern"]):
+                    self.assertLessEqual(set(entry["platforms"]), set(prefixed))
+
+    def test_every_sample_config_serves_a_suite(self):
+        for dirpath, _, files in os.walk(CONFIG_DIR):
+            for name in files:
+                config = os.path.relpath(os.path.join(dirpath, name), CONFIG_DIR).replace(os.sep, "/")
+                if config.endswith(".json"):
+                    with self.subTest(config=config):
+                        self.assertTrue(self.metadata.config_owner(config)[0])
 
 
 if __name__ == "__main__":

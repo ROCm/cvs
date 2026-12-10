@@ -1,0 +1,10 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  megatron_distributed:
+    configs:
+      "training/megatron/*_distributed*.json":
+  megatron_single:
+    configs:
+      "training/megatron/*_single*.json":

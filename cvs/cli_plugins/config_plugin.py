@@ -206,10 +206,14 @@ Config Commands:
         rows = []
         for root in roots:
             for config in select(root, config_files.list_config_files(root, subpath)):
+                if config_files.is_threshold_file(config):
+                    continue
                 suites, platforms = metadata.config_owner(config)
-                rows.append({"config": config, "suites": suites, "platforms": platforms})
+                threshold = config_files.named_threshold(root, config) or None
+                rows.append({"config": config, "threshold": threshold, "suites": suites, "platforms": platforms})
         columns = (
             ("CONFIG", lambda row: row["config"]),
+            ("THRESHOLD", lambda row: row["threshold"] or "-"),
             ("SUITES", lambda row: ",".join(row["suites"]) or "-"),
             ("PLATFORMS", lambda row: "all" if row["platforms"] == metadata.platforms else ",".join(row["platforms"])),
         )
@@ -227,7 +231,7 @@ Config Commands:
         for root in roots:
             files = config_files.list_config_files(root, subpath)
             if select:
-                files = select(root, files)
+                files = [config for config in select(root, files) if not config_files.is_threshold_file(config)]
             if not files:
                 continue
 
@@ -275,8 +279,15 @@ Config Commands:
             sys.exit(2)
 
         if selector:
+            select = self._config_filter(selector)[1]
+
+            def with_thresholds(root, configs):
+                kept = select(root, configs)
+                named = {config_files.threshold_path(root, config) for config in kept} - {""} - set(kept)
+                return kept + sorted(named)
+
             config_files.copy_all_configs(
-                config_files.find_config_roots(), args.output, force=args.force, select=self._config_filter(selector)[1]
+                config_files.find_config_roots(), args.output, force=args.force, select=with_thresholds
             )
             return
 
