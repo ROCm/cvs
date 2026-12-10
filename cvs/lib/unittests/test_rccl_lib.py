@@ -2343,6 +2343,7 @@ class TestRcclLib(unittest.TestCase):
     def test_detect_output_flag_new_binary(self):
         orch = _FakeOrch()
         orch.exec_on_head.return_value = {'head': 'NEW\n'}
+        # The space in the path checks that the binary path is shell-quoted.
         self.assertEqual(self._job(orch)._detect_output_flag('/opt/rccl tests/all_reduce_perf'), '-X')
         command = orch.exec_on_head.call_args.args[0]
         self.assertIn("strings '/opt/rccl tests/all_reduce_perf' | grep -Fq -e --rccl_output_file", command)

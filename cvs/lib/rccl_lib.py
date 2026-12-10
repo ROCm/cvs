@@ -1178,8 +1178,8 @@ class RcclJob:
     def _detect_output_flag(self, binary_path):
         """Return -X if the binary supports --rccl_output_file, else legacy -x."""
         try:
-            # -F with -e matches the flag literally. Stderr is merged into the output, so a grep warning
-            # (grep 3.8+ warns on escaped dashes) must not stop the NEW marker from matching.
+            # Stderr is merged into this output, so a grep warning (grep 3.8+ warns on escaped dashes)
+            # must not stop the NEW marker from matching.
             check_new_cmd = f'strings {shlex.quote(binary_path)} | grep -Fq -e --rccl_output_file'
             result = self.orch.exec_on_head(f'{check_new_cmd} && echo "NEW" || echo "OLD"')
             output_lines = [line.strip() for line in str(result[self.head_node]).splitlines()]
