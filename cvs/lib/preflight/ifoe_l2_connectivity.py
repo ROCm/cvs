@@ -115,6 +115,25 @@ def _normalize_bdf(value) -> Optional[str]:
     return candidate.lower() if _BDF_VALUE_PATTERN.match(candidate) else None
 
 
+def gpu_bdf_from_ifoe(ifoe_bdf):
+    """Return the GPU-function BDF of the card an IFoE BDF names.
+
+    One MI4XX card exposes its GPU on PCI function ``.0`` and its IFoE/AFM
+    endpoint on ``.1``.  AFM port state is keyed by the IFoE function while
+    amd-smi and the driver's station masks are keyed by the GPU function, so
+    crossing between the two inventories means crossing this convention.
+    """
+    return ifoe_bdf[:-1] + "0"
+
+
+def ifoe_bdf_from_gpu(gpu_bdf):
+    """Return the IFoE-function BDF of the card a GPU BDF names.
+
+    The inverse of :func:`gpu_bdf_from_ifoe`.
+    """
+    return gpu_bdf[:-1] + "1"
+
+
 def _json_normalise_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()).strip("_")
 

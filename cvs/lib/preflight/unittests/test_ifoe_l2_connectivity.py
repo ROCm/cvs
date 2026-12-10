@@ -22,6 +22,8 @@ from cvs.lib.preflight.ifoe_l2_connectivity import (
     IfoeL2ConnectivityCheck,
     build_afmctl_command,
     expand_accelerator_ranges,
+    gpu_bdf_from_ifoe,
+    ifoe_bdf_from_gpu,
     parse_accelerator_ranges,
     parse_afmctl_firmware_by_bdf,
     parse_afmctl_show_device,
@@ -589,6 +591,29 @@ class TestAcceleratorRangeParsing(unittest.TestCase):
         self.assertEqual(len(errors), 3)
         self.assertTrue(any('Descending accelerator range' in error for error in errors))
         self.assertTrue(any('Malformed accelerator ID/range' in error for error in errors))
+
+
+class TestBdfFunctionConversion(unittest.TestCase):
+    """Tests for the GPU-function/IFoE-function BDF convention."""
+
+    def test_round_trips_between_the_two_functions_of_one_card(self):
+        self.assertEqual(gpu_bdf_from_ifoe('0001:01:00.1'), '0001:01:00.0')
+        self.assertEqual(ifoe_bdf_from_gpu('0001:01:00.0'), '0001:01:00.1')
+        self.assertEqual(gpu_bdf_from_ifoe(ifoe_bdf_from_gpu('0000:05:00.0')), '0000:05:00.0')
+
+    def test_only_the_function_digit_changes(self):
+        # The domain, bus and device must survive untouched: the two functions
+        # are the same physical card, and a converted BDF is used as a lookup
+        # key into the other inventory.
+        self.assertEqual(gpu_bdf_from_ifoe('00c1:a1:1f.1'), '00c1:a1:1f.0')
+        self.assertEqual(ifoe_bdf_from_gpu('00c1:a1:1f.0'), '00c1:a1:1f.1')
+
+    def test_a_bdf_already_on_the_target_function_is_returned_unchanged(self):
+        # Both conversions are idempotent, so a BDF list that already mixes the
+        # two functions still resolves to one key per card rather than being
+        # walked onto a neighbouring function.
+        self.assertEqual(gpu_bdf_from_ifoe('0001:01:00.0'), '0001:01:00.0')
+        self.assertEqual(ifoe_bdf_from_gpu('0001:01:00.1'), '0001:01:00.1')
 
 
 class TestAfmctlPortParser(unittest.TestCase):

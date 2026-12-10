@@ -168,6 +168,7 @@ _STATION_POLICY_IFOE_KEYS = frozenset(
         'expected_station_masks',
         'require_uniform_station_mask',
         'agent_process_name',
+        'aifm_mode',
     }
 )
 
@@ -290,6 +291,10 @@ def _node_health_admitted_port_ids():
     AFM can report a physical link UP even when the corresponding station is
     intentionally masked.  IFoE ``ports: up`` consumes this map so it tests
     only ports that node health has admitted from the station policy.
+
+    A BDF whose driver published no station mask is absent from the map rather
+    than present with an empty list: there is no mask to narrow the port set by,
+    so the ping must stay unrestricted instead of silently testing nothing.
     """
     admission = preflight_results.get('node_health') or {}
     if admission.get('status') != 'PASS' or not admission.get('fabric_checks'):
@@ -675,6 +680,7 @@ def test_node_health(orch, config_dict, cluster_dict, lifecycle=None):
     else:
         log.info("Mandatory generic GPU node-health admission PASS")
     _log_degraded_fabric_banner(results)
+    _log_node_health_notices(results)
     preflight_update_test_result(results)
 
 
@@ -698,6 +704,17 @@ def _log_degraded_fabric_banner(results):
         for warning in warnings:
             log.warning("Node %s: %s", node, warning)
     log.warning("!" * 78)
+
+
+def _log_node_health_notices(results):
+    """Log node-health notices without the degraded-fabric banner.
+
+    A notice records something the operator should know that is not reduced
+    throughput, so it must not borrow the banner's wording or its severity.
+    """
+    for node, result in (results.get('node_results') or {}).items():
+        for notice in result.get('notices') or []:
+            log.info("Node %s: %s", node, notice)
 
 
 @_timed_stage(ROCM_VERSIONS)

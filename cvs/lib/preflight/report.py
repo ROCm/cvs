@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from cvs.lib.preflight.base import PreflightCheck
+from cvs.lib.preflight.ifoe_l2_connectivity import gpu_bdf_from_ifoe
 from cvs.lib.preflight.mtu_check import (
     DEFAULT_MIN_ACTIVE_MTU,
     DEFAULT_MIN_NETDEV_MTU,
@@ -120,6 +121,16 @@ def _empty_tested_summary(message, counts):
 def _warning_list_items(warnings):
     """Render amber warning list items shared by preflight checks."""
     return [f'<li style="color:#664d03;">&#9888; {html.escape(str(warning))}</li>' for warning in warnings]
+
+
+def _notice_list_items(notices):
+    """Render neutral notice list items shared by preflight checks.
+
+    A notice is a statement of fact about what could be read, not a report of
+    degradation, so it carries its own marker and colour and never feeds the
+    degraded-fabric banner the way a warning does.
+    """
+    return [f'<li style="color:#0c5460;">&#8505; {html.escape(str(notice))}</li>' for notice in notices]
 
 
 def _check_warnings_html(warnings):
@@ -1755,17 +1766,35 @@ class PreflightReportGenerator(PreflightCheck):
                 or 'not reported'
             )
             masks = result.get('station_masks') or {}
-            mask_text = '; '.join(f"{bdf}: {mask}" for bdf, mask in sorted(masks.items())) or 'not reported'
+            unpublished_masks = sorted(result.get('unpublished_station_masks') or [])
+            mask_items = [f"{bdf}: {mask}" for bdf, mask in sorted(masks.items())]
+            mask_items += [f"{bdf}: not published" for bdf in unpublished_masks]
+            mask_items += [f"{bdf}: unreadable" for bdf in sorted(result.get('unreadable_station_masks') or [])]
+            mask_text = '; '.join(mask_items) or 'not reported'
             port_inventory = result.get('afm_port_inventory') or {}
-            up_port_text = (
-                '; '.join(
-                    f"{bdf}: {entry.get('enabled_station_up_ports', 0)}/"
-                    f"{entry.get('expected_enabled_ports', 0)} mask-enabled UP "
-                    f"({entry.get('up_ports', 0)} physical UP)"
-                    for bdf, entry in sorted(port_inventory.items())
-                )
-                or 'not reported'
-            )
+            up_port_items = []
+            for bdf, entry in sorted(port_inventory.items()):
+                # A present-but-null station_mask means the driver published none,
+                # so there is no mask-enabled subset to quote; an absent key is an
+                # inventory written before that distinction existed.
+                if 'station_mask' in entry and entry['station_mask'] is None:
+                    # A mask that exists but could not be read is not the same
+                    # as one the driver never published; saying "no published
+                    # mask" for it is a false sentence in the one report an
+                    # operator reads while debugging that exact failure.
+                    reason = (
+                        'no published station mask'
+                        if gpu_bdf_from_ifoe(bdf) in unpublished_masks
+                        else 'station mask unavailable'
+                    )
+                    up_port_items.append(f"{bdf}: {entry.get('up_ports', 0)} UP ({reason})")
+                else:
+                    up_port_items.append(
+                        f"{bdf}: {entry.get('enabled_station_up_ports', 0)}/"
+                        f"{entry.get('expected_enabled_ports', 0)} mask-enabled UP "
+                        f"({entry.get('up_ports', 0)} physical UP)"
+                    )
+            up_port_text = '; '.join(up_port_items) or 'not reported'
             node_status = result.get('status', 'UNKNOWN')
             errors = result.get('errors') or []
             # A degraded-fabric warning means "fit for processing"; never render it
@@ -1773,6 +1802,7 @@ class PreflightReportGenerator(PreflightCheck):
             warnings = result.get('warnings') or [] if node_status == 'PASS' else []
             issue_items = [f'<li style="color:#721c24;">{html.escape(str(error))}</li>' for error in errors]
             issue_items += _warning_list_items(warnings)
+            issue_items += _notice_list_items(result.get('notices') or [])
             error_html = '—' if not issue_items else '<ul style="margin:0;">' + ''.join(issue_items) + '</ul>'
             if node_status == 'PASS' and warnings:
                 status_cell = '<span class="status-pass">PASS</span> <span title="degraded fabric">&#9888; WARN</span>'
