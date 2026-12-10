@@ -19,6 +19,8 @@ from cvs.core.schedulers.slurm import _expand_hostlist
 
 QUERY_TIMEOUT = 30
 RUNNING = 'RUNNING'
+STEP_NAME_PREFIX = 'cvs-accept:'
+KEEP_SLURM_VARS = ('SLURM_CONF',)
 _JOB_FIELDS = '%T|%u|%D|%N|%L'
 _TIME_LEFT_RE = re.compile(r'^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$')
 _NODE_GRES_RE = re.compile(r'^\s*Nodes=\S+ .*\bGRES=(\S*)', re.M)
@@ -132,3 +134,38 @@ def require_usable(job, user):
         raise JobError(f'job {job.job_id} is {job.state}, not {RUNNING}; a step can only start in a running job')
     if job.user != user:
         raise JobError(f'job {job.job_id} belongs to {job.user}, not {user}; use a job you allocated')
+
+
+def step_name(name):
+    return f'{STEP_NAME_PREFIX}{name}'
+
+
+def step_command(job, name, gpus=True):
+    """The srun prefix that runs one task on every node of ``job`` as a step named ``cvs-accept:<name>``.
+
+    Every option a managed cvs run depends on is explicit, so nothing comes from the shell:
+    --overlap because a site may hold an interactive step on the first node, and steps run one
+    at a time; --mpi=none because suites start their own PMIx steps.
+    """
+    cmd = [
+        'srun',
+        f'--jobid={job.job_id}',
+        '--overlap',
+        f'--nodes={job.node_count}',
+        f'--ntasks={job.node_count}',
+        '--ntasks-per-node=1',
+        '--mpi=none',
+        f'--job-name={step_name(name)}',
+    ]
+    if gpus and job.gpus_per_node:
+        cmd.append(f'--gpus-per-node={job.gpus_per_node}')
+    return cmd
+
+
+def step_environment(environ):
+    """``environ`` without the Slurm variables srun would read as this step's options.
+
+    In a salloc shell or a batch script, SLURM_NTASKS, SLURM_CPU_BIND and the like describe that
+    allocation's defaults; a step that inherits them can start the wrong number of tasks.
+    """
+    return {key: value for key, value in environ.items() if not key.startswith('SLURM_') or key in KEEP_SLURM_VARS}

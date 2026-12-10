@@ -182,5 +182,47 @@ class TestRequireUsable(unittest.TestCase):
             self.assertIn(text, str(ctx.exception))
 
 
+class TestStepCommand(unittest.TestCase):
+    def test_every_option_is_explicit(self):
+        job = sj.Job('4813', 'RUNNING', 'me', ['n1', 'n2', 'n3'], gpus_per_node=8)
+        self.assertEqual(
+            sj.step_command(job, 'rvs_cvs'),
+            [
+                'srun',
+                '--jobid=4813',
+                '--overlap',
+                '--nodes=3',
+                '--ntasks=3',
+                '--ntasks-per-node=1',
+                '--mpi=none',
+                '--job-name=cvs-accept:rvs_cvs',
+                '--gpus-per-node=8',
+            ],
+        )
+
+    def test_no_gpu_option_without_gpus(self):
+        with_gpus = sj.Job('1', 'RUNNING', 'me', ['n1'], gpus_per_node=8)
+        self.assertNotIn('--gpus-per-node=8', sj.step_command(with_gpus, 'facts', gpus=False))
+        cpu_only = sj.Job('1', 'RUNNING', 'me', ['n1'], gpus_per_node=0)
+        self.assertFalse(any(arg.startswith('--gpus') for arg in sj.step_command(cpu_only, 'x')))
+
+    def test_environment_drops_the_shells_slurm_options(self):
+        shell = {
+            'PATH': '/usr/bin',
+            'CVS_PREVIEW': '1',
+            'SLURM_CONF': '/etc/slurm/slurm.conf',
+            'SLURM_JOB_ID': '4813',
+            'SLURM_NTASKS': '1',
+            'SLURM_NNODES': '1',
+            'SLURM_CPU_BIND': 'cores',
+            'SLURM_STEP_ID': '0',
+            'SLURM_TASKS_PER_NODE': '1',
+        }
+        self.assertEqual(
+            sj.step_environment(shell),
+            {'PATH': '/usr/bin', 'CVS_PREVIEW': '1', 'SLURM_CONF': '/etc/slurm/slurm.conf'},
+        )
+
+
 if __name__ == '__main__':
     unittest.main()
