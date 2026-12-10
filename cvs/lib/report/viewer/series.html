@@ -13,7 +13,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
-  background: linear-gradient(160deg, #0a0c12 0%, #12151f 40%, #0f1117 100%);
+  background: var(--bg);
   color: var(--text); line-height: 1.45; padding: 1.25rem; }
 .wrap { max-width: 1140px; margin: 0 auto; }
 a { color: var(--accent2); text-decoration: none; }
@@ -36,9 +36,9 @@ h1 { font-size: 1.6rem; font-weight: 600; margin: 0 0 0.25rem; letter-spacing: -
 .toolbar label.filter-search { grid-column: span 2; }
 @media (max-width: 720px) { .toolbar label.filter-search { grid-column: span 1; } }
 .toolbar select, .toolbar input[type="search"] {
-  background: #12151f; color: var(--text); border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.5rem; width: 100%; min-width: 0; font-size: 0.85rem; }
-.toolbar button { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.toolbar button { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.65rem; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
 .toolbar button:hover { border-color: var(--accent); }
 .toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end;
@@ -53,15 +53,15 @@ th, td { padding: 0.55rem 0.65rem; border-bottom: 1px solid var(--border); text-
 th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; }
 .rd-pager { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem;
   margin-top: 0.75rem; font-size: 0.8rem; color: var(--muted); }
-.rd-pager button { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.rd-pager button { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.3rem 0.7rem; cursor: pointer; }
 .rd-pager button:hover { border-color: var(--accent); }
 footer.page-foot { text-align: center; margin-top: 2rem; }
 .to-top { display: block; width: max-content; margin: 0.85rem auto 0; padding: 0.3rem 0.75rem;
-  border: 1px solid var(--border); border-radius: 6px; background: #12151f; color: var(--accent2);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--accent2);
   text-decoration: none; font-size: 0.8rem; }
 .to-top:hover { border-color: var(--accent); }
-#load-error { color: #ff5c6a; }
+#load-error { color: var(--fail); }
 </style>
 __THEME_HEAD__
 </head>
@@ -98,6 +98,25 @@ const CHART_COLORS = [
   '#2ec4b6', '#e879f9', '#a3e635', '#818cf8', '#22d3ee', '#f472b6',
 ];
 const chartInstances = [];
+let deckPayload = null;
+
+// A redraw rebuilds the charts, so the series filter and the x zoom, which live on the chart objects, are put back.
+function redrawLineCharts() {
+  const zooms = chartInstances.map(chart => (
+    chart.isZoomedOrPanned && chart.isZoomedOrPanned() ? { min: chart.scales.x.min, max: chart.scales.x.max } : null
+  ));
+  chartInstances.splice(0).forEach(chart => chart.destroy());
+  if (!deckPayload) return;
+  ((deckPayload.deck_profile || {}).cards || [])
+    .filter(card => card.type === 'line_chart')
+    .forEach(card => drawLineChart(card, resolveBind(deckPayload, card.bind || card.type), cardSectionId(card)));
+  applyFilters();
+  chartInstances.forEach((chart, index) => {
+    if (zooms[index] && chart.zoomScale) chart.zoomScale('x', zooms[index], 'none');
+  });
+}
+
+window.addEventListener('cvs-theme-change', redrawLineCharts);
 
 function esc(text) {
   return String(text == null ? '' : text)
@@ -130,7 +149,7 @@ function lineStyle(index) {
 
 function lineLegendLabels() {
   return {
-    color: '#e8eaef',
+    color: cvsTheme.color('--f-text'),
     usePointStyle: true,
     pointStyle: 'line',
     boxWidth: 28,
@@ -157,7 +176,7 @@ function buildLineDataset(label, data, index) {
     pointHoverRadius: 7,
     pointStyle: style.point,
     pointBackgroundColor: style.color,
-    pointBorderColor: '#1a1d27',
+    pointBorderColor: cvsTheme.color('--f-surface-1'),
     pointBorderWidth: 2,
     spanGaps: true,
     // Dashed / alternate styles draw on top so overlapping trends stay visible.
@@ -209,11 +228,11 @@ function makeLineChart(canvas, labels, datasets, unit) {
       plugins: {
         legend: { labels: lineLegendLabels() },
         tooltip: {
-          backgroundColor: '#2a3142',
-          borderColor: '#3a4255',
+          backgroundColor: cvsTheme.color('--f-surface-3'),
+          borderColor: cvsTheme.color('--f-border-strong'),
           borderWidth: 1,
-          titleColor: '#e8eaef',
-          bodyColor: '#c8d0e0',
+          titleColor: cvsTheme.color('--f-text'),
+          bodyColor: cvsTheme.color('--f-text-2'),
           callbacks: {
             label: ctx => ctx.dataset.label + ': ' + fmtNum(ctx.parsed.y) + (unit ? ' ' + unit : ''),
           },
@@ -224,11 +243,11 @@ function makeLineChart(canvas, labels, datasets, unit) {
         },
       },
       scales: {
-        x: { ticks: { color: '#9aa3b5', maxRotation: 0 }, grid: { color: '#2a2f3d' } },
+        x: { ticks: { color: cvsTheme.color('--f-text-3'), maxRotation: 0 }, grid: { color: cvsTheme.color('--f-border') } },
         y: {
-          ticks: { color: '#9aa3b5' },
-          grid: { color: '#2a2f3d' },
-          title: unit ? { display: true, text: unit, color: '#9aa3b5', font: { size: 11 } } : undefined,
+          ticks: { color: cvsTheme.color('--f-text-3') },
+          grid: { color: cvsTheme.color('--f-border') },
+          title: unit ? { display: true, text: unit, color: cvsTheme.color('--f-text-3'), font: { size: 11 } } : undefined,
         },
       },
     },
@@ -339,6 +358,7 @@ function applyFilters() {
 }
 
 function renderSeriesDeck(payload) {
+  deckPayload = payload;
   // The run card is replaced by the filter card in this viewer.
   const cards = ((payload.deck_profile || {}).cards || []).filter(card => card.type !== 'run_card');
   const nav = document.getElementById('deck-nav');
