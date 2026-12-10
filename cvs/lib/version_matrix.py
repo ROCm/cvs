@@ -2229,6 +2229,8 @@ def compliance_records(compliance, nodes):
         else:
             status = 'fail'
         items = []
+        if verdict['verdict'] == 'Compliant, deprecated':
+            items.append({'name': 'bkc', 'status': 'warn', 'message': f'matches deprecated BKC {verdict["bkc_id"]}'})
         for item in verdict['items']:
             if item['kind'] == 'warn':
                 item_status = 'warn'
