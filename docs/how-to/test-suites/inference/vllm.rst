@@ -154,9 +154,11 @@ and NIC lines, and also replace:
 
 - ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``,
   ``TP_SOCKET_IFNAME``, and ``NCCL_IB_GID_INDEX`` (each is ``<changeme>``).
-- ``container.env.NCCL_IB_HCA`` if the nodes do not expose ``rdma0``
-  through ``rdma7``. This value is not a ``<changeme>``; a wrong name fails
+- ``container.env.NCCL_IB_HCA``, which ships ``rdma0`` through ``rdma7`` as
+  an example to replace with your cluster's own HCA names. A wrong name fails
   HCA preflight.
+
+See :ref:`rdma-network-settings` for how to find each value.
 
 The **disaggregated** file has the same placeholders as the distributed file.
 
@@ -385,36 +387,9 @@ The report has the same rows as ``vllm_distributed``. Server logs are under
 Going multinode
 ===============
 
-``vllm_distributed`` with one host calls ``resolve_vllm_topology`` and gets an effective ``single`` topology. That path does not raise. ``vllm serve`` is the single-node command: no ``--node-rank``, ``--master-addr``, ``--master-port``, ``--nnodes``, or ``--distributed-executor-backend``. ``--pipeline-parallel-size`` is added only when ``server_params.pp`` is greater than 1. Ray is not started.
+``vllm_distributed`` with one host runs as a single-node topology.
 
-Two or more hosts on the default ``mp`` backend require ``server_params.pp`` greater than 1, unless wide-EP is on (see :ref:`vllm-wide-ep-run`). The exact error is:
-
-.. code:: text
-
-  vllm_distributed requires server_params.pp>1 unless vllm.distributed_executor_backend=ray
-
-Set ``vllm.distributed_executor_backend`` to the lowercase string ``"ray"`` to take the Ray path, or raise ``server_params.pp``. Other strings are rejected when the config loads.
-
-Multi-host runs also require a socket interface. The exact error is:
-
-.. code:: text
-
-  vllm_distributed requires container.env.NCCL_SOCKET_IFNAME on multi-host clusters
-
-A legacy top-level ``ib_netdev`` also satisfies that check. Set ``GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` as well: if you set any one of the three, the config load requires all three.
-
-HCA preflight
--------------
-
-``test_discover_topology`` checks HCAs only when the effective host list has two or more hosts. With wide-EP on, it also runs on one host and checks GPUs: each node must have ``tp`` divided by the host count, and a short node fails before launch.
-
-On a multi-host run it checks:
-
-- Each node has a non-empty HCA list, from ``ibv_devinfo -l``, or from ``/sys/class/infiniband`` when that command is missing or empty.
-- The discovered name lists match across nodes.
-- Every name in ``container.env.NCCL_IB_HCA`` (or a legacy ``ib_hca_devices`` list) is present on every node. A miss fails with ``ib_discovery preflight: requested HCA devices <missing> not found on <host>. Available: <devs>``.
-
-It does not check that the socket-interface names exist, that ``NCCL_IB_GID_INDEX`` is valid, or that the links are up. When ``NCCL_IB_HCA`` is set, preflight does not rewrite it; the container environment keeps the value you wrote.
+Multi-host runs follow the validation rules and HCA preflight in :ref:`vllm-backends`.
 
 Using the default backend (mp)
 ------------------------------

@@ -62,6 +62,18 @@ Inference
 - :doc:`SGLang Inference </reference/configuration-files/inference/sglang>` — single-node, distributed, and disaggregated LLM serving
 - :doc:`xDiT Inference </reference/configuration-files/inference/xdit>` — FLUX.1/FLUX.2 text-to-image and WAN 2.2 image-to-video
 
+.. _rdma-network-settings:
+
+RDMA network settings
+=====================
+
+Multi-node suites name the RDMA devices, socket interface, and GID index in environment variables. Each value must be valid on every node.
+
+- **RDMA device (HCA) names**, such as ``NCCL_IB_HCA`` or ``MORI_RDMA_DEVICES``: comma-separated verbs device names, for example ``rdma0``, ``mlx5_0``, ``bnxt_re0``, or ``ionic_0``. They are not network interface names. List them with ``ibv_devinfo -l`` on each node.
+- **Socket interface**, such as ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, or ``TP_SOCKET_IFNAME``: a Linux network interface name, such as ``ens3``, that carries TCP traffic between nodes. NCCL bootstraps over it even when data moves over RDMA, and ``GLOO_SOCKET_IFNAME`` sets the interface for PyTorch's Gloo process group (``TP_SOCKET_IFNAME`` for its TensorPipe RPC). None of them sets how torchrun reaches its master address. Pick an interface whose address the other nodes can reach (``ip -br addr``), with the same name on every node.
+- **GID index**, such as ``NCCL_IB_GID_INDEX`` or ``MC_GID_INDEX``: the row of a NIC's GID table to use. On RoCE, pick the ``RoCE v2`` row whose address is the NIC's IPv4 address (``::ffff:a.b.c.d``) in ``ibv_devinfo -v`` or ``/sys/class/infiniband/<device>/ports/<port>/gids/`` (``show_gids`` prints the same table where it is installed). Use the same index on every selected NIC. On InfiniBand it is normally 0.
+- **Device to interface mapping**: ``rdma link show`` prints each RDMA device with its network interface (``netdev``).
+
 
 .. |cvs-input-config-file| replace:: ``cvs/input/config_file/``
 .. _cvs-input-config-file: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/
