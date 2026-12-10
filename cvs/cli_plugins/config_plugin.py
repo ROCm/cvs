@@ -202,6 +202,7 @@ Config Commands:
             if suite:
                 check_selector_value("suite", suite, sorted(places))
             if platform:
+                platform = metadata.platform_name(platform)
                 check_selector_value("platform", platform, metadata.platforms)
             if model:
                 self._check_model(model)

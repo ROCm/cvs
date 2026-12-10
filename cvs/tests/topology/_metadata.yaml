@@ -1,0 +1,8 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+schema_version: 1
+suites:
+  topology_validation:
+    platforms: {mi45xx: unsupported}
+    schedulers: {}
