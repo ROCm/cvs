@@ -309,12 +309,15 @@ With ``-l`` alone, a table shows ``PACKAGE``, ``CATEGORY`` and ``SUITE``, plus `
 
 .. code-block:: console
 
-   $ cvs list -l platform=mi355x,category=training
-   1 suite hidden; set CVS_BETA=1 to show it
-   PACKAGE  CATEGORY             SUITE                   PLATFORMS
-   cvs      training/jaxmaxtext  jaxmaxtext_distributed  mi355x
-   cvs      training/jaxmaxtext  jaxmaxtext_single       mi355x
-   ...
+   $ cvs list -l platform=mi325x,category=training
+   2 suites hidden; set CVS_BETA=1 to show them
+   PACKAGE  CATEGORY                 SUITE                       PLATFORMS
+   cvs      training/jaxmaxtext      jaxmaxtext_distributed      mi325x
+   cvs      training/jaxmaxtext      jaxmaxtext_single           mi325x
+   cvs      training/megatron        megatron_distributed        mi325x
+   cvs      training/megatron        megatron_single             mi325x
+   cvs      training/pytorch_vision  pytorch_vision_distributed  mi325x
+   cvs      training/pytorch_vision  pytorch_vision_single       mi325x
 
    $ CVS_BETA=1 cvs list -l platform=mi300x,category=training/torchtitan
    PACKAGE  CATEGORY             SUITE                   PLATFORMS
