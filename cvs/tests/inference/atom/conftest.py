@@ -68,10 +68,12 @@ LIFECYCLE_RANK = {
 }
 
 
-@pytest.fixture(scope="module", autouse=True)
-def _capture_dmesg_start(orch, lifecycle):
-    lifecycle.dmesg_start = capture_dmesg_timestamp(orch)
+@pytest.fixture(autouse=True)
+def _capture_dmesg_start(request, orch, lifecycle):
+    # orch.exec runs inside the container, so the window can only open once the launch test has started it.
     yield
+    if request.node.originalname == "test_launch_container" and not lifecycle.failed:
+        lifecycle.dmesg_start = capture_dmesg_timestamp(orch)
 
 
 @pytest.fixture(scope="module")

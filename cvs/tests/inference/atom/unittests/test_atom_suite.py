@@ -78,14 +78,33 @@ class TestDiscoverTopology(unittest.TestCase):
 class TestAlwaysOnChecks(unittest.TestCase):
     """A shipped config has no switches, so the smoke, health, kernel-log and GPU checks run for it."""
 
-    def test_the_kernel_log_window_opens_for_a_shipped_config(self):
-        lifecycle = InferenceLifecycle()
-        capture = atom_conftest._capture_dmesg_start.__wrapped__
+    def _run_dmesg_fixture(self, stage, lifecycle):
+        request = SimpleNamespace(node=SimpleNamespace(originalname=stage))
+        steps = atom_conftest._capture_dmesg_start.__wrapped__(request, SimpleNamespace(), lifecycle)
         with mock.patch.object(atom_conftest, "capture_dmesg_timestamp", return_value="Dec 8 10:00:00") as stamp:
-            steps = capture(SimpleNamespace(), lifecycle)
             next(steps)
+            stamp.assert_not_called()
+            self.assertEqual(list(steps), [])
+        return stamp
+
+    def test_the_kernel_log_window_opens_once_the_container_is_launched(self):
+        lifecycle = InferenceLifecycle()
+        stamp = self._run_dmesg_fixture("test_launch_container", lifecycle)
         stamp.assert_called_once()
         self.assertEqual(lifecycle.dmesg_start, "Dec 8 10:00:00")
+
+    def test_a_failed_launch_opens_no_kernel_log_window(self):
+        lifecycle = InferenceLifecycle()
+        lifecycle.failed = True
+        stamp = self._run_dmesg_fixture("test_launch_container", lifecycle)
+        stamp.assert_not_called()
+        self.assertFalse(hasattr(lifecycle, "dmesg_start"))
+
+    def test_the_other_stages_leave_the_kernel_log_window_alone(self):
+        lifecycle = InferenceLifecycle()
+        stamp = self._run_dmesg_fixture("test_server_health", lifecycle)
+        stamp.assert_not_called()
+        self.assertFalse(hasattr(lifecycle, "dmesg_start"))
 
     def test_the_kernel_log_scan_runs_for_a_shipped_config(self):
         lifecycle = InferenceLifecycle()
