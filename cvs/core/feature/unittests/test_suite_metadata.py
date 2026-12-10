@@ -12,6 +12,7 @@ platforms: {mi300x: supported, mi355x: supported, mi450x: preview, mi455x: previ
 schedulers: {bare_metal: supported, slurm: supported, kubernetes: unsupported}
 """
 KNOWN = ["mi300x", "mi325x", "mi350x", "mi355x", "mi450x", "mi455x"]
+KNOWN_HERE = ["mi300x", "mi355x", "mi450x", "mi455x"]
 NO_SWITCHES = {"CVS_BETA": "", "CVS_PREVIEW": ""}
 
 
@@ -28,7 +29,7 @@ class _Tree(unittest.TestCase):
             "rccl_regression": os.path.join(self.tests, "rccl"),
             "vllm_single": os.path.join(self.tests, "inference", "vllm"),
         }
-        for config in ("rccl/rccl_config.json", "rccl/mi300x_single.json", "other.json"):
+        for config in ("rccl/rccl_config.json", "rccl/mi300x_single.json", "other.json", "health/health.json"):
             self.write(os.path.join("configs", config), "{}")
         self.write("tests/_metadata_defaults.yaml", ROOT)
         patcher = mock.patch.dict(os.environ, NO_SWITCHES)
@@ -239,8 +240,65 @@ class TestFilters(_Tree):
                 metadata.suite_configs(configs, platform="mi355x"), ["rccl/rccl_config.json", "other.json"]
             )
         self.assertEqual(metadata.suite_configs(configs, suite="rvs_cvs"), [])
+        self.assertEqual(metadata.suite_configs(configs, suite="rccl_regression"), [])
         with self.assertRaisesRegex(ValueError, "unknown suite 'nope'"):
             metadata.suite_configs(configs, suite="nope")
+
+    def test_folder_suites(self):
+        metadata = self.load(suites={**self.suites, "install_rvs": os.path.join(self.tests, "health", "install")})
+        self.assertEqual(metadata.folder_suites("rccl/x.json"), ["rccl_perf", "rccl_regression"])
+        self.assertEqual(metadata.folder_suites("rccl/sub/x.json"), ["rccl_perf", "rccl_regression"])
+        self.assertEqual(metadata.folder_suites("health/x.json"), ["install_rvs", "rvs_cvs"])
+        self.assertEqual(metadata.folder_suites("inference/x.json"), ["vllm_single"])
+        self.assertEqual(metadata.folder_suites("x.json"), [])
+        self.assertEqual(metadata.folder_suites("ompi/x.json"), [])
+
+    def test_name_platforms(self):
+        metadata = self.load()
+        cases = (
+            ("rccl/mi300x_single.json", ["mi300x"]),
+            ("a/mi355_perf.json", ["mi355x"]),
+            ("a/mi35x_perf.json", ["mi355x"]),
+            ("a/mi4xx_perf.json", ["mi450x", "mi455x"]),
+            ("a/mi200x_perf.json", []),
+            ("rccl/rccl_config.json", None),
+            ("mi300x.json", None),
+        )
+        for config, expected in cases:
+            with self.subTest(config=config):
+                self.assertEqual(metadata.name_platforms(config), expected)
+
+    def test_unlisted_configs_follow_their_name_prefix(self):
+        metadata = self.load()
+        configs = ["health/mi300x_h.json", "health/mi35x_h.json", "health/h.json", "health/mi200x_h.json"]
+        self.assertEqual(metadata.suite_configs(configs), configs)
+        self.assertEqual(metadata.suite_configs(configs, platform="mi300x"), configs[:1] + configs[2:3])
+        self.assertEqual(metadata.suite_configs(configs, suite="rvs_cvs", platform="mi355x"), configs[1:3])
+
+    def test_config_owner(self):
+        metadata = self.load()
+        self.assertEqual(metadata.config_owner("rccl/mi300x_single.json"), (["rccl_perf"], ["mi300x"]))
+        self.assertEqual(metadata.config_owner("rccl/mi35x_x.json"), (["rccl_perf", "rccl_regression"], ["mi355x"]))
+        self.assertEqual(metadata.config_owner("health/h.json"), (["rvs_cvs"], KNOWN_HERE))
+        self.assertEqual(metadata.config_owner("other.json"), ([], KNOWN_HERE))
+
+    def test_suite_configs_by_folder(self):
+        metadata = self.load()
+        configs = ["rccl/rccl_config.json", "rccl/install.json", "health/health.json", "other.json"]
+        self.assertEqual(metadata.suite_configs(configs, suite="rvs_cvs"), ["health/health.json"])
+        self.assertEqual(metadata.suite_configs(configs, suite="rccl_regression"), [])
+        with mock.patch.dict(os.environ, {"CVS_BETA": "1", "CVS_PREVIEW": "1"}):
+            self.assertEqual(metadata.suite_configs(configs, suite="rccl_regression"), ["rccl/install.json"])
+        self.assertEqual(
+            metadata.suite_configs(configs, suite="rccl_perf"), ["rccl/rccl_config.json", "rccl/install.json"]
+        )
+        self.assertEqual(metadata.suite_configs(configs, platform="mi355x"), ["health/health.json", "other.json"])
+        with mock.patch.dict(os.environ, {"CVS_BETA": "1"}):
+            self.assertEqual(
+                metadata.suite_configs(configs, platform="mi355x"),
+                ["rccl/rccl_config.json", "rccl/install.json", "health/health.json", "other.json"],
+            )
+        self.assertEqual(metadata.suite_configs(configs, suite="rccl_regression", platform="mi355x"), [])
 
 
 if __name__ == "__main__":

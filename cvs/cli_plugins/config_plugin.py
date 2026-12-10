@@ -1,7 +1,12 @@
 import sys
 
-from .base import SubcommandPlugin
+from .base import SubcommandPlugin, parse_selector
 from . import config_files
+from .list_plugin import ListPlugin
+from .output import OUTPUT_FORMATS, Printer
+
+SELECTOR_KEYS = ("suite", "platform")
+SELECTOR_HELP = "Only sample configs for a suite and/or GPU: suite=<suite>,platform=<gpu>, e.g. suite=rccl_perf"
 
 CONFIG_COMMANDS = (
     ("list", "List config files grouped by directory"),
@@ -21,14 +26,23 @@ class ConfigPlugin(SubcommandPlugin):
         )
         config_subparsers = parser.add_subparsers(dest="config_command")
 
-        config_subparsers.add_parser(
+        list_parser = config_subparsers.add_parser(
             "list",
             help=CONFIG_COMMANDS[0][1],
-        ).add_argument(
+        )
+        list_parser.add_argument(
             "path",
             nargs="?",
             default="",
             help="Optional path scope (e.g. configDir1 or configDir1/configDir2)",
+        )
+        list_parser.add_argument("-l", "--selector", help=SELECTOR_HELP)
+        list_parser.add_argument(
+            "-o",
+            "--output-format",
+            dest="output_format",
+            choices=OUTPUT_FORMATS,
+            help="Show each sample config's suites and platforms: wide, json or yaml",
         )
 
         config_subparsers.add_parser(
@@ -48,8 +62,9 @@ class ConfigPlugin(SubcommandPlugin):
         copy_parser.add_argument(
             "path",
             nargs="?",
-            help="Path to config file (required unless --all)",
+            help="Path to config file (required unless --all or -l)",
         )
+        copy_parser.add_argument("-l", "--selector", help=SELECTOR_HELP)
         copy_parser.add_argument(
             "--all",
             action="store_true",
@@ -77,7 +92,11 @@ Config Commands:
   cvs config list <configDir1>/<configDir2>            List config files under a directory
   cvs config copy --all --output <destDir>             Copy all bundled configs
   cvs config copy <configPath> --output <dest>         Copy a specific config file
-  cvs config copy --all --output <destDir> --force     Copy all bundled configs, overwrite existing"""
+  cvs config copy --all --output <destDir> --force     Copy all bundled configs, overwrite existing
+  cvs config list -l suite=rccl_perf                   List the sample configs of one suite
+  cvs config list -l platform=mi355x                   List the sample configs for MI355X
+  cvs config copy -l suite=rccl_perf --output <dir>    Copy the sample configs of one suite
+  cvs config list -o wide                              List sample configs with their suites and platforms"""
 
     def _print_command_catalog(self):
         print("Available config commands:")
@@ -87,7 +106,7 @@ Config Commands:
     def run(self, args):
         command = getattr(args, "config_command", None)
         if command == "list":
-            self._run_list(args.path or "")
+            self._run_list(args.path or "", getattr(args, "selector", None), getattr(args, "output_format", None))
         elif command == "list-dirs":
             self._run_list_dirs(args.path or "")
         elif command == "copy":
@@ -151,13 +170,64 @@ Config Commands:
                 for entry in root_files:
                     print(f"{prefix}{entry}")
 
-    def _run_list(self, path):
+    def _config_filter(self, selector):
+        """(metadata, select): select(root, configs) keeps the sample configs ``selector`` matches.
+
+        Prints notes and errors on stderr.
+        """
+        try:
+            selected = parse_selector(selector, SELECTOR_KEYS) if selector else {}
+            suite, platform = selected.get("suite"), selected.get("platform")
+            metadata = ListPlugin().load_suite_metadata()
+            metadata.suite_configs([], suite, platform)
+            hidden = metadata.visible_suites(platform)[1]
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        if suite in hidden:
+            switches = " ".join(f"{switch}=1" for switch in hidden[suite])
+            print(f"{suite} is hidden; set {switches} to show its configs", file=sys.stderr)
+
+        def select(root, configs):
+            if config_files.root_name(root) != "config_file":
+                return []
+            return metadata.suite_configs(configs, suite, platform)
+
+        if suite and suite not in hidden:
+            roots = config_files.find_config_roots()
+            if not any(select(root, config_files.list_config_files(root, "")) for root in roots):
+                print(f"{suite} has no sample configs; try -l platform=<gpu>", file=sys.stderr)
+
+        return metadata, select
+
+    def _print_config_rows(self, path, selector, output_format):
+        roots, subpath, _ = self._scoped_roots(path)
+        metadata, select = self._config_filter(selector)
+        rows = []
+        for root in roots:
+            for config in select(root, config_files.list_config_files(root, subpath)):
+                suites, platforms = metadata.config_owner(config)
+                rows.append({"config": config, "suites": suites, "platforms": platforms})
+        columns = (
+            ("CONFIG", lambda row: row["config"]),
+            ("SUITES", lambda row: ",".join(row["suites"]) or "-"),
+            ("PLATFORMS", lambda row: "all" if row["platforms"] == metadata.platforms else ",".join(row["platforms"])),
+        )
+        Printer(output_format, "configs").render(rows, columns, "No sample configs match.")
+
+    def _run_list(self, path, selector=None, output_format=None):
+        if output_format:
+            self._print_config_rows(path, selector, output_format)
+            return
         roots, subpath, root_filter = self._scoped_roots(path)
         scoped = self._is_scoped(path, root_filter)
+        select = self._config_filter(selector)[1] if selector else None
         root_results = []
 
         for root in roots:
             files = config_files.list_config_files(root, subpath)
+            if select:
+                files = select(root, files)
             if not files:
                 continue
 
@@ -196,9 +266,19 @@ Config Commands:
     def _run_copy(self, args):
         path = args.path or ""
 
-        if not args.all and not path:
+        selector = getattr(args, "selector", None)
+        if selector and (args.all or path):
+            print("Error: -l/--selector cannot be combined with a path or --all", file=sys.stderr)
+            sys.exit(2)
+        if not args.all and not path and not selector:
             self._copy_parser.print_help()
             sys.exit(2)
+
+        if selector:
+            config_files.copy_all_configs(
+                config_files.find_config_roots(), args.output, force=args.force, select=self._config_filter(selector)[1]
+            )
+            return
 
         if args.all:
             config_files.copy_all_configs(config_files.find_config_roots(), args.output, force=args.force)

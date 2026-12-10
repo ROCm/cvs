@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import importlib.resources as resources
@@ -7,15 +6,13 @@ import pytest
 from io import StringIO
 import contextlib
 
-import yaml
-
 from . import config_files
 from .base import SubcommandPlugin, parse_selector
+from .output import OUTPUT_FORMATS, Printer
 from cvs.core.feature.suite_metadata import KINDS, SKIP_DIRS, MetadataError, SuiteMetadata
 from cvs.extension import ExtensionConfig, CORE_PKG_NAME, CORE_TESTS_DIR
 
 
-OUTPUT_FORMATS = ("wide", "json", "yaml")
 SCHEDULER_ALIASES = {"k8s": "kubernetes", "baremetal": "bare_metal"}
 SELECTOR_KEYS = ("platform", "scheduler")
 
@@ -91,7 +88,9 @@ class ListPlugin(SubcommandPlugin):
                         break
         return places
 
-    def _load_metadata(self, places):
+    def load_suite_metadata(self, places=None):
+        """The SuiteMetadata of every discovered suite; exits with the error when a metadata file is invalid."""
+        places = places or self._suite_places()
         tests_dirs = [tests_dir for _, _, tests_dir in self.get_tests_dirs()]
         config_dirs = [
             root for root in config_files.find_config_roots() if config_files.root_name(root) == "config_file"
@@ -198,13 +197,12 @@ class ListPlugin(SubcommandPlugin):
                     test_rows.append(display)
             if output_format:
                 places = self._suite_places()
-                metadata = self._load_metadata(places)
+                metadata = self.load_suite_metadata(places)
                 row = self._suite_row(test_name, places[test_name], metadata.resolve(test_name))
+                row["tests"] = sorted(set(test_rows))
+                Printer(output_format, "suites").render([row], self._columns(metadata))
                 if output_format != "wide":
-                    row["tests"] = sorted(set(test_rows))
-                    self._dump({"suites": [row]}, output_format)
                     return
-                self._print_table([row], metadata)
             print(f"\nAvailable tests in {test_name}:")
             print("-" * 80)
             if test_rows:
@@ -227,7 +225,7 @@ class ListPlugin(SubcommandPlugin):
             platform = selected.get("platform")
             scheduler = SCHEDULER_ALIASES.get(selected.get("scheduler"), selected.get("scheduler"))
             places = self._suite_places()
-            metadata = self._load_metadata(places)
+            metadata = self.load_suite_metadata(places)
             if platform or scheduler:
                 visible, hidden = metadata.visible_suites(platform, scheduler)
                 parts = {
@@ -250,13 +248,8 @@ class ListPlugin(SubcommandPlugin):
                     if any(s in parts for s in tests)
                 }
             )
-        elif output_format == "wide":
-            if rows:
-                self._print_table(rows, metadata)
-            else:
-                print("No test suites match the filters.", file=sys.stderr)
         else:
-            self._dump({"suites": rows}, output_format)
+            Printer(output_format, "suites").render(rows, self._columns(metadata), "No test suites match the filters.")
         if hidden:
             print(self._hidden_hint(hidden), file=sys.stderr)
 
@@ -269,34 +262,20 @@ class ListPlugin(SubcommandPlugin):
         return row
 
     @staticmethod
-    def _print_table(rows, metadata):
+    def _columns(metadata):
         def names(statuses, known):
             # Every known name present means no filter on this part, so supported names fold into "all".
             if list(statuses) == known and "supported" in statuses.values():
                 return ",".join(["all"] + [f"{n}({s})" for n, s in statuses.items() if s != "supported"])
             return ",".join(n if s == "supported" else f"{n}({s})" for n, s in statuses.items())
 
-        table = [("PACKAGE", "CATEGORY", "SUITE", "PLATFORMS", "SCHEDULERS")]
-        table += [
-            (
-                r["package"],
-                r["category"],
-                r["name"],
-                names(r["platforms"], metadata.platforms),
-                names(r["schedulers"], metadata.schedulers),
-            )
-            for r in rows
-        ]
-        widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
-        for line in table:
-            print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
-
-    @staticmethod
-    def _dump(data, output_format):
-        if output_format == "json":
-            print(json.dumps(data, indent=2))
-        else:
-            print(yaml.safe_dump(data, sort_keys=False), end="")
+        return (
+            ("PACKAGE", lambda row: row["package"]),
+            ("CATEGORY", lambda row: row["category"]),
+            ("SUITE", lambda row: row["name"]),
+            ("PLATFORMS", lambda row: names(row["platforms"], metadata.platforms)),
+            ("SCHEDULERS", lambda row: names(row["schedulers"], metadata.schedulers)),
+        )
 
     @staticmethod
     def _hidden_hint(hidden):

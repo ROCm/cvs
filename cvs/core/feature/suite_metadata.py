@@ -6,6 +6,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import os
+import posixpath
 import re
 from itertools import product
 
@@ -19,6 +20,7 @@ SCHEMA_VERSION = 1
 SUITE_STATUSES = (*STATUSES, UNSUPPORTED)
 KINDS = ("platforms", "schedulers")
 SKIP_DIRS = {"resources", "unittests", "__pycache__"}
+PLATFORM_PATTERN = re.compile(r"mi([0-9x]{3})x?")
 
 
 class MetadataError(ValueError):
@@ -31,7 +33,7 @@ def expand(pattern, known):
     An exact name such as mi455x matches itself. A family such as mi35x or mi4xx
     matches any digit where it has an x in a digit position.
     """
-    m = re.fullmatch(r"mi([0-9x]{3})x?", str(pattern))
+    m = PLATFORM_PATTERN.fullmatch(str(pattern))
     if not m:
         return []
     rx = re.compile("mi" + m.group(1).replace("x", "[0-9]") + "x")
@@ -101,7 +103,8 @@ class _MetadataLoader:
                 if SUITES_FILE in files:
                     self._read_suites(os.path.join(dirpath, SUITES_FILE), here)
         parts = {name: self._resolve(name, os.path.normpath(directory)) for name, directory in self.suites.items()}
-        return SuiteMetadata(self.known["platforms"], self.known["schedulers"], parts, self.configs)
+        folders = {name: self._folder(os.path.normpath(directory)) for name, directory in self.suites.items()}
+        return SuiteMetadata(self.known["platforms"], self.known["schedulers"], parts, self.configs, folders)
 
     def _read_root(self):
         path = os.path.join(self.core, DEFAULTS_FILE)
@@ -163,8 +166,7 @@ class _MetadataLoader:
             raise MetadataError(f"{path}: {where}: already listed in {self.configs[config]['source']}")
         self.configs[config] = {"suite": suite, "platforms": matched, "source": path}
 
-    def _chain(self, directory):
-        """Directories whose _metadata_defaults.yaml apply to a suite in ``directory``, nearest first."""
+    def _owner(self, directory):
         owner = max(
             (t for t in self.tests_dirs if directory == t or directory.startswith(t + os.sep)),
             key=len,
@@ -172,6 +174,16 @@ class _MetadataLoader:
         )
         if owner is None:
             raise MetadataError(f"{directory}: not under any tests directory")
+        return owner
+
+    def _folder(self, directory):
+        """The suite's directory relative to its tests directory, "/"-separated; "" at the top."""
+        relative = os.path.relpath(directory, self._owner(directory))
+        return "" if relative == "." else relative.replace(os.sep, "/")
+
+    def _chain(self, directory):
+        """Directories whose _metadata_defaults.yaml apply to a suite in ``directory``, nearest first."""
+        owner = self._owner(directory)
         chain = [directory]
         while chain[-1] != owner:
             chain.append(os.path.dirname(chain[-1]))
@@ -190,11 +202,12 @@ class _MetadataLoader:
 class SuiteMetadata:
     """Resolved statuses for every suite, and the sample configs the metadata lists."""
 
-    def __init__(self, platforms, schedulers, parts, configs):
+    def __init__(self, platforms, schedulers, parts, configs, folders):
         self.platforms = platforms
         self.schedulers = schedulers
         self._parts = parts
         self.configs = configs
+        self._folders = folders
 
     @classmethod
     def load(cls, tests_dirs, config_dirs, suites):
@@ -270,26 +283,61 @@ class SuiteMetadata:
                 hidden[suite] = sorted(min(options, key=lambda missing: (len(missing), sorted(missing))))
         return visible, hidden
 
+    def folder_suites(self, config):
+        """Suites whose tests folder is the config's folder, under it, or above it.
+
+        Sample configs mirror cvs/tests (config_file/rccl/ serves cvs/tests/rccl/), and
+        suites in a subfolder such as health/install share their parent's configs.
+        """
+        folder = posixpath.dirname(config)
+        if not folder:
+            return []
+        return [
+            suite
+            for suite, own in sorted(self._folders.items())
+            if own and (own == folder or own.startswith(folder + "/") or folder.startswith(own + "/"))
+        ]
+
+    def name_platforms(self, config):
+        """Known platforms a config's file name prefix names (mi300x_, mi35x_, mi3xx_), or None without one."""
+        prefix = posixpath.basename(config).split("_", 1)[0]
+        if not PLATFORM_PATTERN.fullmatch(prefix):
+            return None
+        return expand(prefix, self.platforms)
+
+    def config_owner(self, config):
+        """(suites, platforms) that ``config`` serves.
+
+        A config listed in metadata serves its listing suite on the listed platforms.
+        Any other config serves its folder_suites() on its name_platforms(), or on
+        every platform when its name has no GPU prefix.
+        """
+        listed = self.configs.get(config)
+        if listed is not None:
+            return [listed["suite"]], listed["platforms"]
+        named = self.name_platforms(config)
+        return self.folder_suites(config), list(self.platforms) if named is None else named
+
     def suite_configs(self, all_configs, suite=None, platform=None):
         """The configs from ``all_configs`` that match the filters, in their given order.
 
-        A config listed in metadata is kept when its suite is allowed (on ``platform``,
-        if given) and the config targets that platform. A config no suite lists is kept
-        unless ``suite`` is given.
+        A config is kept when its config_owner() platforms include ``platform`` and one of
+        its suites (``suite``, if given) is allowed there. A config that serves no suite
+        is kept unless ``suite`` is given.
         """
         if suite is not None and suite not in self._parts:
             raise ValueError(f"unknown suite {suite!r}")
         self._names("platforms", platform)
         kept = []
         for config in all_configs:
-            listed = self.configs.get(config)
-            if listed is None:
-                if suite is None:
-                    kept.append(config)
-            elif (
-                (suite is None or listed["suite"] == suite)
-                and (platform is None or platform in listed["platforms"])
-                and self.allowed(listed["suite"], platform=platform)
-            ):
+            suites, platforms = self.config_owner(config)
+            if platform is not None and platform not in platforms:
+                continue
+            if suite is not None:
+                suites = [owner for owner in suites if owner == suite]
+            elif not suites:
+                kept.append(config)
+                continue
+            if any(self.allowed(owner, platform=platform) for owner in suites):
                 kept.append(config)
         return kept
