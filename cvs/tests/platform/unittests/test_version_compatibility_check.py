@@ -124,6 +124,25 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
             suite.test_check_version_matrix(run, {}, {}, None, request)
         self.assertEqual(manager.add_html_to_report.call_count, 2)
 
+    def test_page_files_exist_when_the_manager_is_called_and_are_removed_after(self):
+        self._write([])
+        orch = _orch({'n1': _dump('2.0a')})
+        run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
+        seen = []
+
+        def add_html_to_report(path, **kwargs):
+            with open(path, encoding='utf-8') as handle:
+                seen.append((path, handle.read()))
+
+        request = MagicMock()
+        request.config._html_report_manager.add_html_to_report.side_effect = add_html_to_report
+        suite._attach_version_page(run, request)
+        self.assertEqual(
+            [os.path.basename(path) for path, _ in seen], ['version_compatibility.html', 'version_inventory.json']
+        )
+        self.assertTrue(all(content for _, content in seen))
+        self.assertFalse(any(os.path.exists(path) for path, _ in seen))
+
     def test_terminal_summary_prints_every_check(self):
         self._write([])
         orch = _orch({'n1': _dump('2.0a'), 'n2': _dump('1.9c')})
