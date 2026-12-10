@@ -4,5 +4,5 @@
 schema_version: 1
 suites:
   host_configs_cvs:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
