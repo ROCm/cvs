@@ -130,7 +130,10 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
    * - ``mi355_sglang_qwen35_397b_threshold.json``
      - MI35x Qwen3.5-397B configs (single, distributed, disaggregated)
 
-See :ref:`sglang-thresholds` for the cell format.
+A threshold file shared by several configs holds a cell for every run each of them can select (see
+:ref:`sglang-thresholds`). The distributed configs' ``PP=2`` cells, and the ``TP=16`` cells in
+``mi325_sglang_qwen35_397b_threshold.json``, copy the single-node bars. They are placeholders while
+the shipped configs keep ``enforce_thresholds`` false; measure them before turning enforcement on.
 
 File structure
 ==============
@@ -426,7 +429,8 @@ Accuracy tests
   the entry's bar in the threshold file. ``test_run_long_context_accuracy``
   runs one cell per entry, gated by ``accuracy.custom_eval.<id>.pass_rate`` in the threshold file.
   The single and distributed suites refuse ``custom_eval`` entries in the config, but load the
-  threshold file's ``custom_eval`` section, so one threshold file serves all three suites.
+  threshold file's ``custom_eval`` section, so one threshold file serves all three suites. The
+  shipped threshold files hold a bar for ``niah_isl131072_osl1024``.
 
   A non-empty ``custom_eval`` turns NIAH on, so the shipped disaggregated configs keep these two
   blocks as ``accuracy._custom_eval_example`` and ``server_params._long_context_example``, and NIAH
@@ -517,7 +521,7 @@ multi-node serving (no PD split) uses ``sglang_distributed``. The node split fol
 Performance metrics
 ===================
 
-The results table uses the shared inference metric names:
+The results table and threshold files use the shared inference metric names:
 
 - **Output throughput** (``output_throughput``) — output tokens per second.
 - **TTFT** (``mean_ttft_ms``) — mean time to first token.
