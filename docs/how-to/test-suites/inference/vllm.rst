@@ -242,7 +242,7 @@ row. The row names correspond to the test functions:
      - ``test_wide_ep_mori`` is in ``vllm_distributed`` only and ``test_disagg_mori``
        in ``vllm_disagg_distributed`` only. Check that every node's container can
        import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or
-       ``vllm_disagg_distributed`` uses the ``MoRIIOConnector`` KV connector. See
+       ``vllm_disagg_distributed`` sets ``server_params.kv_transfer_backend`` to ``mori``. See
        :ref:`vllm-wide-ep-run`.
    * - ``test_discover_topology``
      - HCA preflight on two or more hosts. With wide-EP on, also checks the GPU

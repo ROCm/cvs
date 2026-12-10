@@ -1,5 +1,5 @@
 {
-  "_comment": "MI3xx disaggregated prefill/decode serving workload for DeepSeek-R1-0528 FP8: one prefill instance and one decode instance, each TP8 on its own eight-GPU node, with the KV cache moved between them by the connector that server_params.kv_connector names. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
+  "_comment": "MI3xx disaggregated prefill/decode serving workload for DeepSeek-R1-0528 FP8: one prefill instance and one decode instance, each TP8 on its own eight-GPU node, with the KV cache moved between them by the backend that server_params.kv_transfer_backend names. Set the image, model, network environment and mounts before running. Threshold enforcement remains disabled until calibrated.",
   "hf_id": "deepseek-ai/DeepSeek-R1-0528",
   "enforce_thresholds": false,
   "threshold_json": "mi325x_vllm_deepseek-r1-0528_fp8_disaggregated_threshold.json",

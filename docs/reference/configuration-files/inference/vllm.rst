@@ -44,7 +44,7 @@ Each stage of the run is an independent test, so every stage becomes its own tim
      - Always skipped for vLLM (see note below).
    * - 3
      - ``test_wide_ep_mori``, ``test_disagg_mori``
-     - ``test_wide_ep_mori`` is in ``vllm_distributed`` only and ``test_disagg_mori`` in ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` uses ``kv_connector`` ``MoRIIOConnector``. See :ref:`vllm-wide-ep`.
+     - ``test_wide_ep_mori`` is in ``vllm_distributed`` only and ``test_disagg_mori`` in ``vllm_disagg_distributed`` only. Check that every node's container can import ``mori``. Skipped unless wide-EP uses a MoRI all-to-all backend or ``vllm_disagg_distributed`` sets ``server_params.kv_transfer_backend`` to ``mori``. See :ref:`vllm-wide-ep`.
    * - 4
      - ``test_discover_topology``
      - Resolve IB HCA devices on multi-host runs. With wide-EP on, check the GPU count on every node. ``vllm_disagg_distributed`` always checks the GPU count of each role's hosts.
