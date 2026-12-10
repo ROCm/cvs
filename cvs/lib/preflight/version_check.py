@@ -5,8 +5,11 @@ This module provides functionality for checking ROCm version consistency across 
 """
 
 import json
+import re
 
 from cvs.lib.preflight.base import PreflightCheck
+
+_JSON_START = re.compile(r'[\[{]')
 
 
 class RocmVersionCheck(PreflightCheck):
@@ -25,25 +28,34 @@ class RocmVersionCheck(PreflightCheck):
         self.expected_version = expected_version
 
     @staticmethod
-    def _extract_rocm_version(output):
-        """Parse ROCm version from amd-smi JSON output."""
-        raw = output.strip()
-        if not raw or raw == 'NOT_FOUND':
-            return 'NOT_FOUND'
+    def _json_documents(output):
+        """Yield each JSON document found in output, skipping any other text."""
+        decoder = json.JSONDecoder()
+        index = 0
+        match = _JSON_START.search(output, index)
+        while match:
+            try:
+                document, index = decoder.raw_decode(output, match.start())
+            except json.JSONDecodeError:
+                index = match.end()
+            else:
+                yield document
+            match = _JSON_START.search(output, index)
 
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            return 'NOT_FOUND'
+    @classmethod
+    def _extract_rocm_version(cls, output):
+        """Parse ROCm version from amd-smi JSON output.
 
-        version = None
-        if isinstance(payload, list) and payload:
-            version = payload[0].get('rocm_version')
-        elif isinstance(payload, dict):
-            version = payload.get('rocm_version')
-
-        if isinstance(version, str) and version.strip():
-            return version.strip()
+        The captured output is stdout followed by stderr, so a login shell
+        that prints a banner or a warning leaves text around the JSON. The
+        first JSON document that carries a ``rocm_version`` is used.
+        """
+        for document in cls._json_documents(output):
+            record = document[0] if isinstance(document, list) and document else document
+            if isinstance(record, dict):
+                version = record.get('rocm_version')
+                if isinstance(version, str) and version.strip():
+                    return version.strip()
         return 'NOT_FOUND'
 
     def run(self):
