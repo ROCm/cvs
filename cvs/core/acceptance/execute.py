@@ -8,12 +8,14 @@ Steps 6 and 7: run the installers, then every suite of the plan, each as its own
 
 A failed suite does not stop the run: an acceptance run is evidence for every requirement in
 the guide and should not end hours early over one failure. --fail_fast stops it instead. A
-failed installer marks only the suites that need it as not run.
+failed installer marks only the suites that need it as not run. With a Slurm job, every run is
+a step of that job, and a job that is no longer running leaves the rest not run.
 '''
 
 import glob
 import os
 import re
+import sys
 from datetime import datetime
 
 from cvs.core.acceptance.launcher import pytest_environment, run_cvs
@@ -35,6 +37,7 @@ class RunRecord:
         self.junit = None
         self.run_dir = None
         self.bundle = None
+        self.step = None
 
     @property
     def started(self):
@@ -63,15 +66,15 @@ def _now():
 def suite_command(run, attempt, cluster_file):
     """The ``cvs run`` arguments of one run: its generated config, its own workspace and JUnit file.
 
-    Each run gets its own workspace so two runs never share a run directory. Installers write
-    no HTML report, because installing a tool is not an acceptance result.
+    Each run gets its own workspace so two runs never share a run directory; in a job, where
+    every step has the job ID as its run ID, this is what keeps them apart. Installers write no
+    HTML report, because installing a tool is not an acceptance result. Without a cluster file,
+    a managed cvs run builds its own from the job.
     """
-    args = [
-        'run',
-        run.suite,
-        *(run.selected or []),
-        '--cluster_file',
-        os.path.abspath(cluster_file),
+    args = ['run', run.suite, *(run.selected or [])]
+    if cluster_file:
+        args += ['--cluster_file', os.path.abspath(cluster_file)]
+    args += [
         '--config_file',
         run.config.output,
         '--workspace',
@@ -97,16 +100,25 @@ def find_bundle(run_dir):
     return found[-1] if found else None
 
 
-def _run(record, attempt, cluster_file, position, total):
+def _run(record, attempt, cluster_file, position, total, target=None):
     """Run one installer or suite and fill in ``record``; KeyboardInterrupt is passed on."""
     run = record.run
     kind = 'installer' if run.installer else 'suite'
+    launch = {'env': pytest_environment()}
+    if target:
+        record.step = target.step_name(run.name)
+        kind += f', step {record.step} of job {target.job_id}'
+        launch = {
+            'env': target.step_environment(launch['env']),
+            'prefix': target.step_prefix(run.name),
+            'on_interrupt': lambda: target.cancel(run.name),
+        }
     print(f'\n=== [{position}/{total}] {run.name} ({kind}) ===', flush=True)
     junit = attempt.junit_path(run.name)
     os.makedirs(os.path.dirname(junit), exist_ok=True)
     record.started_at = _now()
     try:
-        record.exit_code = run_cvs(*suite_command(run, attempt, cluster_file), env=pytest_environment())
+        record.exit_code = run_cvs(*suite_command(run, attempt, cluster_file), **launch)
         record.status = PASSED if record.exit_code == 0 else FAILED
     except OSError as exc:
         record.status = FAILED
@@ -123,8 +135,8 @@ def _run(record, attempt, cluster_file, position, total):
     print(f'=== {run.name}: {record.status} (exit {record.exit_code}) ===', flush=True)
 
 
-def execute_plan(plan, attempt, cluster_file, fail_fast=False):
-    """Run every installer and suite of ``plan`` and return the Execution."""
+def execute_plan(plan, attempt, cluster_file, fail_fast=False, target=None):
+    """Run every installer and suite of ``plan`` and return the Execution; with ``target``, as job steps."""
     execution = Execution()
     total = len(plan.runs)
     failed_installers = []
@@ -141,11 +153,15 @@ def execute_plan(plan, attempt, cluster_file, fail_fast=False):
         record = RunRecord(run)
         execution.records.append(record)
         try:
-            _run(record, attempt, cluster_file, position, total)
+            _run(record, attempt, cluster_file, position, total, target)
         except KeyboardInterrupt:
             execution.interrupted = True
             stop_reason = 'the run was interrupted'
             continue
+        ended = target.ended() if target else None
+        if ended:
+            stop_reason = ended
+            print(f'WARNING: {ended}; the remaining runs are not run', file=sys.stderr, flush=True)
         if record.status == FAILED:
             if run.installer:
                 failed_installers.append(run.suite)

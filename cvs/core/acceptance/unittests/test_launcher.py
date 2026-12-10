@@ -84,6 +84,32 @@ class TestLauncher(unittest.TestCase):
             ['/v/bin/cvs', 'run', 'x', '--collect-only'], capture_output=True, text=True, check=False, env=None
         )
 
+    def test_a_step_prefix_goes_before_cvs(self):
+        self.popen([0])
+        launcher.run_cvs('run', 'x', prefix=['srun', '--jobid=7'])
+        launcher.subprocess.Popen.assert_called_once_with(['srun', '--jobid=7', '/v/bin/cvs', 'run', 'x'], env=None)
+
+    def test_ctrl_c_runs_the_interrupt_hook_before_stopping_the_child(self):
+        process = self.popen([KeyboardInterrupt, 0])
+        order = []
+        process.wait.side_effect = [KeyboardInterrupt, 0]
+        process.send_signal.side_effect = lambda sig: order.append('signal')
+        with self.assertRaises(KeyboardInterrupt):
+            launcher.run_cvs('run', 'x', on_interrupt=lambda: order.append('hook'))
+        self.assertEqual(order, ['hook'])
+        process.wait.assert_called_with(timeout=launcher.STOP_GRACE_SECONDS)
+
+    def test_capture_with_a_prefix(self):
+        with (
+            mock.patch.object(launcher, 'cvs_executable', return_value='/v/bin/cvs'),
+            mock.patch.object(launcher.subprocess, 'run') as run,
+        ):
+            run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 0, 'a\n', 'b\n'
+            self.assertEqual(launcher.capture_cvs('--version', prefix=['srun'], env={'X': '1'}), (0, 'a\nb\n'))
+        run.assert_called_once_with(
+            ['srun', '/v/bin/cvs', '--version'], capture_output=True, text=True, check=False, env={'X': '1'}
+        )
+
     def test_ctrl_c_lets_the_child_stop_on_its_own(self):
         process = self.popen([KeyboardInterrupt, 0])
         with self.assertRaises(KeyboardInterrupt):

@@ -41,9 +41,11 @@ class FakeCvsRun:
         self.junit = junit
         self.cases = cases or {}
         self.calls = []
+        self.launches = []
 
-    def __call__(self, *args, env=None):
+    def __call__(self, *args, env=None, **launch):
         self.calls.append(args)
+        self.launches.append({'env': env, **launch})
         suite = args[1]
         workspace = args[args.index('--workspace') + 1]
         run_dir = os.path.join(workspace, 'cvs_runs', 'local-20261208-101500')
@@ -55,6 +57,8 @@ class FakeCvsRun:
             with open(junit, 'w', encoding='utf-8') as handle:
                 handle.write(junit_xml(self.cases.get(suite, [])))
         if suite == self.interrupt_on:
+            if launch.get('on_interrupt'):
+                launch['on_interrupt']()
             raise KeyboardInterrupt
         return self.codes.get(suite, 0)
 
@@ -212,6 +216,73 @@ class TestExecutePlan(ExecuteCase):
 class TestFinders(unittest.TestCase):
     def test_no_run_dir_no_bundle(self):
         self.assertIsNone(ex.find_bundle(None))
+
+
+class FakeTarget:
+    """Stands in for a JobTarget: names steps, builds a fake prefix and reports when the job ends."""
+
+    job_id = '4813'
+
+    def __init__(self, end_after=None):
+        self.end_after = end_after
+        self.cancelled = []
+        self.checks = 0
+
+    def step_name(self, name):
+        return f'cvs-accept:{name}'
+
+    def step_prefix(self, name, gpus=True):
+        return ['srun', '--jobid=4813', f'--job-name=cvs-accept:{name}']
+
+    def step_environment(self, environ):
+        return {key: value for key, value in environ.items() if not key.startswith('SLURM_')}
+
+    def cancel(self, name):
+        self.cancelled.append(name)
+
+    def ended(self):
+        self.checks += 1
+        return 'job 4813 ended (TIMEOUT)' if self.end_after and self.checks >= self.end_after else None
+
+
+class TestJobSteps(ExecuteCase):
+    def execute_in_job(self, fake, target, cluster_file=None, **kwargs):
+        with mock.patch.object(ex, 'run_cvs', side_effect=fake), redirect_stdout(io.StringIO()) as out:
+            with mock.patch.dict(os.environ, {'SLURM_NTASKS': '1'}), mock.patch('sys.stderr', io.StringIO()):
+                execution = ex.execute_plan(self.plan, self.attempt, cluster_file, target=target, **kwargs)
+        return execution, out.getvalue()
+
+    def test_every_run_is_a_named_step_without_a_cluster_file(self):
+        fake = FakeCvsRun()
+        execution, out = self.execute_in_job(fake, FakeTarget())
+        self.assertTrue(all(r.status == ex.PASSED for r in execution.records))
+        self.assertTrue(all('--cluster_file' not in call for call in fake.calls))
+        first = fake.launches[0]
+        self.assertEqual(first['prefix'], ['srun', '--jobid=4813', '--job-name=cvs-accept:install_rvs'])
+        self.assertNotIn('SLURM_NTASKS', first['env'])
+        self.assertEqual(execution.records[0].step, 'cvs-accept:install_rvs')
+        self.assertIn('(installer, step cvs-accept:install_rvs of job 4813)', out)
+
+    def test_a_given_cluster_file_is_passed_on(self):
+        fake = FakeCvsRun()
+        self.execute_in_job(fake, FakeTarget(), cluster_file=self.cluster)
+        self.assertTrue(all('--cluster_file' in call for call in fake.calls))
+
+    def test_ctrl_c_cancels_the_running_step_only(self):
+        target = FakeTarget()
+        execution, _ = self.execute_in_job(FakeCvsRun(interrupt_on='suite_a'), target)
+        self.assertEqual(target.cancelled, ['suite_a'])
+        self.assertTrue(execution.interrupted)
+
+    def test_a_job_that_ends_leaves_the_rest_not_run(self):
+        target = FakeTarget(end_after=2)
+        execution, _ = self.execute_in_job(FakeCvsRun(), target)
+        statuses = [(r.run.name, r.status, r.reason) for r in execution.records]
+        self.assertEqual(statuses[0][1], ex.PASSED)
+        self.assertEqual(statuses[1][1], ex.PASSED)
+        self.assertTrue(
+            all(status == ex.NOT_RUN and reason == 'job 4813 ended (TIMEOUT)' for _, status, reason in statuses[2:])
+        )
 
 
 if __name__ == '__main__':

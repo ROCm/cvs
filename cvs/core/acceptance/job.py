@@ -13,6 +13,7 @@ that job, one at a time. It never cancels the job: the allocation belongs to the
 
 import getpass
 import os
+import sys
 
 from cvs.core.scheduler import SCHEDULER_ENV_VAR, Scheduler, detect_scheduler
 from cvs.core.schedulers import slurm_job
@@ -45,6 +46,34 @@ class JobTarget:
 
     def describe(self):
         return self.job.describe()
+
+    def step_prefix(self, name, gpus=True):
+        """The srun options that start ``name`` as a step on every node of the job."""
+        return slurm_job.step_command(self.job, name, gpus)
+
+    def step_environment(self, environ):
+        return slurm_job.step_environment(environ)
+
+    def step_name(self, name):
+        return slurm_job.step_name(name)
+
+    def cancel(self, name):
+        """Cancel the running step of ``name``, never the job; a failure is printed, not raised."""
+        try:
+            step = slurm_job.running_step(self.job_id, name)
+            if step:
+                slurm_job.cancel_step(step)
+                print(f'Cancelled step {step} ({name}); job {self.job_id} keeps running', flush=True)
+        except JobError as exc:
+            print(f'WARNING: could not cancel the step of {name}: {exc}', file=sys.stderr, flush=True)
+
+    def ended(self):
+        """Why the job can take no more steps, or None while it is running."""
+        try:
+            job = slurm_job.read_job(self.job_id)
+        except JobError as exc:
+            return f'job {self.job_id} ended ({exc})'
+        return None if job.state == slurm_job.RUNNING else f'job {self.job_id} ended ({job.state})'
 
 
 def open_job(job_id, cluster=None, golden_node=None):

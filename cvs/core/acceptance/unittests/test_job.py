@@ -71,5 +71,54 @@ class TestOpenJob(JobCase):
         self.assertEqual(target.nodes, NODES)
 
 
+class TestJobTarget(unittest.TestCase):
+    def setUp(self):
+        self.target = jb.JobTarget(running_job())
+
+    def test_step_prefix_and_name(self):
+        prefix = self.target.step_prefix('rvs_cvs')
+        self.assertEqual(prefix[:2], ['srun', '--jobid=4813'])
+        self.assertIn('--gpus-per-node=8', prefix)
+        self.assertNotIn('--gpus-per-node=8', self.target.step_prefix('check', gpus=False))
+        self.assertEqual(self.target.step_name('rvs_cvs'), 'cvs-accept:rvs_cvs')
+
+    def test_cancel_the_running_step(self):
+        with (
+            mock.patch.object(jb.slurm_job, 'running_step', return_value='4813.5') as find,
+            mock.patch.object(jb.slurm_job, 'cancel_step') as cancel,
+            mock.patch('sys.stdout'),
+        ):
+            self.target.cancel('rvs_cvs')
+        find.assert_called_once_with('4813', 'rvs_cvs')
+        cancel.assert_called_once_with('4813.5')
+
+    def test_cancel_without_a_step_or_with_slurm_failing(self):
+        with (
+            mock.patch.object(jb.slurm_job, 'running_step', return_value=None),
+            mock.patch.object(jb.slurm_job, 'cancel_step') as cancel,
+        ):
+            self.target.cancel('rvs_cvs')
+        cancel.assert_not_called()
+        err = unittest.mock.MagicMock()
+        with (
+            mock.patch.object(jb.slurm_job, 'running_step', side_effect=JobError('squeue failed')),
+            mock.patch('sys.stderr', err),
+        ):
+            self.target.cancel('rvs_cvs')
+        self.assertIn(
+            'could not cancel the step of rvs_cvs: squeue failed', ''.join(c.args[0] for c in err.write.call_args_list)
+        )
+
+    def test_ended(self):
+        for found, expected in (
+            (running_job(), None),
+            (running_job(state='TIMEOUT'), 'job 4813 ended (TIMEOUT)'),
+            (JobError('Slurm has no job 4813'), 'job 4813 ended (Slurm has no job 4813)'),
+        ):
+            side = {'side_effect': found} if isinstance(found, Exception) else {'return_value': found}
+            with self.subTest(expected=expected), mock.patch.object(jb.slurm_job, 'read_job', **side):
+                self.assertEqual(self.target.ended(), expected)
+
+
 if __name__ == '__main__':
     unittest.main()
