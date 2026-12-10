@@ -1,6 +1,6 @@
 import sys
 
-from cvs.core.feature.status import CLI_STATUSES, STATUS_SWITCHES, cli_status_enabled
+from cvs.core.feature.status import STATUSES, STATUS_SWITCHES, cli_status_enabled
 
 
 class CliStatusMixin:
@@ -11,7 +11,7 @@ class CliStatusMixin:
     """
 
     def get_cli_status(self):
-        """Return this command's status, a key of CLI_STATUSES. Default is "supported".
+        """Return this command's status, a key of STATUSES. Default is "supported".
 
         A "beta" command is shown only with CVS_BETA set, a "preview" command only with
         CVS_PREVIEW set. A feature ships by removing its override.
@@ -26,7 +26,7 @@ def visible_plugins(plugins, parent):
     it names the plugin in the error.
 
     Raises:
-        ValueError: A plugin's get_cli_status() is not a key of CLI_STATUSES.
+        ValueError: A plugin's get_cli_status() is not a key of STATUSES.
     """
     visible = []
     for plugin in plugins:
@@ -47,7 +47,7 @@ def warn_if_not_supported(plugin, parent):
     """Print one line on stderr before a beta or preview command runs."""
     status = plugin.get_cli_status()
     if status in STATUS_SWITCHES:
-        print(f"{parent} {plugin.get_name()} is a {status} command ({CLI_STATUSES[status]}).", file=sys.stderr)
+        print(f"{parent} {plugin.get_name()} is a {status} command ({STATUSES[status]}).", file=sys.stderr)
 
 
 class SubcommandPlugin(CliStatusMixin):
