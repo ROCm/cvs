@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ibperf runs the acceptance guide's three network paths (`gpu_switch_gpu`, `nic_switch_nic`, `loopback`) when `ibperf.path_type_list` lists them, each reported separately. `ibperf.path_bars` gates `ib_write_bw` per path and NIC link speed on the peak across the sweep, and `ibperf.sweep_mode` `all` runs one perftest `-a` sweep. See the IB Perf configuration reference.
 - New `rccl_acceptance` suite runs the AMD Instinct System Acceptance guide's multi-node RCCL test: the guide's collectives on every cluster node, in cycles, for the guide's duration. It needs a config with `"profile": "acceptance"` (`rccl/rccl_acceptance_config.json`), which fixes the guide's values and fails on a config that changes them.
 - Preflight `connectivity_check.ifoe.aifm_mode` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
+- Platform `version_compatibility_check` compares component versions across nodes (drift), against a version matrix, and against expected values, and reports each check separately in the page, the terminal summary and the Run Deck. Drift always runs; set `version.version_matrix_file` and `version.expected_values_file` to turn on the other two, using the templates in `input/config_file/version_matrix/`.
 
 ### Changed
 

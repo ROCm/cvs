@@ -34,6 +34,9 @@ The following suites are available for burn-in and diagnostic workloads:
    * - Platform
      - ``input/config_file/platform/host_config.json``
      - ``cvs config list platform``
+   * - Version compatibility
+     - ``input/config_file/version_matrix/version_compatibility_check.json``
+     - ``cvs config list version_matrix``
    * - Health
      - ``input/config_file/health/health_config.json``
      - ``cvs config list health``

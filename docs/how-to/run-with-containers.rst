@@ -101,7 +101,7 @@ You should see one running container per node with the configured name and image
 
 Ordinary container commands are ``docker exec <name> bash -c <cmd>`` over the host connection. Port 2224 is a second channel. CVS starts ``/usr/sbin/sshd -p2224`` inside the container so ``mpirun`` can reach peer ranks. Setup copies ``/host_ssh`` to ``/root/.ssh`` first.
 
-CVS skips that setup when the cluster has one node, and on a Slurm or SPUR job step. The health suites, RCCL, ``host_configs_cvs``, ``install_ompi``, ``preflight_checks``, and ATOM call it. vLLM skips it. Aorta, SGLang, xDiT, ``megatron_single``, ``megatron_distributed``, TorchTitan, JAX MaxText, and MORI do not call it. With ``network: host``, port 2224 is in the host network namespace on the suites that do start sshd.
+CVS skips that setup when the cluster has one node, and on a Slurm or SPUR job step. The health suites, RCCL, ``host_configs_cvs``, ``version_compatibility_check``, ``install_ompi``, ``preflight_checks``, and ATOM call it. vLLM skips it. Aorta, SGLang, xDiT, ``megatron_single``, ``megatron_distributed``, TorchTitan, JAX MaxText, and MORI do not call it. With ``network: host``, port 2224 is in the host network namespace on the suites that do start sshd.
 
 Lifecycle and teardown
 ======================

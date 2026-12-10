@@ -126,3 +126,60 @@ How a result is decided
 A warning does not fail a test. The Run Deck cell stays green and shows the first warning.
 
 For every ``host.kernel_params`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.
+
+.. _version-compatibility-check:
+
+Version compatibility
+=====================
+
+``version_compatibility_check`` compares component versions across the cluster. Drift checks that every node matches a reference node, the head node unless the config names another host. Drift always runs. Compliance checks each node against an approved row in a version matrix, only when ``version_matrix_file`` is set. The expected-values check compares each node with the values in an expected-values file, only when ``expected_values_file`` is set; a blank value in the file is not checked. These results are separate from the host configuration checks above. Run this suite before training or inference.
+
+BMC firmware, host transceiver firmware, and IFoE firmware need passwordless ``sudo`` for ``ipmitool``, ``ethtool``, and ``afmctl``. Without it those components are recorded as denied and the other components are still checked.
+
+A node that CVS cannot connect to fails ``test_check_version_drift`` and is left out of every comparison. The other nodes are still checked. If the drift reference node is the one that cannot be reached, no node can be compared and drift fails for every node. ``test_check_version_matrix`` and ``test_check_expected_values`` also fail the node when they run.
+
+Set up config
+-------------
+
+1. Copy the configuration file:
+
+   .. code:: bash
+
+      cvs config copy version_matrix/version_compatibility_check.json --output ~/cvs_workspace/platform/version_compatibility_check.json
+
+2. The shipped file has a default for every field, so it runs without edits and then runs drift only. Set a field to turn on the matrix or expected-values check, or to change another default:
+
+   - ``version_matrix_file`` — path to a version matrix. Leave blank to skip the matrix check. To use it, copy a sample with ``cvs config copy version_matrix/mi3xx.json --output ~/cvs_workspace/platform/version_matrix.json`` (or ``mi4xx.json``), edit the entries to your approved stacks, and set this field to that path. Keys whose names start with ``_`` in the sample are examples and are ignored.
+   - ``version_matrix_enforce`` — ``"True"`` fails a node that is not an approved combination. ``"False"`` records the compliance result without failing. Drift always fails.
+   - ``version_drift_reference`` — hostname or IP of the node every other node is compared with. It must be one of the nodes in ``node_dict`` in ``cluster.json``, written as it appears there. Leave blank to use the head node. Drift runs on every invocation.
+   - ``expected_values_file`` — path to an expected-values file. Leave blank to skip the expected-values check. To use it, copy the template with ``cvs config copy version_matrix/expected_values.json --output ~/cvs_workspace/platform/expected_values.json``, set the values you want enforced, and set this field to that path. A blank value in the file is not checked. A set value must match on every node.
+
+``test_check_version_matrix`` is skipped when ``version_matrix_file`` is blank or the matrix has no rows. ``test_check_expected_values`` is skipped when ``expected_values_file`` is blank or every value in it is blank. Drift still runs. For the matrix and expected-value fields, see :doc:`/reference/configuration-files/burn-in-diag/platform`.
+
+Run tests
+---------
+
+.. code:: bash
+
+   cvs list version_compatibility_check
+
+.. code:: text
+
+   Available tests in version_compatibility_check:
+     - test_check_version_drift
+     - test_check_version_matrix
+     - test_check_expected_values
+
+.. code:: bash
+
+   cvs run version_compatibility_check \
+     --cluster_file ~/cvs_workspace/cluster.json \
+     --config_file ~/cvs_workspace/platform/version_compatibility_check.json \
+     --capture=tee-sys -vvv -s
+
+The suite writes a Run Deck. ``test_check_version_matrix`` is skipped when no matrix is set. ``test_check_expected_values`` is skipped when no expected values are set.
+
+Run on managed compute
+~~~~~~~~~~~~~~~~~~~~~~
+
+See :doc:`/how-to/run-on-managed-compute`. Launch one task per node. The drift reference is the scheduler's rank 0 host unless ``version_drift_reference`` names another host in the job.
