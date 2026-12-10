@@ -21,6 +21,7 @@ value, so a partly unreadable node is never reported as a clear answer.
 
 import re
 import shlex
+import subprocess  # nosec B404 - runs the same read-only probe commands SSH mode sends, on this host
 
 from cvs.lib import host_configs_rundeck, linux_utils, rocm_plib
 from cvs.lib.rdma_gid_lib import build_gid_table_cmd, nic_gid_candidates, parse_gid_table_output
@@ -51,6 +52,29 @@ _ROCM_DIR_CMD = (
     'else for d in $(ls -d /opt/rocm-* 2>/dev/null | sort -V -r); do '
     '[ -d "$d/bin" ] && { echo "$d"; break; }; done; fi'
 )
+
+
+class LocalHandle:
+    """An exec handle for the node this process runs on, shaped like the SSH handle FactReader is given.
+
+    ``exec`` runs the command with bash and returns ``{node: output}``, stdout then stderr with tabs
+    expanded as the SSH handle does, so every probe reads the same text in both modes.
+    """
+
+    def __init__(self, node):
+        self.node = node
+
+    def exec(self, cmd, timeout=None, print_console=False, detailed=False, **kwargs):
+        try:
+            done = subprocess.run(  # nosec B603 B607 - bash with a probe command, as over SSH
+                ['bash', '-c', cmd], capture_output=True, text=True, timeout=timeout, check=False
+            )
+            text, code = (done.stdout or '') + (done.stderr or ''), done.returncode
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout.decode(errors='replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
+            text, code = f'{partial}ABORT: Timeout Error in Host: {self.node}\n', -1
+        text = text.replace('\t', '   ')
+        return {self.node: {'output': text, 'exit_code': code}} if detailed else {self.node: text}
 
 
 class FactReader:
