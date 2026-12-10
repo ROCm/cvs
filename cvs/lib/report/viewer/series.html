@@ -100,12 +100,20 @@ const CHART_COLORS = [
 const chartInstances = [];
 let deckPayload = null;
 
+// A redraw rebuilds the charts, so the series filter and the x zoom, which live on the chart objects, are put back.
 function redrawLineCharts() {
+  const zooms = chartInstances.map(chart => (
+    chart.isZoomedOrPanned && chart.isZoomedOrPanned() ? { min: chart.scales.x.min, max: chart.scales.x.max } : null
+  ));
   chartInstances.splice(0).forEach(chart => chart.destroy());
   if (!deckPayload) return;
   ((deckPayload.deck_profile || {}).cards || [])
     .filter(card => card.type === 'line_chart')
     .forEach(card => drawLineChart(card, resolveBind(deckPayload, card.bind || card.type), cardSectionId(card)));
+  applyFilters();
+  chartInstances.forEach((chart, index) => {
+    if (zooms[index] && chart.zoomScale) chart.zoomScale('x', zooms[index], 'none');
+  });
 }
 
 window.addEventListener('cvs-theme-change', redrawLineCharts);

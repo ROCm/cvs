@@ -7,11 +7,10 @@ from cvs.lib.report.rundeck.runtime import theme
 
 class TestTokens(unittest.TestCase):
     def test_dark_tokens_feed_the_page_variables(self):
-        css = theme.tokens_css(light=False)
+        css = theme.tokens_css()
         self.assertIn("--f-canvas: #0A0A0B", css)
         self.assertIn("--panel: var(--f-surface-1)", css)
         self.assertIn("--pass: var(--f-ok)", css)
-        self.assertNotIn("data-theme='light'", css)
 
     def test_light_theme_is_chosen_by_data_theme(self):
         css = theme.tokens_css()
