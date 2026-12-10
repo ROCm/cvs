@@ -14,6 +14,8 @@ TierMetricSpecsFn = Callable[[dict, str], dict[str, dict]]
 RunCardDisplayFn = Callable[[Any, dict], List[Tuple[str, str, bool]]]
 LaunchProvenanceFn = Callable[[Any], dict[str, str]]
 
+DEFAULT_GROUP_LABEL = "group"
+
 DEFAULT_SESSION_LIFECYCLE_LABELS: tuple[str, ...] = (
     "container_launch",
     "sshd_setup",

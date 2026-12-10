@@ -11,7 +11,7 @@ import html
 import math
 from typing import Any
 
-from cvs.lib.report.formatting import fmt_num, link_or_text_html
+from cvs.lib.report.formatting import fmt_num, link_or_text_html, upper_first
 from cvs.lib.report.inference_payload import sweep_has_multi_shape_comparison
 from cvs.lib.report.render.cell_card import CellCardConfig, CellCardRenderer
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
@@ -26,7 +26,7 @@ from cvs.lib.report.render.panel_shell import (
 from cvs.lib.report.rundeck.context import is_empty, resolve_bind
 from cvs.lib.report.rundeck.runtime.sweep_charts import SweepChartRenderer
 from cvs.lib.report.rundeck.runtime.theme import render_launch_panel_html
-from cvs.lib.report.types import DEFAULT_SESSION_LIFECYCLE_LABELS
+from cvs.lib.report.types import DEFAULT_GROUP_LABEL, DEFAULT_SESSION_LIFECYCLE_LABELS
 
 SESSION_FALLBACK = DEFAULT_SESSION_LIFECYCLE_LABELS
 
@@ -453,7 +453,11 @@ class DeckCardRenderer:
             body_rows.append(f"<tr>{''.join(cells)}</tr>")
         table_id = _table_dom_id(_card, "rd-matrix")
         hint = str(_card.get("hint") or "").strip() if isinstance(_card, dict) else ""
-        hint_html = html.escape(hint) if hint else _default_status_hint_html(str(dataset.get("group_label") or "group"))
+        hint_html = (
+            html.escape(hint)
+            if hint
+            else _default_status_hint_html(str(dataset.get("group_label") or DEFAULT_GROUP_LABEL))
+        )
         return (
             f"{paged_table_html(table_id, 'status-matrix', header_html, body_rows)}"
             f"<p class='muted sm-hint'>{hint_html}</p>"
@@ -530,8 +534,8 @@ class DeckCardRenderer:
             for key, count in (("pass", passed), ("fail", failed), ("na", na_count))
             if count
         )
-        label = str(overview.get("group_label") or "group")
-        unit = f"node × {label}"
+        label = str(overview.get("group_label") or DEFAULT_GROUP_LABEL)
+        unit = html.escape(f"node × {label}")
         rate_tone = "summary-stat-fail" if failed else ("summary-stat-pass" if passed else "")
         summary = (
             "<div class='summary-grid ov-stats'>"
@@ -552,7 +556,7 @@ class DeckCardRenderer:
             "Node", overview.get("failures_by_node") or [], "node", _table_dom_id(_card, "rd-by-node")
         )
         group_table = DeckCardRenderer._failure_table(
-            label.capitalize(), overview.get("failures_by_group") or [], "group", _table_dom_id(_card, "rd-by-group")
+            upper_first(label), overview.get("failures_by_group") or [], "group", _table_dom_id(_card, "rd-by-group")
         )
         tables = f"<div class='overview-split'><div>{node_table}</div><div>{group_table}</div></div>"
         return summary + tables
