@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 _BENCHMARK = Path(__file__).resolve().parents[1] / "benchmark.py"
+_COMMON = Path(__file__).resolve().parents[2] / "pytorch_common"
 
 
 def load_benchmark():
@@ -26,7 +27,7 @@ def load_benchmark():
     }
     spec = importlib.util.spec_from_file_location("_vision_benchmark_under_test", _BENCHMARK)
     module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, fakes):
+    with mock.patch.dict(sys.modules, fakes), mock.patch.object(sys, "path", [str(_COMMON), *sys.path]):
         spec.loader.exec_module(module)
     return module
 

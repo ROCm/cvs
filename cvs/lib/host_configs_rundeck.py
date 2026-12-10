@@ -44,6 +44,8 @@ DMESG_RESET = 'dmesg_reset'
 IFOE_FW = 'ifoe_fw'
 IFOE_KMOD = 'ifoe_kmod'
 HOST_KERNEL_PARAMS = 'host_kernel_params'
+HOST_OS_TUNING = 'host_os_tuning'
+HOST_PERSISTENT_ENV = 'host_persistent_env'
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -64,6 +66,8 @@ CHECK_IDS = (
     IFOE_FW,
     IFOE_KMOD,
     HOST_KERNEL_PARAMS,
+    HOST_OS_TUNING,
+    HOST_PERSISTENT_ENV,
 )
 
 _OS_ACTUAL_RE = re.compile(r'VERSION="(([0-9.\-_A-Z]+)\s+)', re.I)
@@ -131,12 +135,13 @@ IFOE_FW_CMD = (
     )
     + f'; else echo {CVS_IFOE_ABSENT}; fi'
 )
+_MODINFO_PATHS = ('/usr/sbin/modinfo', '/sbin/modinfo')
 # modinfo reports the on-disk .ko metadata whether or not the module is loaded, so
 # gate on the loaded state first. A loaded module with no version line yields empty
 # output (a recorded "could not be read"), not NA.
 IFOE_KMOD_CMD = (
     'if [ -d /sys/module/ifoe ]; then '
-    + _resolve_tool('_mi', 'modinfo', ['/usr/sbin/modinfo', '/sbin/modinfo'])
+    + _resolve_tool('_mi', 'modinfo', _MODINFO_PATHS)
     + '"$_mi" ifoe 2>/dev/null | grep -E \'^(version|srcversion):\' || true; '
     f'else echo {CVS_IFOE_ABSENT}; fi'
 )

@@ -88,6 +88,34 @@
            "_comment_optional": "Tokens that should be on the command line. A missing one is a warning and never fails the node, whatever on_mismatch says.",
            "forbidden": [],
            "_comment_drift_ignore": "Command line keys that legitimately differ per node (BOOT_IMAGE, BOOTIF, ip, root, resume, initrd and similar) are left out of the drift comparison. Set drift_ignore to replace that list."
+       },
+       "os_tuning":
+       {
+           "_comment": "Host OS tuning check (test_host_os_tuning). Remove this section or set enabled to false to skip that test. on_mismatch is fail or warn, and drift is warn, fail or off, as for kernel_params.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "drift": "warn",
+           "disable_idle_states_from": 2,
+           "_comment_disable_idle_states_from": "Every CPU idle state at this index or deeper must be disabled. A node with no cpuidle driver passes with a note. Set null to skip this part.",
+           "max_cstate_params": [],
+           "_comment_max_cstate_params": "For example [\"processor.max_cstate=1\"]. Kernel parameters that must be on the command line. Empty skips this part.",
+           "cpu_governor": null,
+           "_comment_cpu_governor": "For example \"performance\". Every CPU must use it. null skips this part."
+       },
+       "env":
+       {
+           "_comment": "Host persistent environment check (test_host_persistent_env). Remove this section or set enabled to false to skip that test. on_mismatch is fail or warn, and drift is warn, fail or off, as for kernel_params.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "drift": "warn",
+           "required": {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"},
+           "_comment_required": "Variable names and the value each must have in sources. Files are parsed, never sourced. A value that expands $ or backticks is a warning, because it cannot be read statically.",
+           "optional": {},
+           "_comment_optional": "Variables that should have these values. A missing or different one is a warning and never fails the node, whatever on_mismatch says.",
+           "sources": ["/etc/environment"],
+           "_comment_sources": "Files to read. A directory means its *.sh files. The last definition of a name wins.",
+           "check_session": true,
+           "_comment_check_session": "Also compare the value a remote command sees, which is what a new SSH session gets. It is skipped under SPUR and Slurm, where the job does not go through pam_env."
        }
     }
 

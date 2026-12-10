@@ -10,6 +10,11 @@ InfiniBand (IB Perf) tests measure raw bandwidth and latency across the cluster 
 
 The same tools run on RoCE. The shipped config expects GID type ``RoCE v2``.
 
+The suite runs in one of two ways:
+
+- **General perftest sweep** (``ibperf/ibperf_config.json``): the tests, sizes, QP counts, paths and thresholds in the config, each run once. Use it for quick checks and for tuning a fabric.
+- **Acceptance suite** (``ibperf/ibperf_acceptance_config.json``, ``"profile": "acceptance"``): the OFED performance tests from the `AMD Instinct System Acceptance guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/>`__, with the guide's tests, paths, flags, bars and 2-hour duration per test fixed. See :ref:`ib-perf-acceptance`.
+
 .. _ib-perf-set-up-config:
 
 Prerequisites
@@ -122,6 +127,23 @@ Run one bandwidth case and its spreadsheet in the same command. The chart test r
     --capture=tee-sys -vvv
 
 A latency case is ``'test_ib_lat_perf[ib_read_lat]'`` plus ``test_build_ib_lat_perf_chart``. An unknown name, a duplicate, or a non-list value fails collection with the ``ValueError`` from ``configured_bw_tests`` or ``configured_lat_tests``. An empty list collects no cases for that side. The chart tests are still collected. On the container backend, also select ``test_launch_containers``; it attaches to a persistent container that is already running.
+
+.. _ib-perf-acceptance:
+
+Run as an acceptance suite
+--------------------------
+
+Copy ``ibperf/ibperf_acceptance_config.json`` instead of ``ibperf/ibperf_config.json``, edit the same install, ROCm, GID and pairing settings, and run ``install_ibperf_tools`` and ``ib_perf_bw_test`` with it as above. The profile fixes:
+
+- the tests: ``ib_write_bw``, ``ib_send_bw``, ``ib_write_lat``, ``ib_send_lat``, ``ib_read_lat``
+- the paths: ``loopback``, ``nic_switch_nic``, ``gpu_switch_gpu``
+- ``perftest -a`` (2 B to 8 MiB) with one queue pair
+- the ``ib_write_bw`` bars per path
+- 2 hours per test (``acceptance.test_duration_s``)
+
+A config that sets one of these keys to a different value fails at load.
+
+Each test spends its 2 hours equally across the three paths, about 40 minutes each, so the suite takes about 10 hours plus setup. On each path the ``-a`` sweep repeats until the path's time is used, and server and client swap roles halfway through, so each NIC is measured in both roles. ``ib_write_bw`` passes a path when each GPU reaches the bar at any size in any sweep; the other tests are recorded without a bar.
 
 Run on managed compute
 ----------------------

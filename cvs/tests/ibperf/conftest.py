@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
-from cvs.lib import globals, ibperf_lib, ibperf_reporting
+from cvs.lib import acceptance_profile, globals, ibperf_lib, ibperf_reporting
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders, resolve_test_config_placeholders
 
 log = globals.log
@@ -38,6 +38,10 @@ def config_dict(pytestconfig, cluster_dict):
         pytest.fail("--config_file is required")
     with open(config_file) as fp:
         d = resolve_test_config_placeholders(json.load(fp)['ibperf'], cluster_dict)
+    try:
+        d = acceptance_profile.apply_ibperf_profile(d)
+    except acceptance_profile.AcceptanceProfileError as error:
+        pytest.fail(str(error), pytrace=False)
     log.info(
         'Loaded ibperf config: install_dir=%s, msg_sizes=%s, qp_counts=%s, bw_tests=%s, lat_tests=%s',
         d.get('install_dir'),

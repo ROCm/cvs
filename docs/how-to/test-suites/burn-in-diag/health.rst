@@ -199,7 +199,9 @@ Run the RVS test:
        --config_file ~/cvs_workspace/health/health_config.json \
        --capture=tee-sys -vvv -s
 
-2. Start the RVS test:
+   ``install_rvs`` does nothing when ``rvs`` is already installed for the ROCm on the nodes. On ROCm 10 and newer it installs ``amdrocm10-rvs`` from ``stable.repo.amd.com``. On older ROCm it uses the previous repository. The package install needs root or passwordless sudo, and ``apt-get``, on every node. When a node lacks either, ``install_rvs`` logs which node and why, and installs the tarball instead (``rvs.tarball_url`` on ROCm 10 and newer, checked against ``rvs.tarball_sha256`` when you set it). The tarball goes to ``/opt/rocm/extras-<ROCm major>`` when every node has passwordless sudo. When any node lacks it, ``install_rvs`` logs the reason and extracts the tarball under ``git_install_path`` on every node, and ``rvs_cvs`` finds it there without changes to ``path``.
+
+2. Start the RVS test. The test finds ``rvs`` for the installed ROCm and runs it with that directory on ``PATH`` and the matching ROCm libraries on ``LD_LIBRARY_PATH``:
 
    .. code:: bash
 

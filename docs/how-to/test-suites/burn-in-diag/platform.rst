@@ -35,7 +35,7 @@ Set up config
    - ``nic_link_interfaces``
    - ``backend_nic_count``
 
-3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list of kernel parameters, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. See :ref:`platform-host-readiness`.
+3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list of kernel parameters, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. ``host.os_tuning`` and ``host.env`` also have no ``<changeme>`` values: a node fails when a CPU idle state at index 2 or deeper is enabled, or when ``HIP_FORCE_DEV_KERNARG=1`` or ``HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0`` is not set in ``/etc/environment``. Change the values or turn a check off if your platform differs. See :ref:`platform-host-readiness`.
 
 For the complete field reference and expected-value format, see :doc:`/reference/configuration-files/burn-in-diag/platform`.
 
@@ -72,6 +72,8 @@ You can list all available host check test cases using the CLI:
     - test_check_dmesg_driver_errors
     - test_check_ifoe_sw_details
     - test_host_kernel_params
+    - test_host_os_tuning
+    - test_host_persistent_env
 
 Run the platform host check suite:
 
@@ -88,6 +90,8 @@ To run only the host readiness checks, name them:
 
   cvs run host_configs_cvs \
     test_host_kernel_params \
+    test_host_os_tuning \
+    test_host_persistent_env \
     --cluster_file ~/cvs_workspace/cluster.json \
     --config_file ~/cvs_workspace/platform/host_config.json \
     --capture=tee-sys -vvv -s
@@ -112,6 +116,10 @@ The host readiness tests check that each node is configured for a GPU workload. 
      - What it checks
    * - ``test_host_kernel_params``
      - The kernel command line has the required parameters, such as ``iommu=pt``, and none of the forbidden ones.
+   * - ``test_host_os_tuning``
+     - CPU idle states at index 2 or deeper are disabled, and optionally the CPU governor and C-state parameters match.
+   * - ``test_host_persistent_env``
+     - The required environment variables, such as ``HIP_FORCE_DEV_KERNARG=1``, are set in ``/etc/environment``, and a new SSH session sees the same values.
 
 A test is skipped, and its Run Deck cells show n/a with the reason, when its section, such as ``kernel_params``, is missing or ``enabled`` is ``false``. A mistyped section name counts as missing. A malformed section, or one set to ``null``, fails only its own test and names the field.
 
@@ -119,10 +127,10 @@ How a result is decided
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 - **Mismatch**: the node differs from the configured value. ``on_mismatch`` decides whether it fails the node (``fail``) or is recorded as a warning (``warn``).
-- **Optional**: a token in the ``optional`` list is missing. It is always a warning and never fails the node.
+- **Optional**: a kernel parameter or environment variable in an ``optional`` entry is missing or different. It is always a warning and never fails the node.
 - **Error**: the node cannot be read, is unreachable, or its probe timed out. An error always fails the node.
 - **Drift**: the node differs from the other nodes in the cluster. ``drift`` is ``warn`` (default), ``fail`` or ``off``. A cluster of one node is not compared.
 
 A warning does not fail a test. The Run Deck cell stays green and shows the first warning.
 
-For every ``host.kernel_params`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.
+For every ``host.kernel_params``, ``host.os_tuning`` and ``host.env`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.

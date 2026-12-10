@@ -380,6 +380,9 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
     def get_name(self):
         return 'detected_config_json'
 
+    def get_cli_status(self):
+        return 'beta'
+
     def get_description(self):
         return 'Detect host and hardware facts from a reference node into detected_config_inputs.json'
 
