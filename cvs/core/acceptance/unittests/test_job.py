@@ -226,5 +226,54 @@ class TestNodeCheck(unittest.TestCase):
         self.assertNotIn('SLURM_NTASKS', env)
 
 
+class FakeReq:
+    def __init__(self, min_run_time):
+        self.block = {'min_run_time': min_run_time}
+
+
+class FakeRun:
+    def __init__(self, *times):
+        self.requirements = [FakeReq(t) for t in times]
+
+
+class FakePlan:
+    def __init__(self, *runs):
+        self.suites = list(runs)
+
+
+class TestTime(unittest.TestCase):
+    def test_parse_duration(self):
+        for text, seconds in (
+            ('24 h (2-3 sets, up to 128 nodes)', 86400),
+            ('10 min', 600),
+            ('1.5 h', 5400),
+            ('2 d', 172800),
+            ('2 h each', 7200),
+            (None, None),
+            ('None', None),
+            ('until it passes', None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(jb.parse_duration(text), seconds)
+
+    def test_each_run_counts_its_longest_requirement_once(self):
+        plan = FakePlan(FakeRun('2 h', '10 min'), FakeRun(None, '12 h'), FakeRun(None))
+        self.assertEqual(jb.guide_minimum_seconds(plan), 14 * 3600)
+
+    def test_time_note(self):
+        plan = FakePlan(FakeRun('2 h'))
+        for left, short, text in (
+            (3 * 3600, False, '3h 00m left'),
+            (3600, True, '1h 00m left'),
+            (None, False, 'no time limit'),
+        ):
+            target = jb.JobTarget(Job('7', 'RUNNING', 'me', ['n1'], time_left=left))
+            with self.subTest(left=left):
+                message, is_short = jb.time_note(target, plan)
+                self.assertEqual(is_short, short)
+                self.assertIn(text, message)
+                self.assertIn('add up to 2h 00m (guide times, not CVS run times)', message)
+
+
 if __name__ == '__main__':
     unittest.main()
