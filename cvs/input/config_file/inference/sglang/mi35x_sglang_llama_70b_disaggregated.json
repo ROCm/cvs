@@ -78,7 +78,14 @@
       "mem_fraction_static": 0.5,
       "log_level": "info"
     },
-    "kv_transfer_backend": "mooncake"
+    "kv_transfer_backend": "mooncake",
+    "_long_context_example": {
+      "max_model_length": 163840,
+      "prefill_engine_args": {
+        "chunked_prefill_size": 8192,
+        "max_prefill_tokens": 8192
+      }
+    }
   },
   "benchmark_params": {
     "num_prompts": 100,
@@ -103,6 +110,7 @@
     "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128"
   ],
   "accuracy": {
+    "_comment": "To run NIAH, copy _custom_eval_example into custom_eval and the keys of server_params._long_context_example into server_params. A non-empty custom_eval turns NIAH on.",
     "lm_eval": {
       "tasks": [
         {
@@ -128,7 +136,18 @@
           "extra_model_args": "tokenizer_backend=huggingface"
         }
       ]
-    }
+    },
+    "_custom_eval_example": [
+      {
+        "type": "niah",
+        "id": "niah_isl131072_osl1024",
+        "isl": 131072,
+        "osl": 1024,
+        "num_prompts": 6,
+        "seed": 42,
+        "enable_thinking": false
+      }
+    ]
   },
   "sglang": {
     "model_num_params": 70000000000,
