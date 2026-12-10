@@ -247,6 +247,15 @@ function cellStatus(cell) {
   return status === "pass" || status === "fail" || status === "warn" ? status : "na";
 }
 
+// A cell is only ever pass, fail or na; warn lives on its items. Keep a cell for the Warn filter
+// when any item warns, so the details table can then narrow to those items.
+function cellMatchesStatus(cell, status) {
+  if (!status || cellStatus(cell) === status) return true;
+  if (status !== "warn") return false;
+  const items = cell && Array.isArray(cell.items) ? cell.items : [];
+  return items.some(item => cellStatus({status: item && item.status}) === "warn");
+}
+
 function nodeColor(matrix, node) {
   const nodes = Array.isArray(matrix.nodes) ? matrix.nodes : [];
   const index = Math.max(0, nodes.indexOf(node));
@@ -266,7 +275,7 @@ function visibleCells(matrix) {
     groups.forEach(group => {
       if (groupFilter && group !== groupFilter) return;
       const cell = (grid[node] && grid[node][group]) || {};
-      if (statusFilter && cellStatus(cell) !== statusFilter) return;
+      if (!cellMatchesStatus(cell, statusFilter)) return;
       rows.push({node: node, group: group, cell: cell});
     });
   });
@@ -350,7 +359,7 @@ function renderMatrix(matrix) {
   const nodeFilter = selected("f-node");
   const groupFilter = selected("f-group");
   const statusFilter = selected("f-status");
-  const shownNodes = nodes.filter(node => !statusFilter || groups.some(group => cellStatus((grid[node] || {})[group]) === statusFilter));
+  const shownNodes = nodes.filter(node => !statusFilter || groups.some(group => cellMatchesStatus((grid[node] || {})[group], statusFilter)));
   let html = "<thead><tr><th class='node'>Node</th>" + groups.map(group => "<th>" + esc(group) + "</th>").join("") + "</tr></thead><tbody>";
   shownNodes.forEach(node => {
     html += "<tr><td class='node'>" + esc(node) + "</td>";
