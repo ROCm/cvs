@@ -22,7 +22,11 @@ NODE_LIST_VARS = ('SPUR_NODES', 'SLURM_NODELIST', 'SLURM_JOB_NODELIST')
 # Step and task settings of the shell that spur run could read as this step's options. The job's
 # identity (SPUR_JOB_ID, SPUR_NODES, SPUR_CONTROLLER_ADDR and their twins) stays: spur run joins
 # the allocation through it.
-STEP_VAR_PREFIXES = ('SRUN_', 'SLURM_STEP_', 'SPUR_STEP_', 'SLURM_CPU_BIND', 'SPUR_CPU_BIND', 'SLURM_DISTRIBUTION')
+STEP_VAR_PREFIXES = tuple(
+    f'{scheduler}_{name}'
+    for scheduler in ('SLURM', 'SPUR')
+    for name in ('STEP_', 'CPU_BIND', 'DISTRIBUTION', 'CPUS_PER_TASK')
+) + ('SRUN_',)
 _GPU_COUNT_RE = re.compile(r'(?:^|:)(\d+)$')
 
 

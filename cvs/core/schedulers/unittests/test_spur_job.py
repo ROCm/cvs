@@ -79,6 +79,8 @@ class TestStep(unittest.TestCase):
             'SLURM_STEP_ID': '0',
             'SPUR_STEP_ID': '0',
             'SLURM_CPU_BIND': 'cores',
+            'SPUR_DISTRIBUTION': 'block',
+            'SLURM_CPUS_PER_TASK': '4',
             'SRUN_EXPORT_ENV': 'NONE',
         }
         self.assertEqual(sp.step_environment(shell), {**ALLOCATION_ENV, 'PATH': '/usr/bin'})
