@@ -58,6 +58,13 @@ class TestStatusMatrixViewer(unittest.TestCase):
             self.assertIn('id="f-node"', text)
             self.assertIn('id="f-group"', text)
             self.assertIn('<option value="warn">Warn</option>', text)
+            # No JS runtime here. A cell is only pass, fail or na and warn lives on its items,
+            # so the Warn option only works if both cell filters go through cellMatchesStatus.
+            self.assertIn("function cellMatchesStatus(cell, status)", text)
+            self.assertIn("if (!cellMatchesStatus(cell, statusFilter)) return;", text)
+            self.assertIn("cellMatchesStatus((grid[node] || {})[group], statusFilter)", text)
+            self.assertNotIn("cellStatus(cell) !== statusFilter", text)
+            self.assertNotIn("=== statusFilter));", text)
             self.assertIn('class="sub unit-label"', text)
             self.assertIn('status === "warn"', text)
             self.assertIn(".chip-warn", text)
