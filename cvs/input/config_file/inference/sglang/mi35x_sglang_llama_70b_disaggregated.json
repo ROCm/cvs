@@ -92,7 +92,7 @@
     "_comment_kv_transfer": "kv_transfer_backend picks how prefill sends the KV cache to decode: mooncake, mori or nixl.",
     "kv_transfer_backend": "mooncake",
     "_long_context_example": {
-      "max_model_length": 163840,
+      "max_model_length": 131072,
       "prefill_engine_args": {
         "chunked_prefill_size": 8192,
         "max_prefill_tokens": 8192

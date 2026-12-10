@@ -139,7 +139,7 @@
   },
   "sglang": {
     "_comment": "model_num_params and peak_gpu_tflops feed the mfu metric (model FLOPs utilization).",
-    "model_num_params": 671000000000,
+    "model_num_params": 17000000000,
     "peak_gpu_tflops": 2615
   }
 }

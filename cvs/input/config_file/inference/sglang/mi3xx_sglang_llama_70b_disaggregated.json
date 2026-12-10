@@ -78,7 +78,7 @@
     },
     "kv_transfer_backend": "mori",
     "_long_context_example": {
-      "max_model_length": 163840,
+      "max_model_length": 131072,
       "prefill_engine_args": {
         "chunked_prefill_size": 8192,
         "max_prefill_tokens": 8192
