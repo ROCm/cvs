@@ -38,7 +38,9 @@ class Collected:
         self.missing = [test for test in run.named_tests if not matching(found, test)]
         self.missing_setup = [test for test in run.setup_tests if not matching(found, test)]
         self.selected = None
-        self.expected_cases = None
+        # A whole-suite run runs every collected case, so a named test's case with no result
+        # still fails its requirement when another requirement of the run names '*'.
+        self.expected_cases = list(names)
         if run.selection is None:
             return
         planned = [t for t in run.selection if not ('[' in t and t.split('[', 1)[0] in run.selection)]

@@ -220,6 +220,31 @@ class TestLabels(LabelingCase):
             self.label(overrides={'x.level': 5, 'x.speed': '<amd-pending: later>'}).label, lb.AMD_ACCEPTANCE
         )
 
+    def test_pending_thresholds_set_no_bar(self):
+        canonical = canonical_manifest()
+        canonical['suite_inputs']['suite_a']['threshold_overrides'] = {
+            'CELL': {'m': '<amd-pending: bar>', 'n': {'kind': 'min', 'value': '<amd-pending: n>'}}
+        }
+        self.write_json(os.path.join(self.canonical_dir, 'unit.json'), canonical)
+
+        def supply(thresholds):
+            return lambda data: data['suite_inputs']['suite_a'].update(threshold_overrides=thresholds)
+
+        for kept in (canonical['suite_inputs']['suite_a']['threshold_overrides'], {}, {'CELL': {'m': '<amd-pending>'}}):
+            with self.subTest(supplied=kept):
+                self.assertEqual(self.label(supply(kept)).label, lb.AMD_ACCEPTANCE)
+        answered = self.label(supply({'CELL': {'m': {'kind': 'min', 'value': 2}}}))
+        self.assertEqual(answered.label, lb.CUSTOMER_ACCEPTANCE)
+        self.assertEqual(answered.deviations['threshold_overrides'][0]['canonical'], None)
+
+    def test_a_dotted_key_still_wins_when_another_key_matches_nothing(self):
+        config = {'x': {k: v for k, v in CONFIG['x'].items() if k != 'image'}}
+        for overrides in ({'level': 6, 'x.level': 5, 'x.image': 'i'}, {'x.image': 'i', 'x.level': 5, 'level': 6}):
+            with self.subTest(order=list(overrides)):
+                fields = lb._fields(config, overrides)
+                self.assertEqual(fields[('x', 'level')], ('x.level', 5))
+                self.assertEqual(fields[('x.image',)], ('x.image', 'i'))
+
     def test_an_unmatched_canonical_key_does_not_spoil_the_others(self):
         def swap(data):
             data['suite_inputs']['suite_a']['config_file'] = 'other.json'
