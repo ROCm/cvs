@@ -9,6 +9,7 @@ from cvs.core.acceptance import report as rp
 class FakeAttempt:
     def __init__(self, path):
         self.path = path
+        self.summary_path = os.path.join(path, 'acceptance_compliance_summary.json')
 
 
 class FakeRun:
@@ -81,7 +82,15 @@ class TestReport(unittest.TestCase):
                 folder, code = rp.build_report(FakeAttempt(tmp))
             self.assertEqual((folder, code), (os.path.join(tmp, 'report'), 0))
             self.assertTrue(os.path.isdir(folder))
-            run.assert_called_once_with('consolidate-report', '--log-dir', tmp, '--output', folder)
+            run.assert_called_once_with(
+                'consolidate-report',
+                '--log-dir',
+                tmp,
+                '--output',
+                folder,
+                '--acceptance_summary',
+                os.path.join(tmp, 'acceptance_compliance_summary.json'),
+            )
 
 
 if __name__ == '__main__':

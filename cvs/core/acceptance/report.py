@@ -49,8 +49,19 @@ def runs_without_deck(attempt, execution):
 
 
 def build_report(attempt):
-    """Run cvs consolidate-report on the attempt folder into ``report/``; return its folder and exit code."""
+    """Run cvs consolidate-report on the attempt folder into ``report/``; return its folder and exit code.
+
+    The report opens with the attempt's acceptance summary, which is written before this runs.
+    """
     folder = os.path.join(attempt.path, REPORT_DIR)
     os.makedirs(folder, exist_ok=True)
     print(f'Building the consolidated report in {folder}', flush=True)
-    return folder, run_cvs('consolidate-report', '--log-dir', attempt.path, '--output', folder)
+    return folder, run_cvs(
+        'consolidate-report',
+        '--log-dir',
+        attempt.path,
+        '--output',
+        folder,
+        '--acceptance_summary',
+        attempt.summary_path,
+    )
