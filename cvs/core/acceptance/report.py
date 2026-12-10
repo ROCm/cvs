@@ -16,6 +16,7 @@ from pathlib import Path
 
 from cvs.core.acceptance.launcher import capture_cvs, run_cvs
 from cvs.lib.report.consolidate.discovery import discover
+from cvs.lib.report.consolidate.warning_log import WarningLog
 
 REPORT_DIR = 'report'
 
@@ -35,7 +36,7 @@ def runs_without_deck(attempt, execution):
     A suite that fails before it writes its Run Deck is missing from the report, whose overview
     then reads as if everything shown passed; the summary still holds its results.
     """
-    decks, _ = discover([Path(attempt.path)], [])
+    decks, _ = discover([Path(attempt.path)], WarningLog())
     sources = [Path(deck.source).resolve() for deck in decks]
     missing = []
     for record in execution.records:

@@ -55,6 +55,15 @@ class TestRunsWithoutDeck(unittest.TestCase):
                 self.assertEqual(rp.runs_without_deck(FakeAttempt(tmp), execution), ['c'])
             self.assertEqual(found.call_args[0][0], [rp.Path(tmp)])
 
+    def test_an_unreadable_file_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = os.path.join(tmp, 'suites', 'a', 'cvs_runs', 'local-1')
+            os.makedirs(run_dir)
+            with open(os.path.join(run_dir, 'a_2026-12-08T101500.zip'), 'wb') as handle:
+                handle.write(b'not a zip')
+            execution = FakeExecution([FakeRecord('a', run_dir)])
+            self.assertEqual(rp.runs_without_deck(FakeAttempt(tmp), execution), ['a'])
+
 
 class TestReport(unittest.TestCase):
     def test_available_when_the_command_answers(self):
