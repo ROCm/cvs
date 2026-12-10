@@ -1,0 +1,134 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+An existing Slurm job seen from a submit host, outside any of its steps.
+
+cvs accept runs on a submit host and starts each node-side action as a step of a job the
+operator allocated. This module reads that job with squeue and scontrol.
+'''
+
+import hashlib
+import re
+import shutil
+import subprocess  # nosec B404 - runs squeue and scontrol with argument lists, never a shell
+
+from cvs.core.schedulers.slurm import _expand_hostlist
+
+QUERY_TIMEOUT = 30
+RUNNING = 'RUNNING'
+_JOB_FIELDS = '%T|%u|%D|%N|%L'
+_TIME_LEFT_RE = re.compile(r'^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$')
+_NODE_GRES_RE = re.compile(r'^\s*Nodes=\S+ .*\bGRES=(\S*)', re.M)
+_GPU_GRES_RE = re.compile(r'gpu(?::[^:,(]+)?:(\d+)')
+_ALLOC_GPUS_RE = re.compile(r'\bAllocTRES=\S*?\bgres/gpu=(\d+)')
+
+
+class JobError(Exception):
+    """The job cannot be used, or Slurm could not be asked about it; the message names the check."""
+
+
+class Job:
+    """One Slurm job: its state, owner, nodes, GPUs per node and time left."""
+
+    def __init__(self, job_id, state, user, nodes, gpus_per_node=0, time_left=None):
+        self.job_id = str(job_id)
+        self.state = state
+        self.user = user
+        self.nodes = list(nodes)
+        self.gpus_per_node = gpus_per_node
+        self.time_left = time_left
+
+    @property
+    def node_count(self):
+        return len(self.nodes)
+
+    def node_list_sha256(self):
+        """A hash of the node list, the same for any job on the same nodes in the same order."""
+        return hashlib.sha256('\n'.join(self.nodes).encode('utf-8')).hexdigest()
+
+    def describe(self):
+        gpus = f', {self.gpus_per_node} GPUs per node' if self.gpus_per_node else ''
+        left = '' if self.time_left is None else f', {format_seconds(self.time_left)} left'
+        return f'Slurm job {self.job_id}: {self.node_count} nodes ({", ".join(self.nodes)}){gpus}{left}'
+
+
+def format_seconds(seconds):
+    days, rest = divmod(int(seconds), 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    return f'{days}d {hours:02d}h {minutes:02d}m' if days else f'{hours}h {minutes:02d}m'
+
+
+def query(*cmd):
+    """The stdout of a Slurm command; JobError when it is missing, times out or fails."""
+    if shutil.which(cmd[0]) is None:
+        raise JobError(f'{cmd[0]} is not on PATH; run cvs accept --job_id on a Slurm submit host')
+    try:
+        done = subprocess.run(  # nosec B603 - Slurm client with an argument list
+            list(cmd), capture_output=True, text=True, timeout=QUERY_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise JobError(f'{" ".join(cmd)} did not answer in {QUERY_TIMEOUT} s') from exc
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or '').strip().splitlines()
+        raise JobError(f'{" ".join(cmd)} failed (exit {done.returncode}): {detail[-1] if detail else "no output"}')
+    return done.stdout
+
+
+def parse_time_left(text):
+    """Seconds from squeue's %L (``D-HH:MM:SS``, ``HH:MM:SS`` or ``MM:SS``); None when the job has no limit."""
+    match = _TIME_LEFT_RE.match(text.strip())
+    if not match:
+        return None
+    days, hours, minutes, seconds = (int(group or 0) for group in match.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+
+def parse_gpus_per_node(detail, node_count):
+    """GPUs per node from ``scontrol show job -d``: the fewest any node has, else the job's GPU TRES per node."""
+    per_node = []
+    for gres in _NODE_GRES_RE.findall(detail):
+        per_node.append(sum(int(count) for count in _GPU_GRES_RE.findall(gres)))
+    if per_node:
+        return min(per_node)
+    total = _ALLOC_GPUS_RE.search(detail)
+    if total and node_count:
+        return int(total.group(1)) // node_count
+    return 0
+
+
+def expand_nodes(node_list):
+    """The job's hostnames in Slurm's order: scontrol when it is there, CVS's own expansion otherwise."""
+    if shutil.which('scontrol'):
+        return query('scontrol', 'show', 'hostnames', node_list).split()
+    try:
+        return _expand_hostlist(node_list)
+    except ValueError as exc:
+        raise JobError(f'cannot expand the node list {node_list!r}: {exc}') from exc
+
+
+def read_job(job_id):
+    """The Job for ``job_id``; JobError when Slurm does not know it."""
+    out = query('squeue', '-h', '-j', str(job_id), '-o', _JOB_FIELDS).strip()
+    if not out:
+        raise JobError(f'Slurm has no job {job_id}: it has finished, or squeue cannot see it')
+    fields = out.splitlines()[0].split('|')
+    if len(fields) != 5:
+        raise JobError(f'unexpected squeue output for job {job_id}: {out!r}')
+    state, user, count, node_list, time_left = (field.strip() for field in fields)
+    nodes = expand_nodes(node_list) if state == RUNNING else []
+    if state == RUNNING and count.isdigit() and len(nodes) != int(count):
+        raise JobError(f'job {job_id} has {count} nodes but its node list {node_list!r} names {len(nodes)}')
+    gpus = parse_gpus_per_node(query('scontrol', 'show', 'job', '-d', str(job_id)), len(nodes)) if nodes else 0
+    return Job(job_id, state, user, nodes, gpus, parse_time_left(time_left))
+
+
+def require_usable(job, user):
+    """JobError unless ``job`` is running and belongs to ``user``: only then can a step start in it."""
+    if job.state != RUNNING:
+        raise JobError(f'job {job.job_id} is {job.state}, not {RUNNING}; a step can only start in a running job')
+    if job.user != user:
+        raise JobError(f'job {job.job_id} belongs to {job.user}, not {user}; use a job you allocated')
