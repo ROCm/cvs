@@ -365,7 +365,7 @@ Version compatibility
    * - ``version_matrix_file``
      - Path to a version matrix. Blank skips the matrix check. Copy ``mi3xx.json`` or ``mi4xx.json`` to make one.
    * - ``version_matrix_enforce``
-     - ``"True"`` fails a node that is not an approved combination. ``"False"`` records compliance without failing the test. Drift always fails.
+     - ``"True"`` fails a node that matches no approved or deprecated entry; a match with a deprecated entry passes with a warning. ``"False"`` records compliance without failing the test. Drift always fails.
    * - ``version_drift_reference``
      - Hostname or IP of the node every other node is compared with. It must be one of the nodes in ``node_dict`` in ``cluster.json``. Blank uses the head node. A host that is not in the run fails setup.
    * - ``expected_values_file``

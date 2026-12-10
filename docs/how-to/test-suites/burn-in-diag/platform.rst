@@ -158,7 +158,7 @@ Set up config
 2. The shipped file has a default for every field, so it runs without edits and then runs drift only. Set a field to turn on the matrix or expected-values check, or to change another default:
 
    - ``version_matrix_file`` — path to a version matrix. Leave blank to skip the matrix check. To use it, copy a blank template with ``cvs config copy version_matrix/mi3xx.json --output ~/cvs_workspace/platform/version_matrix.json`` (or ``mi4xx.json``), fill in the entries for your approved stacks, and set this field to that path. A template that is not filled in fails setup. Keys whose names start with ``_`` in the template are examples and are ignored.
-   - ``version_matrix_enforce`` — ``"True"`` fails a node that is not an approved combination. ``"False"`` records the compliance result without failing. Drift always fails.
+   - ``version_matrix_enforce`` — ``"True"`` fails a node that matches no approved or deprecated entry; a match with a deprecated entry passes with a warning. ``"False"`` records the compliance result without failing. Drift always fails.
    - ``version_drift_reference`` — hostname or IP of the node every other node is compared with. It must be one of the nodes in ``node_dict`` in ``cluster.json``, written as it appears there. Leave blank to use the head node. Drift runs on every invocation.
    - ``expected_values_file`` — path to an expected-values file. Leave blank to skip the expected-values check. To use it, copy the template with ``cvs config copy version_matrix/expected_values.json --output ~/cvs_workspace/platform/expected_values.json``, set the values you want enforced, and set this field to that path. A blank value in the file is not checked. A set value must match on every node.
 
