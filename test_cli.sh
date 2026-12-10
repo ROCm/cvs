@@ -91,6 +91,14 @@ for generator in $($CVS generate | grep -v "Available generators:" | grep -v "^$
     run_test "cvs generate $generator -h" "$CVS generate $generator -h"
 done
 
+# Test: cvs config list / copy with a selector
+run_test "cvs config list -l platform=mi300x" "$CVS config list -l platform=mi300x | grep -q '\.json'"
+run_test "cvs config list -o wide" "$CVS config list -o wide | head -1 | grep -q '^CONFIG'"
+run_test "cvs config list -l suite=rccl_perf -o json" "$CVS config list -l suite=rccl_perf -o json | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"configs\"]'"
+run_test "cvs config list -o yaml" "$CVS config list health -o yaml | grep -q '^configs:'"
+run_test "cvs config list -l unknown suite fails" "! $CVS config list -l suite=no_such_suite"
+run_test "cvs config copy -l platform=mi300x" "rm -rf /tmp/cvs_cli_config_copy_\$\$ && $CVS config copy -l platform=mi300x --output /tmp/cvs_cli_config_copy_\$\$ && rm -rf /tmp/cvs_cli_config_copy_\$\$"
+
 # Test: cvs copy-config --list
 run_test "cvs copy-config --list" "$CVS copy-config --list"
 

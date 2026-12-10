@@ -1,10 +1,14 @@
 import argparse
 import io
+import json
 import os
 import tempfile
+import textwrap
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
+
+import yaml
 
 import cvs.main as main
 from cvs.cli_plugins.config_plugin import ConfigPlugin
@@ -219,6 +223,196 @@ class TestConfigPlugin(unittest.TestCase):
             with open(dest, encoding="utf-8") as handle:
                 content = handle.read()
             self.assertNotIn('"modified": true', content)
+
+
+class TestConfigSelector(unittest.TestCase):
+    """-l / --selector on cvs config list and cvs config copy."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = tmp.name
+        self.tests = os.path.join(self.base, "tests")
+        self.config_root = os.path.join(self.base, "config_file")
+        self.cluster_root = os.path.join(self.base, "cluster_file")
+        for rel, text in (
+            (
+                "tests/_metadata_defaults.yaml",
+                "schema_version: 1\nplatforms: {mi300x: supported, mi355x: supported}\nschedulers: {slurm: supported}\n",
+            ),
+            ("tests/rccl/rccl_perf.py", "def test_a(): pass\n"),
+            ("tests/rccl/rccl_regression.py", "def test_a(): pass\n"),
+            ("tests/health/rvs_cvs.py", "def test_a(): pass\n"),
+            ("tests/health/install/install_rvs.py", "def test_a(): pass\n"),
+            ("tests/ompi/install_ompi.py", "def test_a(): pass\n"),
+            (
+                "tests/rccl/_metadata.yaml",
+                """
+                schema_version: 1
+                suites:
+                  rccl_perf:
+                    configs:
+                      rccl/mi300x_perf.json: {platforms: [mi300x]}
+                      rccl/perf.json: {platforms: [mi3xx]}
+                  rccl_regression:
+                    platforms: {mi355x: beta}
+                    configs:
+                      rccl/regression.json: {platforms: [mi355x]}
+                """,
+            ),
+            ("config_file/rccl/mi300x_perf.json", "{}"),
+            ("config_file/rccl/perf.json", "{}"),
+            ("config_file/rccl/regression.json", "{}"),
+            ("config_file/rccl/install.json", "{}"),
+            ("config_file/health/rvs.json", "{}"),
+            ("cluster_file/cluster.json", "{}"),
+        ):
+            path = os.path.join(self.base, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(textwrap.dedent(text))
+        for target, value in (
+            ("cvs.cli_plugins.list_plugin.ListPlugin.get_tests_dirs", [("cvs", "cvs.tests", self.tests)]),
+            ("cvs.cli_plugins.config_files.find_config_roots", [self.config_root, self.cluster_root]),
+        ):
+            patcher = mock.patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.plugin = ConfigPlugin()
+        subparsers = argparse.ArgumentParser().add_subparsers()
+        self.plugin.get_parser(subparsers)
+
+    def _run(self, command, selector, path=None, output_format=None, **copy_args):
+        args = argparse.Namespace(
+            config_command=command, path=path, selector=selector, output_format=output_format, **copy_args
+        )
+        out, err = io.StringIO(), io.StringIO()
+        code = None
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                self.plugin.run(args)
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_suite_lists_only_its_configs(self):
+        _, out, err = self._run("list", "suite=rccl_perf")
+        self.assertIn("rccl/mi300x_perf.json", out)
+        self.assertIn("rccl/perf.json", out)
+        self.assertIn("rccl/install.json", out)
+        self.assertNotIn("regression.json", out)
+        self.assertNotIn("rvs.json", out)
+        self.assertNotIn("cluster.json", out)
+        self.assertEqual(err, "")
+
+    def test_platform_keeps_unlisted_configs_and_drops_other_platforms(self):
+        _, out, _ = self._run("list", "platform=mi355x")
+        self.assertIn("rccl/perf.json", out)
+        self.assertIn("health/rvs.json", out)
+        self.assertNotIn("cluster.json", out)
+        self.assertNotIn("mi300x_perf.json", out)
+        self.assertNotIn("regression.json", out)
+        with mock.patch.dict(os.environ, {"CVS_BETA": "1"}):
+            _, out, _ = self._run("list", "platform=mi355x")
+        self.assertIn("rccl/regression.json", out)
+
+    def test_unlisted_configs_belong_to_the_suites_of_their_folder(self):
+        for suite in ("rvs_cvs", "install_rvs"):
+            with self.subTest(suite=suite):
+                _, out, err = self._run("list", f"suite={suite}")
+                self.assertIn("health/rvs.json", out)
+                self.assertNotIn("rccl/", out)
+                self.assertEqual(err, "")
+        _, out, _ = self._run("list", "suite=rccl_regression")
+        self.assertIn("rccl/install.json", out)
+        self.assertNotIn("perf.json", out)
+
+    def test_path_scope_still_applies(self):
+        _, out, _ = self._run("list", "platform=mi300x", path="health")
+        self.assertIn("health/rvs.json", out)
+        self.assertNotIn("rccl/", out)
+
+    def test_notes_for_a_suite_without_configs_or_hidden_by_a_switch(self):
+        _, _, err = self._run("list", "suite=install_ompi")
+        self.assertIn("install_ompi has no sample configs; try -l platform=<gpu>", err)
+        _, out, err = self._run("list", "suite=rccl_regression,platform=mi355x")
+        self.assertIn("rccl_regression is hidden; set CVS_BETA=1 to show its configs", err)
+        self.assertNotIn("has no sample configs", err)
+        self.assertNotIn("regression.json", out)
+        self.assertNotIn("install.json", out)
+
+    def test_errors(self):
+        for selector, message in (
+            ("suite=nope", "unknown suite 'nope'"),
+            ("platform=mi999x", "unknown platform 'mi999x'"),
+            ("scheduler=slurm", "unknown key 'scheduler'; keys: suite, platform"),
+        ):
+            with self.subTest(selector=selector):
+                code, _, err = self._run("list", selector)
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+
+    def test_output_formats_show_each_config_with_its_suites_and_platforms(self):
+        _, out, _ = self._run("list", "platform=mi300x", path="rccl", output_format="json")
+        rows = {row["config"]: row for row in json.loads(out)["configs"]}
+        self.assertEqual(sorted(rows), ["rccl/install.json", "rccl/mi300x_perf.json", "rccl/perf.json"])
+        self.assertEqual(
+            rows["rccl/mi300x_perf.json"],
+            {"config": "rccl/mi300x_perf.json", "suites": ["rccl_perf"], "platforms": ["mi300x"]},
+        )
+        self.assertEqual(rows["rccl/install.json"]["suites"], ["rccl_perf", "rccl_regression"])
+        self.assertEqual(rows["rccl/install.json"]["platforms"], ["mi300x", "mi355x"])
+        _, out, _ = self._run("list", None, path="health", output_format="yaml")
+        self.assertEqual(
+            yaml.safe_load(out),
+            {
+                "configs": [
+                    {
+                        "config": "health/rvs.json",
+                        "suites": ["install_rvs", "rvs_cvs"],
+                        "platforms": ["mi300x", "mi355x"],
+                    }
+                ]
+            },
+        )
+        _, out, _ = self._run("list", None, path="rccl", output_format="wide")
+        lines = out.splitlines()
+        self.assertEqual(lines[0].split(), ["CONFIG", "SUITES", "PLATFORMS"])
+        self.assertIn(["rccl/install.json", "rccl_perf,rccl_regression", "all"], [line.split() for line in lines])
+        self.assertIn(["rccl/mi300x_perf.json", "rccl_perf", "mi300x"], [line.split() for line in lines])
+        self.assertNotIn("cluster.json", out)
+        _, out, err = self._run("list", "suite=install_ompi", output_format="wide")
+        self.assertEqual(out, "")
+        self.assertIn("No sample configs match.", err)
+
+    def test_copy_copies_the_filtered_set(self):
+        output = os.path.join(self.base, "out")
+        code, out, _ = self._run("copy", "suite=rccl_perf", output=output, all=False, force=False)
+        self.assertIsNone(code)
+        self.assertIn("Copied 3 config files", out)
+        copied = sorted(os.path.relpath(os.path.join(d, f), output) for d, _, fs in os.walk(output) for f in fs)
+        self.assertEqual(
+            copied,
+            ["config_file/rccl/install.json", "config_file/rccl/mi300x_perf.json", "config_file/rccl/perf.json"],
+        )
+
+    def test_copy_refuses_a_selector_with_a_path_or_all(self):
+        for path, copy_all in (("rccl/perf.json", False), (None, True)):
+            with self.subTest(path=path, all=copy_all):
+                code, _, err = self._run("copy", "suite=rccl_perf", path=path, output="x", all=copy_all, force=False)
+                self.assertEqual(code, 2)
+                self.assertIn("-l/--selector cannot be combined with a path or --all", err)
+
+    def test_parser_has_selector_on_list_and_copy(self):
+        parser = argparse.ArgumentParser()
+        self.plugin.get_parser(parser.add_subparsers())
+        self.assertEqual(parser.parse_args(["config", "list", "-l", "suite=a"]).selector, "suite=a")
+        self.assertEqual(parser.parse_args(["config", "list", "-o", "json"]).output_format, "json")
+        args = parser.parse_args(["config", "copy", "--selector", "platform=b", "--output", "o"])
+        self.assertEqual((args.selector, args.output), ("platform=b", "o"))
 
 
 if __name__ == "__main__":

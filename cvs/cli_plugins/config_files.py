@@ -128,7 +128,11 @@ def group_dirs_by_first_segment(dir_paths):
     return dict(sorted(groups.items()))
 
 
-def copy_all_configs(roots, output_dir, force=False):
+def copy_all_configs(roots, output_dir, force=False, select=None):
+    """Copy every config under ``roots`` to ``output_dir/<root name>/``.
+
+    ``select(root, configs)``, when given, returns the configs of ``root`` to copy.
+    """
     if not output_dir:
         print("Error: --output required when using --all")
         return False
@@ -143,6 +147,8 @@ def copy_all_configs(roots, output_dir, force=False):
     for root in roots:
         label = root_name(root)
         configs = list_config_files(root, "")
+        if select:
+            configs = select(root, configs)
         for config in configs:
             src = os.path.join(root, config)
             dest = os.path.join(output_dir, label, config)
