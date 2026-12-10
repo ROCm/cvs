@@ -401,6 +401,13 @@ With a threshold file, every selected run needs a cell with its exact key, wheth
 that mode, ``info`` included, fails at load. lm-eval and NIAH specs take kind ``min``; each lm-eval
 spec is checked as on 0.3.0, so the score must fall within 5% of the value.
 
+A cell that sets at least one spec also gets an ``info`` spec for each metric the shipped vLLM
+threshold files gate that SGLang reports in that mode and the cell leaves out. P90, P95 and P99
+E2E latency are left out, because ``sglang.bench_serving`` before v0.5.14 does not print all
+three. An empty cell gets no ``info`` specs, so with ``enforce_thresholds`` true it fails. An
+``info`` spec never gates its value, but a metric the client does not print fails its row, as it
+does for ``min`` and ``max`` specs.
+
 .. _sglang-accuracy:
 
 Accuracy tests
