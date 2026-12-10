@@ -568,6 +568,9 @@ class SuiteConfigJsonGenerator(GeneratorPlugin):
     def get_name(self):
         return 'suite_config_json'
 
+    def get_cli_status(self):
+        return 'beta'
+
     def get_description(self):
         return "Fill one suite config's placeholders from detected facts and an override file"
 

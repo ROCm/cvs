@@ -3,8 +3,17 @@ import shutil
 
 from cvs.extension import ExtensionConfig
 
+from .base import cli_status_enabled
+
 CONFIG_EXTENSIONS = (".json", ".yaml", ".sh")
-KNOWN_ROOT_NAMES = ("config_file", "cluster_file", "env_file")
+KNOWN_ROOT_NAMES = ("config_file", "cluster_file", "env_file", "acceptance_manifest")
+# A root used only by a beta or preview command is shown only when that command is.
+ROOT_STATUSES = {"acceptance_manifest": "preview"}
+
+
+def shown_root_names():
+    """The KNOWN_ROOT_NAMES shown under the current CVS_BETA and CVS_PREVIEW switches."""
+    return tuple(name for name in KNOWN_ROOT_NAMES if cli_status_enabled(ROOT_STATUSES.get(name, "supported")))
 
 
 def is_config_file(filename):
@@ -21,14 +30,15 @@ def find_config_roots():
     cvs_dir = os.path.dirname(plugin_dir)
     roots = []
 
-    for name in KNOWN_ROOT_NAMES:
+    names = shown_root_names()
+    for name in names:
         root = os.path.join(cvs_dir, "input", name)
         if os.path.exists(root):
             roots.append(root)
 
     config = ExtensionConfig()
     for input_dir in config.get_input_dirs():
-        for name in KNOWN_ROOT_NAMES:
+        for name in names:
             root = os.path.join(input_dir, name)
             if os.path.exists(root):
                 roots.append(root)
@@ -44,14 +54,14 @@ def parse_scope(path):
     """
     Parse optional root prefix from a user path.
 
-    Returns (root_filter, subpath) where root_filter is None or one of KNOWN_ROOT_NAMES.
+    Returns (root_filter, subpath) where root_filter is None or one of shown_root_names().
     """
     normalized = (path or "").strip("/")
     if not normalized:
         return None, ""
 
     parts = normalized.split("/", 1)
-    if parts[0] in KNOWN_ROOT_NAMES:
+    if parts[0] in shown_root_names():
         return parts[0], parts[1] if len(parts) > 1 else ""
     return None, normalized
 

@@ -805,3 +805,25 @@ def test_host_kernel_params(orch, config_dict, host_res_dict, cluster_dict, life
     _run_host_readiness(
         host_configs_rundeck.HOST_KERNEL_PARAMS, orch, config_dict, host_res_dict, cluster_dict, lifecycle
     )
+
+
+def test_host_os_tuning(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify the CPU idle states, and optionally the governor and C-state parameters, on every node.
+
+    Every idle state at index ``disable_idle_states_from`` or deeper must be disabled. Configured by
+    ``host.os_tuning``, and each node is also compared with its peers (``drift``).
+    """
+    _run_host_readiness(host_configs_rundeck.HOST_OS_TUNING, orch, config_dict, host_res_dict, cluster_dict, lifecycle)
+
+
+def test_host_persistent_env(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify the required environment variables are set persistently on every node.
+
+    The source files are parsed, never sourced. Configured by ``host.env``, and each node is also
+    compared with its peers (``drift``).
+    """
+    _run_host_readiness(
+        host_configs_rundeck.HOST_PERSISTENT_ENV, orch, config_dict, host_res_dict, cluster_dict, lifecycle
+    )

@@ -33,6 +33,7 @@ except ModuleNotFoundError:
 
 _PACKAGE = Path(__file__).resolve().parents[1] / "vision_tasks"
 _BENCHMARK = Path(__file__).resolve().parents[1] / "benchmark.py"
+_COMMON = Path(__file__).resolve().parents[2] / "pytorch_common"
 
 
 class TestPackageLayout(unittest.TestCase):
@@ -60,6 +61,7 @@ class TestPackageLayout(unittest.TestCase):
     def test_the_staged_layout_loads_every_module_through_the_benchmark_helper(self):
         with tempfile.TemporaryDirectory() as stage:
             shutil.copy(_BENCHMARK, stage)
+            shutil.copy(_COMMON / "training_runtime.py", stage)
             shutil.copytree(_PACKAGE, Path(stage) / "vision_tasks", ignore=shutil.ignore_patterns("__pycache__"))
             with torchless_modules(), mock.patch.object(sys, "path", list(sys.path)):
                 spec = importlib.util.spec_from_file_location("benchmark", Path(stage) / "benchmark.py")

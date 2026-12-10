@@ -3148,6 +3148,11 @@ HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
     "cryptdevice",
     "ostree",
 ]
+HOST_ENV_REQUIRED_DEFAULT = {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"}
+
+_HOST_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# The paths go into a shell command, so only characters that need no quoting are accepted.
+_HOST_PATH_RE = re.compile(r"^/[A-Za-z0-9_./@+-]*$")
 
 
 _HostReadinessSection = create_model(
@@ -3212,8 +3217,99 @@ HostKernelParamsConfig = create_model(
 )
 
 
+HostOsTuningConfig = create_model(
+    "HostOsTuningConfig",
+    __base__=_HostDriftSection,
+    __validators__={"_check_tokens": field_validator("max_cstate_params")(_check_tokens)},
+    disable_idle_states_from=(
+        Optional[int],
+        Field(default=2, ge=0, description="CPU idle states at this index or deeper must be disabled; null skips"),
+    ),
+    max_cstate_params=(
+        List[str],
+        Field(
+            default_factory=list,
+            description="Kernel parameters that cap the C-state, for example processor.max_cstate=1",
+        ),
+    ),
+    cpu_governor=(
+        Optional[str],
+        Field(default=None, min_length=1, description="Governor every CPU must use; null does not check it"),
+    ),
+)
+
+
+def _stringify_env_values(cls, values):
+    if isinstance(values, dict):
+        return {
+            name: str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+            for name, value in values.items()
+        }
+    return values
+
+
+def _check_env_names(cls, values):
+    for name in values:
+        if not _HOST_ENV_NAME_RE.match(name):
+            raise ValueError(f"'{name}' is not a valid environment variable name")
+    return values
+
+
+def _check_env_sources(cls, sources):
+    for path in sources:
+        if not _HOST_PATH_RE.match(path):
+            raise ValueError(f"'{path}' must be an absolute path without spaces or shell characters")
+    return sources
+
+
+def _check_env_disjoint(self):
+    both = sorted(set(self.required) & set(self.optional))
+    if both:
+        raise ValueError(f"{', '.join(both)} cannot be in both required and optional")
+    return self
+
+
+HostEnvConfig = create_model(
+    "HostEnvConfig",
+    __base__=_HostDriftSection,
+    __validators__={
+        "_stringify_env_values": field_validator("required", "optional", mode="before")(_stringify_env_values),
+        "_check_env_names": field_validator("required", "optional")(_check_env_names),
+        "_check_env_sources": field_validator("sources")(_check_env_sources),
+        "_check_env_disjoint": model_validator(mode="after")(_check_env_disjoint),
+    },
+    required=(
+        Dict[str, str],
+        Field(
+            default_factory=lambda: dict(HOST_ENV_REQUIRED_DEFAULT),
+            description="Variable names and the value each must have in the sources",
+        ),
+    ),
+    optional=(
+        Dict[str, str],
+        Field(
+            default_factory=dict,
+            description="Variables that should have this value; a missing or different one is a warning and never fails the node",
+        ),
+    ),
+    sources=(
+        List[str],
+        Field(
+            default_factory=lambda: ["/etc/environment"],
+            description="Files, or directories whose *.sh files are read, that set the variables",
+        ),
+    ),
+    check_session=(
+        StrictBool,
+        Field(default=True, description="Also compare the value a remote command sees; skipped under SPUR and Slurm"),
+    ),
+)
+
+
 HOST_READINESS_SECTION_MODELS = {
     "kernel_params": HostKernelParamsConfig,
+    "os_tuning": HostOsTuningConfig,
+    "env": HostEnvConfig,
 }
 
 

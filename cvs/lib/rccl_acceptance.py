@@ -60,6 +60,8 @@ def monotonic_violations(rows, tolerance_pct=DEFAULT_MONOTONIC_TOLERANCE_PCT):
         series.setdefault(_series_key(row), []).append((int(row['size']), float(row['busBw'])))
     floor = 1.0 - tolerance_pct / 100.0
     violations = []
+    # rccl-tests reports inPlace as an int or a string depending on the version, so compare keys as strings
+    # to keep a mixed set sortable.
     for (name, dtype, in_place), points in sorted(series.items(), key=lambda item: tuple(str(k) for k in item[0])):
         best_size, best_bw = None, None
         for size, bus_bw in sorted(points):
@@ -158,7 +160,7 @@ def monotonic_gate_min_size(config):
 
 def cycle_result_file(base_path, cycle):
     """Per-cycle result base path, so each cycle keeps its own rccl-tests JSON files."""
-    return str(RcclJob._derived_json_path(Path(base_path), f'cycle{cycle:03d}'))
+    return str(RcclJob.derived_json_path(Path(base_path), f'cycle{cycle:03d}'))
 
 
 def sweep_summary(duration_s, overridden, elapsed_s, runs, stopped_reason):

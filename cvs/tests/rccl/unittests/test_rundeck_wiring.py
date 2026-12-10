@@ -168,7 +168,7 @@ class TestRundeckWiring(unittest.TestCase):
             self.assertIn('ssh refused', errors[0])
             self.assertEqual(verdicts, [])
 
-    def test_pairwise_run_strips_legacy_flat_thresholds_but_keeps_nic_keyed(self):
+    def test_pairwise_run_passes_full_results_with_optional_reference(self):
         config = {
             "mpi_params": {"no_of_nodes": "99", "no_of_local_ranks": "8"},
             "cvs_params": {},
@@ -184,7 +184,8 @@ class TestRundeckWiring(unittest.TestCase):
             from_config.return_value.run_perf.return_value = self.raw
             rccl_pairwise.run_pairwise_rccl(None, ["v0", "v1"], ["n0", "n1"], config, "Phase1 n0 <-> n1")
         passed_config = from_config.call_args.args[2]
-        self.assertEqual(passed_config["results"], {"ainic": config["results"]["ainic"]})
+        self.assertEqual(passed_config["results"], config["results"])
+        self.assertIs(from_config.call_args.kwargs["require_reference"], False)
         self.assertEqual(config["results"]["all_reduce_perf"], {"bus_bw": {"1024": "100"}})
 
     def test_pairwise_report_failure_does_not_repeat_previous_test_failures(self):

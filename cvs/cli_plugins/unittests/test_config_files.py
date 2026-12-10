@@ -1,10 +1,12 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from cvs.cli_plugins import config_files
 
 
+@mock.patch.dict(os.environ, {"CVS_PREVIEW": "1"})
 class TestConfigFiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -15,7 +17,9 @@ class TestConfigFiles(unittest.TestCase):
             os.path.join(cvs_dir, "input", "config_file"),
             os.path.join(cvs_dir, "input", "cluster_file"),
             os.path.join(cvs_dir, "input", "env_file"),
+            os.path.join(cvs_dir, "input", "acceptance_manifest"),
         ]
+        cls.manifest_root = cls.expected_roots[3]
 
     def test_find_config_roots(self):
         roots = config_files.find_config_roots()
@@ -79,6 +83,36 @@ class TestConfigFiles(unittest.TestCase):
             )
             self.assertTrue(ok)
             self.assertTrue(os.path.exists(dest))
+
+    def test_parse_scope_acceptance_manifest_prefix(self):
+        root_filter, subpath = config_files.parse_scope("acceptance_manifest/mi325x_acceptance_manifest_v1.json")
+        self.assertEqual(root_filter, "acceptance_manifest")
+        self.assertEqual(subpath, "mi325x_acceptance_manifest_v1.json")
+
+    def test_list_acceptance_manifests(self):
+        roots = config_files.filter_roots(config_files.find_config_roots(), "acceptance_manifest")
+        self.assertEqual(roots, [self.manifest_root])
+        self.assertIn("mi325x_acceptance_manifest_v1.json", config_files.list_config_files(roots[0], ""))
+
+    def test_acceptance_manifest_root_needs_cvs_preview(self):
+        with mock.patch.dict(os.environ, {"CVS_PREVIEW": ""}):
+            self.assertNotIn("acceptance_manifest", config_files.shown_root_names())
+            self.assertNotIn(self.manifest_root, config_files.find_config_roots())
+            self.assertEqual(
+                config_files.parse_scope("acceptance_manifest/mi325x_acceptance_manifest_v1.json"),
+                (None, "acceptance_manifest/mi325x_acceptance_manifest_v1.json"),
+            )
+        self.assertIn("acceptance_manifest", config_files.shown_root_names())
+
+    def test_copy_acceptance_manifest(self):
+        roots = config_files.filter_roots(config_files.find_config_roots(), "acceptance_manifest")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = os.path.join(tmpdir, "mi325x_acceptance_manifest.json")
+            self.assertTrue(config_files.copy_single_config(roots, "mi325x_acceptance_manifest_v1.json", dest))
+            with open(dest, "rb") as copied:
+                copied_bytes = copied.read()
+            with open(os.path.join(self.manifest_root, "mi325x_acceptance_manifest_v1.json"), "rb") as shipped:
+                self.assertEqual(copied_bytes, shipped.read())
 
     def test_copy_all_configs(self):
         with tempfile.TemporaryDirectory() as tmpdir:

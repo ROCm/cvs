@@ -165,6 +165,16 @@ class TestConfigDictPathSurface(unittest.TestCase):
             self._load(path_type_list=['gpu_switch_gpu'], path_bars={'loopback': {'400000': '390'}})
         self.assertTrue(any('path_bars.loopback' in line for line in logs.output))
 
+    def test_acceptance_profile_pins_guide_values_at_load(self):
+        config = self._load(profile='acceptance')
+        self.assertEqual(config['path_type_list'], ['loopback', 'nic_switch_nic', 'gpu_switch_gpu'])
+        self.assertEqual((config['sweep_mode'], config['qp_count_list']), ('all', ['1']))
+
+    def test_acceptance_profile_conflict_fails_at_load(self):
+        with self.assertRaises(pytest.fail.Exception) as ctx:
+            self._load(profile='acceptance', qp_count_list=['8'])
+        self.assertIn('qp_count_list', str(ctx.exception))
+
 
 class TestRunDeckFixtures(unittest.TestCase):
     def test_variant_reads_config_and_orch(self):

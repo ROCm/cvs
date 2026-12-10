@@ -5,11 +5,13 @@ import tempfile
 import argparse
 import io
 from contextlib import redirect_stdout, redirect_stderr
+from unittest import mock
 
 from cvs.cli_plugins.copy_config_plugin import CopyConfigPlugin
 from cvs.cli_plugins import config_files
 
 
+@mock.patch.dict(os.environ, {"CVS_PREVIEW": ""})
 class TestCopyConfigPlugin(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,0 +1,149 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+Step 2: the cluster facts every generated config is filled from.
+
+The facts file describes the cluster, not one attempt, so it lives at the top of the
+workspace and is shared by every attempt. It is detected when missing (or with
+--redetect) and otherwise reused, but only when it was read for this cluster file: facts
+from another cluster would fill every config with the wrong values. Each attempt keeps a
+copy of the facts it ran with.
+'''
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+
+from cvs.core.acceptance.launcher import generator_environment, run_cvs
+
+FACTS_NAME = 'detected_config_inputs.json'
+TEMPLATE_NAME = 'detected_config_template.json'
+GENERATED_AT_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+
+
+class FactsError(Exception):
+    """The facts cannot be detected or reused; nothing has run."""
+
+
+class Facts:
+    """The facts file an attempt uses and its provenance for the summary."""
+
+    def __init__(self, path, data, provenance):
+        self.path = path
+        self.data = data
+        self.provenance = provenance
+
+
+def describe_age(seconds):
+    if seconds < 3600:
+        return f'{max(int(seconds // 60), 0)} min'
+    if seconds < 2 * 86400:
+        return f'{int(seconds // 3600)} h'
+    return f'{int(seconds // 86400)} days'
+
+
+def _read_facts(path):
+    """``(raw bytes, data)``: one read, so the bytes checked are the bytes the attempt keeps."""
+    try:
+        with open(path, 'rb') as handle:
+            raw = handle.read()
+        data = json.loads(raw.decode('utf-8'))
+    except OSError as exc:
+        raise FactsError(f'cannot read {path}: {exc.strerror}') from exc
+    except ValueError as exc:
+        raise FactsError(f'{path} is not valid JSON: {exc}') from exc
+    if not isinstance(data, dict):
+        raise FactsError(f'{path} does not hold a JSON object')
+    return raw, data
+
+
+def _set_aside(path):
+    """Rename the old facts file with its time, so --redetect never destroys a reading."""
+    stamp = datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y%m%d-%H%M%S')
+    stem, ext = os.path.splitext(path)
+    target = f'{stem}.{stamp}{ext}'
+    count = 2
+    while os.path.exists(target):
+        target = f'{stem}.{stamp}-{count}{ext}'
+        count += 1
+    os.rename(path, target)
+    return target
+
+
+def _check_provenance(path, data, cluster_sha, golden_node, now):
+    """The provenance of a reused file; raise FactsError when it was read for another cluster or node."""
+    prov = data.get('_provenance')
+    if not isinstance(prov, dict) and golden_node:
+        raise FactsError(
+            f'{path} has no _provenance, so it cannot show it was read from --golden_node {golden_node}. '
+            'Pass --redetect to detect the facts from that node (the old file is kept)'
+        )
+    if not isinstance(prov, dict):
+        print(
+            f'WARNING: {path} has no _provenance (written by hand?); it is reused as it is and recorded as unverified',
+            flush=True,
+        )
+        return {'source_node': None, 'source': 'unknown', 'verified': False, 'cluster_file_sha256': None}
+    problems = []
+    if prov.get('cluster_file_sha256') != cluster_sha:
+        problems.append('it was detected with a different cluster file')
+    if golden_node and prov.get('source_node') != golden_node:
+        problems.append(f'it was read from {prov.get("source_node")}, not from --golden_node {golden_node}')
+    if problems:
+        raise FactsError(
+            f'{path} does not match this run: {"; ".join(problems)}. Pass --redetect to detect the facts again '
+            '(the old file is kept), or use the cluster file it was detected with'
+        )
+    generated = prov.get('generated_at')
+    try:
+        when = datetime.strptime(generated, GENERATED_AT_FORMAT).replace(tzinfo=timezone.utc)
+        age = f', detected {describe_age((now - when).total_seconds())} ago'
+    except (TypeError, ValueError):
+        age = ''
+    print(f'Reusing {path} (read from {prov.get("source_node")}{age})', flush=True)
+    if not prov.get('verified'):
+        print('WARNING: those facts come from a node nobody vouched for (no --golden_node when detected)', flush=True)
+    return {key: prov.get(key) for key in ('source_node', 'source', 'verified', 'cluster_file_sha256', 'generated_at')}
+
+
+def prepare_facts(attempt, cluster_file, golden_node=None, redetect=False, now=None):
+    """Detect or reuse the workspace's facts file, copy it into the attempt and return Facts."""
+    now = now or datetime.now(timezone.utc)
+    workspace_file = os.path.join(attempt.workspace, FACTS_NAME)
+    with open(cluster_file, 'rb') as handle:
+        cluster_sha = hashlib.sha256(handle.read()).hexdigest()
+
+    if redetect and os.path.exists(workspace_file):
+        print(f'--redetect: kept the old facts file as {_set_aside(workspace_file)}', flush=True)
+    reused = os.path.exists(workspace_file)
+    if not reused:
+        command = ['generate', 'detected_config_json']
+        command += ['--template', os.path.join(attempt.workspace, TEMPLATE_NAME), '--cluster_file', cluster_file]
+        if golden_node:
+            command += ['--golden_node', golden_node]
+        command += ['-o', workspace_file]
+        print('Detecting the cluster facts: cvs ' + ' '.join(command), flush=True)
+        code = run_cvs(*command, env=generator_environment())
+        if code != 0:
+            raise FactsError(f'fact detection failed (exit {code}); see its output above')
+
+    raw, data = _read_facts(workspace_file)
+    if reused:
+        provenance = _check_provenance(workspace_file, data, cluster_sha, golden_node, now)
+    else:
+        prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
+        provenance = {
+            key: prov.get(key) for key in ('source_node', 'source', 'verified', 'cluster_file_sha256', 'generated_at')
+        }
+    provenance['reused'] = reused
+    provenance['file'] = workspace_file
+
+    os.makedirs(attempt.config_gen_dir, exist_ok=True)
+    copy = os.path.join(attempt.config_gen_dir, FACTS_NAME)
+    with open(copy, 'wb') as handle:
+        handle.write(raw)
+    return Facts(copy, data, provenance)

@@ -26,40 +26,38 @@ _fid_sweep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fid_sweep)
 
 
-def _stub_module(name):
-    if name not in sys.modules:
-        sys.modules[name] = types.ModuleType(name)
-    return sys.modules[name]
-
-
 def _load_fid_score():
-    """Import the container scorer. The unit-test env has no torch or Pillow."""
+    """Import the container scorer. The unit-test env has no torch or Pillow.
+
+    The stand-ins are scoped to the import: left in ``sys.modules`` they would
+    make every later test see a torch that is not there.
+    """
+    stubs = {}
     try:
         import numpy  # noqa: F401
     except ImportError:
-        numpy = _stub_module("numpy")
-        numpy.float32 = float
+        stubs["numpy"] = types.ModuleType("numpy")
+        stubs["numpy"].float32 = float
     try:
         import torch  # noqa: F401
     except ImportError:
-        torch = _stub_module("torch")
-        nn = _stub_module("torch.nn")
-        torch.nn = nn
+        stubs["torch"] = types.ModuleType("torch")
+        stubs["torch.nn"] = stubs["torch"].nn = types.ModuleType("torch.nn")
 
         class Identity:
             pass
 
-        nn.Identity = Identity
+        stubs["torch.nn"].Identity = Identity
     try:
         from PIL import Image  # noqa: F401
     except ImportError:
-        pil = _stub_module("PIL")
-        image = _stub_module("PIL.Image")
-        pil.Image = image
+        stubs["PIL"] = types.ModuleType("PIL")
+        stubs["PIL.Image"] = stubs["PIL"].Image = types.ModuleType("PIL.Image")
     path = Path(__file__).resolve().parents[1] / "scripts" / "fid_score.py"
     spec = importlib.util.spec_from_file_location("fid_score", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(module)
     return module
 
 

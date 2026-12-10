@@ -362,6 +362,7 @@ def _real_lib():
     lib = MagicMock()
     for name in (
         'configured_sweep_mode',
+        'configured_path_types',
         'configured_nic_link_speed',
         'resolve_path_bars',
         'verify_path_peak_bw',
@@ -444,6 +445,50 @@ class TestPathAwareBwTest(unittest.TestCase):
         self.assertIsNone(self.lib.run_ib_perf_bw_test.call_args.args[6])
         self.assertEqual(set(ib_perf_bw_test.ib_bw_dict['ib_write_bw']['gpu_switch_gpu']), {2, 8388608})
         self.assertIn('ib_write_bw|gpu_switch_gpu|16|8388608', results['_ibperf']['bw'])
+        self.assertIsNone(self.lib.run_ib_perf_bw_test.call_args.args[10])
+
+    def test_acceptance_profile_gates_on_the_peak_across_sweeps(self, linux_utils, *_):
+        self._linux(linux_utils)
+        self.lib.get_instance_link_speeds.return_value = {'n1': {0: 400000}}
+        clock = [0.0]
+        bw = iter(['800', '700'])
+
+        def run(*_a, **_k):
+            clock[0] += 400.0
+            return {8388608: {'n1': {0: {'bw': next(bw), 'pps': '1'}}}}
+
+        self.lib.run_ib_perf_bw_test.side_effect = run
+        results = {}
+        config = {
+            'profile': 'acceptance',
+            'sweep_mode': 'all',
+            'verify_bw': 'True',
+            'qp_count_list': ['1'],
+            'path_type_list': ['loopback', 'nic_switch_nic', 'gpu_switch_gpu'],
+            'path_bars': {'nic_switch_nic': {'400000': '770'}},
+            'acceptance': {'test_duration_s': '2400'},
+        }
+        with patch.object(ib_perf_bw_test.time, 'monotonic', side_effect=lambda: clock[0]):
+            self._call(config, 'nic_switch_nic', results)
+        # 2400 s over 3 paths gives 800 s: two 400 s sweeps, the second with roles swapped.
+        self.assertEqual(self.lib.run_ib_perf_bw_test.call_count, 2)
+        pairs = [c.kwargs['node_pairs'] for c in self.lib.run_ib_perf_bw_test.call_args_list]
+        self.assertEqual(pairs[1], [(client, server) for server, client in pairs[0]])
+        self.assertEqual(globals.error_list, [])
+        self.assertEqual(
+            ib_perf_bw_test.ib_bw_dict['ib_write_bw']['nic_switch_nic'][8388608]['1']['n1'][0]['bw'], '800'
+        )
+        self.assertEqual([v['ok'] for gate in results['_ibperf']['gates'].values() for v in gate], [True])
+
+    def test_logs_each_sweep_and_the_peak_range(self, linux_utils, *_):
+        self._linux(linux_utils)
+        self.lib.run_ib_perf_bw_test.return_value = {8388608: {'n1': {0: {'bw': '381.5', 'pps': '1'}}}}
+        with self.assertLogs(ib_perf_bw_test.log, level='INFO') as logs:
+            self._call({'sweep_mode': 'all', 'qp_count_list': ['1']}, 'loopback')
+        self.assertIn('ib_write_bw on loopback: sweep 0', '\n'.join(logs.output))
+        self.assertIn(
+            'ib_write_bw on loopback qp=1: peak 381.50 to 381.50 Gbps across 1 GPU instances', '\n'.join(logs.output)
+        )
 
     def test_path_bar_gates_ib_write_bw_on_the_peak_across_sizes(self, linux_utils, *_):
         self._linux(linux_utils)
@@ -574,10 +619,11 @@ class TestPathAwareLatTest(unittest.TestCase):
 
 
 class TestRunPerfSweep(unittest.TestCase):
-    def _sweep(self, config, qp_counts, scan_dmesg=True, run_result=None):
+    def _sweep(self, config, qp_counts, scan_dmesg=True, run_result=None, pairs=(('n1', 'n2'),), run=None):
         orch = MagicMock()
         calls = []
-        run = MagicMock(return_value=run_result if run_result is not None else {'n1': {0: {}}})
+        if run is None:
+            run = MagicMock(return_value=run_result if run_result is not None else {'n1': {0: {}}})
         full = {'msg_size_list': [2, 4], 'verify_bw': 'False', **config}
         setup = SimpleNamespace(scan_dmesg=scan_dmesg)
         with patch.object(ib_perf_bw_test, 'verify_dmesg_for_errors') as dmesg:
@@ -588,9 +634,10 @@ class TestRunPerfSweep(unittest.TestCase):
                 full,
                 setup,
                 qp_counts,
+                list(pairs),
                 run,
-                lambda *a: calls.append(('store', *a[:2])),
-                lambda *a: calls.append(('record', *a[:2])),
+                lambda *a: calls.append(('store', *a[:2])) or ('stored', *a[:2]),
+                lambda *a: calls.append(('record', *a)),
                 lambda *a: calls.append(('verify', *a[:2])),
             )
         return orch, run, calls, dmesg
@@ -598,14 +645,24 @@ class TestRunPerfSweep(unittest.TestCase):
     def test_list_mode_runs_every_size_for_every_qp_count_in_order(self):
         _orch, run, calls, _dmesg = self._sweep({}, [8, 16])
         self.assertEqual(
-            [c.args for c in run.call_args_list], [(2, 8, 'list'), (2, 16, 'list'), (4, 8, 'list'), (4, 16, 'list')]
+            [c.args[:3] for c in run.call_args_list],
+            [(2, 8, 'list'), (2, 16, 'list'), (4, 8, 'list'), (4, 16, 'list')],
         )
         self.assertEqual([c[0] for c in calls], ['store', 'record'] * 4)
+        self.assertTrue(all(c.args[3] == [('n1', 'n2')] for c in run.call_args_list))
 
     def test_all_mode_runs_once_per_qp_count_and_stores_each_returned_size(self):
         _orch, run, calls, _dmesg = self._sweep({'sweep_mode': 'all'}, [1], run_result={2: 'a', 8388608: 'b'})
-        self.assertEqual([c.args for c in run.call_args_list], [(None, 1, 'all')])
-        self.assertEqual(calls, [('store', 2, 1), ('record', 2, 1), ('store', 8388608, 1), ('record', 8388608, 1)])
+        self.assertEqual([c.args[:3] for c in run.call_args_list], [(None, 1, 'all')])
+        self.assertEqual(
+            calls,
+            [
+                ('store', 2, 1),
+                ('record', 2, 1, ('stored', 2, 1)),
+                ('store', 8388608, 1),
+                ('record', 8388608, 1, ('stored', 8388608, 1)),
+            ],
+        )
 
     def test_verify_runs_only_when_verify_bw_is_on(self):
         self.assertNotIn('verify', [c[0] for c in self._sweep({}, [8])[2]])
@@ -616,7 +673,7 @@ class TestRunPerfSweep(unittest.TestCase):
         orch, _run, _calls, dmesg = self._sweep({}, [8])
         markers = [c.args[0] for c in orch.all.exec.call_args_list if 'kmsg' in c.args[0]]
         self.assertEqual(
-            markers[0], 'echo "Starting Test ib_write_bw loopback for 2 and QP count 8" | sudo -n tee /dev/kmsg'
+            markers[0], 'echo "Starting Test ib_write_bw loopback for 2 and QP count 8 sweep 0" | sudo -n tee /dev/kmsg'
         )
         self.assertEqual(dmesg.call_count, 2)
 
@@ -624,9 +681,33 @@ class TestRunPerfSweep(unittest.TestCase):
         orch, run, _calls, _dmesg = self._sweep({'sweep_mode': 'all'}, [None], run_result={2: 'a'})
         markers = [c.args[0] for c in orch.all.exec.call_args_list if 'kmsg' in c.args[0]]
         self.assertEqual(
-            markers, ['echo "Starting Test ib_write_bw loopback for all message sizes" | sudo -n tee /dev/kmsg']
+            markers, ['echo "Starting Test ib_write_bw loopback for all message sizes sweep 0" | sudo -n tee /dev/kmsg']
         )
-        self.assertEqual(run.call_args.args, (None, None, 'all'))
+        self.assertEqual(run.call_args.args[:3], (None, None, 'all'))
+
+    def test_acceptance_profile_repeats_sweeps_and_swaps_roles_halfway(self):
+        clock = [0.0]
+        run = MagicMock(side_effect=lambda *a: clock.__setitem__(0, clock[0] + 100.0) or {2: {'n1': {0: {}}}})
+        config = {
+            'profile': 'acceptance',
+            'sweep_mode': 'all',
+            'path_type_list': ['loopback', 'nic_switch_nic', 'gpu_switch_gpu'],
+            'acceptance': {'test_duration_s': '900'},
+        }
+        with patch.object(ib_perf_bw_test.time, 'monotonic', side_effect=lambda: clock[0]):
+            orch, run, calls, dmesg = self._sweep(config, ['1'], pairs=[('s', 'c')], run=run)
+        # 900 s over 3 paths gives 300 s here: sweeps start at 0, 100 and 200 s; the one at 200 s swaps roles.
+        self.assertEqual([c.args[3] for c in run.call_args_list], [[('s', 'c')], [('s', 'c')], [('c', 's')]])
+        markers = [c.args[0] for c in orch.all.exec.call_args_list if 'kmsg' in c.args[0]]
+        self.assertIn('sweep 2 roles swapped', markers[-1])
+        self.assertEqual(dmesg.call_count, 3)
+        self.assertEqual([c[0] for c in calls], ['store', 'record'] * 3)
+
+    def test_without_profile_runs_one_sweep(self):
+        _orch, run, _calls, _dmesg = self._sweep(
+            {'sweep_mode': 'all', 'acceptance': {'test_duration_s': '900'}}, ['1'], run_result={2: {}}
+        )
+        self.assertEqual(run.call_count, 1)
 
     def test_no_dmesg_work_without_dmesg_access(self):
         orch, _run, _calls, dmesg = self._sweep({}, [8], scan_dmesg=False)

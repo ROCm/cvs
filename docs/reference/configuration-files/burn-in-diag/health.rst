@@ -285,10 +285,21 @@ RVS configuration parameters and their defaults are listed below.
      - Description
    * - ``path``
      - ``<changeme>/bin``
-     - Path where the RVS test is installed
+     - Directory that holds ``rvs``. The tests look here first, then in ``/opt/rocm/extras-<ROCm major>/bin`` and ``<rocm_path>/bin``, then ``<git_install_path>/bin``, then on ``PATH``. The directory they find goes on ``PATH`` when they run ``rvs``.
+   * - ``tarball_url``
+     - ``https://stable.repo.amd.com/``
+       |br| ``rocm/extras/rvs/tarball/``
+       |br| ``amdrocm10-rvs-1.7.112-1077-Linux.tar.gz``
+     - RVS tarball that ``install_rvs`` downloads on ROCm 10 and newer when the package install is not used. Older ROCm ignores it.
+   * - ``tarball_sha256``
+     - ``""``
+     - Optional SHA-256 of the tarball in ``tarball_url``, as 64 hexadecimal characters. ``install_rvs`` checks it before extracting the tarball and fails the install on a mismatch. When empty, the tarball is not verified.
+   * - ``rocm_runtime_lib_path``
+     - ``""``
+     - Optional colon-separated directories placed first in ``LD_LIBRARY_PATH`` for ``rvs``. The tests already add the ``lib`` directory of the RVS install and the ``lib`` and ``lib/llvm/lib`` directories of the detected ROCm.
    * - ``git_install_path``
      - ``/home/{user-id}/INSTALL/rvs``
-     - Path to installed Git repo
+     - Directory the RVS tarball is downloaded to, and extracted under on every node when any node lacks passwordless sudo
    * - ``git_url``
      - `https://github.com/ROCm/ROCmValidationSuite.git <https://github.com/ROCm/ROCmValidationSuite.git>`_
      - URL for Git repo

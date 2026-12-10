@@ -191,7 +191,7 @@ The following parameters are available in the platform configuration file. Set e
 Host readiness parameters
 =========================
 
-Each host readiness section is a key of ``host``, next to the other fields of this file. The ``kernel_params`` section configures the test described in :ref:`platform-host-readiness`. It ships with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test, and a section name that is mistyped is a missing section, so its test is skipped with ``kernel_params is not configured``. A section that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key.
+Each host readiness section is a key of ``host``, next to the other fields of this file. The ``kernel_params``, ``os_tuning`` and ``env`` sections configure the tests described in :ref:`platform-host-readiness`. They ship with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test, and a section name that is mistyped is a missing section, so its test is skipped with ``kernel_params is not configured``. A section that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key.
 
 .. dropdown:: ``host.kernel_params``
 
@@ -209,6 +209,35 @@ Each host readiness section is a key of ``host``, next to the other fields of th
         "forbidden": []
     }
 
+.. dropdown:: ``host.os_tuning``
+
+  .. code:: json
+
+    "os_tuning":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "drift": "warn",
+        "disable_idle_states_from": 2,
+        "max_cstate_params": [],
+        "cpu_governor": null
+    }
+
+.. dropdown:: ``host.env``
+
+  .. code:: json
+
+    "env":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "drift": "warn",
+        "required": {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"},
+        "optional": {},
+        "sources": ["/etc/environment"],
+        "check_session": true
+    }
+
 Common fields
 -------------
 
@@ -224,10 +253,10 @@ Common fields
      - ``false`` skips the section's test. Must be a JSON boolean
    * - ``on_mismatch``
      - ``"fail"``
-     - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes. It does not apply to ``optional`` tokens, which only ever warn
+     - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes. It does not apply to ``optional`` entries, which only ever warn
    * - ``drift``
      - ``"warn"``
-     - ``kernel_params`` only. How a difference from the other nodes in the cluster is reported: ``warn``, ``fail`` or ``off``
+     - Sections that compare nodes (``kernel_params``, ``os_tuning`` and ``env``). How a difference from the other nodes in the cluster is reported: ``warn``, ``fail`` or ``off``
 
 ``kernel_params``
 -----------------
@@ -261,6 +290,53 @@ Common fields
 The default ``required`` and ``optional`` lists are the AMD host readiness list of kernel parameters for GPU nodes. Remove a token your platform does not need, or move it between the lists. If you change the ``pci=realloc=`` token in ``required``, set ``host.pci_realloc`` to the same value.
 
 When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``required`` asks for it, a node whose ``amdgpu`` driver is not loaded (``initstate`` is not ``live``) is an error in both ``fail`` and ``warn`` mode: the blacklist is only safe when something loads the driver after boot.
+
+``os_tuning``
+-------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``disable_idle_states_from``
+     - ``2``
+     - Every CPU idle state at this index or deeper must be disabled on every CPU, read from ``/sys/devices/system/cpu/cpu*/cpuidle/state*/disable``. The failure names the state and the command ``cpupower idle-set -d <index>``, but ``cpupower`` itself is not required. A node with no cpuidle driver passes with a note. ``null`` skips this part
+   * - ``max_cstate_params``
+     - ``[]``
+     - Kernel parameters that must be on the command line, for example ``["processor.max_cstate=1"]``, matched the same way as ``kernel_params.required``. Empty skips this part
+   * - ``cpu_governor``
+     - ``null``
+     - The governor every CPU must use, for example ``"performance"``, read from ``cpufreq/scaling_governor``. ``null`` skips this part
+
+With ``drift`` on, each node is compared with the others on which idle states are disabled and on the governor, even when ``cpu_governor`` is not set.
+
+``env``
+-------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``required``
+     - ``HIP_FORCE_DEV_KERNARG`` ``"1"``, ``HSA_OVERRIDE_CPU_AFFINITY_DEBUG`` ``"0"``
+     - Variable names and the value each must have in ``sources``. The files are parsed and never sourced, and the last definition of a name wins. Two different static values fail. A value that expands ``$`` or backticks is a warning, because it cannot be read statically. A number is read as text
+   * - ``optional``
+     - ``{}``
+     - Variables that should have these values. A missing or different one is a warning and never fails the node, whatever ``on_mismatch`` says. A name cannot be in both ``required`` and ``optional``
+   * - ``sources``
+     - ``["/etc/environment"]``
+     - Absolute paths of files to read. A directory means its ``*.sh`` files
+   * - ``check_session``
+     - ``true``
+     - Also compare the value a remote command sees, which is what a new SSH session gets, for the ``required`` names. A name set in ``sources`` but not visible to the session is a warning that points at ``pam_env``. With the container orchestrator the value inside the container is compared too. Under SPUR and Slurm this comparison is skipped and every node says so, because the job step does not go through ``pam_env``; the file check still runs
+
+With ``drift`` on, each node is compared with the others on every variable whose name starts with ``HIP_``, ``HSA_``, ``ROCM_`` or ``MIOPEN_`` or is listed in ``required`` or ``optional``. A variable set on some nodes and absent on others is reported.
 
 Version compatibility
 =====================
