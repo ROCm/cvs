@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from _pytest.outcomes import Failed, Skipped
 
 from cvs.lib import globals
+from cvs.lib.report.health_lifecycle import HealthLifecycle
 from cvs.tests.platform import version_compatibility_check as suite
 
 
@@ -79,11 +80,11 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         self.assertFalse(orch.all.exec.call_args.kwargs['print_console'])
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None)
         self.assertEqual(records['groups']['version_drift']['nodes']['n2']['status'], 'fail')
         self.assertIn('bios: 1.9c', records['groups']['version_drift']['nodes']['n2']['items_summary'])
         with self.assertRaises(Skipped) as skipped:
-            suite.test_check_version_matrix(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_matrix(run, records, {'cluster_name': 'lab'}, None)
         self.assertIn('no version matrix', str(skipped.exception))
         self.assertEqual(records['groups']['version_matrix']['nodes']['n1']['status'], 'na')
 
@@ -101,7 +102,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         )
         orch = _orch({'n1': _dump('1.9c')})
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix, enforce='False'))
-        suite.test_check_version_matrix(run, {}, {}, None, None)
+        suite.test_check_version_matrix(run, {}, {}, None)
         self.assertEqual(globals.error_list, [])
         self.assertEqual(run['compliance']['nodes']['n1']['verdict'], 'Not compliant')
 
@@ -116,12 +117,12 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         orch = _orch({'n1': _dump('2.0a')})
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
         request = MagicMock()
-        suite.test_check_version_drift(run, {}, {}, None, request)
+        suite.test_check_version_drift(run, {}, {}, request)
         manager = request.config._html_report_manager
         self.assertEqual(manager.add_html_to_report.call_count, 2)
         self.assertIs(manager.add_html_to_report.call_args_list[0].kwargs['request'], request)
         with self.assertRaises(Skipped):
-            suite.test_check_version_matrix(run, {}, {}, None, request)
+            suite.test_check_version_matrix(run, {}, {}, request)
         self.assertEqual(manager.add_html_to_report.call_count, 2)
 
     def test_page_files_exist_when_the_manager_is_called_and_are_removed_after(self):
@@ -165,7 +166,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         orch = _orch({'n1': _dump('2.0a')})
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
         self.assertEqual(run['drift']['reference'], 'n1')
-        suite.test_check_version_drift(run, {}, {}, None, None)
+        suite.test_check_version_drift(run, {}, {}, None)
         self.assertEqual(globals.error_list, [])
 
     def test_golden_check_is_skipped_without_a_golden_file(self):
@@ -176,7 +177,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         self.assertEqual(run['golden']['skipped'], 'expected_values_file not set')
         records = {}
         with self.assertRaises(Skipped) as skipped:
-            suite.test_check_expected_values(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_expected_values(run, records, {'cluster_name': 'lab'}, None)
         self.assertIn('expected_values_file not set', str(skipped.exception))
         self.assertEqual(records['groups']['expected_values']['nodes']['n1']['status'], 'na')
         self.assertEqual(globals.error_list, [])
@@ -189,13 +190,13 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         self.assertEqual(run['golden']['skipped'], 'expected_values_file not set')
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None)
         self.assertEqual(records['groups']['version_drift']['nodes']['n2']['status'], 'fail')
         with self.assertRaises(Skipped) as skipped:
-            suite.test_check_version_matrix(run, {}, {}, None, None)
+            suite.test_check_version_matrix(run, {}, {}, None)
         self.assertIn('version_matrix_file not set', str(skipped.exception))
         with self.assertRaises(Skipped):
-            suite.test_check_expected_values(run, {}, {}, None, None)
+            suite.test_check_expected_values(run, {}, {}, None)
 
     def test_golden_check_is_skipped_when_every_value_is_blank(self):
         self._write([])
@@ -208,7 +209,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         run = suite.version_matrix.prepare_version_run(orch, config)
         self.assertEqual(run['golden']['skipped'], 'no expected values set')
         with self.assertRaises(Skipped):
-            suite.test_check_expected_values(run, {}, {}, None, None)
+            suite.test_check_expected_values(run, {}, {}, None)
 
     def test_set_golden_value_fails_a_mismatch(self):
         self._write([])
@@ -221,7 +222,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         run = suite.version_matrix.prepare_version_run(orch, config)
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_expected_values(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_expected_values(run, records, {'cluster_name': 'lab'}, None)
         self.assertEqual(records['groups']['expected_values']['nodes']['n1']['status'], 'fail')
         self.assertIn('bios: 1.9c', records['groups']['expected_values']['nodes']['n1']['items_summary'])
         self.assertNotIn('kernel', records['groups']['expected_values']['nodes']['n1']['items_summary'])
@@ -233,7 +234,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         self.assertEqual(list(run['unreachable']), ['n2'])
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None)
         nodes = records['groups']['version_drift']['nodes']
         self.assertEqual(nodes['n1']['status'], 'pass')
         self.assertEqual(nodes['n2']['status'], 'fail')
@@ -247,7 +248,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_drift(run, records, {'cluster_name': 'lab'}, None)
         nodes = records['groups']['version_drift']['nodes']
         self.assertEqual({node: info['status'] for node, info in nodes.items()}, {'n1': 'fail', 'n2': 'fail'})
 
@@ -257,7 +258,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
         self.assertEqual(run['drift']['reference'], 'n1')
         with self.assertRaises(Failed):
-            suite.test_check_version_drift(run, {}, {}, None, None)
+            suite.test_check_version_drift(run, {}, {}, None)
         self.assertTrue(any('n2 drift not evaluated: reference n1 is unreachable' in m for m in globals.error_list))
         self.assertTrue(any('n1 unreachable' in m for m in globals.error_list))
 
@@ -279,7 +280,7 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         self.assertNotIn('n2', run['compliance']['nodes'])
         records = {}
         with self.assertRaises(Failed):
-            suite.test_check_version_matrix(run, records, {'cluster_name': 'lab'}, None, None)
+            suite.test_check_version_matrix(run, records, {'cluster_name': 'lab'}, None)
         nodes = records['groups']['version_matrix']['nodes']
         self.assertEqual(nodes['n1']['status'], 'pass')
         self.assertEqual(nodes['n2']['status'], 'fail')
@@ -289,7 +290,43 @@ class TestVersionCompatibilityCheck(unittest.TestCase):
         orch = _orch({'n1': _SSH_FAILURE})
         run = suite.version_matrix.prepare_version_run(orch, _config(self.matrix))
         with self.assertRaises(Skipped):
-            suite.test_check_version_matrix(run, {}, {}, None, None)
+            suite.test_check_version_matrix(run, {}, {}, None)
+
+    def test_inventory_wall_clock_is_recorded_as_the_lifecycle_stage(self):
+        self._write([])
+        orch = _orch({'n1': _dump('2.0a')})
+        lifecycle = HealthLifecycle()
+        config = MagicMock()
+        run = suite.version_run.__wrapped__(orch, _config(self.matrix), config, lifecycle)
+        self.assertIn('drift', run)
+        stages = [label for label, _, _ in lifecycle.report['health']]
+        self.assertEqual(stages, [suite.INVENTORY_STAGE])
+        config.pluginmanager.register.assert_called_once()
+
+    def test_setup_failure_still_records_the_inventory_stage(self):
+        self._write([])
+        lifecycle = HealthLifecycle()
+        with self.assertRaises(Failed):
+            suite.version_run.__wrapped__(
+                _orch({'n1': _dump('2.0a')}), _config(self.matrix, reference='missing'), MagicMock(), lifecycle
+            )
+        self.assertEqual([label for label, _, _ in lifecycle.report['health']], [suite.INVENTORY_STAGE])
+
+    def test_profile_session_labels_are_the_stages_the_suite_records(self):
+        path = os.path.join(
+            os.path.dirname(suite.__file__), '..', '..', 'lib', 'report', 'profiles', 'version_compatibility_check.json'
+        )
+        with open(path, encoding='utf-8') as handle:
+            profile = json.load(handle)
+        self.assertEqual(profile['lifecycle']['session_labels'], [suite.INVENTORY_STAGE])
+
+    def test_tests_do_not_take_the_lifecycle_fixture(self):
+        for test in (
+            suite.test_check_version_drift,
+            suite.test_check_version_matrix,
+            suite.test_check_expected_values,
+        ):
+            self.assertNotIn('lifecycle', inspect.signature(test).parameters)
 
     def test_request_is_a_required_fixture_argument(self):
         for test in (

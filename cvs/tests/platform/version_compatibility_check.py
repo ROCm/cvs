@@ -20,7 +20,7 @@ import tempfile
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, version_matrix
-from cvs.lib.report.health_lifecycle import HealthLifecycle
+from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.utils_lib import (
     fail_test,
     omit_doc_config_keys,
@@ -30,6 +30,8 @@ from cvs.lib.utils_lib import (
 )
 
 log = globals.log
+
+INVENTORY_STAGE = 'inventory_collection'
 
 
 @pytest.fixture(scope='module')
@@ -92,9 +94,11 @@ class VersionSummary:
 
 
 @pytest.fixture(scope='module')
-def version_run(orch, config_dict, pytestconfig):
+def version_run(orch, config_dict, pytestconfig, lifecycle):
+    '''One inventory for every check; its wall clock is the deck's only timed stage.'''
     try:
-        run = version_matrix.prepare_version_run(orch, config_dict)
+        with timed_stage(lifecycle, INVENTORY_STAGE):
+            run = version_matrix.prepare_version_run(orch, config_dict)
     except version_matrix.SetupError as exc:
         pytest.fail(str(exc))
     # Not unregistered at teardown: pytest prints its terminal summary after module fixtures are gone.
@@ -149,13 +153,12 @@ def _fail_unreachable(run):
         fail_test(message)
 
 
-def test_check_version_drift(version_run, version_res_dict, cluster_dict, lifecycle, request):
+def test_check_version_drift(version_run, version_res_dict, cluster_dict, request):
     '''Fail when any node differs from the reference, or devices on one node disagree.
 
     A node the suite could not connect to fails here and is left out of the comparison.
     If the reference node is unreachable, no node can be compared and every node fails.
     '''
-    del lifecycle
     _attach_version_page(version_run, request)
     globals.error_list = []
     log.info('Testcase check version drift')
@@ -169,13 +172,12 @@ def test_check_version_drift(version_run, version_res_dict, cluster_dict, lifecy
     update_test_result()
 
 
-def test_check_version_matrix(version_run, version_res_dict, cluster_dict, lifecycle, request):
+def test_check_version_matrix(version_run, version_res_dict, cluster_dict, request):
     '''Fail nodes that are not compliant, unsupported, or unreadable, unless enforcement is off.
 
     Skipped when the matrix has no BKC rows. A deprecated full match is a warning. So is a
     node whose devices report different values that the matrix all allows.
     '''
-    del lifecycle
     _attach_version_page(version_run, request)
     globals.error_list = []
     log.info('Testcase check version matrix')
@@ -199,12 +201,11 @@ def test_check_version_matrix(version_run, version_res_dict, cluster_dict, lifec
     update_test_result()
 
 
-def test_check_expected_values(version_run, version_res_dict, cluster_dict, lifecycle, request):
+def test_check_expected_values(version_run, version_res_dict, cluster_dict, request):
     '''Fail a node that differs from an expected value that is set.
 
     Skipped when expected_values_file is blank or every value in it is blank.
     '''
-    del lifecycle
     _attach_version_page(version_run, request)
     globals.error_list = []
     log.info('Testcase check expected values')
