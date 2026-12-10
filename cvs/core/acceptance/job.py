@@ -13,11 +13,17 @@ that job, one at a time. It never cancels the job: the allocation belongs to the
 
 import getpass
 import os
+import shlex
 import sys
+import uuid
 
+from cvs.core.acceptance.launcher import capture_command, cvs_executable
 from cvs.core.scheduler import SCHEDULER_ENV_VAR, Scheduler, detect_scheduler
 from cvs.core.schedulers import slurm_job
 from cvs.core.schedulers.slurm_job import JobError
+
+MARKER_NAME = '.cvs_accept_node_check'
+OUTPUT_TAIL_LINES = 10
 
 
 def current_user():
@@ -67,6 +73,34 @@ class JobTarget:
         except JobError as exc:
             print(f'WARNING: could not cancel the step of {name}: {exc}', file=sys.stderr, flush=True)
 
+    def check_nodes(self, attempt_path):
+        """JobError unless every node sees the attempt folder and runs the cvs this host runs.
+
+        One step on every node reads a marker this host wrote in the attempt folder and runs
+        ``cvs --version`` with the same path, because every later step uses that path and the
+        attempt folder is where each step writes its results.
+        """
+        cvs = cvs_executable()
+        token = uuid.uuid4().hex
+        marker = os.path.join(attempt_path, MARKER_NAME)
+        with open(marker, 'w', encoding='utf-8') as handle:
+            handle.write(token)
+        try:
+            _, local = capture_command([cvs, '--version'])
+            command = [*self.step_prefix('node_check', gpus=False), 'bash', '-c', node_check_script(marker, cvs)]
+            code, output = capture_command(command, env=self.step_environment(os.environ))
+        finally:
+            os.remove(marker)
+        answered, problems = parse_node_check(output, token, _one_line(local))
+        if code != 0 or len(answered) != len(self.nodes):
+            tail = '\n'.join(output.strip().splitlines()[-OUTPUT_TAIL_LINES:])
+            problems.append(
+                f'{len(answered)} of {len(self.nodes)} nodes answered the check step (exit {code}):\n{tail}'
+            )
+        if problems:
+            raise JobError('the nodes of job {} are not ready: {}'.format(self.job_id, '; '.join(problems)))
+        print(f'All {len(self.nodes)} nodes see the attempt folder and run {_one_line(local)}', flush=True)
+
     def ended(self):
         """Why the job can take no more steps, or None while it is running."""
         try:
@@ -74,6 +108,34 @@ class JobTarget:
         except JobError as exc:
             return f'job {self.job_id} ended ({exc})'
         return None if job.state == slurm_job.RUNNING else f'job {self.job_id} ended ({job.state})'
+
+
+def _one_line(text):
+    return ' '.join(text.split())
+
+
+def node_check_script(marker, cvs):
+    """Bash that prints ``hostname|marker contents|cvs --version`` on one line."""
+    return (
+        f'printf "%s|%s|%s\\n" "$(hostname)" "$(cat {shlex.quote(marker)} 2>/dev/null)" '
+        f'"$({shlex.quote(cvs)} --version 2>&1 | tr "\\n" " ")"'
+    )
+
+
+def parse_node_check(output, token, version):
+    """``(answered, problems)`` from the node check output: each node line's host, and what is wrong."""
+    answered, problems = [], []
+    for line in output.splitlines():
+        fields = line.strip().split('|')
+        if len(fields) != 3:
+            continue
+        host, seen, theirs = fields
+        answered.append(host)
+        if seen != token:
+            problems.append(f'{host} cannot see the attempt folder (the workspace must be shared storage)')
+        elif _one_line(theirs) != version:
+            problems.append(f'{host} runs {_one_line(theirs) or "no cvs"}, not {version}')
+    return answered, problems
 
 
 def open_job(job_id, cluster=None, golden_node=None):
