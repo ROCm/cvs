@@ -291,6 +291,22 @@ Example: single-node template
      - ``{"attention_backend": "aiter"}``
      - Other ``sglang.launch_server`` options in snake case, flattened as in vLLM (see :ref:`vllm-backends`). ``false`` is rejected. Shipped templates set ``attention_backend``, ``mem_fraction_static`` and ``log_level`` here.
 
+.. _sglang-per-model-knobs:
+
+Per-model launch settings
+-------------------------
+
+Each model's config sets its own launch values:
+
+- Parallelism: ``server_params.tp`` and ``server_params.pp``. They must match the cell key in ``runs``.
+- Attention backend, memory fraction, and other ``launch_server`` options: ``server_params.engine_args``,
+  in snake case, for example ``"attention_backend": "aiter"`` and ``"mem_fraction_static": 0.7``.
+- Environment for the server and benchmark: ``container.env``, for example ``"SGLANG_USE_AITER": "1"``.
+- Client options for one cell: ``sweeps.<cell>``.
+
+Older configs put launch flags in ``server_params.add_flags``, for example ``"--attention-backend aiter"``.
+CVS moves those flags into ``engine_args``, so new configs should set ``engine_args`` directly.
+
 Single-node only (``sglang_single``)
 ------------------------------------
 
