@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -120,6 +121,18 @@ class TestJobTarget(unittest.TestCase):
             side = {'side_effect': found} if isinstance(found, Exception) else {'return_value': found}
             with self.subTest(expected=expected), mock.patch.object(jb.slurm_job, 'read_job', **side):
                 self.assertEqual(self.target.ended(), expected)
+
+
+class TestClusterFile(unittest.TestCase):
+    def test_names_the_jobs_nodes_for_collection(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(jb, 'current_user', return_value='me'):
+            path = jb.JobTarget(running_job()).write_cluster_file(os.path.join(tmp, 'collect'))
+            with open(path, encoding='utf-8') as handle:
+                document = json.load(handle)
+        self.assertEqual(os.path.basename(path), jb.CLUSTER_FILE_NAME)
+        self.assertEqual(list(document['node_dict']), NODES)
+        self.assertEqual(document['head_node_dict'], {'mgmt_ip': 'tus1-p3-g38'})
+        self.assertEqual(document['username'], 'me')
 
 
 class TestNodeCheck(unittest.TestCase):

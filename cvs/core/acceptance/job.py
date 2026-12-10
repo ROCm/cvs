@@ -12,6 +12,7 @@ that job, one at a time. It never cancels the job: the allocation belongs to the
 '''
 
 import getpass
+import json
 import os
 import shlex
 import sys
@@ -23,6 +24,7 @@ from cvs.core.schedulers import slurm_job
 from cvs.core.schedulers.slurm_job import JobError
 
 MARKER_NAME = '.cvs_accept_node_check'
+CLUSTER_FILE_NAME = 'job_cluster.json'
 OUTPUT_TAIL_LINES = 10
 
 
@@ -72,6 +74,24 @@ class JobTarget:
                 print(f'Cancelled step {step} ({name}); job {self.job_id} keeps running', flush=True)
         except JobError as exc:
             print(f'WARNING: could not cancel the step of {name}: {exc}', file=sys.stderr, flush=True)
+
+    def write_cluster_file(self, folder):
+        """A cluster file naming the job's nodes, for the collect-only runs on this host.
+
+        Collection imports a suite and reads its config; it reaches no node, so the file only has
+        to name the nodes, which suites that parametrize by node read.
+        """
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, CLUSTER_FILE_NAME)
+        document = {
+            'username': current_user(),
+            'priv_key_file': '',
+            'head_node_dict': {'mgmt_ip': self.nodes[0]},
+            'node_dict': {node: {'bmc_ip': 'NA', 'vpc_ip': node} for node in self.nodes},
+        }
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(document, handle, indent=2)
+        return path
 
     def check_nodes(self, attempt_path):
         """JobError unless every node sees the attempt folder and runs the cvs this host runs.
