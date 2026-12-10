@@ -17,7 +17,7 @@
     "image": "<changeme>",
     "_comment_socket_interfaces": "NCCL_SOCKET_IFNAME should be the Linux netdev associated with the selected RNICs; GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME generally use the frontend or control-plane NIC.",
     "_comment_gid_index": "Set NCCL_IB_GID_INDEX to the RoCE/IB GID index available on every selected HCA and node; inspect show_gids or ibv_devinfo -v inside the container and choose the matching fabric entry.",
-    "_comment_rdma_hca": "NCCL_IB_HCA lists the RDMA devices NCCL uses between nodes. The shipped value is an example; replace it with your cluster's HCA names, as the RDMA network settings section of the configuration reference explains.",
+    "_comment_rdma_hca": "NCCL_IB_HCA lists the RDMA devices NCCL uses between nodes, as verbs device names from ibv_devinfo -l, not network interface names; every name must exist on every node. The shipped value is an example; replace it with your cluster's HCA names.",
     "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO).",
     "_comment_aiter": "VLLM_ROCM_USE_AITER turns the ROCm AITER kernels on or off, and each VLLM_ROCM_USE_AITER_* flag turns one kernel family on or off. Keep the values of the file you copied unless your image needs others.",
     "_comment_env_other": "VLLM_ENGINE_READY_TIMEOUT_S is the seconds vLLM waits for its engine to start; GPU_ARCHS names the GPU architecture that kernels build for.",
