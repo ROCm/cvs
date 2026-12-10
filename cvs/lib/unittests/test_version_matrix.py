@@ -484,6 +484,20 @@ class TestCompliance(unittest.TestCase):
         self.assertEqual(verdict['verdict'], 'Compliant, deprecated')
         self.assertFalse(verdict['fails'])
 
+    def _warn_items(self, row):
+        compliance = vm.evaluate_compliance({'n1': _node()}, _matrix([row]))
+        record = vm.compliance_records(compliance, ['n1'])['n1']
+        return record['status'], [item for item in record['items'] if item['status'] == 'warn']
+
+    def test_deprecated_match_record_carries_a_warn_item(self):
+        status, warns = self._warn_items(_row('BKC-B', status='deprecated', components=_approved_components()))
+        self.assertEqual(status, 'pass')
+        self.assertEqual(warns, [{'name': 'bkc', 'status': 'warn', 'message': 'matches deprecated BKC BKC-B'}])
+
+    def test_approved_match_record_has_no_warn_item(self):
+        status, warns = self._warn_items(_row('BKC-A', components=_approved_components()))
+        self.assertEqual((status, warns), ('pass', []))
+
     def test_tie_break_prefers_score_then_approved_then_file_order(self):
         low = _row('LOW', components={'bios': ['9.9']})
         deprecated = _row('DEP', status='deprecated', components={'bios': ['2.0a'], 'rocm': ['7.14.1']})
