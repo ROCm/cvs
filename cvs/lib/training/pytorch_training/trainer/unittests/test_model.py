@@ -1,4 +1,5 @@
 import copy
+import math
 import os
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ try:
     from cvs.lib.training.pytorch_training.trainer.model import (
         _apply_tensor_parallel,
         _dequantize,
+        build_optimizer,
         mesh_layout,
         tensor_parallel_plan,
     )
@@ -137,6 +139,49 @@ class TestTensorParallelNumerics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ.setdefault("OMP_NUM_THREADS", "1")
             mp.spawn(_tp_worker, args=(2, os.path.join(tmp, "init")), nprocs=2, join=True)
+
+
+@unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
+class TestOptimizerSchedule(unittest.TestCase):
+    def _run(self, **overrides):
+        args = SimpleNamespace(
+            learning_rate=1.0,
+            adam_beta1=0.9,
+            adam_beta2=0.95,
+            weight_decay=0.1,
+            lr_schedule="cosine",
+            lr_warmup_steps=2,
+            warmup_steps=3,
+            steps=5,
+            min_learning_rate_ratio=0.1,
+        )
+        for key, value in overrides.items():
+            setattr(args, key, value)
+        optimizer, scheduler = build_optimizer(torch.nn.Linear(4, 4), args)
+        lrs = []
+        for _ in range(args.warmup_steps + args.steps):
+            lrs.append(scheduler.get_last_lr()[0])
+            optimizer.step()
+            scheduler.step()
+        return lrs, scheduler
+
+    def test_the_ramp_climbs_to_the_base_rate_and_the_cosine_ends_at_the_floor(self):
+        lrs, scheduler = self._run()
+        self.assertAlmostEqual(lrs[0], 0.5)
+        self.assertAlmostEqual(lrs[1], 1.0)
+        self.assertAlmostEqual(scheduler.get_last_lr()[0], 0.1)
+        self.assertAlmostEqual(lrs[-1], 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * 5 / 6)))
+
+    def test_warmup_iterations_advance_the_decay_so_it_is_not_at_the_base_rate_when_measuring_starts(self):
+        lrs, _ = self._run()
+        measured_start = lrs[3]
+        self.assertLess(measured_start, 1.0)
+        self.assertGreater(measured_start, 0.1)
+        self.assertEqual(lrs[2:], sorted(lrs[2:], reverse=True))
+
+    def test_constant_schedule_keeps_the_base_rate(self):
+        lrs, _ = self._run(lr_schedule="constant", lr_warmup_steps=0)
+        self.assertEqual(lrs, [1.0] * 8)
 
 
 @unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")

@@ -57,7 +57,7 @@ def training_flops_per_token(model, config, seq_len):
     return 6.0 * active + attention, int(total), float(active)
 
 
-def _float8_filter(module, fqn):
+def _linear_filter(module, fqn):
     # The output head and router stay in high precision: torchao's own
     # recipes skip them, and their shapes are rarely multiples of 16.
     if not isinstance(module, torch.nn.Linear):
@@ -74,7 +74,7 @@ def _apply_precision(model, args):
         from torchao.float8 import Float8LinearConfig, convert_to_float8_training
 
         config = Float8LinearConfig.from_recipe_name("tensorwise")
-        convert_to_float8_training(model, config=config, module_filter_fn=_float8_filter)
+        convert_to_float8_training(model, config=config, module_filter_fn=_linear_filter)
         converted = sum(1 for m in model.modules() if type(m).__name__ == "Float8Linear")
         if not converted:
             raise RuntimeError("FP8 requested but no Linear layer was converted to Float8Linear")
@@ -83,7 +83,7 @@ def _apply_precision(model, args):
     from torchao.quantization import quantize_
 
     element = torch.float8_e4m3fn if args.precision == "MXFP8" else torch.float4_e2m1fn_x2
-    quantize_(model, config=MXLinearConfig(elem_dtype=element, block_size=32), filter_fn=_float8_filter)
+    quantize_(model, config=MXLinearConfig(elem_dtype=element, block_size=32), filter_fn=_linear_filter)
     return {"recipe": f"torchao-mx-{args.precision.lower()}"}
 
 
@@ -126,6 +126,9 @@ def _compile_layer(layer):
     HF MoE blocks loop over experts in Python with data-dependent token
     counts, so compiling them recompiles on every new routing and a
     DeepSeek-V2-Lite warmup step never finished.
+
+    ``Module.compile()`` works in place: it swaps the module's call path and
+    returns nothing, so the layer object itself is what gets compiled.
     """
     inner = getattr(layer, "_checkpoint_wrapped_module", layer)
     if not _has_experts(inner):
@@ -386,6 +389,9 @@ def build_optimizer(model, args):
     optimizer = torch.optim.AdamW(
         groups, lr=args.learning_rate, betas=(args.adam_beta1, args.adam_beta2), eps=1e-8, foreach=True
     )
+    # The schedule clock is one tick per train_step, and the untimed
+    # warmup iterations tick it too, so the decay has warmup_steps + steps
+    # ticks. lr_warmup_steps is a separate, LR-only ramp length.
     total = max(1, args.warmup_steps + args.steps)
 
     def factor(step):
