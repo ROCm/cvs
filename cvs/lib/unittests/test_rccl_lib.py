@@ -2334,6 +2334,12 @@ class TestRcclLib(unittest.TestCase):
                 [head],
             )
 
+    def test_derived_json_path_quotes_each_part(self):
+        self.assertEqual(
+            str(rccl_lib.RcclJob.derived_json_path('/r/rccl.json', 'all_reduce_perf', 'a b')),
+            '/r/rccl_all_reduce_perf_a%20b.json',
+        )
+
     def test_mpirun_hostfile_failure_records_launch_verdict(self):
         for method in ('run_perf', 'run_regression'):
             with self.subTest(method=method):

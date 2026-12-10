@@ -8,6 +8,7 @@ Runs the guide's collectives on every node in the cluster file, cycle after cycl
 10 hours. Needs a config with "profile": "acceptance" (rccl/rccl_acceptance_config.json).
 '''
 
+import copy
 import json
 import time
 
@@ -50,8 +51,7 @@ def _base_result_file(config):
 
 
 def _cycle_config(config, base_result_file, cycle):
-    cycle_config = dict(config)
-    cycle_config['cvs_params'] = dict(config['cvs_params'])
+    cycle_config = copy.deepcopy(config)
     cycle_config['cvs_params']['rccl_result_file'] = rccl_acceptance.cycle_result_file(base_result_file, cycle)
     return cycle_config
 
