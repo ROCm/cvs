@@ -100,6 +100,51 @@ class TestApplyRcclProfile(unittest.TestCase):
         self.assertEqual(pinned['mpi_params']['no_of_nodes'], '4')
 
 
+_IBPERF_SHIPPED = _SHIPPED_CONFIG.parent.parent / 'ibperf' / 'ibperf_acceptance_config.json'
+
+
+class TestApplyIbperfProfile(unittest.TestCase):
+    def test_non_acceptance_config_is_returned_unchanged(self):
+        config = {'sweep_mode': 'list', 'qp_count_list': ['8', '16']}
+        self.assertIs(ap.apply_ibperf_profile(config), config)
+
+    def test_pins_guide_values(self):
+        pinned = ap.apply_ibperf_profile({'profile': 'acceptance', 'install_dir': '/x', 'gid_index': 'auto'})
+        self.assertEqual(pinned['ib_bw_test_list'], ['ib_write_bw', 'ib_send_bw'])
+        self.assertEqual(pinned['ib_lat_test_list'], ['ib_write_lat', 'ib_send_lat', 'ib_read_lat'])
+        self.assertEqual(pinned['path_type_list'], ['loopback', 'nic_switch_nic', 'gpu_switch_gpu'])
+        self.assertEqual(pinned['path_bars']['loopback'], {'400000': '390'})
+        self.assertEqual(pinned['path_bars']['gpu_switch_gpu'], {'400000': '770'})
+        self.assertEqual((pinned['sweep_mode'], pinned['qp_count_list'], pinned['verify_bw']), ('all', ['1'], 'True'))
+        self.assertEqual(pinned['acceptance']['test_duration_s'], '7200')
+        self.assertEqual((pinned['install_dir'], pinned['gid_index']), ('/x', 'auto'))
+
+    def test_pinned_bars_are_a_copy(self):
+        pinned = ap.apply_ibperf_profile({'profile': 'acceptance'})
+        pinned['path_bars']['loopback']['400000'] = '1'
+        self.assertEqual(ap.IBPERF_GUIDE_PATH_BARS['loopback']['400000'], '390')
+
+    def test_equal_bars_written_differently_are_accepted(self):
+        bars = {'gpu_switch_gpu': {'400000': 770}, 'loopback': {'400000': ' 390'}, 'nic_switch_nic': {'400000': '770'}}
+        ap.apply_ibperf_profile({'profile': 'acceptance', 'path_bars': bars})
+
+    def test_conflicts_fail(self):
+        config = {'profile': 'acceptance', 'qp_count_list': ['8'], 'path_bars': {'loopback': {'400000': '300'}}}
+        with self.assertRaises(ap.AcceptanceProfileError) as ctx:
+            ap.apply_ibperf_profile(config)
+        self.assertIn('qp_count_list', str(ctx.exception))
+        self.assertIn('path_bars', str(ctx.exception))
+
+    def test_shipped_config_applies_cleanly(self):
+        config = json.loads(_IBPERF_SHIPPED.read_text(encoding='utf-8'))['ibperf']
+        self.assertEqual(ap.apply_ibperf_profile(config)['sweep_mode'], 'all')
+
+
+class TestNormalize(unittest.TestCase):
+    def test_dict_order_and_spacing_do_not_matter(self):
+        self.assertEqual(ap._normalize({'b': ' X', 'a': [1]}), ap._normalize({'a': ['1'], 'b': 'x'}))
+
+
 class TestSweepDuration(unittest.TestCase):
     def test_configured_duration(self):
         self.assertEqual(ap.sweep_duration({'acceptance': {'duration_s': '36000'}}, environ={}), (36000, False))
@@ -113,6 +158,11 @@ class TestSweepDuration(unittest.TestCase):
 
     def test_blank_override_is_ignored(self):
         self.assertEqual(ap.sweep_duration({}, environ={ap.DURATION_OVERRIDE_ENV: ' '}), (36000, False))
+
+    def test_ibperf_test_duration_key(self):
+        config = {'acceptance': {'test_duration_s': '7200'}}
+        self.assertEqual(ap.sweep_duration(config, environ={}, key='test_duration_s', default=1), (7200, False))
+        self.assertEqual(ap.sweep_duration({}, environ={}, key='test_duration_s', default=7200), (7200, False))
 
     def test_invalid_override_fails(self):
         for value in ('abc', '0', '-5'):

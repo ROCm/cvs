@@ -223,3 +223,33 @@ Path types and path bars
 The link speed of each NIC is read from ``/sys/class/net/<iface>/speed`` on the NIC the GPU instance runs on. A failing instance reports ``peak <value> Gbps (at msg_size <size>) is below the <bar> Gbps bar for a <speed> Mb/s NIC``, with the node and GPU index. The Run Deck lists every gated instance under Path bars.
 
 Runs under ``loopback`` are one per GPU and NIC pair on each node. Loopback keeps the guide's ``-b`` bidirectional flag.
+
+Acceptance profile
+==================
+
+``ibperf/ibperf_acceptance_config.json`` sets ``"profile": "acceptance"``. With it, these keys take the AMD Instinct System Acceptance guide's values. Leave them out or set them to the same value; any other value fails at config load:
+
+.. list-table::
+   :widths: 4 6
+   :header-rows: 1
+
+   * - Key
+     - Value
+   * - ``ib_bw_test_list``
+     - ``ib_write_bw``, ``ib_send_bw``
+   * - ``ib_lat_test_list``
+     - ``ib_write_lat``, ``ib_send_lat``, ``ib_read_lat``
+   * - ``path_type_list``
+     - ``loopback``, ``nic_switch_nic``, ``gpu_switch_gpu``
+   * - ``path_bars``
+     - ``loopback`` 390, ``nic_switch_nic`` 770, ``gpu_switch_gpu`` 770, each for a 400000 Mb/s NIC
+   * - ``sweep_mode``
+     - ``all``
+   * - ``qp_count_list``
+     - ``1``
+   * - ``verify_bw``
+     - ``True``
+   * - ``acceptance.test_duration_s``
+     - ``7200``, the seconds each test spends across all paths
+
+``profile`` accepts only ``"acceptance"``. ``msg_size_list``, ``duration`` and ``expected_results`` are not used, because ``-a`` walks every size. Install, ROCm, GID, port and pairing keys stay configurable.

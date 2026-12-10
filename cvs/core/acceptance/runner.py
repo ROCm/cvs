@@ -1,0 +1,190 @@
+'''
+Copyright 2026 Advanced Micro Devices, Inc.
+All rights reserved. This notice is intended as a precaution against inadvertent publication and does not imply publication or any waiver of confidentiality.
+The year included in the foregoing notice is the year of creation of the work.
+All code contained here is Property of Advanced Micro Devices, Inc.
+
+The steps of one cvs accept run, in order.
+
+A broken manifest or an unanswered field stops the run before anything is installed or run,
+because no result would be valid; such a stop exits 2.
+'''
+
+import json
+import os
+import sys
+from datetime import datetime
+
+from cvs.core.acceptance import PREVIEW_NOTICE
+from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY, SUMMARY_NAME, Attempt
+from cvs.core.acceptance.evidence import collect_evidence
+from cvs.core.acceptance.collect import CollectError, check_selections
+from cvs.core.acceptance.execute import execute_plan
+from cvs.core.acceptance.facts import FactsError, prepare_facts
+from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
+from cvs.core.acceptance.labeling import label_plan
+from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
+from cvs.core.acceptance.outcome import REQ_DISABLED, judge
+from cvs.core.acceptance.plan import build_plan
+from cvs.core.acceptance.report import REPORT_DIR, build_report, report_available, runs_without_deck
+from cvs.core.acceptance.summary import build_summary, write_summary
+from cvs.core.scheduler import is_managed_compute
+
+EXIT_PASSED = 0
+EXIT_FAILED = 1
+EXIT_STOPPED = 2
+EXIT_INTERRUPTED = 130
+# Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', REPORT_DIR)
+
+
+class AcceptError(Exception):
+    """A problem that stops the run before any suite starts."""
+
+
+def say(text=''):
+    print(text, flush=True)
+
+
+def load_cluster_file(path):
+    """The cluster file as a dict; it must exist and hold a JSON object."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            cluster = json.load(handle)
+    except OSError as exc:
+        raise AcceptError(f'cannot read the cluster file {path}: {exc.strerror}') from exc
+    except ValueError as exc:
+        raise AcceptError(f'the cluster file {path} is not valid JSON: {exc}') from exc
+    if not isinstance(cluster, dict):
+        raise AcceptError(f'the cluster file {path} does not hold a JSON object')
+    return cluster
+
+
+def prepare(args):
+    """Step 1: validate the inputs, build the plan and create the attempt folder."""
+    if is_managed_compute():
+        raise AcceptError(
+            'cvs accept is running inside a scheduler job step. It starts every suite itself '
+            'over SSH; run it on the runner node, outside srun or spur run'
+        )
+    cluster = load_cluster_file(args.cluster_file)
+    manifest = load_manifest(args.manifest)
+    plan = build_plan(manifest, args.skip_install)
+    gen_dir = args.config_gen_dir or manifest.config_gen_dir
+    if not is_inside_attempt(gen_dir):
+        raise AcceptError(f'--config_gen_dir {gen_dir!r} must be a relative path inside the attempt folder')
+    first = os.path.normpath(gen_dir).replace('\\', '/').split('/')[0]
+    if first in RESERVED_NAMES or first == '.':
+        raise AcceptError(f'config_gen_dir {gen_dir!r} is a name cvs accept uses in the attempt folder; pick another')
+
+    attempt = Attempt.create(args.workspace or DEFAULT_WORKSPACE, dry_run=args.dry_run)
+    attempt.use_config_gen_dir(gen_dir)
+    attempt.save_manifest(manifest)
+    return cluster, manifest, plan, attempt
+
+
+def report(attempt, execution):
+    """Build the consolidated report; a report that fails is a warning, since the summary is already written."""
+    try:
+        folder, code = build_report(attempt)
+    except (OSError, KeyboardInterrupt) as exc:
+        print(
+            f'WARNING: the consolidated report was not built ({exc!r}); the summary is complete',
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if code == 0:
+        say(f'Consolidated report: {folder}')
+        missing = runs_without_deck(attempt, execution)
+        if missing:
+            print(
+                f'WARNING: {", ".join(missing)} left no Run Deck, so the consolidated report does not show it; '
+                'the summary has its results',
+                file=sys.stderr,
+                flush=True,
+            )
+    else:
+        print(
+            f'WARNING: cvs consolidate-report failed (exit {code}); the summary is complete',
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def run_acceptance(args):
+    """Run every step for ``args`` and return the exit code."""
+    say(PREVIEW_NOTICE)
+    started = datetime.now().astimezone()
+    try:
+        cluster, manifest, plan, attempt = prepare(args)
+        say(f'Manifest: {os.path.abspath(manifest.path)} ({manifest.guide_version})')
+        say(f'Attempt folder: {attempt.path}')
+        say(plan.describe())
+        labeling = label_plan(plan)
+        say(f'Label: {labeling.describe()}')
+        with_report = report_available()
+        if not with_report:
+            say('Note: this CVS has no cvs consolidate-report, so no consolidated report will be built.')
+        facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect)
+        say(f'Facts for this attempt: {facts.path}')
+        generated = generate_configs(plan, attempt, facts)
+        fields = unresolved_fields(generated)
+        if fields:
+            print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
+            return EXIT_STOPPED
+        say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
+        check_selections(plan, attempt, args.cluster_file)
+        if args.dry_run:
+            say('Dry run: nothing has been installed or run.')
+            return EXIT_PASSED
+    except (ManifestError, AcceptError, FactsError, GenerateError, CollectError, OSError) as exc:
+        print(f'ERROR: {exc}', file=sys.stderr, flush=True)
+        print('No suite has run.', file=sys.stderr, flush=True)
+        return EXIT_STOPPED
+    except KeyboardInterrupt:
+        print('Interrupted before any suite ran.', file=sys.stderr, flush=True)
+        return EXIT_INTERRUPTED
+
+    execution = execute_plan(plan, attempt, args.cluster_file, args.fail_fast)
+    judgement = judge(plan, execution)
+    say()
+    say(execution.describe())
+    say('Requirements:')
+    disabled = 0
+    for req in manifest.requirements:
+        result = judgement.results[req.req_id]
+        if result.status == REQ_DISABLED:
+            disabled += 1
+            continue
+        detail = f'  ({result.reason})' if result.reason else ''
+        say(f'  {result.status:<9} {req.req_id}  {req.suite or ""}{detail}')
+    if disabled:
+        say(f'  disabled: {disabled} (listed with their reasons in the summary)')
+
+    finished = datetime.now().astimezone()
+    evidence = collect_evidence(
+        manifest,
+        args.cluster_file,
+        cluster,
+        facts,
+        started.isoformat(timespec='seconds'),
+        finished.isoformat(timespec='seconds'),
+        round((finished - started).total_seconds()),
+    )
+    summary = build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence)
+    try:
+        write_summary(attempt.summary_path, summary)
+    except OSError as exc:
+        print(f'ERROR: could not write {attempt.summary_path}: {exc}', file=sys.stderr, flush=True)
+        return EXIT_INTERRUPTED if execution.interrupted else EXIT_FAILED
+    if with_report:
+        report(attempt, execution)
+    say()
+    say(PREVIEW_NOTICE)
+    say(summary['display_verdict'])
+    say(f'  {summary["readiness"]["display"]}')
+    say(f'Summary: {attempt.summary_path}')
+    if execution.interrupted:
+        return EXIT_INTERRUPTED
+    return EXIT_PASSED if summary['gate'] else EXIT_FAILED

@@ -172,6 +172,16 @@ class TestRcclAcceptanceSweep(unittest.TestCase):
         self.assertNotIn('confidential connection details', str(warning.call_args))
 
 
+class TestCycleConfig(unittest.TestCase):
+    def test_cycle_config_sets_result_file_and_shares_nothing(self):
+        config = _config(36000)
+        cycle_config = rccl_acceptance._cycle_config(config, '/shared/run/rccl_result_file.json', 2)
+        self.assertEqual(cycle_config['cvs_params']['rccl_result_file'], '/shared/run/rccl_result_file_cycle002.json')
+        self.assertEqual(config['cvs_params']['rccl_result_file'], '/shared/run/rccl_result_file.json')
+        for key in ('mpi_params', 'rccl_test_params', 'acceptance', 'cvs_params'):
+            self.assertIsNot(cycle_config[key], config[key])
+
+
 class TestAcceptanceConfigFixture(unittest.TestCase):
     def test_conflict_fails_the_fixture(self):
         config = _config(36000)

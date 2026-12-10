@@ -521,6 +521,15 @@ class TestGeneratorCli(GeneratorTestCase):
             (args.base_json, args.detected_config, args.override_config, args.output), ('b.json', None, None, 'o.json')
         )
 
+    def test_is_a_beta_generator(self):
+        self.assertEqual(scj.SuiteConfigJsonGenerator().get_cli_status(), 'beta')
+        with patch.dict(os.environ, {'CVS_BETA': ''}), redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as ctx:
+                _run_generator('suite_config_json', ['-h'])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("Generator 'suite_config_json' not found", out.getvalue())
+
+    @patch.dict(os.environ, {'CVS_BETA': '1'})
     def test_usage_errors_exit_1_and_help_exits_0_through_cvs_generate(self):
         for argv, expected in (([], 1), (['--base_json', 'b.json', '--bogus'], 1), (['-h'], 0)):
             with self.subTest(argv=argv):

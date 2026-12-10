@@ -26,6 +26,8 @@ log = globals.log
 _RUN_ENV = "CVS_PTV_RUN_ID"
 # Staged beside benchmark.py, which imports it from its own directory.
 _TASKS_PACKAGE = "vision_tasks"
+# Shared with the PyTorch LLM trainer; benchmark.py imports it beside itself.
+_RUNTIME_SOURCE = Path(__file__).resolve().parent.parent / "pytorch_common" / "training_runtime.py"
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Printed by benchmark once warmup ends, and with the metrics on success.
 WARMUP_OK = "PYTORCH_VISION_WARMUP_OK"
@@ -250,6 +252,13 @@ class PyTorchVisionJob:
         )
         result = self.orch.exec(command, timeout=30, detailed=True, print_console=False)
         self._require_success(result, "stage PyTorch Vision benchmark.py")
+        result = self.orch.exec(
+            _write(_RUNTIME_SOURCE, f"{self.stage_dir}/training_runtime.py"),
+            timeout=30,
+            detailed=True,
+            print_console=False,
+        )
+        self._require_success(result, "stage PyTorch Vision training_runtime.py")
         # One exec per module: the payloads together exceed the SSH request limit.
         for module in sorted(Path(__file__).with_name(_TASKS_PACKAGE).glob("*.py")):
             target = f"{self.stage_dir}/{_TASKS_PACKAGE}/{module.name}"

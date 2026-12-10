@@ -1,0 +1,772 @@
+{
+  "_comment": "Canonical acceptance manifest for the AMD Instinct Customer Acceptance Guide, MI325X page. Copy it with cvs config copy, fill in the site answers, and pass the copy to cvs accept --manifest. Keys starting with _ are comments.",
+  "schema_version": 2,
+  "guide": {
+    "title": "AMD Instinct Customer Acceptance Guide — MI325X",
+    "revision": "public web page, accessed 2026-11-30",
+    "source": "https://instinct.docs.amd.com/projects/system-acceptance/en/latest/gpus/mi325x.html",
+    "guide_version": "AMD-CAG-MI325X@2026-11-30",
+    "approved_by": "<amd-pending: approver>"
+  },
+  "config_gen_dir": "acceptance_configs",
+  "_comment_acceptance_check_list": "Every requirement of the guide, in run order. A requirement turned off keeps enabled false and a _reason; the requirements turned off here need a CVS test that does not exist yet.",
+  "acceptance_check_list": [
+    {
+      "REQ_ID": "MI325X-PRE-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-PRE-02",
+      "enabled": false,
+      "_reason": "Needs a minimum ROCm version check (new test)"
+    },
+    {
+      "REQ_ID": "MI325X-PRE-03",
+      "enabled": false,
+      "_reason": "Needs a system manufacturer check against a supported-platform list (new test)"
+    },
+    {
+      "REQ_ID": "MI325X-PRE-04",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-HC-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-HC-02",
+      "enabled": false,
+      "_reason": "Needs a kernel boot argument check (new test)"
+    },
+    {
+      "REQ_ID": "MI325X-HC-04",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-HC-05",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-HC-06",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-HC-07",
+      "enabled": false,
+      "_reason": "Needs an idle GPU state check (new test)"
+    },
+    {
+      "REQ_ID": "MI325X-HC-08",
+      "enabled": false,
+      "_reason": "Needs a full kernel log check; the existing test covers driver errors only"
+    },
+    {
+      "REQ_ID": "MI325X-SV-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-02",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-03",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-04",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-05",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-06",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SV-07",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-02",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-03",
+      "enabled": false,
+      "_reason": "test_agfhc_hbm_lvl5 runs fewer iterations than the guide asks for"
+    },
+    {
+      "REQ_ID": "MI325X-SN-04",
+      "enabled": false,
+      "_reason": "Needs an AGFHC gfx_lvl4 test (new)"
+    },
+    {
+      "REQ_ID": "MI325X-SN-05",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-06",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-07",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-SN-08",
+      "enabled": false,
+      "_reason": "Needs a single-node RCCL run (one node, eight ranks) with its own config"
+    },
+    {
+      "REQ_ID": "MI325X-SN-09",
+      "enabled": false,
+      "_reason": "Needs a rocHPL test (new)"
+    },
+    {
+      "REQ_ID": "MI325X-SN-10",
+      "enabled": false,
+      "_reason": "Needs a run-time setting for TransferBench (new)"
+    },
+    {
+      "REQ_ID": "MI325X-SN-11",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-MN-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-MN-02",
+      "enabled": false,
+      "_reason": "Needs host-memory mode and a latency run time in ib_perf_bw_test (new)"
+    },
+    {
+      "REQ_ID": "MI325X-MN-03",
+      "enabled": false,
+      "_reason": "Needs a storage performance suite (new)"
+    },
+    {
+      "REQ_ID": "MI325X-MN-04",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-MN-05",
+      "enabled": false,
+      "_reason": "Needs an RCCL run sized to every node in the cluster file"
+    },
+    {
+      "REQ_ID": "MI325X-PERF-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-PERF-02",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-PERF-03",
+      "enabled": false,
+      "_reason": "Needs a TransferBench config-file test (new)"
+    },
+    {
+      "REQ_ID": "MI325X-PERF-04",
+      "enabled": false,
+      "_reason": "Needs the guide's MI325X all-reduce bus-bandwidth bar in the RCCL config"
+    },
+    {
+      "REQ_ID": "MI325X-PERF-05",
+      "enabled": false,
+      "_reason": "Needs a rocBLAS suite (new)"
+    },
+    {
+      "REQ_ID": "MI325X-PERF-06",
+      "enabled": false,
+      "_reason": "Needs a rocBLAS suite (new)"
+    },
+    {
+      "REQ_ID": "MI325X-PERF-07",
+      "enabled": false,
+      "_reason": "Needs a rocBLAS suite (new)"
+    }
+  ],
+  "guide_requirements": {
+    "MI325X-PRE-01": {
+      "category": "Prerequisites Validation",
+      "title": "Supported operating system",
+      "kind": "Required",
+      "pass_criterion": "Listed in the ROCm compatibility matrix",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_os_release"
+      ]
+    },
+    "MI325X-PRE-02": {
+      "category": "Prerequisites Validation",
+      "title": "ROCm version",
+      "kind": "Required",
+      "pass_criterion": "ROCm 6.3.2 or later",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_rocm_version"
+      ],
+      "_notes": "Needs a minimum-version (\"or later\") comparison"
+    },
+    "MI325X-PRE-03": {
+      "category": "Prerequisites Validation",
+      "title": "System manufacturer compatibility verified",
+      "kind": "Required",
+      "pass_criterion": "System is a supported platform",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [],
+      "_notes": "Needs a supported-platform list"
+    },
+    "MI325X-PRE-04": {
+      "category": "Prerequisites Validation",
+      "title": "Required dependencies installed",
+      "kind": "Required",
+      "pass_criterion": "Dependencies present on every node",
+      "test_suite_name": "preflight_checks",
+      "tests": [
+        "test_node_health"
+      ]
+    },
+    "MI325X-HC-01": {
+      "category": "Basic Health Checks",
+      "title": "OS distribution",
+      "kind": "Required",
+      "pass_criterion": "In the ROCm compatibility matrix",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_os_release"
+      ]
+    },
+    "MI325X-HC-02": {
+      "category": "Basic Health Checks",
+      "title": "Kernel boot arguments",
+      "kind": "Required",
+      "pass_criterion": "`pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable modprobe.blacklist=amdgpu` (+ `intel_iommu=on` on Intel)",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_pci_realloc",
+        "test_check_iommu_pt",
+        "test_check_numa_balancing"
+      ]
+    },
+    "MI325X-HC-04": {
+      "category": "Basic Health Checks",
+      "title": "Available system memory",
+      "kind": "Required",
+      "pass_criterion": "≥ 2.5 TB (`free -h`)",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_online_memory"
+      ],
+      "_notes": "The test compares every node with the reference node; the guide minimum is not checked yet"
+    },
+    "MI325X-HC-05": {
+      "category": "Basic Health Checks",
+      "title": "GPU presence",
+      "kind": "Required",
+      "pass_criterion": "8 GPUs `1002:74a5`",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_pci_accelerators"
+      ]
+    },
+    "MI325X-HC-06": {
+      "category": "Basic Health Checks",
+      "title": "GPU PCIe link speed and width",
+      "kind": "Required",
+      "pass_criterion": "32 GT/s, x16, no `FatalErr+`",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_gpu_pcie_speed_width"
+      ]
+    },
+    "MI325X-HC-07": {
+      "category": "Basic Health Checks",
+      "title": "Idle utilization metrics",
+      "kind": "Required",
+      "pass_criterion": "`amd-smi monitor -putm` within the idle range",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [],
+      "_notes": "Utilization, VRAM, temperature and foreign GPU processes"
+    },
+    "MI325X-HC-08": {
+      "category": "Basic Health Checks",
+      "title": "System kernel logs",
+      "kind": "Required",
+      "pass_criterion": "`dmesg -T | grep -i 'error|warn|fail|exception'` is empty",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_dmesg_driver_errors"
+      ],
+      "_notes": "The existing test covers driver errors only"
+    },
+    "MI325X-SV-01": {
+      "category": "System Validation (RVS)",
+      "title": "Compute/GPU properties (`gpup_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "All GPUs listed, no errors",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-02": {
+      "category": "System Validation (RVS)",
+      "title": "GPU stress test (`MI325X/gst_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "`met: TRUE`",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-03": {
+      "category": "System Validation (RVS)",
+      "title": "Input energy delay product (`MI325X/iet_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "`met: TRUE` for all actions",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-04": {
+      "category": "System Validation (RVS)",
+      "title": "Memory test (`mem.conf`)",
+      "kind": "Required",
+      "pass_criterion": "All tests pass; bandwidth ~2 TB/s",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-05": {
+      "category": "System Validation (RVS)",
+      "title": "PCIe bandwidth benchmark (`MI325X/pebb_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "All distances and bandwidths displayed",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-06": {
+      "category": "System Validation (RVS)",
+      "title": "PCIe qualification tool (`peqt_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "All actions true",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SV-07": {
+      "category": "System Validation (RVS)",
+      "title": "P2P benchmark and qualification (`pbqt_single.conf`)",
+      "kind": "Required",
+      "pass_criterion": "`peers:true` lines, non-zero throughput",
+      "test_suite_name": "rvs_cvs",
+      "tests": [
+        "test_rvs_level_config"
+      ],
+      "_notes": "rvs_test_level 4, the shipped default, runs this module through test_rvs_level_config; the individual RVS tests run only at level 0"
+    },
+    "MI325X-SN-01": {
+      "category": "Single-Node Tests",
+      "title": "CVS configuration checker",
+      "kind": "Required",
+      "pass_criterion": "No failures",
+      "min_run_time": "12 min",
+      "test_suite_name": "host_configs_cvs",
+      "tests": [
+        "test_check_os_release",
+        "test_check_kernel_version",
+        "test_check_bios_version",
+        "test_check_rocm_version",
+        "test_check_gpu_fw_version",
+        "test_check_pci_realloc",
+        "test_check_iommu_pt",
+        "test_check_numa_balancing",
+        "test_check_online_memory",
+        "test_check_pci_accelerators",
+        "test_check_gpu_pcie_speed_width",
+        "test_check_be_nic_pcie_speed_width",
+        "test_check_be_nic_link_speed",
+        "test_check_pci_acs",
+        "test_check_dmesg_driver_errors"
+      ],
+      "_notes": "Every host_configs_cvs test that applies to this platform; test_check_ifoe_sw_details is for IFoE platforms and would be skipped"
+    },
+    "MI325X-SN-02": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC `all_lvl5`",
+      "kind": "Required",
+      "pass_criterion": "PASS / return code 0",
+      "min_run_time": "6 h",
+      "test_suite_name": "csp_qual_agfhc",
+      "tests": [
+        "test_all_lvl5"
+      ]
+    },
+    "MI325X-SN-03": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC `hbm_lvl5`, 4 iterations",
+      "kind": "Required",
+      "pass_criterion": "All iterations PASS, no memory errors",
+      "min_run_time": "8 h",
+      "test_suite_name": "csp_qual_agfhc",
+      "tests": [
+        "test_agfhc_hbm_lvl5"
+      ],
+      "_notes": "The test runs 2 iterations; the guide asks for 4"
+    },
+    "MI325X-SN-04": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC `gfx_lvl4`",
+      "kind": "Required",
+      "pass_criterion": "PASS / return code 0",
+      "min_run_time": "1 h",
+      "test_suite_name": "agfhc_cvs",
+      "tests": [],
+      "_notes": "Only a gfx_lvl1 test exists"
+    },
+    "MI325X-SN-05": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC miniHPL",
+      "kind": "Required",
+      "pass_criterion": "PASS, completes without failures",
+      "min_run_time": "4 h",
+      "test_suite_name": "csp_qual_agfhc",
+      "tests": [
+        "test_agfhc_minihpl"
+      ],
+      "_notes": "Runs `-t minihpl:d=4h`"
+    },
+    "MI325X-SN-06": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC `xgmi_lvl1`",
+      "kind": "Required",
+      "pass_criterion": "PASS",
+      "min_run_time": "5 min",
+      "test_suite_name": "csp_qual_agfhc",
+      "tests": [
+        "test_agfhc_xgmi_lvl1"
+      ]
+    },
+    "MI325X-SN-07": {
+      "category": "Single-Node Tests",
+      "title": "AGFHC `pcie_lvl2`",
+      "kind": "Required",
+      "pass_criterion": "PASS, expected link stability",
+      "min_run_time": "10 min",
+      "test_suite_name": "csp_qual_agfhc",
+      "tests": [
+        "test_agfhc_pcie_lvl2"
+      ],
+      "_notes": "Runs `-r pcie_lvl2`"
+    },
+    "MI325X-SN-08": {
+      "category": "Single-Node Tests",
+      "title": "Single-node RCCL (`all_reduce_perf -b 8 -e 8G -f 2 -g 8`)",
+      "kind": "Required",
+      "pass_criterion": "busbw meets the expected thresholds",
+      "min_run_time": "11 min",
+      "test_suite_name": "rccl_perf",
+      "tests": [
+        "test_rccl_perf[all_reduce_perf]"
+      ],
+      "_notes": "The shipped RCCL config runs on two nodes, so it is not single-node evidence"
+    },
+    "MI325X-SN-09": {
+      "category": "Single-Node Tests",
+      "title": "rocHPL",
+      "kind": "Required",
+      "pass_criterion": "Completes without failures",
+      "min_run_time": "12 h",
+      "test_suite_name": "agfhc_cvs",
+      "tests": [],
+      "_notes": "No rocHPL test runs today"
+    },
+    "MI325X-SN-10": {
+      "category": "Single-Node Tests",
+      "title": "TransferBench",
+      "kind": "Required",
+      "pass_criterion": "No failures",
+      "min_run_time": "2 h",
+      "test_suite_name": "transferbench_cvs",
+      "tests": [
+        "*"
+      ],
+      "_notes": "Presets have no duration setting"
+    },
+    "MI325X-SN-11": {
+      "category": "Single-Node Tests",
+      "title": "Single-node AI workload (Llama 3.1 70B with JAX)",
+      "kind": "Required",
+      "pass_criterion": "Completes without failures",
+      "min_run_time": "24 h (2–3 sets)",
+      "test_suite_name": "jaxmaxtext_single",
+      "tests": [
+        "*"
+      ]
+    },
+    "MI325X-MN-01": {
+      "category": "Multi-Node Tests",
+      "title": "Mesh / ping",
+      "kind": "Required",
+      "pass_criterion": "Every node and link is accessible",
+      "test_suite_name": "preflight_checks",
+      "tests": [
+        "test_node_reachability",
+        "test_rdma_connectivity"
+      ]
+    },
+    "MI325X-MN-02": {
+      "category": "Multi-Node Tests",
+      "title": "OFED perftests: `ib_write_bw`, `ib_send_bw`, `ib_write_lat`, `ib_send_lat`, `ib_read_lat`",
+      "kind": "Required",
+      "pass_criterion": "All PASS / expected bandwidth; GPU-NIC, NIC-NIC and GPU-GPU (`--use_rocm`) paths",
+      "min_run_time": "2 h each",
+      "test_suite_name": "ib_perf_bw_test",
+      "tests": [
+        "test_ib_bw_perf",
+        "test_ib_lat_perf"
+      ],
+      "_notes": "BW `duration` is configurable and GPU paths (`--use_rocm`) exist; host-memory (NIC-NIC) mode and a latency duration do not"
+    },
+    "MI325X-MN-03": {
+      "category": "Multi-Node Tests",
+      "title": "Storage performance (IOR, FIO, MDTEST, IO500, Smallfile, MinIO Warp, VectorDBBench, GDSIO, MLPerf Storage, GenAI Perf)",
+      "kind": "Required",
+      "pass_criterion": "3 iterations each",
+      "test_suite_name": "storage_perf_cvs",
+      "tests": [],
+      "_notes": "No CVS storage suite yet"
+    },
+    "MI325X-MN-04": {
+      "category": "Multi-Node Tests",
+      "title": "Multi-node AI workload (Llama 3.1 405B with JAX / Megatron, DeepSeek V3)",
+      "kind": "Required",
+      "pass_criterion": "Completes without failures, with checkpointing",
+      "min_run_time": "24 h (2–3 sets, up to 128 nodes)",
+      "test_suite_name": "jaxmaxtext_distributed",
+      "tests": [
+        "*"
+      ]
+    },
+    "MI325X-MN-05": {
+      "category": "Multi-Node Tests",
+      "title": "Multi-node RCCL across the full cluster",
+      "kind": "Required",
+      "pass_criterion": "All nodes PASS / expected bandwidth; all_reduce, all_gather, scatter, gather, reduce_scatter, sendrecv, alltoall, alltoallv",
+      "min_run_time": "10 h (up to 128 nodes)",
+      "test_suite_name": "rccl_perf",
+      "tests": [
+        "test_rccl_perf"
+      ],
+      "_notes": "Every collective the guide names is in the shipped list; no_of_cycles sets the run length (count-based, not time-based)"
+    },
+    "MI325X-PERF-01": {
+      "category": "Performance Benchmarks",
+      "title": "TransferBench all-to-all",
+      "kind": "Required",
+      "pass_criterion": "≥ 32.9 GB/s",
+      "test_suite_name": "transferbench_cvs",
+      "tests": [
+        "test_transfer_bench_a2a"
+      ]
+    },
+    "MI325X-PERF-02": {
+      "category": "Performance Benchmarks",
+      "title": "TransferBench peer-to-peer",
+      "kind": "Required",
+      "pass_criterion": "UniDir ≥ 33.9 GB/s, BiDir ≥ 43.9 GB/s",
+      "test_suite_name": "transferbench_cvs",
+      "tests": [
+        "test_transfer_bench_p2p"
+      ]
+    },
+    "MI325X-PERF-03": {
+      "category": "Performance Benchmarks",
+      "title": "TransferBench config tests 1–6 (`example.cfg`)",
+      "kind": "Required",
+      "pass_criterion": "T1 ≥ 47.1; T2 ≥ 48.4; T3 ≥ 31.9 (0→1) / 38.9 (1→0); T4 ≥ 1264; T6 ≥ 48.6 GB/s",
+      "test_suite_name": "transferbench_cvs",
+      "tests": []
+    },
+    "MI325X-PERF-04": {
+      "category": "Performance Benchmarks",
+      "title": "RCCL all-reduce (in-place busbw at 8 GB)",
+      "kind": "Required",
+      "pass_criterion": "≥ 304 GB/s",
+      "test_suite_name": "rccl_perf",
+      "tests": [
+        "test_rccl_perf[all_reduce_perf]"
+      ],
+      "_notes": "Needs rccl.cvs_params.verify_bus_bw on, which this manifest pins, and the guide bar in rccl.results"
+    },
+    "MI325X-PERF-05": {
+      "category": "Performance Benchmarks",
+      "title": "rocBLAS FP32 GEMM (4000³)",
+      "kind": "Required",
+      "pass_criterion": "≥ 94,100 GFLOPS",
+      "test_suite_name": "rocblas_cvs",
+      "tests": []
+    },
+    "MI325X-PERF-06": {
+      "category": "Performance Benchmarks",
+      "title": "rocBLAS BF16 strided-batched GEMM",
+      "kind": "Required",
+      "pass_criterion": "≥ 130,600 GFLOPS",
+      "test_suite_name": "rocblas_cvs",
+      "tests": []
+    },
+    "MI325X-PERF-07": {
+      "category": "Performance Benchmarks",
+      "title": "rocBLAS INT8 strided-batched GEMM",
+      "kind": "Required",
+      "pass_criterion": "≥ 162,700 GFLOPS",
+      "test_suite_name": "rocblas_cvs",
+      "tests": []
+    }
+  },
+  "bkc": {
+    "_comment": "Best known configuration for this guide release: policy, written into the expected-value fields of the configs. <amd-pending: ...> means AMD has not supplied the value yet; until then nodes are compared with the reference node, and the summary lists the value as pending.",
+    "release": "<amd-pending: MI325X BKC release name>",
+    "rocm_min_version": "6.3.2",
+    "rocm_version": "<amd-pending: BKC ROCm version>",
+    "sbios": "<amd-pending: BKC SBIOS version>",
+    "gpu_firmware": "<amd-pending: amd-smi firmware ids and versions>",
+    "kernel_parameters": [
+      "pci=realloc=off",
+      "pci=bfsort",
+      "iommu=pt",
+      "numa_balancing=disable",
+      "modprobe.blacklist=amdgpu"
+    ],
+    "kernel_parameters_intel": [
+      "intel_iommu=on"
+    ]
+  },
+  "global_config_overrides": {
+    "_comment": "Site values that fill a placeholder in every generated config that has the key; a field that ships a concrete value is never replaced. Each entry is also a {name} token for any override value.",
+    "_example_shared_fs": "/shared/acceptance"
+  },
+  "suite_inputs": {
+    "host_configs_cvs": {
+      "_comment": "Every <changeme> here is filled from the detected facts. host.nic_link_interfaces is read as <ambiguous ...> and must be answered in config_overrides.",
+      "config_file": "cvs/input/config_file/platform/host_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "preflight_checks": {
+      "_comment": "The node check is turned on because MI325X-PRE-04 depends on it, and RDMA connectivity runs full mesh because MI325X-MN-01 asks for every node and link. preflight.node_check.expected_rocm_version takes the BKC ROCm version once AMD supplies it; until then the site answers it.",
+      "config_file": "cvs/input/config_file/preflight/preflight_config.json",
+      "config_overrides": {
+        "preflight.node_check.enabled": true,
+        "preflight.connectivity_check.rdma.connectivity_mode": "full_mesh"
+      },
+      "threshold_overrides": {}
+    },
+    "rvs_cvs": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "csp_qual_agfhc": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "rccl_perf": {
+      "_comment": "RCCL keeps its bars inline under rccl.results, so they change through config_overrides; threshold_overrides stays empty. rccl.env_source_script is a site answer.",
+      "config_file": "cvs/input/config_file/rccl/rccl_config.json",
+      "config_overrides": {
+        "rccl.cvs_params.verify_bus_bw": "True"
+      },
+      "threshold_overrides": {}
+    },
+    "transferbench_cvs": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "jaxmaxtext_single": {
+      "_comment": "No MI325X threshold file ships for this workload yet, so threshold_json is a site answer.",
+      "_comment_pinned": "Pinned by AMD: a different value changes the acceptance bar. <amd-pending: ...> means the value is not chosen yet; until it is, the shipped config value is used and the field is answered by the site.",
+      "config_file": "cvs/input/config_file/training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-70b_single.json",
+      "config_overrides": {
+        "container.image": "<amd-pending: rocm/jax-training image by digest>"
+      },
+      "threshold_overrides": {}
+    },
+    "jaxmaxtext_distributed": {
+      "_comment_pinned": "Pinned by AMD: a different value changes the acceptance bar. <amd-pending: ...> means the value is not chosen yet; until it is, the shipped config value is used and the field is answered by the site.",
+      "config_file": "cvs/input/config_file/training/jaxmaxtext/mi3xx_jaxmaxtext_llama-3.1-405b_distributed.json",
+      "config_overrides": {
+        "threshold_json": "mi325x_jaxmaxtext_llama-3.1-405b_distributed_threshold.json",
+        "container.image": "<amd-pending: rocm/jax-training image by digest>"
+      },
+      "threshold_overrides": {}
+    },
+    "ib_perf_bw_test": {
+      "config_file": "cvs/input/config_file/ibperf/ibperf_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "agfhc_cvs": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "_comment_installers": "Installer suites run once each, before the suites that need them. They are listed so their configs are generated and can be answered like any other.",
+    "install_rvs": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "install_agfhc": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "install_transferbench": {
+      "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "install_ompi": {
+      "config_file": "cvs/input/config_file/ompi/ompi_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "install_rccl_tests": {
+      "_comment_pinned": "Pinned by AMD: a different value changes the acceptance bar. <amd-pending: ...> means the value is not chosen yet; until it is, the shipped config value is used and the field is answered by the site.",
+      "config_file": "cvs/input/config_file/rccl/rccl_tests_install_config.json",
+      "config_overrides": {
+        "rccl_install.rccl_git_tag": "<amd-pending: RCCL tag matching the BKC ROCm version>",
+        "rccl_install.rccl_tests_git_tag": "<amd-pending: rccl-tests commit>"
+      },
+      "threshold_overrides": {}
+    },
+    "install_ibperf_tools": {
+      "config_file": "cvs/input/config_file/ibperf/ibperf_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    }
+  }
+}

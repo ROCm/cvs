@@ -31,7 +31,9 @@
       "dmesg_reset",
       "ifoe_fw",
       "ifoe_kmod",
-      "host_kernel_params"
+      "host_kernel_params",
+      "host_os_tuning",
+      "host_persistent_env"
     ]
   }
 }
