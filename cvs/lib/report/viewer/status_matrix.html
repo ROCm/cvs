@@ -74,6 +74,7 @@ th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-
 .chip-pass { color: var(--pass); background: rgba(61,214,140,0.14); }
 .chip-fail { color: var(--fail); background: rgba(255,92,106,0.16); }
 .chip-na { color: var(--muted); background: rgba(92,99,112,0.2); }
+.chip-warn { color: #e6c15a; background: rgba(230,193,90,0.16); }
 .section-title { font-size: 0.95rem; font-weight: 600; margin: 1.1rem 0 0.6rem; display: flex; align-items: center; gap: 0.5rem; }
 .section-title:first-child { margin-top: 0; }
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 0.85rem; }
@@ -142,7 +143,7 @@ __THEME_HEADER__
   <h2>Filters</h2>
   <div class="toolbar" role="search">
     <label><span class="filter-label">Node</span><select id="f-node"><option value="">All</option></select></label>
-    <label><span class="filter-label">Group</span><select id="f-group"><option value="">All</option></select></label>
+    <label><span class="filter-label" id="group-label">Group</span><select id="f-group"><option value="">All</option></select></label>
     <label><span class="filter-label">Measurement</span><select id="f-metric"><option value="">All</option></select></label>
     <label><span class="filter-label">Status</span><select id="f-status">
       <option value="">Any</option><option value="fail">Fail</option><option value="pass">Pass</option><option value="na">Not evaluated</option>
@@ -162,11 +163,11 @@ __THEME_HEADER__
   <div class="stats">
     <div class="stat"><div class="label">Pass rate</div><div class="value" id="pass-rate">—</div>
       <div class="bar" id="pass-bar"></div><div class="sub" id="pass-meta"></div></div>
-    <div class="stat"><div class="label">Passed</div><div class="value v-pass" id="n-pass">0</div><div class="sub">node × group</div></div>
-    <div class="stat"><div class="label">Failed</div><div class="value v-fail" id="n-fail">0</div><div class="sub">node × group</div></div>
-    <div class="stat"><div class="label">Not evaluated</div><div class="value v-na" id="n-na">0</div><div class="sub">node × group</div></div>
+    <div class="stat"><div class="label">Passed</div><div class="value v-pass" id="n-pass">0</div><div class="sub unit-label">node × group</div></div>
+    <div class="stat"><div class="label">Failed</div><div class="value v-fail" id="n-fail">0</div><div class="sub unit-label">node × group</div></div>
+    <div class="stat"><div class="label">Not evaluated</div><div class="value v-na" id="n-na">0</div><div class="sub unit-label">node × group</div></div>
   </div>
-  <p class="muted" style="font-size:0.75rem;margin:0 0 0.4rem">Click a cell to focus that node and group.</p>
+  <p class="muted" id="matrix-hint" style="font-size:0.75rem;margin:0 0 0.4rem">Click a cell to focus that node and group.</p>
   <div class="matrix-wrap"><table class="matrix" id="matrix-table"></table></div>
 </section>
 
@@ -243,7 +244,7 @@ function selected(id) {
 
 function cellStatus(cell) {
   const status = String((cell && cell.status) || "na").toLowerCase();
-  return status === "pass" || status === "fail" ? status : "na";
+  return status === "pass" || status === "fail" || status === "warn" ? status : "na";
 }
 
 function nodeColor(matrix, node) {
@@ -296,6 +297,17 @@ function renderHeader(matrix) {
   $("run-meta").hidden = !chips.length;
 }
 
+function groupWord(matrix) {
+  return String((matrix && matrix.group_label) || "group");
+}
+
+function applyGroupLabel(matrix) {
+  const word = groupWord(matrix);
+  document.querySelectorAll(".unit-label").forEach(el => { el.textContent = "node × " + word; });
+  $("matrix-hint").textContent = "Click a cell to focus that node and " + word + ".";
+  $("group-label").textContent = word.charAt(0).toUpperCase() + word.slice(1);
+}
+
 function renderMeta(matrix, counts, shown) {
   const nodes = Array.isArray(matrix.nodes) ? matrix.nodes : [];
   const groups = Array.isArray(matrix.groups) ? matrix.groups : [];
@@ -308,6 +320,7 @@ function renderMeta(matrix, counts, shown) {
 }
 
 function renderOverview(matrix) {
+  applyGroupLabel(matrix);
   const rows = visibleCells(matrix);
   const counts = {pass: 0, fail: 0, na: 0};
   rows.forEach(row => { counts[cellStatus(row.cell)] += 1; });
@@ -752,7 +765,7 @@ function renderDetails(matrix) {
       });
     });
   });
-  const rank = {fail: 0, na: 1, pass: 2};
+  const rank = {fail: 0, warn: 1, na: 2, pass: 3};
   const matched = rows.filter(row => {
     if (statusFilter && row.status !== statusFilter) return false;
     if (!query) return true;
@@ -804,7 +817,7 @@ function csvField(value) {
 }
 
 function exportCsv() {
-  const lines = [["node", "group", "item", "status", "message"].join(",")];
+  const lines = [["node", groupWord(reportMatrix), "item", "status", "message"].join(",")];
   detailRows.forEach(row => {
     lines.push([row.node, row.group, row.name, row.status, row.message].map(csvField).join(","));
   });

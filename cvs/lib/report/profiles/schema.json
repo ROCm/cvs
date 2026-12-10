@@ -121,6 +121,10 @@
     "series": { "type": "object" },
     "matrix": { "type": "object" },
     "lifecycle": { "type": "object" },
-    "behavior": { "type": "object" }
+    "behavior": { "type": "object" },
+    "group_label": {
+      "type": "string",
+      "description": "status_matrix: the word for a column of the matrix in counters, filters and tables. Defaults to group."
+    }
   }
 }

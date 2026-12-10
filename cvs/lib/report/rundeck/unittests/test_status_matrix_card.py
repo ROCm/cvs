@@ -163,6 +163,37 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("hbm_lvl3", html)
         self.assertIn("overview-table", html)
 
+    def test_overview_uses_the_profile_label_for_a_column(self):
+        overview = {
+            "group_label": "check",
+            "pass_rate": 0.67,
+            "counts": {"pass": 4, "fail": 2, "na": 0},
+            "failures_by_node": [{"node": "n1", "fail": 1, "pass": 2, "na": 0}],
+            "failures_by_group": [{"group": "version_drift", "fail": 2, "pass": 0, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("node × check", html)
+        self.assertNotIn("node × group", html)
+        self.assertIn("<th>Check</th>", html)
+        self.assertNotIn("<th>Group</th>", html)
+        self.assertIn("version_drift", html)
+
+    def test_overview_defaults_to_group_without_a_label(self):
+        overview = {
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "hbm_lvl3", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("node × group", html)
+        self.assertIn("<th>Group</th>", html)
+
+    def test_matrix_hint_uses_the_profile_label(self):
+        data = {**_dataset(), "group_label": "check"}
+        html = self.renderer.render_status_matrix({}, {}, data)
+        self.assertIn("node × check", html)
+
     def test_status_overview_empty(self):
         passed = 0
         html = self.renderer.render_status_overview({}, {}, {"counts": {"pass": passed, "fail": 0, "na": 0}})
