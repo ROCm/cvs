@@ -1,0 +1,10 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  jaxmaxtext_distributed:
+    configs:
+      "training/jaxmaxtext/*_distributed*.json":
+  jaxmaxtext_single:
+    configs:
+      "training/jaxmaxtext/*_single*.json":

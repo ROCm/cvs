@@ -1,0 +1,10 @@
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  torchtitan_distributed:
+    configs:
+      "training/torchtitan/*_distributed*.json":
+  torchtitan_single:
+    configs:
+      "training/torchtitan/*_single*.json":

@@ -8,6 +8,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 import os
 import posixpath
 import re
+from fnmatch import fnmatchcase
 from itertools import product
 
 import yaml
@@ -90,7 +91,8 @@ class _MetadataLoader:
         self.known = {}
         self.defaults = {}
         self.entries = {}
-        self.configs = {}
+        self.configs = []
+        self._config_files = None
 
     def run(self):
         self._read_root()
@@ -144,27 +146,40 @@ class _MetadataLoader:
             }
             listed = entry.get("configs") or {}
             if not isinstance(listed, dict):
-                raise MetadataError(f"{path}: suites.{suite}.configs must map config paths to their platforms")
+                raise MetadataError(
+                    f"{path}: suites.{suite}.configs must map config paths or patterns to their platforms"
+                )
             for config, spec in listed.items():
                 self._read_config(path, suite, config, spec)
 
     def _read_config(self, path, suite, config, spec):
         where = f"suites.{suite}.configs.{config}"
+        spec = {} if spec is None else spec
         _check_keys(path, where, spec, ("platforms",))
-        patterns = spec.get("platforms")
-        if not isinstance(patterns, list) or not patterns:
-            raise MetadataError(f"{path}: {where}.platforms must be a non-empty list")
-        matched = []
-        for pattern in patterns:
-            names = expand(pattern, self.known["platforms"])
-            if not names:
-                raise MetadataError(f"{path}: {where}: platform pattern {pattern!r} matches no known platform")
-            matched += [name for name in names if name not in matched]
-        if not any(os.path.isfile(os.path.join(d, config)) for d in self.config_dirs):
+        matched = None
+        if "platforms" in spec:
+            patterns = spec["platforms"]
+            if not isinstance(patterns, list) or not patterns:
+                raise MetadataError(f"{path}: {where}.platforms must be a non-empty list")
+            matched = []
+            for pattern in patterns:
+                names = expand(pattern, self.known["platforms"])
+                if not names:
+                    raise MetadataError(f"{path}: {where}: platform pattern {pattern!r} matches no known platform")
+                matched += [name for name in names if name not in matched]
+        if not any(fnmatchcase(name, config) for name in self._all_config_files()):
             raise MetadataError(f"{path}: {where}: no such config under {', '.join(self.config_dirs)}")
-        if config in self.configs:
-            raise MetadataError(f"{path}: {where}: already listed in {self.configs[config]['source']}")
-        self.configs[config] = {"suite": suite, "platforms": matched, "source": path}
+        self.configs.append({"pattern": config, "suite": suite, "platforms": matched, "source": path})
+
+    def _all_config_files(self):
+        if self._config_files is None:
+            self._config_files = [
+                os.path.relpath(os.path.join(dirpath, name), d).replace(os.sep, "/")
+                for d in self.config_dirs
+                for dirpath, _, files in os.walk(d)
+                for name in files
+            ]
+        return self._config_files
 
     def _owner(self, directory):
         owner = max(
@@ -200,7 +215,10 @@ class _MetadataLoader:
 
 
 class SuiteMetadata:
-    """Resolved statuses for every suite, and the sample configs the metadata lists."""
+    """Resolved statuses for every suite, and the sample configs the metadata lists.
+
+    ``configs`` is a list of {"pattern", "suite", "platforms" (None: from the file name), "source"}.
+    """
 
     def __init__(self, platforms, schedulers, parts, configs, folders):
         self.platforms = platforms
@@ -216,7 +234,7 @@ class SuiteMetadata:
         Args:
             tests_dirs: cvs/tests first, whose _metadata_defaults.yaml is required,
                 then the extension packages' tests directories.
-            config_dirs: directories a listed config path may be under.
+            config_dirs: directories a listed config path or pattern must match a file under.
             suites: suite name -> directory that holds the suite's module.
 
         Raises:
@@ -308,15 +326,20 @@ class SuiteMetadata:
     def config_owner(self, config):
         """(suites, platforms) that ``config`` serves.
 
-        A config listed in metadata serves its listing suite on the listed platforms.
-        Any other config serves its folder_suites() on its name_platforms(), or on
-        every platform when its name has no GPU prefix.
+        A config that metadata lists, by path or fnmatch pattern (``*`` also matches
+        ``/``), serves each listing suite, on the listed platforms or, without them,
+        on its name_platforms(). Any other config serves its folder_suites() on its
+        name_platforms(). A name with no GPU prefix means every platform.
         """
-        listed = self.configs.get(config)
-        if listed is not None:
-            return [listed["suite"]], listed["platforms"]
         named = self.name_platforms(config)
-        return self.folder_suites(config), list(self.platforms) if named is None else named
+        default = list(self.platforms) if named is None else named
+        entries = [entry for entry in self.configs if fnmatchcase(config, entry["pattern"])]
+        if not entries:
+            return self.folder_suites(config), default
+        served = set()
+        for entry in entries:
+            served.update(default if entry["platforms"] is None else entry["platforms"])
+        return sorted({entry["suite"] for entry in entries}), [p for p in self.platforms if p in served]
 
     def suite_configs(self, all_configs, suite=None, platform=None):
         """The configs from ``all_configs`` that match the filters, in their given order.
