@@ -2,6 +2,7 @@ import io
 import os
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime
 from unittest import mock
 
 from cvs.core.acceptance import execute as ex
@@ -113,8 +114,8 @@ class TestExecutePlan(ExecuteCase):
         self.assertTrue(record.junit.endswith(os.path.join('junit', 'rvs_cvs.xml')))
         self.assertTrue(record.run_dir.endswith(os.path.join('rvs_cvs', 'cvs_runs', 'local-20261208-101500')))
         self.assertTrue(record.bundle.endswith('rvs_cvs_2026-12-08T101500.zip'))
-        self.assertIsNotNone(record.started_at)
-        self.assertIsNotNone(record.finished_at)
+        self.assertIsNotNone(datetime.fromisoformat(record.started_at).tzinfo)
+        self.assertIsNotNone(datetime.fromisoformat(record.finished_at).tzinfo)
 
     def test_failed_suite_does_not_stop_the_run(self):
         execution = self.execute(FakeCvsRun(codes={'rvs_cvs': 1}))

@@ -57,7 +57,7 @@ class Execution:
 
 
 def _now():
-    return datetime.now().isoformat(timespec='seconds')
+    return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
 def suite_command(run, attempt, cluster_file):

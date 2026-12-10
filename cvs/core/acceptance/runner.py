@@ -83,7 +83,7 @@ def prepare(args):
 def run_acceptance(args):
     """Run every step for ``args`` and return the exit code."""
     say(PREVIEW_NOTICE)
-    started = datetime.now()
+    started = datetime.now().astimezone()
     try:
         cluster, manifest, plan, attempt = prepare(args)
         say(f'Manifest: {os.path.abspath(manifest.path)} ({manifest.guide_version})')
@@ -124,7 +124,7 @@ def run_acceptance(args):
     if disabled:
         say(f'  disabled: {disabled} (listed with their reasons in the summary)')
 
-    finished = datetime.now()
+    finished = datetime.now().astimezone()
     evidence = collect_evidence(
         manifest,
         args.cluster_file,

@@ -14,13 +14,18 @@ overwritten and its results never reach a later attempt's report.
 import os
 from datetime import datetime
 
-from cvs.input.generate.suite_config_json import _umask
-
 DEFAULT_WORKSPACE = 'cvs_accept_workspace'
 ATTEMPT_PREFIX = 'accept-'
 DRY_RUN_SUFFIX = '-dry_run'
 MANIFEST_COPY = 'acceptance_manifest.json'
 SUMMARY_NAME = 'acceptance_compliance_summary.json'
+
+
+def umask():
+    """The process umask; os.umask can only read it by setting it."""
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
 
 
 class Attempt:
@@ -81,5 +86,5 @@ class Attempt:
         path = os.path.join(self.path, MANIFEST_COPY)
         with open(path, 'wb') as handle:
             handle.write(manifest.raw)
-        os.chmod(path, 0o444 & ~_umask())
+        os.chmod(path, 0o444 & ~umask())
         return path
