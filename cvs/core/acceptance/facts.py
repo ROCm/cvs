@@ -138,18 +138,23 @@ def _check_provenance(path, data, identity, golden_node, now):
     return {key: prov.get(key) for key in PROVENANCE_KEYS}
 
 
+def _same_host(stem, node):
+    """True when ``stem`` names ``node``, or one is the other's short form (``g38`` and ``g38.example``)."""
+    return stem == node or stem.startswith(node + '.') or node.startswith(stem + '.')
+
+
 def _node_facts_file(folder, node):
     """The facts file the detection step wrote for ``node``.
 
     A node names its file as the scheduler names it, else by its hostname, which can be the long
-    form of the name the job lists; one file with the same short name is that node's.
+    form of the name the job lists (or the other way round); exactly one such file is that node's.
+    Two different long names are never taken for one another.
     """
     path = os.path.join(folder, f'{node}.json')
     if os.path.isfile(path):
         return path
     written = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-    short = node.split('.')[0]
-    same = [name for name in written if name.endswith('.json') and name[: -len('.json')].split('.')[0] == short]
+    same = [name for name in written if name.endswith('.json') and _same_host(name[: -len('.json')], node)]
     if len(same) == 1:
         return os.path.join(folder, same[0])
     raise FactsError(f'the detection step wrote no facts for {node}; it wrote: {", ".join(written) or "nothing"}')
@@ -178,12 +183,20 @@ def _detect_in_job(attempt, target, golden_node, workspace_file):
     path = _node_facts_file(folder, node)
     _, data = _read_facts(path)
     prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
-    if prov.get('node_list_sha256') != target.job.node_list_sha256():
+    expected = {
+        'scheduler': target.scheduler,
+        'job_id': target.job_id,
+        'node_list_sha256': target.job.node_list_sha256(),
+    }
+    wrong = {key: prov.get(key) for key, value in expected.items() if prov.get(key) != value}
+    if wrong:
         raise FactsError(
-            f'the facts step did not run on the nodes of job {target.job_id} as checked '
-            f'(its node-list hash is {prov.get("node_list_sha256")}); the job may have changed'
+            f'the facts step did not run in {target.scheduler} job {target.job_id} on the nodes checked '
+            f'(it recorded {wrong}); the job may have changed'
         )
-    prov.update(source='golden_node' if golden_node else 'head_node', verified=bool(golden_node))
+    if prov.get('source_node') != node:
+        prov['source_host'] = prov.get('source_node')
+    prov.update(source_node=node, source='golden_node' if golden_node else 'head_node', verified=bool(golden_node))
     data['_provenance'] = prov
     with open(workspace_file, 'w', encoding='utf-8') as handle:
         json.dump(data, handle, indent=2)

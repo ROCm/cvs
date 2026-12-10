@@ -73,16 +73,36 @@ class TestLauncher(unittest.TestCase):
             self.assertEqual(os.environ['CVS_BETA'], '')
         self.assertEqual((env['CVS_BETA'], env['KEEP']), ('1', 'yes'))
 
+    def captured(self, code, stdout, stderr):
+        process = mock.Mock()
+        process.communicate.return_value = (stdout, stderr)
+        process.returncode = code
+        return process
+
     def test_capture_returns_code_and_output(self):
         with (
             mock.patch.object(launcher, 'cvs_executable', return_value='/v/bin/cvs'),
-            mock.patch.object(launcher.subprocess, 'run') as run,
+            mock.patch.object(launcher.subprocess, 'Popen', return_value=self.captured(5, 'out\n', None)) as popen,
         ):
-            run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 5, 'out\n', None
             self.assertEqual(launcher.capture_cvs('run', 'x', '--collect-only'), (5, 'out\n'))
-        run.assert_called_once_with(
-            ['/v/bin/cvs', 'run', 'x', '--collect-only'], capture_output=True, text=True, check=False, env=None
+        popen.assert_called_once_with(
+            ['/v/bin/cvs', 'run', 'x', '--collect-only'],
+            stdout=launcher.subprocess.PIPE,
+            stderr=launcher.subprocess.PIPE,
+            text=True,
+            env=None,
         )
+
+    def test_ctrl_c_while_capturing_stops_the_child_as_run_cvs_does(self):
+        process = self.captured(0, '', '')
+        process.communicate.side_effect = KeyboardInterrupt
+        process.wait.side_effect = [0]
+        with (
+            mock.patch.object(launcher.subprocess, 'Popen', return_value=process),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            launcher.capture_command(['spur', 'run', 'true'])
+        process.wait.assert_called_with(timeout=launcher.STOP_GRACE_SECONDS)
 
     def test_a_step_prefix_goes_before_cvs(self):
         self.popen([0])
@@ -102,13 +122,11 @@ class TestLauncher(unittest.TestCase):
     def test_capture_with_a_prefix(self):
         with (
             mock.patch.object(launcher, 'cvs_executable', return_value='/v/bin/cvs'),
-            mock.patch.object(launcher.subprocess, 'run') as run,
+            mock.patch.object(launcher.subprocess, 'Popen', return_value=self.captured(0, 'a\n', 'b\n')) as popen,
         ):
-            run.return_value.returncode, run.return_value.stdout, run.return_value.stderr = 0, 'a\n', 'b\n'
             self.assertEqual(launcher.capture_cvs('--version', prefix=['srun'], env={'X': '1'}), (0, 'a\nb\n'))
-        run.assert_called_once_with(
-            ['srun', '/v/bin/cvs', '--version'], capture_output=True, text=True, check=False, env={'X': '1'}
-        )
+        self.assertEqual(popen.call_args.args[0], ['srun', '/v/bin/cvs', '--version'])
+        self.assertEqual(popen.call_args.kwargs['env'], {'X': '1'})
 
     def test_ctrl_c_lets_the_child_stop_on_its_own(self):
         process = self.popen([KeyboardInterrupt, 0])

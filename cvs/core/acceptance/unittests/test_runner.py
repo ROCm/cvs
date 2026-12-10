@@ -380,6 +380,7 @@ class TestJobMode(RunnerCase):
         self.job = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8, time_left=7200)
         self.launches = []
         self.node_checks = []
+        self.fact_scheduler = 'slurm'
         patchers = (
             mock.patch.object(runner, 'open_job', side_effect=self.open_job),
             mock.patch.object(JobTarget, 'check_nodes', side_effect=lambda self_, path: None, autospec=True),
@@ -406,7 +407,7 @@ class TestJobMode(RunnerCase):
             folder = args[args.index('--output_dir') + 1]
             os.makedirs(folder, exist_ok=True)
             for node in self.job.nodes:
-                prov = {'source_node': node, 'source': 'local', 'verified': False, 'scheduler': 'slurm'}
+                prov = {'source_node': node, 'source': 'local', 'verified': False, 'scheduler': self.fact_scheduler}
                 prov.update(job_id='4813', node_list_sha256=self.job.node_list_sha256())
                 with open(os.path.join(folder, f'{node}.json'), 'w', encoding='utf-8') as handle:
                     json.dump({'_provenance': prov, 'rocm_version': '6.4'}, handle)
@@ -435,6 +436,7 @@ class TestJobMode(RunnerCase):
         self.assertIn('is a name cvs accept uses in the attempt folder', err)
 
     def test_on_spur_inside_the_allocation(self):
+        self.fact_scheduler = 'spur'
         spur = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8, time_left=None, kind='SPUR')
         with mock.patch.object(runner, 'open_job', return_value=JobTarget(spur, scheduler='spur')):
             code, out, err = self.run_accept(cluster_file=None, job_id='4813', dry_run=False)

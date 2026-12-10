@@ -216,6 +216,7 @@ class FakeJob:
 
 class FakeTarget:
     job_id = '4813'
+    scheduler = 'slurm'
 
     def __init__(self):
         self.job = FakeJob()
@@ -333,7 +334,7 @@ class TestJobProvenance(TestDetectInJob):
     def test_fresh_facts_from_other_nodes_are_refused(self):
         with self.fake_step(step_hash='hash-of-other-nodes'), self.assertRaises(FactsError) as ctx:
             self.prepare_in_job()
-        self.assertIn('did not run on the nodes of job 4813 as checked', str(ctx.exception))
+        self.assertIn('did not run in slurm job 4813 on the nodes checked', str(ctx.exception))
 
 
 class TestNodeFactsFile(unittest.TestCase):
@@ -348,12 +349,67 @@ class TestNodeFactsFile(unittest.TestCase):
                 facts_mod._node_facts_file(folder, 'g40')
             self.assertIn('wrote no facts for g40; it wrote: g38.json, g39.cluster.example.json', str(ctx.exception))
 
+    def test_two_long_names_are_not_one_host(self):
+        with tempfile.TemporaryDirectory() as folder:
+            open(os.path.join(folder, 'g38.b.example.json'), 'w', encoding='utf-8').close()
+            with self.assertRaises(FactsError):
+                facts_mod._node_facts_file(folder, 'g38.a.example')
+
     def test_two_files_with_the_same_short_name_are_not_guessed(self):
         with tempfile.TemporaryDirectory() as folder:
             for name in ('g38.a.json', 'g38.b.json'):
                 open(os.path.join(folder, name), 'w', encoding='utf-8').close()
             with self.assertRaises(FactsError):
                 facts_mod._node_facts_file(folder, 'g38')
+
+
+class TestJobIdentity(TestDetectInJob):
+    def test_a_long_hostname_is_saved_under_the_jobs_name_and_reused(self):
+        def long_names(*args, env=None, prefix=None, on_interrupt=None):
+            code = run(*args, env=env, prefix=prefix, on_interrupt=on_interrupt)
+            folder = args[args.index('--output_dir') + 1] if '--output_dir' in args else None
+            if folder:
+                path = os.path.join(folder, 'g39.json')
+                os.rename(path, os.path.join(folder, 'g39.cluster.example.json'))
+            return code
+
+        with self.fake_step() as fake:
+            run = fake.side_effect
+            fake.side_effect = long_names
+            result, _ = self.prepare_in_job(golden_node='g39')
+        self.assertEqual(result.provenance['source_node'], 'g39')
+        with self.fake_step():
+            result, _ = self.prepare_in_job(golden_node='g39')
+        self.assertTrue(result.provenance['reused'])
+
+    def test_fresh_facts_from_another_job_or_scheduler_are_refused(self):
+        for key, value in (('job_id', '99'), ('scheduler', 'spur')):
+            with self.subTest(key=key):
+                original = self.fake_step
+
+                def patched(nodes=('g38', 'g39'), step_hash=None, key=key, value=value):
+                    patcher = original(nodes, step_hash)
+                    inner = patcher.kwargs['side_effect']
+
+                    def run(*args, **kwargs):
+                        code = inner(*args, **kwargs)
+                        if '--output_dir' in args:
+                            folder = args[args.index('--output_dir') + 1]
+                            for name in os.listdir(folder):
+                                path = os.path.join(folder, name)
+                                with open(path, encoding='utf-8') as handle:
+                                    document = json.load(handle)
+                                document['_provenance'][key] = value
+                                self.write_facts(document, path)
+                        return code
+
+                    return mock.patch.object(facts_mod, 'run_cvs', side_effect=run)
+
+                if os.path.exists(self.workspace_file):
+                    os.remove(self.workspace_file)
+                with patched(), self.assertRaises(FactsError) as ctx:
+                    self.prepare_in_job()
+                self.assertIn(f"'{key}': '{value}'", str(ctx.exception))
 
 
 if __name__ == '__main__':

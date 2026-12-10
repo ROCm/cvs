@@ -80,11 +80,20 @@ def capture_cvs(*args, env=None, prefix=None):
 
 
 def capture_command(command, env=None):
-    """Run ``command`` and return ``(exit code, combined output)``."""
-    done = subprocess.run(  # nosec B603 - argument list built by cvs accept, never a shell
-        command, capture_output=True, text=True, check=False, env=env
+    """Run ``command`` and return ``(exit code, combined output)``.
+
+    On Ctrl-C the child is stopped as run_cvs stops one, so a job step started this way gets the
+    same time to end before KeyboardInterrupt is raised again.
+    """
+    process = subprocess.Popen(  # nosec B603 - argument list built by cvs accept, never a shell
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
-    return done.returncode, (done.stdout or '') + (done.stderr or '')
+    try:
+        stdout, stderr = process.communicate()
+    except KeyboardInterrupt:
+        _stop(process)
+        raise
+    return process.returncode, (stdout or '') + (stderr or '')
 
 
 def _stop(process):
