@@ -6,6 +6,7 @@ from unittest import mock
 from cvs.cli_plugins.base import (
     CliStatusMixin,
     SubcommandPlugin,
+    parse_selector,
     visible_plugins,
     warn_if_not_supported,
 )
@@ -89,6 +90,26 @@ class TestWarnIfNotSupported(unittest.TestCase):
             with self.subTest(status=status), mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 warn_if_not_supported(_Plugin("demo", status), "cvs generate")
                 self.assertEqual(stderr.getvalue(), expected)
+
+
+class TestParseSelector(unittest.TestCase):
+    def test_terms(self):
+        self.assertEqual(
+            parse_selector("platform=MI355X, scheduler = k8s", ("platform", "scheduler")),
+            {"platform": "mi355x", "scheduler": "k8s"},
+        )
+
+    def test_refused(self):
+        cases = (
+            ("platform", "expected key=value, got 'platform'"),
+            ("platform=", "expected key=value"),
+            ("platform=a,", "expected key=value, got ''"),
+            ("gpu=a", "unknown key 'gpu'; keys: platform, scheduler"),
+            ("platform=a,platform=b", "platform given twice"),
+        )
+        for text, message in cases:
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                parse_selector(text, ("platform", "scheduler"))
 
 
 if __name__ == "__main__":

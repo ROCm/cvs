@@ -65,6 +65,15 @@ collect_results() {
 # Test: cvs list (list all tests)
 run_test "cvs list" "$CVS list"
 
+# Test: cvs list with statuses and filters
+run_test "cvs list -o wide" "$CVS list -o wide | grep -q '^PACKAGE'"
+run_test "cvs list -o json" "$CVS list -o json | python3 -c 'import json, sys; assert json.load(sys.stdin)[\"suites\"]'"
+run_test "cvs list -o yaml" "$CVS list -o yaml | grep -q '^suites:'"
+run_test "cvs list -l platform=mi300x" "$CVS list -l platform=mi300x | grep -q '•'"
+run_test "cvs list -l scheduler=baremetal -o wide" "$CVS list -l scheduler=baremetal -o wide | grep -q '^PACKAGE'"
+run_test "cvs list rvs_cvs -o json" "$CVS list rvs_cvs -o json | python3 -c 'import json, sys; assert json.load(sys.stdin)[\"suites\"][0][\"tests\"]'"
+run_test "cvs list -l unknown platform fails" "! $CVS list -l platform=mi999x"
+
 # Test: cvs list <test_name> for each test suite
 echo "Testing: cvs list <test_name> for each test suite"
 echo "===================="

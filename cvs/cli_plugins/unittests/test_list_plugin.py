@@ -1,9 +1,16 @@
+import argparse
+import io
+import json
+import textwrap
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from unittest.mock import patch
 import os
 import tempfile
 
 import pytest
+import yaml
 
 from cvs.cli_plugins.list_plugin import ListPlugin
 from cvs.extension import CORE_PKG_NAME
@@ -303,6 +310,179 @@ class TestListPluginInputValidation(unittest.TestCase):
         with patch("cvs.cli_plugins.list_plugin.pytest.main", return_value=pytest.ExitCode.NO_TESTS_COLLECTED):
             exit_code, _ = self._list("fake_suite")
         self.assertIsNone(exit_code)
+
+
+ROOT = """
+schema_version: 1
+platforms: {mi300x: supported, mi355x: supported, mi455x: preview}
+schedulers: {bare_metal: supported, slurm: supported, kubernetes: unsupported}
+"""
+RCCL = """
+schema_version: 1
+suites:
+  rccl_perf:
+    platforms: {mi355x: beta}
+"""
+NO_SWITCHES = {"CVS_BETA": "", "CVS_PREVIEW": ""}
+
+
+class TestListStatuses(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tests = os.path.join(tmp.name, "tests")
+        self.configs = os.path.join(tmp.name, "config_file")
+        os.makedirs(self.configs)
+        for rel in ("health/rvs_cvs.py", "rccl/rccl_perf.py", "inference/vllm/vllm_single.py"):
+            self._write(rel, "def test_a(): pass\n")
+        self._write("_metadata_defaults.yaml", ROOT)
+        self._write("rccl/_metadata.yaml", RCCL)
+        for target, value in (
+            ("cvs.cli_plugins.list_plugin.ListPlugin.get_tests_dirs", [("cvs", "cvs.tests", self.tests)]),
+            ("cvs.cli_plugins.list_plugin.config_files.find_config_roots", [self.configs]),
+        ):
+            patcher = mock.patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict(os.environ, NO_SWITCHES)
+        env.start()
+        self.addCleanup(env.stop)
+        self.plugin = ListPlugin()
+
+    def _write(self, rel, text):
+        path = os.path.join(self.tests, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(textwrap.dedent(text))
+
+    def _list(self, *args, **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        code = None
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                self.plugin.list_tests(*args, **kwargs)
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_plain_list_does_not_read_metadata(self):
+        with mock.patch("cvs.cli_plugins.list_plugin.SuiteMetadata.load", side_effect=AssertionError):
+            code, out, err = self._list()
+        self.assertIsNone(code)
+        self.assertIn("    • rccl_perf\n", out)
+        self.assertIn("Total: 3 test suites across 1 package(s)", out)
+        self.assertEqual(err, "")
+
+    def test_wide_without_filters_shows_every_status(self):
+        _, out, err = self._list(output_format="wide")
+        lines = out.splitlines()
+        self.assertEqual(lines[0].split(), ["PACKAGE", "CATEGORY", "SUITE", "PLATFORMS", "SCHEDULERS"])
+        self.assertEqual(
+            lines[3].split(),
+            [
+                "cvs",
+                "rccl",
+                "rccl_perf",
+                "all,mi355x(beta),mi455x(preview)",
+                "all,kubernetes(unsupported)",
+            ],
+        )
+        self.assertEqual([line.split()[2] for line in lines[1:]], ["rvs_cvs", "vllm_single", "rccl_perf"])
+        self.assertEqual(err, "")
+
+    def test_filter_hides_until_the_switch_is_set(self):
+        _, out, err = self._list(selector="platform=MI355X", output_format="wide")
+        self.assertNotIn("rccl_perf", out)
+        self.assertIn("vllm_single  mi355x", out)
+        self.assertEqual(err.strip(), "1 suite hidden; set CVS_BETA=1 to show it")
+        with mock.patch.dict(os.environ, {"CVS_BETA": "1"}):
+            _, out, err = self._list(selector="platform=mi355x", output_format="wide")
+        self.assertIn("mi355x(beta)", out)
+        self.assertEqual(err, "")
+
+    def test_filter_keeps_the_plain_layout_without_o(self):
+        _, out, _ = self._list(selector="platform=mi355x")
+        self.assertIn("    • rvs_cvs\n", out)
+        self.assertNotIn("rccl_perf", out)
+        self.assertIn("Total: 2 test suites across 1 package(s)", out)
+
+    def test_json_and_yaml_match_and_follow_the_filters(self):
+        _, as_json, _ = self._list(selector="scheduler=slurm", output_format="json")
+        _, as_yaml, _ = self._list(selector="scheduler=slurm", output_format="yaml")
+        data = json.loads(as_json)
+        self.assertEqual(data, yaml.safe_load(as_yaml))
+        perf = next(row for row in data["suites"] if row["name"] == "rccl_perf")
+        self.assertEqual(
+            perf,
+            {
+                "name": "rccl_perf",
+                "package": "cvs",
+                "category": "rccl",
+                "module": "cvs.tests.rccl.rccl_perf",
+                "platforms": {"mi300x": "supported"},
+                "schedulers": {"slurm": "supported"},
+            },
+        )
+
+    def test_scheduler_alias_and_unknown_names(self):
+        _, out, err = self._list(selector="scheduler=k8s", output_format="wide")
+        self.assertEqual(out, "")
+        self.assertEqual(err.strip(), "No test suites match the filters.")
+        code, _, err = self._list(selector="scheduler=pbs", output_format="json")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown scheduler 'pbs'; known: bare_metal, slurm, kubernetes", err)
+        code, _, err = self._list(selector="gpu=mi355x")
+        self.assertEqual(code, 1)
+        self.assertIn("--selector: unknown key 'gpu'; keys: platform, scheduler", err)
+
+    def test_filtered_part_lists_names_and_unfiltered_part_folds_into_all(self):
+        _, out, _ = self._list(selector="scheduler=slurm", output_format="wide")
+        self.assertEqual(out.splitlines()[1].split()[3:], ["mi300x,mi355x", "slurm"])
+        with mock.patch.dict(os.environ, {"CVS_BETA": "1", "CVS_PREVIEW": "1"}):
+            _, out, _ = self._list(selector="scheduler=slurm", output_format="wide")
+        self.assertEqual(out.splitlines()[3].split()[2:], ["rccl_perf", "all,mi355x(beta),mi455x(preview)", "slurm"])
+
+    def test_broken_metadata_fails_only_the_new_flags(self):
+        self._write("rccl/_metadata.yaml", "schema_version: 1\nsuites: {nope: {}}\n")
+        code, _, err = self._list(output_format="wide")
+        self.assertEqual(code, 1)
+        self.assertIn("'nope' is not a suite in this directory", err)
+        code, out, _ = self._list()
+        self.assertIsNone(code)
+        self.assertIn("rccl_perf", out)
+
+    def test_suite_listing_with_output_format(self):
+        def collect(args):
+            print(f"{args[0]}::test_a")
+            return pytest.ExitCode.OK
+
+        with mock.patch("cvs.cli_plugins.list_plugin.pytest.main", side_effect=collect):
+            _, as_json, _ = self._list("rccl_perf", output_format="json")
+            _, wide, err = self._list("rccl_perf", selector="platform=mi300x", output_format="wide")
+        row = json.loads(as_json)["suites"][0]
+        self.assertEqual(row["tests"], ["test_a"])
+        self.assertEqual(row["platforms"]["mi355x"], "beta")
+        self.assertIn("rccl_perf  all,mi355x(beta),mi455x(preview)", wide)
+        self.assertIn("Available tests in rccl_perf", wide)
+        self.assertIn("--selector is ignored when a suite is named", err)
+
+    def test_hint_names_each_switch_set(self):
+        self.assertEqual(
+            ListPlugin._hidden_hint({"a": ["CVS_BETA"], "b": ["CVS_BETA"], "c": ["CVS_BETA", "CVS_PREVIEW"]}),
+            "3 suites hidden; set CVS_BETA=1 to show 2, CVS_BETA=1 CVS_PREVIEW=1 to show 1",
+        )
+        self.assertEqual(
+            ListPlugin._hidden_hint({"a": ["CVS_PREVIEW"], "b": ["CVS_PREVIEW"]}),
+            "2 suites hidden; set CVS_PREVIEW=1 to show them",
+        )
+
+    def test_parser_accepts_only_known_formats(self):
+        parser = argparse.ArgumentParser()
+        self.plugin.get_parser(parser.add_subparsers())
+        args = parser.parse_args(["list", "-o", "yaml", "-l", "platform=mi355x,scheduler=k8s"])
+        self.assertEqual((args.output_format, args.selector), ("yaml", "platform=mi355x,scheduler=k8s"))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["list", "-o", "table"])
 
 
 if __name__ == "__main__":
