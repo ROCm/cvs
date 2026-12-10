@@ -91,7 +91,7 @@
       "_example_amdsmi": ["27.2.0+49b03b41"],
       "_comment_amdsmi": "version from 'amd-smi version --json'.",
       "nic": {
-        "_comment": "Keyed by driver name from 'ethtool -i'. version is the version line and firmware is the firmware-version line, copied exactly.",
+        "_comment": "Keyed by driver name from 'ethtool -i'. version is the version line and firmware is the firmware-version line, copied exactly. Only NICs backed by an InfiniBand or RDMA device are inventoried. A NIC with no RDMA device, such as a management NIC, is not listed, so do not add its driver here.",
         "bnxt_en": {
           "version": [],
           "_example_version": ["1.10.3-237.1.137.0"],
@@ -100,7 +100,7 @@
         }
       },
       "transceiver": {
-        "_comment": "Keyed by module part number from 'ethtool -m'. Needs passwordless sudo. List every firmware the modules on a node may report.",
+        "_comment": "Keyed by module part number from 'ethtool -m'. Needs passwordless sudo. List every firmware the modules on a node may report. Modules are read from the same RDMA-backed NICs as the nic section.",
         "EOLQ134HG5HMSL4": {
           "revision": [],
           "_example_revision": ["01"],
