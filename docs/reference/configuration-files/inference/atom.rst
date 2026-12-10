@@ -160,7 +160,7 @@ List the directory with ``cvs config list inference/atom``. Each config's ``thre
      - ``_single``, ``_distributed``
      - ``sglang``
 
-A stem listed with ``_single_perf`` and ``_single_mtp3`` has one config file and one threshold file for each. The ``_mtp3`` file adds MTP-3 speculative decode (``method`` ``mtp``, ``num_speculative_tokens`` ``3``).
+A stem listed with ``_single_perf`` and ``_single_mtp3`` has one config file and one threshold file for each. The ``_mtp3`` file adds MTP-3 speculative decode (``method`` ``mtp``, ``num_speculative_tokens`` ``3``). These stems' 0.3.0 threshold files no longer ship, so a 0.3.0 copy of one of their configs loads only with its 0.3.0 threshold file beside it; otherwise run the ``_single_perf`` file.
 
 Native Qwen threshold files omit ``_single`` in the filename, for example ``mi325x_atom_qwen3.5-397b-a17b_fp8_perf_threshold.json``.
 

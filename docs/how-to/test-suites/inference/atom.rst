@@ -120,12 +120,11 @@ Multinode PP (``driver=vllm_atom``):
     --config_file ~/input/config_file/inference/atom/distributed/mi3xx_atom_vllm_deepseek-r1_fp8_distributed.json \
     --html ~/cvs_results/atom-w1-distributed.html --self-contained-html -vvv
 
-Each config file is one run shape, so there is no profile option. The native
-single-node DeepSeek-R1, Qwen 3.5 and GLM-5.2 stems ship a ``_perf`` file and
-an ``_mtp3`` file. Point ``--config_file`` at the ``_mtp3`` file, with its own
-threshold file beside it, to run MTP-3 speculative decode. ``cvs run atom``
-fails when the ``CVS_CONFIG_PROFILE`` variable from an earlier release is
-still set.
+Each config file is one run shape, so there is no profile option. To run
+MTP-3 speculative decode, point ``--config_file`` at a stem's ``_mtp3`` file,
+with its own threshold file beside it; the stems that ship one are listed in
+:doc:`/reference/configuration-files/inference/atom`. ``cvs run atom`` fails
+when the ``CVS_CONFIG_PROFILE`` variable from an earlier release is still set.
 
 vLLM and SGLang parity configs live in ``inference/atom/`` (for example
 ``mi3xx_atom_vllm_deepseek-r1_fp8_single.json``) and run with ``cvs run atom``,
