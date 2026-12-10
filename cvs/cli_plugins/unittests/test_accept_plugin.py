@@ -26,6 +26,7 @@ class TestAcceptPlugin(unittest.TestCase):
         self.assertIsNone(args.workspace)
         self.assertIsNone(args.config_gen_dir)
         self.assertIsNone(args.golden_node)
+        self.assertIsNone(args.job_id)
         self.assertFalse(any((args.redetect, args.skip_install, args.fail_fast, args.dry_run)))
         self.assertIs(args._plugin, self.plugin)
 
@@ -49,9 +50,11 @@ class TestAcceptPlugin(unittest.TestCase):
         self.assertEqual((args.workspace, args.config_gen_dir, args.golden_node), ("ws", "gen", "10.0.0.1"))
         self.assertTrue(all((args.redetect, args.skip_install, args.fail_fast, args.dry_run)))
 
-    def test_manifest_and_cluster_file_are_required(self):
+    def test_manifest_is_required_and_the_cluster_file_is_not(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            self.parse("--manifest", "m.json")
+            self.parse("--cluster_file", "c.json")
+        args, extra = self.parse("--manifest", "m.json", "--job_id", "4813")
+        self.assertEqual((extra, args.cluster_file, args.job_id), ([], None, "4813"))
 
     def test_unknown_flag_is_rejected_not_ignored(self):
         args, extra = self.parse("--manifest", "m.json", "--cluster_file", "c.json", "--golden-node", "x")

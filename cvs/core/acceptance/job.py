@@ -14,6 +14,7 @@ that job, one at a time. It never cancels the job: the allocation belongs to the
 import getpass
 import json
 import os
+import re
 import shlex
 import sys
 import uuid
@@ -23,6 +24,8 @@ from cvs.core.scheduler import SCHEDULER_ENV_VAR, Scheduler, detect_scheduler
 from cvs.core.schedulers import slurm_job
 from cvs.core.schedulers.slurm_job import JobError
 
+_DURATION_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(min|h|d)\b')
+_DURATION_UNITS = {'min': 60, 'h': 3600, 'd': 86400}
 MARKER_NAME = '.cvs_accept_node_check'
 CLUSTER_FILE_NAME = 'job_cluster.json'
 OUTPUT_TAIL_LINES = 10
@@ -156,6 +159,36 @@ def parse_node_check(output, token, version):
         elif _one_line(theirs) != version:
             problems.append(f'{host} runs {_one_line(theirs) or "no cvs"}, not {version}')
     return answered, problems
+
+
+def parse_duration(text):
+    """Seconds from the start of a guide run time such as ``24 h (2-3 sets)`` or ``10 min``; None otherwise."""
+    match = _DURATION_RE.match(str(text or ''))
+    return float(match.group(1)) * _DURATION_UNITS[match.group(2)] if match else None
+
+
+def guide_minimum_seconds(plan):
+    """The guide's minimum run times of the planned suites: per run the longest of its requirements, added up."""
+    total = 0
+    for run in plan.suites:
+        times = [parse_duration(req.block.get('min_run_time')) for req in run.requirements]
+        total += max((t for t in times if t is not None), default=0)
+    return total
+
+
+def time_note(target, plan):
+    """``(message, short)``: the job's time left next to the guide's minimum run times, and whether it falls short.
+
+    The guide times are a guide's minimums, not what CVS takes, so a short job is a warning only.
+    """
+    left = target.job.time_left
+    minimum = guide_minimum_seconds(plan)
+    left_text = 'no time limit' if left is None else f'{slurm_job.format_seconds(left)} left'
+    message = (
+        f'Job {target.job_id}: {left_text}; the guide\'s minimum run times of the planned suites add up to '
+        f'{slurm_job.format_seconds(minimum)} (guide times, not CVS run times)'
+    )
+    return message, left is not None and minimum > left
 
 
 def open_job(job_id, cluster=None, golden_node=None):
