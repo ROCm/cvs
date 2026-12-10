@@ -265,7 +265,7 @@ When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``requ
 Version compatibility
 =====================
 
-``version_compatibility_check.json`` configures :ref:`version-compatibility-check`. Every field has a default. Drift always runs. The matrix check runs only when ``version_matrix_file`` is set; ``input/config_file/version_matrix/mi3xx.json`` and ``mi4xx.json`` are samples to copy and edit. The matrix check is also skipped when the matrix has no rows. The expected-values check runs only when ``expected_values_file`` is set. ``input/config_file/version_matrix/expected_values.json`` is the template for that file. A blank expected value is not checked. A key whose name starts with ``_`` in a version matrix or an expected-values file is an example or a comment and is ignored.
+``version_compatibility_check.json`` configures :ref:`version-compatibility-check`. Every field has a default. Drift always runs. The matrix check runs only when ``version_matrix_file`` is set; ``input/config_file/version_matrix/mi3xx.json`` and ``mi4xx.json`` are blank templates to copy and fill in; a template that is not filled in fails setup. The matrix check is also skipped when the matrix has no rows. The expected-values check runs only when ``expected_values_file`` is set. ``input/config_file/version_matrix/expected_values.json`` is the template for that file. A blank expected value is not checked. A key whose name starts with ``_`` in a version matrix or an expected-values file is an example or a comment and is ignored.
 
 .. dropdown:: ``version_compatibility_check.json``
 

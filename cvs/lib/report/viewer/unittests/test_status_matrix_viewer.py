@@ -58,6 +58,8 @@ class TestStatusMatrixViewer(unittest.TestCase):
             self.assertIn('id="f-node"', text)
             self.assertIn('id="f-group"', text)
             self.assertIn('class="sub unit-label"', text)
+            self.assertIn('status === "warn"', text)
+            self.assertIn(".chip-warn", text)
             self.assertIn('id="group-label"', text)
             self.assertIn("matrix.group_label", text)
             self.assertIn('id="f-metric"', text)
