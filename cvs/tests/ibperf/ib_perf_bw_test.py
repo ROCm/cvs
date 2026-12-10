@@ -9,11 +9,12 @@ import logging
 import re
 import json
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from cvs.lib import ibperf_lib, ibperf_reporting
+from cvs.lib import acceptance_profile, ibperf_acceptance, ibperf_lib, ibperf_reporting
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
 from cvs.lib.rdma_gid_lib import DEFAULT_GID_TYPE
 from cvs.tests.ibperf.conftest import close_orch, launch_containers, teardown_containers
@@ -44,6 +45,8 @@ def pytest_generate_tests(metafunc):
     if config_file and os.path.exists(config_file):
         with open(config_file) as fp:
             ibperf_config = json.load(fp).get('ibperf', {})
+    # The acceptance profile pins the test and path lists, so parametrize from the pinned values.
+    ibperf_config = acceptance_profile.apply_ibperf_profile(ibperf_config)
 
     if wants_bw:
         metafunc.parametrize('bw_test', ibperf_lib.configured_bw_tests(ibperf_config))
@@ -215,37 +218,64 @@ def _verify_enabled(config_dict):
     return re.search('True', config_dict.get('verify_bw', ''), re.I)
 
 
-def _run_perf_sweep(orch, perf_test, path_type, config_dict, setup, qp_counts, run, store, record, verify_size):
+def _sweep_plan(config_dict, perf_test, path_type, node_pairs):
+    """Yield ``(node_pairs, swapped)`` for each sweep: once normally, repeatedly under the acceptance profile.
+
+    The acceptance profile gives each test ``acceptance.test_duration_s`` split equally across its paths,
+    and swaps server and client roles halfway through each path.
+    """
+    if not acceptance_profile.is_acceptance(config_dict):
+        yield list(node_pairs), False
+        return
+    duration_s, _ = acceptance_profile.sweep_duration(
+        config_dict, key='test_duration_s', default=acceptance_profile.IBPERF_TEST_DURATION_S
+    )
+    slice_s = ibperf_acceptance.path_slice_s(duration_s, len(ibperf_lib.configured_path_types(config_dict)))
+    log.info('Acceptance profile: %s on %s repeats its sweep for %.0f s', perf_test, path_type, slice_s)
+    sweeps = 0
+    for pairs, swapped in ibperf_acceptance.time_boxed_pairs(slice_s, node_pairs, clock=time.monotonic):
+        sweeps += 1
+        yield pairs, swapped
+    log.info('Acceptance profile: %s on %s ran %d sweep(s)', perf_test, path_type, sweeps)
+
+
+def _run_perf_sweep(
+    orch, perf_test, path_type, config_dict, setup, qp_counts, node_pairs, run, store, record, verify_size
+):
     """Run the configured sweep of one perftest on one path and hand every result to the callbacks.
 
-    ``run(msg_size, qp_count, sweep_mode)`` returns one run's results, or ``{msg_size: results}`` in ``all``
-    mode, where ``msg_size`` is None because one run walks every size. ``store``, ``record`` and
-    ``verify_size`` take ``(msg_size, qp_count, results)``. Latency has no QP count, so it passes
-    ``qp_counts=[None]``.
+    ``run(msg_size, qp_count, sweep_mode, node_pairs)`` returns one run's results, or ``{msg_size: results}``
+    in ``all`` mode, where ``msg_size`` is None because one run walks every size. ``store(msg_size, qp_count,
+    results)`` returns the value to record, which under the acceptance profile combines every sweep so far.
+    ``record`` and ``verify_size`` take ``(msg_size, qp_count, results)``. Latency has no QP count, so it
+    passes ``qp_counts=[None]``.
     """
     sweep_mode = ibperf_lib.configured_sweep_mode(config_dict)
     verify = _verify_enabled(config_dict)
-    for msg_size in [None] if sweep_mode == 'all' else config_dict['msg_size_list']:
-        label = 'all message sizes' if msg_size is None else msg_size
-        for qp_count in qp_counts:
-            qp_label = '' if qp_count is None else f' and QP count {qp_count}'
-            start_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-            if setup.scan_dmesg:
-                orch.all.exec(
-                    f'echo "Starting Test {perf_test} {path_type} for {label}{qp_label}" | sudo -n tee /dev/kmsg',
-                    print_console=False,
-                )
-            result = run(msg_size, qp_count, sweep_mode)
-            by_size = result if sweep_mode == 'all' else {msg_size: result}
-            for size, per_node in by_size.items():
-                store(size, qp_count, per_node)
-                record(size, qp_count, per_node)
-            end_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
-            if setup.scan_dmesg:
-                verify_dmesg_for_errors(orch.all, start_time, end_time, till_end_flag=True)
-            if verify:
+    for sweep, (pairs, swapped) in enumerate(_sweep_plan(config_dict, perf_test, path_type, node_pairs)):
+        roles = ' roles swapped' if swapped else ''
+        log.info('%s on %s: sweep %d%s', perf_test, path_type, sweep, roles)
+        for msg_size in [None] if sweep_mode == 'all' else config_dict['msg_size_list']:
+            label = 'all message sizes' if msg_size is None else msg_size
+            for qp_count in qp_counts:
+                qp_label = '' if qp_count is None else f' and QP count {qp_count}'
+                start_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
+                if setup.scan_dmesg:
+                    orch.all.exec(
+                        f'echo "Starting Test {perf_test} {path_type} for {label}{qp_label} sweep {sweep}{roles}"'
+                        ' | sudo -n tee /dev/kmsg',
+                        print_console=False,
+                    )
+                result = run(msg_size, qp_count, sweep_mode, pairs)
+                by_size = result if sweep_mode == 'all' else {msg_size: result}
                 for size, per_node in by_size.items():
-                    verify_size(size, qp_count, per_node)
+                    record(size, qp_count, store(size, qp_count, per_node))
+                end_time = orch.all.exec('date +"%a %b %e %H:%M"', print_console=False)
+                if setup.scan_dmesg:
+                    verify_dmesg_for_errors(orch.all, start_time, end_time, till_end_flag=True)
+                if verify:
+                    for size, per_node in by_size.items():
+                        verify_size(size, qp_count, per_node)
 
 
 def test_ib_bw_perf(
@@ -256,7 +286,7 @@ def test_ib_bw_perf(
     setup = _perf_setup(orch, bw_test, config_dict, request, ibperf_variant_config)
     path_nodes = _path_nodes(setup.bck_nic_dict, path_type, node_pairing)
 
-    def run(msg_size, qp_count, sweep_mode):
+    def run(msg_size, qp_count, sweep_mode, pairs):
         return ibperf_lib.run_ib_perf_bw_test(
             orch,
             bw_test,
@@ -268,17 +298,20 @@ def test_ib_bw_perf(
             setup.gid_index,
             qp_count,
             int(config_dict['port_no']),
-            int(config_dict['duration']),
+            # -a walks every size with a fixed iteration count, so duration applies to list mode only.
+            int(config_dict['duration']) if sweep_mode == 'list' else None,
             rocm_path=setup.rocm_path,
             use_dmabuf=setup.use_dmabuf,
             hip_dev_dict=setup.hip_dev_dict,
-            node_pairs=node_pairing['pairs'],
+            node_pairs=pairs,
             path_type=path_type,
             sweep_mode=sweep_mode,
         )
 
     def store(size, qp_count, per_node):
-        results.setdefault(size, {})[qp_count] = per_node
+        by_qp = results.setdefault(size, {})
+        by_qp[qp_count] = ibperf_acceptance.keep_peak(by_qp.get(qp_count), per_node)
+        return by_qp[qp_count]
 
     def record(size, qp_count, per_node):
         ibperf_reporting.record_bw_results(
@@ -289,8 +322,31 @@ def test_ib_bw_perf(
         ibperf_lib.verify_expected_bw(bw_test, size, qp_count, per_node, config_dict.get('expected_results', {}))
 
     _run_perf_sweep(
-        orch, bw_test, path_type, config_dict, setup, config_dict['qp_count_list'], run, store, record, verify_size
+        orch,
+        bw_test,
+        path_type,
+        config_dict,
+        setup,
+        config_dict['qp_count_list'],
+        node_pairing['pairs'],
+        run,
+        store,
+        record,
+        verify_size,
     )
+    # Logged as each case ends, so an interrupted run keeps the peaks it already measured.
+    for qp_count in config_dict['qp_count_list']:
+        span = ibperf_acceptance.peak_range(results, qp_count)
+        if span:
+            log.info(
+                '%s on %s qp=%s: peak %.2f to %.2f Gbps across %d GPU instances',
+                bw_test,
+                path_type,
+                qp_count,
+                span[1],
+                span[2],
+                span[0],
+            )
     if _verify_enabled(config_dict) and bw_test == 'ib_write_bw':
         _gate_path_bars(orch, bw_test, path_type, config_dict, setup, results, cvs_results_dict, ibperf_variant_config)
 
@@ -308,7 +364,7 @@ def test_ib_lat_perf(
     setup = _perf_setup(orch, lat_test, config_dict, request, ibperf_variant_config)
     path_nodes = _path_nodes(setup.bck_nic_dict, path_type, node_pairing)
 
-    def run(msg_size, _qp_count, sweep_mode):
+    def run(msg_size, _qp_count, sweep_mode, pairs):
         return ibperf_lib.run_ib_perf_lat_test(
             orch,
             lat_test,
@@ -322,13 +378,14 @@ def test_ib_lat_perf(
             rocm_path=setup.rocm_path,
             use_dmabuf=setup.use_dmabuf,
             hip_dev_dict=setup.hip_dev_dict,
-            node_pairs=node_pairing['pairs'],
+            node_pairs=pairs,
             path_type=path_type,
             sweep_mode=sweep_mode,
         )
 
     def store(size, _qp_count, per_node):
         results[size] = per_node
+        return per_node
 
     def record(size, _qp_count, per_node):
         ibperf_reporting.record_lat_results(
@@ -338,7 +395,9 @@ def test_ib_lat_perf(
     def verify_size(size, _qp_count, per_node):
         ibperf_lib.verify_expected_lat(lat_test, size, per_node, config_dict.get('expected_results', {}))
 
-    _run_perf_sweep(orch, lat_test, path_type, config_dict, setup, [None], run, store, record, verify_size)
+    _run_perf_sweep(
+        orch, lat_test, path_type, config_dict, setup, [None], node_pairing['pairs'], run, store, record, verify_size
+    )
 
     log.debug('ib_lat_dict: %s', ib_lat_dict)
     for err in node_pairing['errors']:

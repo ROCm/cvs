@@ -4,12 +4,12 @@ The host check scripts, which can validate anything on host side like new model 
 
 # Host readiness checks
 
-Host readiness tests check that each node is configured for a GPU workload: `test_host_kernel_params`. They read the `host.kernel_params` section of the same `host_config.json`; a missing or disabled section skips its test, while a section set to `null` fails it. Probes are in `cvs/lib/platform/host_*.py`, and each test is wired through `_run_host_readiness` in `host_configs_cvs.py`.
+Host readiness tests check that each node is configured for a GPU workload: `test_host_kernel_params`, `test_host_os_tuning` and `test_host_persistent_env`. They read the `host.kernel_params`, `host.os_tuning` and `host.env` sections of the same `host_config.json`; a missing or disabled section skips its test, while a section set to `null` fails it. Probes are in `cvs/lib/platform/host_*.py`, and each test is wired through `_run_host_readiness` in `host_configs_cvs.py`.
 
 To run only these:
 
 ```
-cvs run host_configs_cvs test_host_kernel_params --cluster_file ~/cvs_workspace/cluster.json --config_file ~/cvs_workspace/platform/host_config.json --capture=tee-sys -vvv -s
+cvs run host_configs_cvs test_host_kernel_params test_host_os_tuning test_host_persistent_env --cluster_file ~/cvs_workspace/cluster.json --config_file ~/cvs_workspace/platform/host_config.json --capture=tee-sys -vvv -s
 ```
 
 For the fields and drift, see the platform pages under `docs/how-to/test-suites/burn-in-diag/platform.rst` and `docs/reference/configuration-files/burn-in-diag/platform.rst`.

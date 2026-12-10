@@ -200,10 +200,9 @@ Config Commands:
             self._copy_parser.print_help()
             sys.exit(2)
 
-        roots = config_files.find_config_roots()
-
         if args.all:
-            config_files.copy_all_configs(roots, args.output, force=args.force)
+            config_files.copy_all_configs(config_files.find_config_roots(), args.output, force=args.force)
             return
 
-        config_files.copy_single_config(roots, path, args.output, force=args.force)
+        roots, subpath, _ = self._scoped_roots(path)
+        config_files.copy_single_config(roots, subpath, args.output, force=args.force)

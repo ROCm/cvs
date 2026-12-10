@@ -907,8 +907,8 @@ class TestHostReadinessRecords(unittest.TestCase):
 
     def test_the_checks_follow_the_documented_column_order(self):
         self.assertEqual(
-            host_configs_rundeck.CHECK_IDS[-1:],
-            ('host_kernel_params',),
+            host_configs_rundeck.CHECK_IDS[-3:],
+            ('host_kernel_params', 'host_os_tuning', 'host_persistent_env'),
         )
 
     def test_clean_pass(self):
