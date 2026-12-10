@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import importlib.resources as resources
@@ -6,8 +7,17 @@ import pytest
 from io import StringIO
 import contextlib
 
-from .base import SubcommandPlugin
+import yaml
+
+from . import config_files
+from .base import SubcommandPlugin, parse_selector
+from cvs.core.feature.suite_metadata import KINDS, SKIP_DIRS, MetadataError, SuiteMetadata
 from cvs.extension import ExtensionConfig, CORE_PKG_NAME, CORE_TESTS_DIR
+
+
+OUTPUT_FORMATS = ("wide", "json", "yaml")
+SCHEDULER_ALIASES = {"k8s": "kubernetes", "baremetal": "bare_metal"}
+SELECTOR_KEYS = ("platform", "scheduler")
 
 
 class ListPlugin(SubcommandPlugin):
@@ -21,35 +31,13 @@ class ListPlugin(SubcommandPlugin):
         via extension.ini configuration.
         """
         test_map = {}
-        config = ExtensionConfig()
-
-        # Collect all test directories: core + extensions
-        all_tests_dirs = []
-
-        # Core CVS tests directory
-        base_dir = os.path.dirname(os.path.dirname(__file__))
-        cvs_tests_dir = os.path.join(base_dir, CORE_TESTS_DIR)
-        if os.path.exists(cvs_tests_dir):
-            # For core CVS, convert path to module path
-            cvs_tests_path = f"{CORE_PKG_NAME}.{CORE_TESTS_DIR}"
-            all_tests_dirs.append((CORE_PKG_NAME, cvs_tests_path, cvs_tests_dir))
-
-        # Extension tests directories - get_tests_dirs now returns tuples (module_path, abs_path)
-        for module_path, abs_path in config.get_tests_dirs():
-            if os.path.exists(abs_path):
-                all_tests_dirs.append((config.get_package_name(), module_path, abs_path))
-
-        # Directories that hold suite-adjacent files, not runnable test suites.
-        # Pruned from the walk so e.g. tests/anc/resources/validate_exe_paths.py
-        # or a suite's unittests/ do not show up as suites in `cvs list`.
-        skip_dirs = {"resources", "unittests", "__pycache__"}
 
         # Discover tests from all directories
-        for pkg_name, tests_path, tests_dir in all_tests_dirs:
+        for pkg_name, tests_path, tests_dir in ListPlugin.get_tests_dirs():
             test_map[pkg_name] = {}
             for root, dirs, files in os.walk(tests_dir):
                 # Prune non-suite dirs in place so os.walk skips descending them.
-                dirs[:] = [d for d in dirs if d not in skip_dirs]
+                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
                 for file in files:
                     # Skip pytest infra (conftest.py) and private helpers
                     # (e.g. _shared.py): they are not selectable suites.
@@ -67,6 +55,52 @@ class ListPlugin(SubcommandPlugin):
                         test_map[pkg_name][test_name] = module_path
 
         return test_map
+
+    @staticmethod
+    def get_tests_dirs():
+        """(package_name, tests_module_path, tests_dir) for core CVS first, then each extension tests dir."""
+        config = ExtensionConfig()
+
+        # Collect all test directories: core + extensions
+        all_tests_dirs = []
+
+        # Core CVS tests directory
+        base_dir = os.path.dirname(os.path.dirname(__file__))
+        cvs_tests_dir = os.path.join(base_dir, CORE_TESTS_DIR)
+        if os.path.exists(cvs_tests_dir):
+            # For core CVS, convert path to module path
+            cvs_tests_path = f"{CORE_PKG_NAME}.{CORE_TESTS_DIR}"
+            all_tests_dirs.append((CORE_PKG_NAME, cvs_tests_path, cvs_tests_dir))
+
+        # Extension tests directories - get_tests_dirs now returns tuples (module_path, abs_path)
+        for module_path, abs_path in config.get_tests_dirs():
+            if os.path.exists(abs_path):
+                all_tests_dirs.append((config.get_package_name(), module_path, abs_path))
+        return all_tests_dirs
+
+    def _suite_places(self):
+        """suite -> (package, category, module_path, suite_dir); category is the suite's dir under tests/."""
+        tests_dirs = self.get_tests_dirs()
+        places = {}
+        for pkg_name, tests in self.test_map.items():
+            for suite, module_path in tests.items():
+                for _, tests_path, tests_dir in tests_dirs:
+                    if module_path.startswith(tests_path + "."):
+                        parts = module_path[len(tests_path) + 1 :].split(".")[:-1]
+                        places[suite] = (pkg_name, "/".join(parts) or ".", module_path, os.path.join(tests_dir, *parts))
+                        break
+        return places
+
+    def _load_metadata(self, places):
+        tests_dirs = [tests_dir for _, _, tests_dir in self.get_tests_dirs()]
+        config_dirs = [
+            root for root in config_files.find_config_roots() if config_files.root_name(root) == "config_file"
+        ]
+        try:
+            return SuiteMetadata.load(tests_dirs, config_dirs, {suite: place[3] for suite, place in places.items()})
+        except MetadataError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
 
     @staticmethod
     def get_test_file(module_path):
@@ -115,9 +149,15 @@ class ListPlugin(SubcommandPlugin):
             if path:
                 print(f"Warning: {flag} is ignored unless a suite is named; ignoring '{path}'.", file=sys.stderr)
 
-    def list_tests(self, test_name=None, cluster_file=None, config_file=None):
+    @staticmethod
+    def _warn_selector_ignored(selector):
+        if selector:
+            print(f"Warning: --selector is ignored when a suite is named; ignoring '{selector}'.", file=sys.stderr)
+
+    def list_tests(self, test_name=None, cluster_file=None, config_file=None, selector=None, output_format=None):
         if test_name:
             self._require_existing_files(cluster_file, config_file)
+            self._warn_selector_ignored(selector)
             # List specific tests within a test file
             module_path = self._find_test(test_name)
             if not module_path:
@@ -156,6 +196,15 @@ class ListPlugin(SubcommandPlugin):
                     _file_path, base, param = m.groups()
                     display = base + (param or "")
                     test_rows.append(display)
+            if output_format:
+                places = self._suite_places()
+                metadata = self._load_metadata(places)
+                row = self._suite_row(test_name, places[test_name], metadata.resolve(test_name))
+                if output_format != "wide":
+                    row["tests"] = sorted(set(test_rows))
+                    self._dump({"suites": [row]}, output_format)
+                    return
+                self._print_table([row], metadata)
             print(f"\nAvailable tests in {test_name}:")
             print("-" * 80)
             if test_rows:
@@ -166,35 +215,132 @@ class ListPlugin(SubcommandPlugin):
                 print(output)
         else:
             self._warn_files_ignored(cluster_file, config_file)
-            # List all test files, categorized by package and module path
-            print("\nAvailable Tests")
-            print("=" * 80)
+            if not (selector or output_format):
+                self._print_suites(self.test_map)
+                return
+            self._list_with_metadata(selector, output_format)
 
-            for pkg_name in sorted(self.test_map.keys()):
-                print(f"\nPackage: {pkg_name}")
-                print("-" * 80)
+    def _list_with_metadata(self, selector, output_format):
+        hidden = {}
+        try:
+            selected = parse_selector(selector, SELECTOR_KEYS) if selector else {}
+            platform = selected.get("platform")
+            scheduler = SCHEDULER_ALIASES.get(selected.get("scheduler"), selected.get("scheduler"))
+            places = self._suite_places()
+            metadata = self._load_metadata(places)
+            if platform or scheduler:
+                visible, hidden = metadata.visible_suites(platform, scheduler)
+                parts = {
+                    suite: dict(zip(KINDS, metadata.allowed_parts(suite, platform, scheduler))) for suite in visible
+                }
+            else:
+                parts = {suite: metadata.resolve(suite) for suite in places}
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        rows = sorted(
+            (self._suite_row(suite, places[suite], parts[suite]) for suite in parts),
+            key=lambda row: (row["package"], row["category"], row["name"]),
+        )
+        if output_format is None:
+            self._print_suites(
+                {
+                    pkg: {s: m for s, m in tests.items() if s in parts}
+                    for pkg, tests in self.test_map.items()
+                    if any(s in parts for s in tests)
+                }
+            )
+        elif output_format == "wide":
+            if rows:
+                self._print_table(rows, metadata)
+            else:
+                print("No test suites match the filters.", file=sys.stderr)
+        else:
+            self._dump({"suites": rows}, output_format)
+        if hidden:
+            print(self._hidden_hint(hidden), file=sys.stderr)
 
-                # Group tests by their parent module path
-                grouped_tests = {}
-                for test_name, module_path in self.test_map[pkg_name].items():
-                    # Extract parent module (everything except the last part)
-                    parent_module = ".".join(module_path.split(".")[:-1])
-                    if parent_module not in grouped_tests:
-                        grouped_tests[parent_module] = []
-                    grouped_tests[parent_module].append(test_name)
+    @staticmethod
+    def _suite_row(suite, place, parts):
+        pkg_name, category, module_path, _ = place
+        row = {"name": suite, "package": pkg_name, "category": category, "module": module_path}
+        for kind in KINDS:
+            row[kind] = {name: status for name, (status, _) in parts[kind].items()}
+        return row
 
-                # Display grouped tests
-                for parent_module in sorted(grouped_tests.keys()):
-                    test_count = len(grouped_tests[parent_module])
-                    test_word = "test suite" if test_count == 1 else "test suites"
-                    print(f"\n  {parent_module} ({test_count} {test_word})")
-                    for test_name in sorted(grouped_tests[parent_module]):
-                        print(f"    • {test_name}")
+    @staticmethod
+    def _print_table(rows, metadata):
+        def names(statuses, known):
+            # Every known name present means no filter on this part, so supported names fold into "all".
+            if list(statuses) == known and "supported" in statuses.values():
+                return ",".join(["all"] + [f"{n}({s})" for n, s in statuses.items() if s != "supported"])
+            return ",".join(n if s == "supported" else f"{n}({s})" for n, s in statuses.items())
 
-            # Print summary
-            total_tests = sum(len(tests) for tests in self.test_map.values())
-            print(f"\n{'=' * 80}")
-            print(f"Total: {total_tests} test suites across {len(self.test_map)} package(s)\n")
+        table = [("PACKAGE", "CATEGORY", "SUITE", "PLATFORMS", "SCHEDULERS")]
+        table += [
+            (
+                r["package"],
+                r["category"],
+                r["name"],
+                names(r["platforms"], metadata.platforms),
+                names(r["schedulers"], metadata.schedulers),
+            )
+            for r in rows
+        ]
+        widths = [max(len(line[i]) for line in table) for i in range(len(table[0]))]
+        for line in table:
+            print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
+
+    @staticmethod
+    def _dump(data, output_format):
+        if output_format == "json":
+            print(json.dumps(data, indent=2))
+        else:
+            print(yaml.safe_dump(data, sort_keys=False), end="")
+
+    @staticmethod
+    def _hidden_hint(hidden):
+        groups = {}
+        for switches in hidden.values():
+            key = " ".join(f"{switch}=1" for switch in switches)
+            groups[key] = groups.get(key, 0) + 1
+        count = len(hidden)
+        noun = "suite" if count == 1 else "suites"
+        if len(groups) == 1:
+            return f"{count} {noun} hidden; set {next(iter(groups))} to show {'it' if count == 1 else 'them'}"
+        return f"{count} {noun} hidden; set " + ", ".join(f"{key} to show {n}" for key, n in groups.items())
+
+    @staticmethod
+    def _print_suites(test_map):
+        # List all test files, categorized by package and module path
+        print("\nAvailable Tests")
+        print("=" * 80)
+
+        for pkg_name in sorted(test_map.keys()):
+            print(f"\nPackage: {pkg_name}")
+            print("-" * 80)
+
+            # Group tests by their parent module path
+            grouped_tests = {}
+            for test_name, module_path in test_map[pkg_name].items():
+                # Extract parent module (everything except the last part)
+                parent_module = ".".join(module_path.split(".")[:-1])
+                if parent_module not in grouped_tests:
+                    grouped_tests[parent_module] = []
+                grouped_tests[parent_module].append(test_name)
+
+            # Display grouped tests
+            for parent_module in sorted(grouped_tests.keys()):
+                test_count = len(grouped_tests[parent_module])
+                test_word = "test suite" if test_count == 1 else "test suites"
+                print(f"\n  {parent_module} ({test_count} {test_word})")
+                for test_name in sorted(grouped_tests[parent_module]):
+                    print(f"    • {test_name}")
+
+        # Print summary
+        total_tests = sum(len(tests) for tests in test_map.values())
+        print(f"\n{'=' * 80}")
+        print(f"Total: {total_tests} test suites across {len(test_map)} package(s)\n")
 
     def get_name(self):
         return "list"
@@ -204,6 +350,18 @@ class ListPlugin(SubcommandPlugin):
         parser.add_argument("test", nargs="?", help="Optional: specific test file to list tests from")
         parser.add_argument("--cluster_file", dest="cluster_file", help="Optional: cluster file for test collection")
         parser.add_argument("--config_file", dest="config_file", help="Optional: config file for test collection")
+        parser.add_argument(
+            "-l",
+            "--selector",
+            help="Only suites allowed there: platform=<gpu>,scheduler=<name>, e.g. platform=mi355x,scheduler=k8s",
+        )
+        parser.add_argument(
+            "-o",
+            "--output-format",
+            dest="output_format",
+            choices=OUTPUT_FORMATS,
+            help="Show statuses: wide, json or yaml",
+        )
         parser.set_defaults(_plugin=self)
         return parser
 
@@ -211,7 +369,17 @@ class ListPlugin(SubcommandPlugin):
         return """
 List Commands:
   cvs list                           List all available test files
-  cvs list agfhc_cvs                 List all tests in agfhc_cvs"""
+  cvs list agfhc_cvs                 List all tests in agfhc_cvs
+  cvs list -o wide                   Every suite with its platform and scheduler support
+  cvs list -l platform=mi355x        Only suites allowed on MI355X (CVS_BETA=1 / CVS_PREVIEW=1 add more)
+  cvs list -l scheduler=slurm -o json
+                                     Suites allowed on Slurm, as JSON"""
 
     def run(self, args):
-        self.list_tests(args.test, cluster_file=args.cluster_file, config_file=args.config_file)
+        self.list_tests(
+            args.test,
+            cluster_file=args.cluster_file,
+            config_file=args.config_file,
+            selector=args.selector,
+            output_format=args.output_format,
+        )

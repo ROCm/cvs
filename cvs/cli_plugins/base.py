@@ -50,6 +50,25 @@ def warn_if_not_supported(plugin, parent):
         print(f"{parent} {plugin.get_name()} is a {status} command ({STATUSES[status]}).", file=sys.stderr)
 
 
+def parse_selector(text, keys):
+    """Parse a kubectl-style selector, ``key=value[,key=value]``, into a dict.
+
+    Values are lower-cased. Raises ValueError for a malformed term, an empty
+    value, a repeated key or a key not in ``keys``.
+    """
+    selected = {}
+    for term in (text or "").split(","):
+        key, sep, value = (part.strip() for part in term.partition("="))
+        if not sep or not key or not value:
+            raise ValueError(f"--selector: expected key=value, got {term.strip()!r}")
+        if key not in keys:
+            raise ValueError(f"--selector: unknown key {key!r}; keys: {', '.join(keys)}")
+        if key in selected:
+            raise ValueError(f"--selector: {key} given twice")
+        selected[key] = value.lower()
+    return selected
+
+
 class SubcommandPlugin(CliStatusMixin):
     """Base class for CLI subcommand plugins."""
 
