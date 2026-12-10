@@ -265,7 +265,7 @@ class TestPreReleaseConfigs(_Case):
 
 
 class TestShippedConfigs(unittest.TestCase):
-    def test_every_shipped_config_loads_in_its_mode_with_one_warning(self):
+    def test_every_shipped_config_loads_in_its_mode_with_no_old_key(self):
         config_dir = Path(__file__).resolve().parents[4] / "input" / "config_file" / "inference" / "sglang"
         configs = sorted(path for path in config_dir.glob("*.json") if not path.name.endswith("threshold.json"))
         self.assertEqual(len(configs), 24)
@@ -277,7 +277,7 @@ class TestShippedConfigs(unittest.TestCase):
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
                     loaded = loader.load_variant(write_filled_config(path, tmp), CLUSTER, mode)
-                self.assertEqual(len([w for w in caught if issubclass(w.category, FutureWarning)]), 1)
+                self.assertEqual([str(w.message) for w in caught if issubclass(w.category, FutureWarning)], [])
                 self.assertEqual(loader.resolve_old_sglang_keys(json.loads(path.read_text()), mode)[1], None)
                 self.assertEqual(loaded.server_params.ep, "v4_flash_distributed" in path.name)
                 if mode == "disaggregated":
@@ -285,6 +285,17 @@ class TestShippedConfigs(unittest.TestCase):
                     self.assertEqual(loaded.server_params.kv_transfer_backend, named)
                     backend_flags = [f for f in _flags(loaded) if "transfer-backend" in f]
                     self.assertEqual(backend_flags, [f"--disaggregation-transfer-backend {named}"])
+                accuracy = loaded.thresholds.accuracy
+                self.assertEqual(sorted(accuracy.lm_eval), sorted(task.id for task in loaded.accuracy.lm_eval.tasks))
+                for task_id, cell in accuracy.lm_eval.items():
+                    self.assertEqual(list(cell), [sglang_common.LM_EVAL_SPECS[task_id]["default_metric_key"]])
+                self.assertEqual(list(accuracy.custom_eval), ["niah_isl131072_osl1024"])
+                self.assertEqual(list(accuracy.custom_eval["niah_isl131072_osl1024"]), ["pass_rate"])
+                self.assertEqual(sorted(set(loaded.sweeps) - set(loaded.thresholds.cells)), [])
+                # The loader fills unlisted metrics as info, so the shipped kinds are read from the file.
+                shipped = json.loads((config_dir / loaded.threshold_json).read_text())
+                specs = [spec for key, cell in shipped.items() if key.startswith("ISL=") for spec in cell.values()]
+                self.assertTrue(specs and all(spec["kind"] in ("min", "max") for spec in specs))
 
 
 class TestOldKeys(_Case):
