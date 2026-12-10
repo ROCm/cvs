@@ -1,6 +1,7 @@
 {
   "_comment": "Qwen3.5-397B-A17B-FP8 thresholds for MI30X SGLang single, distributed and disaggregated runs. The distributed cells copy the matching single-node bars. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64. The accuracy.custom_eval NIAH bar (niah_isl131072_osl1024) runs only for a disaggregated config whose accuracy.custom_eval lists an entry with that id; no shipped config does.",
-  "_comment_metrics": "Each metric has a kind and a value: min is a floor, max is a ceiling, and info records without gating. Latency metrics (_ms) take max and the others min, or either takes info; accuracy bars take min. Units: _ms metrics are milliseconds, output_throughput is tokens per second, and mfu and success_rate are fractions.",
+  "_comment_kind": "min is a floor, max a ceiling, info records only; _ms metrics take max.",
+  "_comment_units": "_ms is milliseconds, output_throughput tokens per second, mfu and success_rate fractions.",
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=4": {
     "output_throughput": {
       "kind": "min",

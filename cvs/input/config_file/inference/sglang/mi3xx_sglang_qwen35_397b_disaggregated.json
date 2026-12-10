@@ -1,6 +1,6 @@
 {
   "_comment": "SGLang disaggregated Qwen3.5-397B-A17B-FP8 workload.",
-  "_comment_gpu": "The thresholds this config names are for MI30X GPUs (MI300X or MI325X); the run card shows the GPU type CVS detects.",
+  "_comment_gpu": "Thresholds here are for MI30X GPUs (MI300X or MI325X); the run card shows the detected GPU.",
   "hf_id": "Qwen/Qwen3.5-397B-A17B-FP8",
   "enforce_thresholds": false,
   "threshold_json": "mi325_sglang_qwen35_397b_threshold.json",
@@ -15,12 +15,16 @@
     "name": "sglang_container",
     "_image_example": "rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120",
     "image": "<changeme>",
-    "_comment_rdma_hca": "NCCL_IB_HCA lists the RDMA devices NCCL uses between nodes, as verbs device names from ibv_devinfo -l; every name must exist on every node.",
-    "_comment_socket_interfaces": "NCCL_SOCKET_IFNAME is the interface NCCL uses for bootstrap traffic; GLOO_SOCKET_IFNAME is the interface Gloo uses; both must be reachable from every node; the multinode env scripts set GLOO_TCP_IFNAME from GLOO_SOCKET_IFNAME.",
-    "_comment_gid_index": "NCCL_IB_GID_INDEX is the RoCE GID index NCCL uses on the RDMA devices; show_gids lists the RoCE v2 entry.",
-    "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO).",
-    "_comment_aiter": "SGLANG_USE_AITER turns the ROCm AITER kernels on.",
-    "_comment_env_other": "AMDGCN_USE_BUFFER_OPS makes Triton kernels use AMD buffer load and store instructions; ROCM_QUICK_REDUCE_QUANTIZATION sets the quantization of the quick tensor-parallel all-reduce; GPU_ARCHS names the GPU architecture that kernels build for.",
+    "_comment_NCCL_IB_HCA": "RDMA devices NCCL uses between nodes (ibv_devinfo -l); each must exist on every node.",
+    "_comment_NCCL_SOCKET_IFNAME": "Interface NCCL uses for bootstrap traffic; must be reachable from every node.",
+    "_comment_GLOO_SOCKET_IFNAME": "Interface Gloo uses; must be reachable from every node.",
+    "_comment_GLOO_TCP_IFNAME": "The multinode env scripts set this from GLOO_SOCKET_IFNAME.",
+    "_comment_NCCL_IB_GID_INDEX": "RoCE GID index NCCL uses on the RDMA devices; show_gids lists RoCE v2 entries.",
+    "_comment_NCCL_DEBUG": "NCCL log verbosity: ERROR, WARN or INFO.",
+    "_comment_SGLANG_USE_AITER": "Turns the ROCm AITER kernels on.",
+    "_comment_AMDGCN_USE_BUFFER_OPS": "Makes Triton kernels use AMD buffer load and store instructions.",
+    "_comment_ROCM_QUICK_REDUCE_QUANTIZATION": "Quantization of the quick tensor-parallel all-reduce.",
+    "_comment_GPU_ARCHS": "GPU architecture that kernels build for.",
     "env": {
       "NCCL_IB_HCA": "<changeme>",
       "NCCL_SOCKET_IFNAME": "<changeme>",
@@ -69,18 +73,24 @@
   "server_params": {
     "_comment": "Set kv_transfer_backend to mooncake to use SGLang's default Mooncake KV transfer instead of MoRI.",
     "model": "/root/models/Qwen3.5-397B-A17B-FP8",
-    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; pp is the pipeline-parallel size, the stages the layers are split into; nnodes is the total hosts, split evenly between prefill and decode; port is the HTTP port of the proxy router the client sends requests to.",
+    "_comment_tp": "Tensor-parallel size: the GPUs that share each layer.",
     "tp": 8,
+    "_comment_pp": "Pipeline-parallel size: the stages the layers are split into.",
     "pp": 1,
+    "_comment_port": "HTTP port of the proxy router the client calls.",
     "port": 8000,
     "master_port": 40001,
+    "_comment_nnodes": "Total hosts, split evenly between prefill and decode.",
     "nnodes": 2,
-    "_comment_engine_args": "engine_args pass straight to sglang.launch_server as flags: attention_backend picks the attention kernels; mem_fraction_static is the fraction of GPU memory for weights and KV cache; log_level is the server log level.",
+    "_comment_attention_backend": "Attention kernels sglang.launch_server uses.",
+    "_comment_mem_fraction_static": "Fraction of GPU memory for weights and KV cache.",
+    "_comment_log_level": "Server log level.",
     "engine_args": {
       "attention_backend": "aiter",
       "mem_fraction_static": 0.5,
       "log_level": "info"
     },
+    "_comment_kv_transfer_backend": "How prefill sends the KV cache to decode: mooncake, mori or nixl.",
     "kv_transfer_backend": "mori",
     "_long_context_example": {
       "max_model_length": 163840,
@@ -90,9 +100,10 @@
       }
     }
   },
-  "_comment_load": "num_prompts is the requests sent per cell; random_range_ratio is the shortest prompt as a fraction of ISL and OSL, so 1.0 keeps every prompt at exactly ISL input and OSL output tokens.",
   "benchmark_params": {
+    "_comment_num_prompts": "Requests sent per cell.",
     "num_prompts": 25,
+    "_comment_random_range_ratio": "Shortest prompt as a fraction of ISL and OSL; 1.0 keeps exact lengths.",
     "random_range_ratio": 0.5
   },
   "timeouts": {
@@ -154,8 +165,9 @@
     ]
   },
   "sglang": {
-    "_comment": "model_num_params and peak_gpu_tflops feed the mfu metric (model FLOPs utilization).",
+    "_comment_model_num_params": "Parameter count the mfu metric uses.",
     "model_num_params": 17000000000,
+    "_comment_peak_gpu_tflops": "Peak GPU TFLOPS the mfu metric divides by.",
     "peak_gpu_tflops": 2615
   }
 }
