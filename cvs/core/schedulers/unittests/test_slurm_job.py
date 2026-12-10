@@ -224,5 +224,30 @@ class TestStepCommand(unittest.TestCase):
         )
 
 
+class TestSteps(SlurmCase):
+    SQUEUE_S = '4813.extern|extern\n4813.batch|batch\n4813.3|cvs-accept:rvs_cvs\n4813.4|cvs-accept:rccl_perf\n'
+
+    def test_running_step_by_name(self):
+        fake = self.slurm(FakeSlurm(squeue=self.SQUEUE_S))
+        self.assertEqual(sj.running_step('4813', 'rccl_perf'), '4813.4')
+        self.assertIsNone(sj.running_step('4813', 'host_configs_cvs'))
+        self.assertEqual(fake.calls[0], ['squeue', '-s', '-h', '-j', '4813', '-o', '%i|%j'])
+
+    def test_cancel_one_step_never_the_job(self):
+        calls = []
+
+        def scancel(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        self.slurm(scancel, have=('scancel',))
+        sj.cancel_step('4813.4')
+        self.assertEqual(calls, [['scancel', '4813.4']])
+        for job_only in ('4813', '4813.', '.4', ''):
+            with self.subTest(step_id=job_only), self.assertRaises(sj.JobError):
+                sj.cancel_step(job_only)
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

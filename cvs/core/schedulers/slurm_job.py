@@ -169,3 +169,21 @@ def step_environment(environ):
     allocation's defaults; a step that inherits them can start the wrong number of tasks.
     """
     return {key: value for key, value in environ.items() if not key.startswith('SLURM_') or key in KEEP_SLURM_VARS}
+
+
+def running_step(job_id, name):
+    """The ``<job>.<step>`` ID of the running step named ``cvs-accept:<name>``, or None."""
+    wanted = step_name(name)
+    for line in query('squeue', '-s', '-h', '-j', str(job_id), '-o', '%i|%j').splitlines():
+        step_id, _, step = line.strip().partition('|')
+        if step == wanted:
+            return step_id
+    return None
+
+
+def cancel_step(step_id):
+    """Cancel one step. A bare job ID is refused: the allocation belongs to the operator."""
+    job, dot, step = str(step_id).partition('.')
+    if not (job and dot and step):
+        raise JobError(f'{step_id!r} is not a <job>.<step> ID; cvs accept never cancels the job')
+    query('scancel', str(step_id))
