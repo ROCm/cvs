@@ -12,6 +12,11 @@
   },
   "container": {
     "_comment": "Container definition and static environment inherited by server and benchmark commands.",
+    "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO); NCCL_DEBUG_SUBSYS picks the subsystems it logs; NCCL_DEBUG_FILE writes that log to a file; NCCL_TOPO_DUMP_FILE writes the topology NCCL detected.",
+    "_comment_aiter": "VLLM_ROCM_USE_AITER turns the ROCm AITER kernels on or off, and each VLLM_ROCM_USE_AITER_* flag turns one kernel family on or off. Keep the values of the file you copied unless your image needs others.",
+    "_comment_threads": "OMP_NUM_THREADS, MKL_NUM_THREADS, OPENBLAS_NUM_THREADS, NUMEXPR_NUM_THREADS, VECLIB_MAXIMUM_THREADS cap the CPU threads each process uses.",
+    "_comment_caches": "AITER_JIT_DIR, TRITON_CACHE_DIR, VLLM_CACHE_ROOT, XDG_CACHE_HOME hold compiled kernels and caches; point them at storage the container can write.",
+    "_comment_env_other": "VLLM_ENGINE_READY_TIMEOUT_S is the seconds vLLM waits for its engine to start; VLLM_PORT is the base port vLLM uses for its internal communication; VLLM_LOG_STATS_INTERVAL is the seconds between vLLM stats log lines; HIP_VISIBLE_DEVICES limits the GPUs the server sees; PYTHONFAULTHANDLER prints Python tracebacks when a process crashes; HSA_DISABLE_COREDUMP_ON_EXCEPTION skips the core dump on a GPU exception.",
     "lifetime": "per_run",
     "name": "vllm_deepseek-v4-flash_fp8_single_mi455x",
     "image": "rocm/vllm-dev:nightly_455_wip__torch__1002_b296",
@@ -59,6 +64,8 @@
   },
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
+    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; port is the HTTP port the client sends requests to; master_port is the torch distributed port on the head node.",
+    "_comment_engine_args": "trust_remote_code runs the model repository's own code; max_num_seqs caps the sequences batched in one step; gpu_memory_utilization is the fraction of GPU memory vLLM may use; no_enable_prefix_caching turns prefix caching off; kv_cache_dtype is the KV-cache data type.",
     "model": "<changeme>",
     "tp": 4,
     "port": 8947,
@@ -74,6 +81,7 @@
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "_comment_load": "num_prompts is the requests sent per cell; request_rate inf sends every request at once, bounded by the cell's concurrency; random_range_ratio 0.0 keeps every prompt at exactly ISL input and OSL output tokens; seed fixes the random prompts so cells are repeatable.",
     "num_prompts": 750,
     "random_range_ratio": 0.0,
     "seed": 1234,

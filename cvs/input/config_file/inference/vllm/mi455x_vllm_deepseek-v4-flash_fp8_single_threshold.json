@@ -1,4 +1,5 @@
 {
+  "_comment_metrics": "Each metric has a kind and a value: min is a floor, max is a ceiling, and info records without gating. A metric's kind must be its own direction or info. Units: _ms metrics are milliseconds, _mb metrics MB, _pct metrics percent, model_load_s seconds, output_throughput and total_token_throughput tokens per second, success_rate a fraction of requests and failed a request count.",
   "ISL=1024,OSL=256,TP=4,PP=1,CONC=64": {
     "failed": {
       "kind": "max",

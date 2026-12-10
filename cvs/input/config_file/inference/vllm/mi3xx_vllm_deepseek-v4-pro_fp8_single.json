@@ -12,6 +12,8 @@
   },
   "container": {
     "_comment": "Container definition and static environment inherited by server, benchmark, and accuracy commands.",
+    "_comment_aiter": "VLLM_ROCM_USE_AITER turns the ROCm AITER kernels on or off, and each VLLM_ROCM_USE_AITER_* flag turns one kernel family on or off. Keep the values of the file you copied unless your image needs others.",
+    "_comment_env_other": "GPU_ARCHS names the GPU architecture that kernels build for.",
     "lifetime": "per_run",
     "name": "vllm_deepseek-v4-pro_fp8_single_mi325x",
     "image": "<changeme>",
@@ -53,6 +55,8 @@
   },
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
+    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; pp is the pipeline-parallel size, the stages the layers are split into; port is the HTTP port the client sends requests to; master_port is the torch distributed port on the head node.",
+    "_comment_engine_args": "trust_remote_code runs the model repository's own code; kv_cache_dtype is the KV-cache data type.",
     "model": "<changeme>",
     "tp": 8,
     "pp": 1,
@@ -65,6 +69,7 @@
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "_comment_load": "num_prompts is the requests sent per cell; request_rate inf sends every request at once, bounded by the cell's concurrency; burstiness 1.0 gives Poisson arrivals when request_rate is finite; random_range_ratio 0.0 keeps every prompt at exactly ISL input and OSL output tokens; random_prefix_len is the shared prefix tokens added to each prompt; seed fixes the random prompts so cells are repeatable; tokenizer_mode picks the client's tokenizer implementation.",
     "num_prompts": 320,
     "random_range_ratio": 0.0,
     "seed": 0,

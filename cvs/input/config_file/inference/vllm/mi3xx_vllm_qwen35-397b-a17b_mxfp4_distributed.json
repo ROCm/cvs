@@ -17,6 +17,9 @@
     "image": "<changeme>",
     "_comment_socket_interfaces": "NCCL_SOCKET_IFNAME should be the Linux netdev associated with the selected RNICs; GLOO_SOCKET_IFNAME and TP_SOCKET_IFNAME generally use the frontend or control-plane NIC.",
     "_comment_gid_index": "Set NCCL_IB_GID_INDEX to the RoCE/IB GID index available on every selected HCA and node; inspect show_gids or ibv_devinfo -v inside the container and choose the matching fabric entry.",
+    "_comment_rdma_hca": "NCCL_IB_HCA lists the RDMA devices NCCL uses between nodes. The shipped value is an example; replace it with your cluster's HCA names, as the RDMA network settings section of the configuration reference explains.",
+    "_comment_nccl_debug": "NCCL_DEBUG sets NCCL log verbosity (ERROR, WARN or INFO).",
+    "_comment_aiter": "VLLM_ROCM_USE_AITER turns the ROCm AITER kernels on or off, and each VLLM_ROCM_USE_AITER_* flag turns one kernel family on or off. Keep the values of the file you copied unless your image needs others.",
     "env": {
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
       "NCCL_SOCKET_IFNAME": "<changeme>",
@@ -62,6 +65,8 @@
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
     "_comment_context": "max_model_length covers the fixed ISL plus OSL with eight tokens of padding; update it when changing the sweep lengths.",
+    "_comment_parallelism": "tp is the tensor-parallel size, the GPUs that share each layer; pp is the pipeline-parallel size, the stages the layers are split into; port is the HTTP port the client sends requests to; master_port is the torch distributed port on the head node.",
+    "_comment_engine_args": "trust_remote_code runs the model repository's own code; max_num_seqs caps the sequences batched in one step; gpu_memory_utilization is the fraction of GPU memory vLLM may use; language_model_only loads only the text model of a multimodal checkpoint; moe_backend picks the mixture-of-experts kernels.",
     "model": "<changeme>",
     "tp": 8,
     "pp": 2,
@@ -78,6 +83,7 @@
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "_comment_load": "num_prompts is the requests sent per cell; request_rate inf sends every request at once, bounded by the cell's concurrency; burstiness 1.0 gives Poisson arrivals when request_rate is finite; random_range_ratio 0.0 keeps every prompt at exactly ISL input and OSL output tokens; random_prefix_len is the shared prefix tokens added to each prompt; seed fixes the random prompts so cells are repeatable; tokenizer_mode picks the client's tokenizer implementation.",
     "num_prompts": 256,
     "random_range_ratio": 0.0,
     "seed": 0,
