@@ -693,7 +693,21 @@ class TestMatrixValidation(unittest.TestCase):
     def test_sample_matrices_are_blank_templates(self):
         mi3 = json.loads((_SAMPLE_DIR / 'mi3xx.json').read_text())
         mi4 = json.loads((_SAMPLE_DIR / 'mi4xx.json').read_text())
-        self.assertEqual(_key_paths(mi4), _key_paths(mi3))
+        mi3_keys = {path for path in _key_paths(mi3) if path[0] != 'skus'}
+        mi4_keys = {path for path in _key_paths(mi4) if path[0] != 'skus'}
+        ifoe_keys = {
+            ('bkcs', name)
+            for component in ('ifoe_fw', 'ifoe_kmod')
+            for name in (component, f'_example_{component}', f'_comment_{component}')
+        }
+        self.assertEqual(mi4_keys - mi3_keys, ifoe_keys)
+        self.assertEqual(mi3_keys - mi4_keys, set())
+        self.assertEqual(list(mi4['skus']), ['MI455X'])
+        self.assertEqual(mi4['bkcs'][0]['ifoe_fw'], [])
+        self.assertEqual(mi4['bkcs'][0]['ifoe_kmod'], [])
+        self.assertNotIn('MI325X', json.dumps(mi4))
+        with self.assertRaises(vm.MatrixError):
+            vm.load_matrix(_SAMPLE_DIR / 'mi4xx.json')
         self.assertEqual(mi3['schema_version'], '')
         self.assertEqual(mi3['platform'], '')
         self.assertEqual(mi3['bkcs'][0]['bkc_id'], '')

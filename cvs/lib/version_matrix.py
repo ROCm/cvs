@@ -31,6 +31,8 @@ _ENV_UNSET_TOKEN = 'CVS_ENV_UNSET'
 # of those on one node. A node that exceeds it is recorded unavailable.
 ORCH_TIMEOUT = 180
 _CMD_TIMEOUT = 20
+# amd-smi queries every GPU and is slower than cat, ethtool, or ipmitool, so it gets its own,
+# longer bound. Keep the two separate rather than lowering amd-smi to the shared value.
 _AMD_SMI_TIMEOUT = 30
 
 # system_vendor, product_name, board_vendor, and board_name are the DMI strings that say which OEM and board
@@ -602,7 +604,12 @@ def matrix_env_names(matrix):
 
 
 def build_inventory_script(env_names):
-    '''One shell script. Privileged reads use sudo -n and print CVS_CMD_DENIED on refusal.'''
+    '''One shell script. Privileged reads use sudo -n and print CVS_CMD_DENIED on refusal.
+
+    NICs and transceivers are enumerated through /sys/class/infiniband, so only RDMA-backed
+    interfaces are inventoried. A NIC with no RDMA device, such as a management NIC, is not
+    reported and a matrix entry for it shows as not reported.
+    '''
     names = [name for name in env_names if _ENV_NAME_RE.match(name) and not name.startswith(_SCHEDULER_PREFIXES)]
     quoted = ' '.join(shlex.quote(name) for name in names)
     if quoted:
