@@ -410,11 +410,17 @@ class TestListStatuses(unittest.TestCase):
                 "rccl",
                 "rccl_perf",
                 "all,mi355x(beta),mi455x(preview)",
-                "all,kubernetes(unsupported)",
+                "all,k8s(unsupported)",
             ],
         )
         self.assertEqual([line.split()[2] for line in lines[1:]], ["rvs_cvs", "vllm_single", "rccl_perf"])
         self.assertEqual(err, "")
+
+    def test_only_the_table_shortens_kubernetes(self):
+        _, out, _ = self._list(output_format="json")
+        rccl = next(row for row in json.loads(out)["suites"] if row["name"] == "rccl_perf")
+        self.assertEqual(rccl["schedulers"]["kubernetes"], "unsupported")
+        self.assertNotIn("k8s", out)
 
     def test_filter_hides_until_the_switch_is_set(self):
         _, out, err = self._list(selector="platform=MI355X", output_format="wide")
