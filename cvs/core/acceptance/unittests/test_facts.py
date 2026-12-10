@@ -237,7 +237,7 @@ class TestDetectInJob(FactsCase):
         self.target = FakeTarget()
         self.launches = []
 
-    def fake_step(self, nodes=('g38', 'g39')):
+    def fake_step(self, nodes=('g38', 'g39'), step_hash=None):
         def run(*args, env=None, prefix=None, on_interrupt=None):
             if (env or {}).get('CVS_BETA') != '1':
                 raise AssertionError('cvs generate must run with CVS_BETA=1')
@@ -258,7 +258,7 @@ class TestDetectInJob(FactsCase):
                         'verified': False,
                         'scheduler': 'slurm',
                         'job_id': '4813',
-                        'node_list_sha256': self.target.job.node_list_sha256(),
+                        'node_list_sha256': step_hash or self.target.job.node_list_sha256(),
                         'generated_at': '2026-12-08T10:00:00Z',
                     },
                     'rocm_version': f'6.4.1-{node}',
@@ -321,6 +321,19 @@ class TestDetectInJob(FactsCase):
         with self.fake_step(), self.assertRaises(FactsError) as ctx:
             self.prepare_in_job()
         self.assertIn("other nodes than this job's", str(ctx.exception))
+
+
+class TestJobProvenance(TestDetectInJob):
+    def test_a_file_without_provenance_is_not_reused_in_a_job(self):
+        self.write_facts({'rocm_version': '6.4.1'})
+        with self.fake_step(), self.assertRaises(FactsError) as ctx:
+            self.prepare_in_job()
+        self.assertIn('cannot show it was read on the nodes of this job', str(ctx.exception))
+
+    def test_fresh_facts_from_other_nodes_are_refused(self):
+        with self.fake_step(step_hash='hash-of-other-nodes'), self.assertRaises(FactsError) as ctx:
+            self.prepare_in_job()
+        self.assertIn('did not run on the nodes of job 4813 as checked', str(ctx.exception))
 
 
 if __name__ == '__main__':

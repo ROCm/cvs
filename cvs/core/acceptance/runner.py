@@ -12,6 +12,7 @@ because no result would be valid; such a stop exits 2.
 
 import json
 import os
+import shutil
 import sys
 from datetime import datetime
 
@@ -36,7 +37,8 @@ EXIT_FAILED = 1
 EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
 # Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
-RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', FACTS_DIR, REPORT_DIR)
+RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', REPORT_DIR)
+STAGED_CLUSTER_FILE = 'cluster_file.json'
 
 
 class AcceptError(Exception):
@@ -80,7 +82,7 @@ def prepare(args):
     if not is_inside_attempt(gen_dir):
         raise AcceptError(f'--config_gen_dir {gen_dir!r} must be a relative path inside the attempt folder')
     first = os.path.normpath(gen_dir).replace('\\', '/').split('/')[0]
-    if first in RESERVED_NAMES or first == '.':
+    if first in RESERVED_NAMES or first == '.' or (target and first == FACTS_DIR):
         raise AcceptError(f'config_gen_dir {gen_dir!r} is a name cvs accept uses in the attempt folder; pick another')
 
     attempt = Attempt.create(args.workspace or DEFAULT_WORKSPACE, dry_run=args.dry_run)
@@ -153,8 +155,15 @@ def run_acceptance(args):
             print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
             return EXIT_STOPPED
         say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
-        collect_cluster = args.cluster_file or target.write_cluster_file(os.path.join(attempt.path, 'collect'))
-        check_selections(plan, attempt, collect_cluster)
+        run_cluster = args.cluster_file
+        if target:
+            # Collection names every node of the job; the suite steps read the operator's file on the nodes.
+            check_selections(plan, attempt, target.write_cluster_file(os.path.join(attempt.path, 'collect')))
+            if args.cluster_file:
+                run_cluster = os.path.join(attempt.path, STAGED_CLUSTER_FILE)
+                shutil.copyfile(args.cluster_file, run_cluster)
+        else:
+            check_selections(plan, attempt, args.cluster_file)
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
@@ -166,7 +175,7 @@ def run_acceptance(args):
         print('Interrupted before any suite ran.', file=sys.stderr, flush=True)
         return EXIT_INTERRUPTED
 
-    execution = execute_plan(plan, attempt, args.cluster_file, args.fail_fast, target=target)
+    execution = execute_plan(plan, attempt, run_cluster, args.fail_fast, target=target)
     judgement = judge(plan, execution)
     say()
     say(execution.describe())

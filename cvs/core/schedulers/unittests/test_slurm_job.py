@@ -129,7 +129,7 @@ class TestReadJob(SlurmCase):
 
     def test_unknown_job(self):
         self.slurm(FakeSlurm(squeue=''))
-        with self.assertRaises(sj.JobError) as ctx:
+        with self.assertRaises(sj.JobGone) as ctx:
             sj.read_job('99')
         self.assertIn('Slurm has no job 99', str(ctx.exception))
 
@@ -193,6 +193,7 @@ class TestStepCommand(unittest.TestCase):
                 '--overlap',
                 '--nodes=3',
                 '--ntasks=3',
+                '--nodelist=n1,n2,n3',
                 '--ntasks-per-node=1',
                 '--mpi=none',
                 '--job-name=cvs-accept:rvs_cvs',
@@ -217,10 +218,20 @@ class TestStepCommand(unittest.TestCase):
             'SLURM_CPU_BIND': 'cores',
             'SLURM_STEP_ID': '0',
             'SLURM_TASKS_PER_NODE': '1',
+            'SLURM_CLUSTERS': 'b',
+            'SLURM_CONF_SERVER': 'ctl:6817',
+            'SRUN_EXPORT_ENV': 'NONE',
+            'SRUN_OUTPUT': '/tmp/out',
         }
         self.assertEqual(
             sj.step_environment(shell),
-            {'PATH': '/usr/bin', 'CVS_PREVIEW': '1', 'SLURM_CONF': '/etc/slurm/slurm.conf'},
+            {
+                'PATH': '/usr/bin',
+                'CVS_PREVIEW': '1',
+                'SLURM_CONF': '/etc/slurm/slurm.conf',
+                'SLURM_CLUSTERS': 'b',
+                'SLURM_CONF_SERVER': 'ctl:6817',
+            },
         )
 
 

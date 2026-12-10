@@ -95,6 +95,12 @@ def _check_provenance(path, data, identity, golden_node, now):
     ``identity`` is ``(key, value)``: the cluster file's hash over SSH, the job's node-list hash in a job.
     """
     prov = data.get('_provenance')
+    key, value = identity
+    if not isinstance(prov, dict) and key == 'node_list_sha256':
+        raise FactsError(
+            f'{path} has no _provenance, so it cannot show it was read on the nodes of this job. '
+            'Pass --redetect to read the facts on them (the old file is kept)'
+        )
     if not isinstance(prov, dict) and golden_node:
         raise FactsError(
             f'{path} has no _provenance, so it cannot show it was read from --golden_node {golden_node}. '
@@ -107,7 +113,6 @@ def _check_provenance(path, data, identity, golden_node, now):
         )
         return {'source_node': None, 'source': 'unknown', 'verified': False, 'cluster_file_sha256': None}
     problems = []
-    key, value = identity
     if prov.get(key) != value:
         problems.append(
             'it was detected with a different cluster file'
@@ -159,6 +164,11 @@ def _detect_in_job(attempt, target, golden_node, workspace_file):
         raise FactsError(f'the detection step wrote no facts for {node}; it wrote: {", ".join(written) or "nothing"}')
     _, data = _read_facts(path)
     prov = data.get('_provenance') if isinstance(data.get('_provenance'), dict) else {}
+    if prov.get('node_list_sha256') != target.job.node_list_sha256():
+        raise FactsError(
+            f'the facts step did not run on the nodes of job {target.job_id} as checked '
+            f'(its node-list hash is {prov.get("node_list_sha256")}); the job may have changed'
+        )
     prov.update(source='golden_node' if golden_node else 'head_node', verified=bool(golden_node))
     data['_provenance'] = prov
     with open(workspace_file, 'w', encoding='utf-8') as handle:

@@ -89,14 +89,15 @@ cvs accept --manifest /shared/$USER/acc/mi325x_acceptance_manifest.json \
 It can also run inside the job's own `salloc` shell or batch script; `--job_id` must then be that job. Each step is
 
 ```
-srun --jobid=1234 --overlap --nodes=N --ntasks=N --ntasks-per-node=1 --mpi=none --job-name=cvs-accept:<run> [--gpus-per-node=G]
+srun --jobid=1234 --overlap --nodes=N --ntasks=N --nodelist=<the job's nodes> --ntasks-per-node=1 --mpi=none \
+  --job-name=cvs-accept:<attempt token>:<run> [--gpus-per-node=G]
 ```
 
-with the Slurm options of the shell removed from its environment, so nothing else shapes the step. Inside each step `cvs run` runs as on any managed run: rank 0 runs pytest, the other nodes host agents.
+with the Slurm and `srun` options of the shell removed from its environment (the controller settings `SLURM_CONF`, `SLURM_CONF_SERVER` and `SLURM_CLUSTERS` stay), so nothing else shapes the step. The token keeps the step names of two attempts in one job apart. Inside each step `cvs run` runs as on any managed run: rank 0 runs pytest, the other nodes host agents.
 
-- **Before anything runs** the job must be `RUNNING` and yours. A `--cluster_file` is optional and may name only nodes of the job; `--golden_node` must be a node of the job (default: its first node, recorded as unverified). One step on every node checks that it sees the attempt folder and runs the same `cvs` as the submit host, so the workspace must be on storage every node mounts at the same path, and CVS must be installed there too.
+- **Before anything runs** the job must be `RUNNING` and yours. A `--cluster_file` is optional and may name only nodes of the job; it is copied into the attempt folder for the suite steps, and the collect-only check always uses every node of the job; `--golden_node` must be a node of the job (default: its first node, recorded as unverified). One step on every node checks that it sees the attempt folder and runs the same `cvs` as the submit host, so the workspace must be on storage every node mounts at the same path, and CVS must be installed there too.
 - **Facts** are read on every node with `cvs generate detected_config_json --local` into `<attempt>/facts/<node>.json`; the golden node's file is used. A saved facts file is reused only when it was read on the same nodes.
-- **Time.** The job's time limit covers the whole attempt. The dry run prints the time left next to the guide's minimum run times of the planned suites, and warns when the job looks too short; those are the guide's minimums, not what CVS takes. After every step the job is read again; if it has ended, the remaining runs are not run, and the summary is still written.
+- **Time.** The job's time limit covers the whole attempt. The dry run prints the time left next to the guide's minimum run times of the planned suites, and warns when the job looks too short; those are the guide's minimums, not what CVS takes. After every step the job is read again; if it has ended, or now runs on other nodes, the remaining runs are not run, and the summary is still written.
 - **Ctrl-C** cancels the running step (`scancel <job>.<step>`), never the job. Keep the submit-host session alive (`tmux` or `screen`): a step ends with its `srun`.
 - The summary records the job in `evidence.test_environment.cluster` (scheduler, job ID, nodes, GPUs per node) and each run's step name.
 - SPUR is not supported yet: `--job_id` on a SPUR cluster stops with a message.

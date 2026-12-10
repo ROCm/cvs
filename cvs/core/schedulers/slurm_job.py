@@ -20,7 +20,8 @@ from cvs.core.schedulers.slurm import _expand_hostlist
 QUERY_TIMEOUT = 30
 RUNNING = 'RUNNING'
 STEP_NAME_PREFIX = 'cvs-accept:'
-KEEP_SLURM_VARS = ('SLURM_CONF',)
+# How this host finds the controller, which the step must reach too.
+KEEP_SLURM_VARS = ('SLURM_CONF', 'SLURM_CONF_SERVER', 'SLURM_CLUSTERS')
 _JOB_FIELDS = '%T|%u|%D|%N|%L'
 _TIME_LEFT_RE = re.compile(r'^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$')
 _NODE_GRES_RE = re.compile(r'^\s*Nodes=\S+ .*\bGRES=(\S*)', re.M)
@@ -30,6 +31,10 @@ _ALLOC_GPUS_RE = re.compile(r'\bAllocTRES=\S*?\bgres/gpu=(\d+)')
 
 class JobError(Exception):
     """The job cannot be used, or Slurm could not be asked about it; the message names the check."""
+
+
+class JobGone(JobError):
+    """Slurm no longer knows the job: it has finished, or squeue cannot see it."""
 
 
 class Job:
@@ -116,7 +121,7 @@ def read_job(job_id):
     """The Job for ``job_id``; JobError when Slurm does not know it."""
     out = query('squeue', '-h', '-j', str(job_id), '-o', _JOB_FIELDS).strip()
     if not out:
-        raise JobError(f'Slurm has no job {job_id}: it has finished, or squeue cannot see it')
+        raise JobGone(f'Slurm has no job {job_id}: it has finished, or squeue cannot see it')
     fields = out.splitlines()[0].split('|')
     if len(fields) != 5:
         raise JobError(f'unexpected squeue output for job {job_id}: {out!r}')
@@ -145,7 +150,8 @@ def step_command(job, name, gpus=True):
 
     Every option a managed cvs run depends on is explicit, so nothing comes from the shell:
     --overlap because a site may hold an interactive step on the first node, and steps run one
-    at a time; --mpi=none because suites start their own PMIx steps.
+    at a time; --mpi=none because suites start their own PMIx steps; --nodelist so a step runs
+    only on the nodes that were checked.
     """
     cmd = [
         'srun',
@@ -153,6 +159,7 @@ def step_command(job, name, gpus=True):
         '--overlap',
         f'--nodes={job.node_count}',
         f'--ntasks={job.node_count}',
+        f'--nodelist={",".join(job.nodes)}',
         '--ntasks-per-node=1',
         '--mpi=none',
         f'--job-name={step_name(name)}',
@@ -163,12 +170,18 @@ def step_command(job, name, gpus=True):
 
 
 def step_environment(environ):
-    """``environ`` without the Slurm variables srun would read as this step's options.
+    """``environ`` without the Slurm and srun variables srun would read as this step's options.
 
     In a salloc shell or a batch script, SLURM_NTASKS, SLURM_CPU_BIND and the like describe that
-    allocation's defaults; a step that inherits them can start the wrong number of tasks.
+    allocation's defaults, and SRUN_* variables set srun options such as its output or the
+    environment it exports; a step that inherits them can start the wrong tasks or lose its
+    environment. The controller settings stay.
     """
-    return {key: value for key, value in environ.items() if not key.startswith('SLURM_') or key in KEEP_SLURM_VARS}
+    return {
+        key: value
+        for key, value in environ.items()
+        if not key.startswith(('SLURM_', 'SRUN_')) or key in KEEP_SLURM_VARS
+    }
 
 
 def running_step(job_id, name):
