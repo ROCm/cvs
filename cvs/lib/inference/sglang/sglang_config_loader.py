@@ -80,11 +80,9 @@ _NOT_IMPLEMENTED_FIELDS = (
     ("accuracy.quant_parity", ()),
     ("accuracy.mtp_quality", ()),
 )
-_NOT_IMPLEMENTED_THRESHOLD_SECTIONS = (
-    ("custom_eval", ("disaggregated",)),
-    ("quant_parity", ()),
-    ("mtp_quality", ()),
-)
+# A config's accuracy.custom_eval entries run only in disaggregated mode (above), but a threshold
+# file's custom_eval bars load in every mode, because one file serves every mode.
+_NOT_IMPLEMENTED_THRESHOLD_SECTIONS = ("quant_parity", "mtp_quality")
 # The lm-eval task fields SGLang's lm-eval command passes on.
 _LM_EVAL_FIELDS = frozenset(
     {
@@ -187,7 +185,7 @@ def _not_implemented(config, mode):
         fields=[name for name, modes in _NOT_IMPLEMENTED_FIELDS if mode not in modes],
         metrics={metric for key in config.runs for metric in config.thresholds.cells.get(key, {})}
         - reported_metrics(mode),
-        threshold_sections=[name for name, modes in _NOT_IMPLEMENTED_THRESHOLD_SECTIONS if mode not in modes],
+        threshold_sections=list(_NOT_IMPLEMENTED_THRESHOLD_SECTIONS),
     )
     for index, task in enumerate(config.accuracy.lm_eval.tasks):
         names.extend(
@@ -806,9 +804,10 @@ def _shape_matches(keys, key):
 def _old_run_pairs(config):
     """Each run as ``(key as written, key with the server's TP and PP)``.
 
-    The runs are ``sweep.runs``, or every perf threshold cell when it names none.
-    The server runs every cell with its own parallelism, so a written key's TP
-    and PP are only labels.
+    The runs are ``sweep.runs``, or every perf threshold cell when it names none,
+    taking the cell keyed with the server's TP and PP where a file shared by
+    several configs holds one cell per parallelism. The server runs every cell
+    with its own parallelism, so a written key's TP and PP are only labels.
     """
     sweep = _section(config, "sweep")
     named = []
@@ -829,6 +828,9 @@ def _old_run_pairs(config):
     collapsed = {}
     for source, run in pairs:
         collapsed.setdefault(run, []).append(source)
+    if not named:
+        pairs = [(source, run) for source, run in pairs if source == run or run not in collapsed[run]]
+        collapsed = {run: [source for source, other in pairs if other == run] for run in collapsed}
     repeated = {run: sources for run, sources in collapsed.items() if len(sources) > 1}
     if repeated:
         run, sources = next(iter(repeated.items()))
@@ -907,15 +909,20 @@ def _runs_rule(config):
     return rows
 
 
+_NIAH_ID_RE = re.compile(r"^niah_isl([0-9]+)_osl([0-9]+)$")
+
+
 def _niah_rule(mode):
     """NIAH runs only in disaggregated mode with ``lng_ctx_activate`` true; otherwise its keys drop."""
 
     def rule(config):
         niah = config.get("long_ctx_niah")
         acc_cells = {key: cell for key, cell in _threshold_cells(config).items() if ACC_CELL_RE.fullmatch(key)}
-        if niah is None and not acc_cells:
-            return {}
         used = mode == "disaggregated" and long_context_requested(_server(config).get("lng_ctx_activate"))
+        # A 0.3.0 config can read a new-shape threshold file, such as a shipped one.
+        bars = _section(_section(_section(config, "thresholds"), "accuracy"), "custom_eval")
+        if niah is None and not acc_cells and not (used and bars):
+            return {}
         if not used:
             rows = {("thresholds", key): OLD_KEY_DROPPED for key in acc_cells}
             if niah is not None:
@@ -934,8 +941,6 @@ def _niah_rule(mode):
         if unknown or off_default:
             names = ", ".join(f"long_ctx_niah.{key}" for key in unknown + off_default)
             raise ValueError(f"Unsupported SGLang config options: {names}; they have no place in the new format")
-        if not acc_cells:
-            raise ValueError("SGLang NIAH is on (lng_ctx_activate true) but the threshold file has no ACC_ISL cells")
         tolerance = _old_number(niah.get("tolerance_frac", _OLD_TOLERANCE), float, "long_ctx_niah.tolerance_frac")
         fold = None if tolerance == _OLD_TOLERANCE else (lambda value: value * (1 - tolerance) / (1 - _OLD_TOLERANCE))
         settings = {"num_prompts": niah.get("num_prompts", _OLD_NIAH_PROMPTS)}
@@ -952,6 +957,29 @@ def _niah_rule(mode):
             rows[("thresholds", key)] = OldKey(
                 ("thresholds", "accuracy", "custom_eval", entry_id), value=_converted_specs(cell, fold)
             )
+        if acc_cells and bars:
+            raise ValueError(
+                "SGLang NIAH is on and the threshold file sets both ACC_ISL cells and accuracy.custom_eval bars; "
+                "keep one"
+            )
+        unnamed = sorted(bar for bar in bars if not _NIAH_ID_RE.fullmatch(bar))
+        if unnamed:
+            raise ValueError(
+                f"SGLang NIAH bars {unnamed} name no ISL and OSL; name each niah_isl<N>_osl<M> for a 0.3.0 config"
+            )
+        if not acc_cells:
+            ids = sorted(map(_NIAH_ID_RE.fullmatch, bars), key=lambda m: int(m.group(1)))
+            if not ids:
+                raise ValueError("SGLang NIAH is on (lng_ctx_activate true) but the threshold file has no NIAH cells")
+            if fold is not None:
+                raise ValueError(
+                    "Unsupported SGLang config options: long_ctx_niah.tolerance_frac; "
+                    "set accuracy.custom_eval pass_rate bars directly"
+                )
+            for m in ids:
+                entries.append(
+                    {"type": "niah", "id": m.group(0), "isl": int(m.group(1)), "osl": int(m.group(2)), **settings}
+                )
         rows["long_ctx_niah"] = OldKey("accuracy.custom_eval", value=entries)
         return rows
 

@@ -809,10 +809,51 @@ class TestNiah(_Case):
         with self.assertRaisesRegex(ConfigError, "one num_prompts, seed, enable_thinking"):
             self.load(disagree, mode="disaggregated", thresholds=NEW_THRESHOLDS)
 
-    def test_niah_on_without_acc_cells_fails(self):
+    def test_niah_on_without_niah_cells_fails(self):
         thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
-        with self.assertRaisesRegex(ValueError, "no ACC_ISL cells"):
+        with self.assertRaisesRegex(ValueError, "no NIAH cells"):
             self.load(self.disagg(), mode="disaggregated", thresholds=thresholds)
+
+    def test_niah_on_without_block_or_niah_cells_loads_without_niah(self):
+        thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
+        config = self.disagg()
+        del config["long_ctx_niah"]
+        loaded = self.load(config, mode="disaggregated", thresholds=thresholds)
+        self.assertEqual(loaded.accuracy.custom_eval, [])
+        self.assertEqual(loader.acc_cells_for_variant(loaded), [])
+
+    def test_niah_on_takes_new_shape_bars(self):
+        thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
+        thresholds["accuracy"] = {
+            "custom_eval": {
+                "niah_isl131072_osl1024": {"pass_rate": {"kind": "min", "value": 0.9}},
+                "niah_isl65536_osl512": {"pass_rate": {"kind": "min", "value": 0.7}},
+            }
+        }
+        loaded = self.load(self.disagg(), mode="disaggregated", thresholds=thresholds)
+        self.assertEqual(
+            [(e.id, e.isl, e.osl, e.num_prompts) for e in loaded.accuracy.custom_eval],
+            [("niah_isl65536_osl512", 65536, 512, 6), ("niah_isl131072_osl1024", 131072, 1024, 6)],
+        )
+        self.assertEqual(loader.acc_cells_for_variant(loaded)[1]["specs"], {"pass_rate": {"kind": "min", "value": 0.9}})
+        with self.assertRaisesRegex(ValueError, r"long_ctx_niah\.tolerance_frac"):
+            self.load(self.disagg({**self.NIAH, "tolerance_frac": "0.1"}), mode="disaggregated", thresholds=thresholds)
+        for bad in ("niah_isl1_osl2_x", "niah_8k"):
+            with self.subTest(bar=bad):
+                named = copy.deepcopy(thresholds)
+                named["accuracy"]["custom_eval"][bad] = {"pass_rate": {"kind": "min", "value": 0.5}}
+                with self.assertRaisesRegex(ValueError, rf"\['{bad}'\] name no ISL and OSL"):
+                    self.load(self.disagg(), mode="disaggregated", thresholds=named)
+        mixed = copy.deepcopy(thresholds)
+        mixed[ACC] = OLD_THRESHOLDS[ACC]
+        with self.assertRaisesRegex(ValueError, "both ACC_ISL cells and accuracy.custom_eval bars"):
+            self.load(self.disagg(), mode="disaggregated", thresholds=mixed)
+        no_block = self.disagg()
+        del no_block["long_ctx_niah"]
+        defaults = self.load(no_block, mode="disaggregated", thresholds=thresholds)
+        self.assertEqual(
+            [(e.id, e.num_prompts) for e in defaults.accuracy.custom_eval][1], ("niah_isl131072_osl1024", 16)
+        )
 
     def test_niah_settings_drop_at_default_else_fail(self):
         self.load(self.disagg(), mode="disaggregated")
@@ -906,6 +947,23 @@ class TestCellsAndTiming(_Case):
         self.assertEqual(loaded.runs, [CELL_PP2, CELL_8K.replace("PP=1", "PP=2")])
         self.assertEqual(loaded.thresholds.get(CELL_PP2), loaded.thresholds.get(CELL))
         self.assertEqual(loaded.sweeps[CELL_8K.replace("PP=1", "PP=2")], {})
+
+    def test_empty_runs_prefer_the_cell_with_the_server_parallelism(self):
+        pp2_cell = {"output_throughput": {"kind": "min", "value": 1}}
+        thresholds = {**OLD_THRESHOLDS, CELL_PP2: pp2_cell}
+        for pp, run, value in (("1", CELL, 900), ("2", CELL_PP2, 1)):
+            with self.subTest(pp=pp):
+                config = self.old(server={"pipeline_parallelism": pp}, sweep={"runs": []}, sweeps={run: {}})
+                loaded = self.load(config, thresholds=thresholds)
+                self.assertEqual(loaded.runs, [run, CELL_8K.replace("PP=1", f"PP={pp}")])
+                self.assertEqual(loaded.thresholds.get(run)["output_throughput"]["value"], value)
+
+    def test_empty_runs_without_the_server_cell_still_fail_on_a_collision(self):
+        other = CELL.replace("TP=8", "TP=4")
+        thresholds = {**OLD_THRESHOLDS, other: {"output_throughput": {"kind": "min", "value": 1}}}
+        config = self.old(server={"pipeline_parallelism": "2"}, sweep={"runs": []}, sweeps={CELL_PP2: {}})
+        with self.assertRaisesRegex(ValueError, "all run as .* with this server's TP and PP; keep one"):
+            self.load(config, thresholds=thresholds)
 
     def test_named_runs_take_the_server_parallelism(self):
         config = self.old(
@@ -1043,8 +1101,14 @@ class TestChecksAndModes(_Case):
         )
         niah_thresholds = copy.deepcopy(NEW_THRESHOLDS)
         niah_thresholds["accuracy"]["custom_eval"] = {"a": {"pass_rate": {"kind": "min", "value": 0.9}}}
-        with self.assertRaisesRegex(ConfigError, r"not implemented for SGLang: thresholds accuracy\.custom_eval;"):
-            self.load(_new_config(), mode="single", thresholds=niah_thresholds)
+        for mode in ("single", "distributed"):
+            with self.subTest(mode=mode):
+                config = _new_config()
+                config["server_params"]["nnodes"] = 1 if mode == "single" else 2
+                loaded = self.load(config, mode=mode, thresholds=niah_thresholds)
+                self.assertEqual(list(loaded.accuracy.custom_eval), [])
+                self.assertEqual(list(loaded.thresholds.accuracy.custom_eval), ["a"])
+                self.assertEqual(loader.acc_cells_for_variant(loaded), [])
         self.load(disagg, mode="disaggregated", thresholds=niah_thresholds)
 
     def test_config_wide_settings_in_sweeps_fail_at_load(self):
