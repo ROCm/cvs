@@ -7,9 +7,10 @@ import argparse
 import logging
 import sys
 
+from cvs.core.feature.status import switch_enabled
 from cvs.lib.report.consolidate import ConsolidationError, consolidate
 
-from .base import SubcommandPlugin, switch_enabled
+from .base import SubcommandPlugin
 
 
 class ConsolidateReportPlugin(SubcommandPlugin):
