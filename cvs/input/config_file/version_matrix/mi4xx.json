@@ -1,31 +1,30 @@
 {
-  "_comment": "Blank template. Fill schema_version with 1, platform, and each bkcs entry. Each component value is a list of allowed strings. An empty list is invalid: put a value in it or delete the key. Keys whose names start with _ are examples or comments and are ignored. The examples show one observed MI325X combination and are not an AMD-qualified BKC.",
+  "_comment": "Blank template. Fill schema_version with 1, platform, and each bkcs entry. Each component value is a list of allowed strings. An empty list is invalid: put a value in it or delete the key. Keys whose names start with _ are examples or comments and are ignored. The examples show one illustrative MI4xx combination and are not an AMD-qualified BKC. Replace every example with values read from your own nodes.",
   "schema_version": "",
   "_example_schema_version": 1,
   "platform": "",
-  "_example_platform": "mi325",
+  "_example_platform": "mi455",
   "_comment_platform": "A label for this file. It is not compared to the node.",
   "skus": {
-    "MI325X": {
-      "_comment": "Without match, the SKU name is matched inside the GPU market name, so MI325X selects AMD Instinct MI325X. market_name and device_id come from 'amd-smi static --asic --json'.",
+    "MI455X": {
+      "_comment": "Without match, the SKU name is matched inside the GPU market name, so MI455X selects AMD Instinct MI455X. Read market_name and device_id from 'amd-smi static --asic --json' on an MI4xx node before you add a match.",
       "_example_match": {
-        "market_name": ["AMD Instinct MI325X"],
-        "device_id": ["0x74a5"]
+        "market_name": ["AMD Instinct MI455X"]
       }
     }
   },
   "bkcs": [
     {
-      "_comment": "One whole stack. status is approved or deprecated. comments is the note shown for this row. Optional keys not shown here, added the same way: board_vendor, board_name, bmc_vendor, ifoe_fw, ifoe_kmod, required_env, unset_env.",
+      "_comment": "One whole stack. status is approved or deprecated. comments is the note shown for this row. Optional keys not shown here, added the same way: board_vendor, board_name, bmc_vendor, required_env, unset_env.",
       "bkc_id": "",
       "_example_bkc_id": "observed-mi325x",
       "status": "",
       "_example_status": "approved",
       "_comment_status": "approved or deprecated.",
       "skus": [],
-      "_example_skus": ["MI325X"],
+      "_example_skus": ["MI455X"],
       "comments": "",
-      "_example_comments": "Observed on the lab nodes. Not an AMD-qualified BKC.",
+      "_example_comments": "Illustrative MI4xx row. Not an AMD-qualified BKC.",
       "PLDM_BUNDLE": {
         "bundle": [],
         "_example_bundle": ["01.26.01.03"],
@@ -90,8 +89,14 @@
       "amdsmi": [],
       "_example_amdsmi": ["27.2.0+49b03b41"],
       "_comment_amdsmi": "version from 'amd-smi version --json'.",
+      "ifoe_fw": [],
+      "_example_ifoe_fw": ["0.14.15"],
+      "_comment_ifoe_fw": "IFoE/AFM device firmware version from 'afmctl show device'. Needs passwordless sudo. Applies to MI4xx IFoE compute trays only.",
+      "ifoe_kmod": [],
+      "_example_ifoe_kmod": ["1.0.0"],
+      "_comment_ifoe_kmod": "ifoe kernel module version from 'modinfo ifoe'. Applies to MI4xx IFoE compute trays only.",
       "nic": {
-        "_comment": "Keyed by driver name from 'ethtool -i'. version is the version line and firmware is the firmware-version line, copied exactly.",
+        "_comment": "Keyed by driver name from 'ethtool -i'. version is the version line and firmware is the firmware-version line, copied exactly. Only NICs backed by an InfiniBand or RDMA device are inventoried. A NIC with no RDMA device, such as a management NIC, is not listed, so do not add its driver here.",
         "bnxt_en": {
           "version": [],
           "_example_version": ["1.10.3-237.1.137.0"],
@@ -100,7 +105,7 @@
         }
       },
       "transceiver": {
-        "_comment": "Keyed by module part number from 'ethtool -m'. Needs passwordless sudo. List every firmware the modules on a node may report.",
+        "_comment": "Keyed by module part number from 'ethtool -m'. Needs passwordless sudo. List every firmware the modules on a node may report. Modules are read from the same RDMA-backed NICs as the nic section.",
         "EOLQ134HG5HMSL4": {
           "revision": [],
           "_example_revision": ["01"],
