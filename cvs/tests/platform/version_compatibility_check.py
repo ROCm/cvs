@@ -125,6 +125,7 @@ def _attach_version_page(run, request):
     except Exception as exc:
         log.warning('Version compatibility page was not attached: %s', exc)
     finally:
+        # add_html_to_report copies each file before it returns, so the temp directory can go now.
         shutil.rmtree(directory, ignore_errors=True)
 
 
