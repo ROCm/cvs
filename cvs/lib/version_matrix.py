@@ -136,7 +136,7 @@ class MatrixError(SetupError):
 
 
 def is_sentinel(value):
-    return value in SENTINELS
+    return isinstance(value, str) and value in SENTINELS
 
 
 def _fail(path, key, message):
@@ -362,7 +362,7 @@ def _validate_named_group(path, prefix, group, value, allowed):
 
 
 def load_matrix(path):
-    path = str(path)
+    path = os.path.expanduser(str(path))
     try:
         with open(path, encoding='utf-8') as handle:
             data = json.load(handle)
@@ -477,7 +477,7 @@ def _require_golden_companion(path, group, values, identity, dependents):
 
 
 def load_golden_values(path):
-    path = str(path)
+    path = os.path.expanduser(str(path))
     try:
         with open(path, encoding='utf-8') as handle:
             data = json.load(handle)
@@ -663,8 +663,7 @@ cvs_section sudo
 if sudo -n true >/dev/null 2>&1; then printf 'yes\\n'; else printf 'no\\n'; fi
 cvs_section os
 if [ -r /etc/os-release ]; then
-  . /etc/os-release
-  printf '%s\\n' "$PRETTY_NAME"
+  ( . /etc/os-release; printf '%s\\n' "$PRETTY_NAME" )
 else
   printf 'CVS_SECTION_UNAVAILABLE\\n'
 fi
@@ -739,11 +738,18 @@ def _split_sections(text):
 
 def _privilege_sentinel(text):
     lowered = text.lower()
-    if any(token in lowered for token in ('password', 'not permitted', 'not allowed', 'a terminal is required')):
+    refusals = (
+        'password',
+        'not permitted',
+        'not allowed',
+        'a terminal is required',
+        'must have a tty',
+        'sudoers',
+        'permission denied',
+    )
+    if any(token in lowered for token in refusals):
         return DENIED
-    if 'not found' in lowered or 'no such file' in lowered:
-        return UNAVAILABLE
-    return DENIED
+    return UNAVAILABLE
 
 
 def _section_sentinel(text):
@@ -1286,15 +1292,31 @@ def flatten_inventory(inventory):
     return flat
 
 
+def _put_unreadable_devices(flat, key, undecoded, any_decoded):
+    '''Record devices whose read failed. A node where every device is unreadable for the same
+    reason, such as no passwordless sudo, has one comparable value; any other mix is a disagreement.'''
+    if not undecoded:
+        return
+    reasons = list(dict.fromkeys(spec for _name, spec in undecoded))
+    if not any_decoded and len(reasons) == 1 and is_sentinel(reasons[0]):
+        flat[key] = {'value': reasons[0], 'disagree': None, 'count': len(undecoded)}
+        return
+    detail = ', '.join(f'{name}: {spec}' for name, spec in undecoded)
+    flat[key] = {'value': None, 'disagree': detail, 'count': len(undecoded)}
+
+
 def _flatten_keyed(flat, group, prefix, fields, key_name):
     if not isinstance(group, dict):
         flat[prefix] = {'value': group or UNAVAILABLE, 'disagree': None}
         return
     buckets = {}
-    for _name, spec in group.items():
+    undecoded = []
+    for name, spec in group.items():
         if not isinstance(spec, dict):
+            undecoded.append((name, spec))
             continue
         buckets.setdefault(spec.get(key_name) or UNAVAILABLE, []).append(spec)
+    _put_unreadable_devices(flat, prefix, undecoded, bool(buckets))
     for bucket, specs in buckets.items():
         for field in fields:
             values = [spec.get(field, UNAVAILABLE) for spec in specs]
@@ -1318,11 +1340,10 @@ def _flatten_transceivers(flat, group):
     undecoded = []
     for name, spec in group.items():
         if not isinstance(spec, dict):
-            undecoded.append(f'{name}: {spec}')
+            undecoded.append((name, spec))
             continue
         buckets.setdefault(spec.get('part') or UNAVAILABLE, []).append(spec)
-    if undecoded:
-        flat['transceiver'] = {'value': None, 'disagree': ', '.join(undecoded)}
+    _put_unreadable_devices(flat, 'transceiver', undecoded, bool(buckets))
     for part, specs in buckets.items():
         for field in ('firmware', 'revision'):
             values = [spec.get(field, UNAVAILABLE) for spec in specs]
@@ -1364,6 +1385,8 @@ def _display(value):
         return 'unset'
     if value is None:
         return UNAVAILABLE
+    if isinstance(value, list):
+        return ', '.join(str(item) for item in value)
     return str(value)
 
 
@@ -1716,6 +1739,16 @@ def _score_check(inventory, check):
 
 
 def _score_value(value, approved):
+    if isinstance(value, list):
+        if not value:
+            return False, UNAVAILABLE, True
+        for item in value:
+            if is_sentinel(item):
+                return False, item, True
+        for item in value:
+            if item not in approved:
+                return False, item, False
+        return True, value[0], False
     if is_sentinel(value):
         return False, value, True
     return value in approved, value, False
@@ -1790,8 +1823,6 @@ def _score_transceiver(group, part, field, approved):
             continue
         if spec.get('part') == part:
             values.append(spec.get(field, UNAVAILABLE))
-    if saw_sentinel and not values:
-        return False, saw_sentinel, True
     if saw_sentinel:
         return False, saw_sentinel, True
     if not values:
@@ -1855,6 +1886,9 @@ def _score_row_check(inventory, check):
 
 def _device_values(inventory, check):
     kind = check['kind']
+    if kind == 'scalar':
+        value = inventory.get(check['key'])
+        return value if isinstance(value, list) else []
     group = inventory.get(kind)
     if kind == 'gpu_fw':
         if not isinstance(group, dict):
@@ -2023,6 +2057,15 @@ def evaluate_golden(inventories, checks):
     return {'skipped': '', 'nodes': nodes, 'messages': messages}
 
 
+def _row_rank(score, misses, index, row):
+    approved = row['status'] == 'approved'
+    if misses == 0:
+        tier = 0 if approved else 1
+    else:
+        tier = 2
+    return (tier, misses, -score, 0 if approved else 1, index)
+
+
 def _compliance_node(inventory, matrix):
     sku, blocked = _resolve_sku(inventory, matrix)
     if blocked:
@@ -2035,9 +2078,12 @@ def _compliance_node(inventory, matrix):
         checks = _constraint_list(row)
         scored = [_score_row_check(inventory, check) for check in checks]
         score = sum(1 for item in scored if item['ok'] and not item['skipped'])
-        ranked.append((score, index, row, scored))
-    ranked.sort(key=lambda item: (-item[0], 0 if item[2]['status'] == 'approved' else 1, item[1]))
-    score, _index, row, scored = ranked[0]
+        misses = sum(1 for item in scored if not item['ok'])
+        ranked.append((score, misses, index, row, scored))
+    # A row the node fully matches always beats one it does not, however many checks the other
+    # row constrains, and among full matches an approved row beats a deprecated one.
+    ranked.sort(key=lambda item: _row_rank(item[0], item[1], item[2], item[3]))
+    score, _misses, _index, row, scored = ranked[0]
     total = sum(1 for item in scored if not item['skipped'])
     verdict, fails = _verdict_for(scored, row)
     items = []
@@ -2068,7 +2114,7 @@ def _compliance_node(inventory, matrix):
         summary = f'{score}/{total} closest {row["bkc_id"]}'
     else:
         summary = verdict
-    approved_rows = [candidate[2] for candidate in ranked if candidate[2]['status'] == 'approved']
+    approved_rows = [candidate[3] for candidate in ranked if candidate[3]['status'] == 'approved']
     cells = _cells(scored, row, approved_rows, inventory, {item['column'] for item in warnings})
     return {
         'verdict': verdict,
@@ -2365,14 +2411,21 @@ def _warning_list(compliance):
     return f'<p>Mixed values on one node (every value is allowed):</p><ul>{"".join(rows)}</ul>'
 
 
+_NO_NODES = 'no reachable node to compare'
+
+
 def drift_summary(drift):
     nodes = drift.get('nodes') or {}
+    if not nodes:
+        return f'Version drift: {_NO_NODES} (reference {drift["reference"]})'
     passed = sum(1 for info in nodes.values() if info['status'] == 'pass')
     return f'Version drift: {passed}/{len(nodes)} nodes pass (reference {drift["reference"]})'
 
 
 def compliance_summary(compliance, enforce):
     nodes = compliance.get('nodes') or {}
+    if not nodes:
+        return f'Version matrix: {_NO_NODES}'
     passed = sum(1 for verdict in nodes.values() if not verdict['fails'])
     mode = 'enforced' if enforce else 'not enforced'
     return f'Version matrix: {passed}/{len(nodes)} nodes compliant ({mode})'
@@ -2380,6 +2433,8 @@ def compliance_summary(compliance, enforce):
 
 def golden_summary(result):
     nodes = result.get('nodes') or {}
+    if not nodes:
+        return f'Expected values: {_NO_NODES}'
     passed = sum(1 for info in nodes.values() if info['status'] == 'pass')
     return f'Expected values: {passed}/{len(nodes)} nodes match'
 
@@ -2392,18 +2447,21 @@ def terminal_summary_lines(run):
     drift = run['drift']
     compliance = run['compliance']
     golden = run['golden']
-    drift_failed = any(info['status'] == 'fail' for info in drift['nodes'].values())
+    drift_failed = not drift['nodes'] or any(info['status'] == 'fail' for info in drift['nodes'].values())
     lines = [('FAIL' if drift_failed else 'PASS', drift_summary(drift))]
     if compliance.get('skipped'):
         lines.append(('SKIP', f'Version matrix: skipped ({compliance["skipped"]})'))
     else:
         failed = any(verdict['fails'] for verdict in compliance['nodes'].values())
-        status = 'PASS' if not failed else ('FAIL' if run.get('enforce') else 'WARN')
+        if not compliance['nodes']:
+            status = 'FAIL'
+        else:
+            status = 'PASS' if not failed else ('FAIL' if run.get('enforce') else 'WARN')
         lines.append((status, compliance_summary(compliance, run.get('enforce'))))
     if golden.get('skipped'):
         lines.append(('SKIP', f'Expected values: skipped ({golden["skipped"]})'))
     else:
-        failed = any(info['status'] == 'fail' for info in golden['nodes'].values())
+        failed = not golden['nodes'] or any(info['status'] == 'fail' for info in golden['nodes'].values())
         lines.append(('FAIL' if failed else 'PASS', golden_summary(golden)))
     unreachable = run.get('unreachable') or {}
     if unreachable:
@@ -2415,6 +2473,8 @@ def terminal_summary_lines(run):
 def _result_banner(title, skipped, failed, total, fail_verb, pass_text, note=''):
     if skipped:
         return f'<p><strong>{_escape(title)}: skipped</strong> · {_escape(skipped)}</p>'
+    if not total:
+        return f'<p class="fail"><strong>{_escape(title)}: FAIL</strong> · {_NO_NODES}</p>'
     if failed:
         listed = _escape(', '.join(str(node) for node in failed))
         suffix = f' · {_escape(note)}' if note else ''
@@ -2453,6 +2513,8 @@ def _drift_status(drift):
     nodes = drift.get('nodes') or {}
     failed = [node for node, info in nodes.items() if info['status'] == 'fail']
     reference = _escape(drift['reference'])
+    if not nodes:
+        return f'<p class="fail"><strong>Drift: FAIL</strong> · {_NO_NODES} (reference {reference})</p>'
     if failed:
         listed = _escape(
             ', '.join(f'{node} (reference)' if node == drift['reference'] else str(node) for node in failed)
