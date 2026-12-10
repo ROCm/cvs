@@ -48,6 +48,8 @@ PROFILE_STEM_ALIASES: dict[str, str] = {
     "jaxmaxtext_distributed": "jaxmaxtext",
     "pytorch_vision_single": "pytorch_vision",
     "pytorch_vision_distributed": "pytorch_vision",
+    "pytorch_training_single": "pytorch_training",
+    "pytorch_training_distributed": "pytorch_training",
 }
 
 DEFAULT_SOURCES: dict[str, str] = {
