@@ -2,15 +2,15 @@
 
 import copy
 import shlex
-import uuid
+
+from cvs.lib.training.pytorch_common.suite import RUN_ID
 
 _MARKER = ".cvs_staged"
 _IN_PROGRESS = ".cvs_staging"
 
-# One id per pytest process. A copy that ``remove_after_run`` will delete lives
-# in its own directory, so deleting it cannot pull the dataset out from under
-# another run that is reading the same node at the same time.
-RUN_ID = uuid.uuid4().hex[:8]
+# A copy that ``remove_after_run`` will delete lives in a directory carrying the
+# run id, so deleting it cannot pull the dataset out from under another run that
+# is reading the same node at the same time.
 
 # Runs on every host. The source is summarised as a manifest: every file's
 # relative path, size and modification time, plus every directory name (an
