@@ -1,5 +1,5 @@
 {
-  "_comment": "Llama 3.1 70B thresholds for MI30X SGLang single, distributed and disaggregated runs. The distributed cells copy the matching single-node bars. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64.",
+  "_comment": "Llama 3.1 70B thresholds for MI30X SGLang single, distributed and disaggregated runs. The distributed cells copy the matching single-node bars. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64. The accuracy.custom_eval NIAH bar (niah_isl131072_osl1024) runs only for a disaggregated config whose accuracy.custom_eval lists an entry with that id; no shipped config does.",
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=4": {
     "output_throughput": {
       "kind": "min",

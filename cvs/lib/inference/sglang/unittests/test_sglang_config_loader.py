@@ -24,6 +24,7 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang import sglang_config_loader as loader
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
+from cvs.lib.inference.sglang.sglang_parsing import reported_metrics
 from cvs.lib.utils.config_loader import ConfigError
 from cvs.lib.report.profiles.hooks.sglang_run_card import sglang_run_card_display
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, LongContextNiahBenchmark
@@ -285,17 +286,66 @@ class TestShippedConfigs(unittest.TestCase):
                     self.assertEqual(loaded.server_params.kv_transfer_backend, named)
                     backend_flags = [f for f in _flags(loaded) if "transfer-backend" in f]
                     self.assertEqual(backend_flags, [f"--disaggregation-transfer-backend {named}"])
-                accuracy = loaded.thresholds.accuracy
-                self.assertEqual(sorted(accuracy.lm_eval), sorted(task.id for task in loaded.accuracy.lm_eval.tasks))
-                for task_id, cell in accuracy.lm_eval.items():
-                    self.assertEqual(list(cell), [sglang_common.LM_EVAL_SPECS[task_id]["default_metric_key"]])
-                self.assertEqual(list(accuracy.custom_eval), ["niah_isl131072_osl1024"])
-                self.assertEqual(list(accuracy.custom_eval["niah_isl131072_osl1024"]), ["pass_rate"])
-                self.assertEqual(sorted(set(loaded.sweeps) - set(loaded.thresholds.cells)), [])
-                # The loader fills unlisted metrics as info, so the shipped kinds are read from the file.
-                shipped = json.loads((config_dir / loaded.threshold_json).read_text())
-                specs = [spec for key, cell in shipped.items() if key.startswith("ISL=") for spec in cell.values()]
+
+
+class TestShippedThresholdFiles(unittest.TestCase):
+    """Each shipped threshold file, read from disk, against every config that names it."""
+
+    def setUp(self):
+        config_dir = Path(__file__).resolve().parents[4] / "input" / "config_file" / "inference" / "sglang"
+        self.files = {}
+        for path in sorted(config_dir.glob("*.json")):
+            if path.name.endswith("threshold.json"):
+                continue
+            config = json.loads(path.read_text())
+            mode = (
+                "disaggregated" if "disagg" in path.name else "distributed" if "distributed" in path.name else "single"
+            )
+            self.files.setdefault(config["threshold_json"], []).append((mode, config))
+        self.thresholds = {name: json.loads((config_dir / name).read_text()) for name in self.files}
+        self.assertEqual(len(self.thresholds), 10)
+
+    def _cells(self, name):
+        return {key: cell for key, cell in self.thresholds[name].items() if key.startswith("ISL=")}
+
+    def test_every_metric_is_reported_in_each_mode_the_file_serves(self):
+        for name, configs in self.files.items():
+            for mode in {mode for mode, _config in configs}:
+                with self.subTest(file=name, mode=mode):
+                    names = {metric for cell in self._cells(name).values() for metric in cell}
+                    self.assertEqual(sorted(names - reported_metrics(mode)), [])
+
+    def test_perf_kinds_are_min_or_max(self):
+        for name in self.files:
+            with self.subTest(file=name):
+                specs = [spec for cell in self._cells(name).values() for spec in cell.values()]
                 self.assertTrue(specs and all(spec["kind"] in ("min", "max") for spec in specs))
+
+    def test_every_sweeps_key_has_a_cell(self):
+        for name, configs in self.files.items():
+            for mode, config in configs:
+                with self.subTest(file=name, mode=mode):
+                    sweeps = {key for key in config["sweeps"] if not key.startswith("_")}
+                    self.assertEqual(sorted(sweeps - set(self._cells(name))), [])
+
+    def test_lm_eval_bars_name_the_score_each_task_reads(self):
+        for name, configs in self.files.items():
+            lm_eval = self.thresholds[name]["accuracy"]["lm_eval"]
+            for mode, config in configs:
+                with self.subTest(file=name, mode=mode):
+                    self.assertEqual(
+                        sorted(lm_eval), sorted(task["id"] for task in config["accuracy"]["lm_eval"]["tasks"])
+                    )
+            for task_id, cell in lm_eval.items():
+                with self.subTest(file=name, task=task_id):
+                    self.assertEqual(list(cell), [sglang_common.LM_EVAL_SPECS[task_id]["default_metric_key"]])
+
+    def test_niah_bar_is_a_pass_rate(self):
+        for name in self.files:
+            with self.subTest(file=name):
+                custom_eval = self.thresholds[name]["accuracy"]["custom_eval"]
+                self.assertEqual(list(custom_eval), ["niah_isl131072_osl1024"])
+                self.assertEqual(list(custom_eval["niah_isl131072_osl1024"]), ["pass_rate"])
 
 
 class TestOldKeys(_Case):

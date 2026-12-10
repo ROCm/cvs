@@ -130,9 +130,10 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
    * - ``mi355_sglang_qwen35_397b_threshold.json``
      - MI35x Qwen3.5-397B configs (single, distributed, disaggregated)
 
-A threshold file shared by several configs holds an exact cell for every ``sweeps`` key each of them
-names, for example both the ``PP=1`` cells of the single config and the ``PP=2`` cells of the
-distributed one. See :ref:`sglang-thresholds` for the cell format.
+A threshold file shared by several configs holds a cell for every run each of them can select (see
+:ref:`sglang-thresholds`). The distributed configs' ``PP=2`` cells, and the ``TP=16`` cells in
+``mi325_sglang_qwen35_397b_threshold.json``, copy the single-node bars. They are placeholders while
+the shipped configs keep ``enforce_thresholds`` false; measure them before turning enforcement on.
 
 File structure
 ==============
