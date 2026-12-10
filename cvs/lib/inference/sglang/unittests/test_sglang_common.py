@@ -77,6 +77,17 @@ class _FakeSubtests:
 
 
 class TestSglangCommonHelpers(unittest.TestCase):
+    def test_latency_metric_matches_the_ms_suffix_only(self):
+        for name in ('mean_ttft_ms', 'p99_e2el_ms', 'P95_QUEUE_TIME_MS', 'latency'):
+            with self.subTest(name=name):
+                self.assertTrue(sglang_common._is_sglang_latency_metric(name))
+        for name in ('items_per_sec', 'msg_count', 'mfu', 'success_rate', 'ms'):
+            with self.subTest(name=name):
+                self.assertFalse(sglang_common._is_sglang_latency_metric(name))
+        self.assertEqual(
+            sglang_common.normalize_sglang_threshold_spec('items_per_sec', 5.0), {'kind': 'min', 'value': 5.0}
+        )
+
     def test_hsa_force_fine_grain_pcie_uses_config_or_defaults_to_one(self):
         self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({}), '1')
         self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({'HSA_FORCE_FINE_GRAIN_PCIE': '  '}), '1')

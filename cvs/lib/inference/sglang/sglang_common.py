@@ -781,7 +781,7 @@ def first_float(pattern: str, text: str):
 
 def _is_sglang_latency_metric(metric_name: str) -> bool:
     name = metric_name.lower()
-    return 'ms' in name or 'latency' in name
+    return name.endswith('_ms') or 'latency' in name
 
 
 def _is_sglang_higher_is_better_metric(metric_name: str) -> bool:

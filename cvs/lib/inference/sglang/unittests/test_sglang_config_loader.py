@@ -1365,19 +1365,25 @@ class TestMetricNames(_Case):
             self.load(self.old(), thresholds={**OLD_THRESHOLDS, "BENCH=lm_eval_gsm8k": bench})
 
     def test_fill_by_mode(self):
-        thresholds = {**NEW_THRESHOLDS, CELL_8K: {}}
         for mode, fill in (
             ("single", SINGLE_FILL),
             ("distributed", SINGLE_FILL),
             ("disaggregated", SINGLE_FILL | DISAGG_ONLY_FILL),
         ):
             with self.subTest(mode=mode):
-                loaded = self.load(_mode_config(mode), mode=mode, thresholds=thresholds)
-                specs = loaded.thresholds.get(CELL)
+                specs = self.load(_mode_config(mode), mode=mode, thresholds=NEW_THRESHOLDS).thresholds.get(CELL)
                 self.assertEqual({metric for metric, spec in specs.items() if spec["kind"] == "info"}, fill)
                 self.assertEqual(specs["mean_ttft_ms"], {"kind": "max", "value": 60000})
                 self.assertEqual(specs["mfu"], {"kind": "min", "value": 0.02})
+
+    def test_empty_cell_stays_empty(self):
+        thresholds = {**NEW_THRESHOLDS, CELL_8K: {}}
+        for mode in loader.MODES:
+            with self.subTest(mode=mode):
+                loaded = self.load(_mode_config(mode), mode=mode, thresholds=thresholds)
                 self.assertEqual(loaded.thresholds.get(CELL_8K), {})
+
+    def test_written_info_spec_passes_through(self):
         written = copy.deepcopy(NEW_THRESHOLDS)
         written[CELL]["median_ttft_ms"] = {"kind": "info", "value": 5}
         loaded = self.load(_new_config(), thresholds=written)
@@ -1386,6 +1392,8 @@ class TestMetricNames(_Case):
             loader.perf_specs_for_cell(loaded.thresholds, 1024, 1024, 64),
             {"output_throughput": 900.0, "mean_ttft_ms": 60000.0, "mfu": 0.02},
         )
+
+    def test_comment_key_is_ignored(self):
         commented = {**NEW_THRESHOLDS, CELL: {"mfu": {"kind": "min", "value": 0.02}, "_comment": "note"}}
         specs = self.load(_new_config(), thresholds=commented).thresholds.get(CELL)
         self.assertEqual(
