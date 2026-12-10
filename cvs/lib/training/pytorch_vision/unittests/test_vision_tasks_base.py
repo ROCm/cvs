@@ -65,12 +65,12 @@ class TestPackageLayout(unittest.TestCase):
                 spec = importlib.util.spec_from_file_location("benchmark", Path(stage) / "benchmark.py")
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-                names = ["base", "vim", "detection", "segmentation", "hf_trainer"]
+                names = ["base", "vim", "detection", "segmentation", "vlm", "hf_trainer"]
                 loaded = {name: module._vision_task_module(name) for name in names}
                 self.assertEqual({m.__name__ for m in loaded.values()}, {f"vision_tasks.{n}" for n in names})
                 self.assertIs(module._vision_task_module("base"), loaded["base"])
                 self.assertEqual(sys.path.count(stage), 1)
-                self.assertEqual(sorted(loaded["base"].TASKS), ["detection", "segmentation"])
+                self.assertEqual(sorted(loaded["base"].TASKS), ["detection", "segmentation", "vlm_sft"])
 
 
 class TestWrapWithoutTorch(unittest.TestCase):
@@ -346,6 +346,18 @@ class _FakeTask(real_base._Task if real_base is not None else object):
         }
 
 
+class _FakeVLM(_FakeTask):
+    unit = "samples"
+    measures_loader = False
+    extra_metrics = {"vlm_benchmark_score_pct": 3.0}
+
+    def tokens(self, batch):
+        return 5 * batch["x"].shape[0]
+
+    def flops(self, samples, tokens):
+        return 6.0 * 100 * tokens
+
+
 @unittest.skipIf(torch is None, "PyTorch is only installed in the benchmark container")
 class _OneRankGroup(unittest.TestCase):
     @classmethod
@@ -416,6 +428,13 @@ class TestRunTask(_OneRankGroup):
         artifact = self._run()
         for key in ("harness", "task", "task_options", "model_id", "pretrained", "fsdp_strategy"):
             self.assertIn(key, artifact)
+
+    def test_a_multimodal_run_reports_tokens_and_no_loader_rate(self):
+        artifact = self._run(task=_FakeVLM, name="vlm_sft", args=self._args(task="vlm_sft"))
+        metrics = artifact["metrics"]
+        self.assertNotIn("data_loader_images_per_sec", metrics)
+        self.assertEqual(sorted(self._required("vlm_sft", self._args()) - set(metrics)), [])
+        self.assertEqual(artifact["processed_tokens"], 5 * artifact["processed_images"])
 
     def test_the_checkpoint_keys_the_metrics_side_dropped_are_not_invented(self):
         metrics = self._run()["metrics"]
