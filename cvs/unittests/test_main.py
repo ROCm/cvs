@@ -82,8 +82,7 @@ class TestMain(unittest.TestCase):
 
     @patch("cvs.main.pkgutil.iter_modules")
     def test_partial_loading_of_plugins(self, mock_iter_modules):
-        """Test plugin loading with partial import errors"""
-        # Mock iter_modules to return only the plugins that should load
+        """Test plugin loading with only a subset of modules present"""
         mock_iter_modules.return_value = [
             ModuleInfo(FileFinder("/fake/path"), "generate_plugin", False),
             ModuleInfo(FileFinder("/fake/path"), "list_plugin", False),
@@ -92,10 +91,24 @@ class TestMain(unittest.TestCase):
 
         plugins = main.discover_plugins()
 
-        # Should load only the plugins that were "found"
         plugin_names = [plugin.get_name() for plugin in plugins]
         expected_plugins = ["generate", "list", "run"]
         self.assertEqual(plugin_names, expected_plugins)
+
+    @patch("cvs.main.pkgutil.iter_modules")
+    @patch("cvs.main.importlib.import_module")
+    def test_failed_plugin_import_exits(self, mock_import, mock_iter_modules):
+        """A plugin that raises on import must abort with exit code 1 and name the plugin"""
+        mock_iter_modules.return_value = [
+            ModuleInfo(FileFinder("/fake/path"), "bad_plugin", False),
+        ]
+        mock_import.side_effect = TypeError("unsupported operand type(s) for |: 'type' and 'NoneType'")
+
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as ctx:
+                main.discover_plugins()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("bad_plugin", stderr.getvalue())
 
     @patch.dict(os.environ, {"CVS_BETA": "", "CVS_PREVIEW": ""})
     def test_main_plugin_execution(self):
