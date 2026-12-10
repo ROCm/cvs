@@ -306,6 +306,15 @@ def _kernel_probe(cmdline=_TUNED_CMDLINE):
     return f'CMDLINE={cmdline}\nCPU_VENDOR=GenuineIntel\nNUMA_BALANCING=0\nAMDGPU_INITSTATE=live\n'
 
 
+_OS_PROBE = 'CPUIDLE_DRIVER=none\n'
+_ENV_PROBE = (
+    'ENV_LINE=/etc/environment:1:HIP_FORCE_DEV_KERNARG=1\n'
+    'ENV_LINE=/etc/environment:2:HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0\n'
+    'ENV_SESSION=HIP_FORCE_DEV_KERNARG:set:1\n'
+    'ENV_SESSION=HSA_OVERRIDE_CPU_AFFINITY_DEBUG:set:0\n'
+)
+
+
 def _readiness_config(section, **settings):
     return {section: settings}
 
@@ -320,7 +329,7 @@ class TestHostReadinessTests(unittest.TestCase):
         return host_res_dict, lambda: test(orch, config, host_res_dict, {}, None)
 
     def test_every_documented_test_exists_with_the_suite_signature(self):
-        for name in ('test_host_kernel_params',):
+        for name in ('test_host_kernel_params', 'test_host_os_tuning', 'test_host_persistent_env'):
             self.assertEqual(
                 getattr(suite, name).__code__.co_varnames[:5],
                 ('orch', 'config_dict', 'host_res_dict', 'cluster_dict', 'lifecycle'),
@@ -493,6 +502,60 @@ class TestHostReadinessTests(unittest.TestCase):
             orch, _readiness_config('kernel_params'), host_res_dict, {'cluster_name': 'helios'}, None
         )
         self.assertEqual(host_res_dict['_meta']['cluster'], 'helios')
+
+    def test_os_tuning_and_env_run_from_their_own_sections(self):
+        cases = (
+            (suite.test_host_os_tuning, 'os_tuning', _OS_PROBE, 'host_os_tuning'),
+            (suite.test_host_persistent_env, 'env', _ENV_PROBE, 'host_persistent_env'),
+        )
+        for test, section, output, group in cases:
+            host_res_dict = {}
+            with patch('cvs.lib.platform.host_env.is_managed_compute', return_value=False):
+                test(_orch({'n1': output}), _readiness_config(section), host_res_dict, {}, None)
+            self.assertEqual(host_res_dict['groups'][group]['nodes']['n1']['status'], 'pass', group)
+
+    def test_a_missing_section_skips_only_its_own_test(self):
+        config = {'os_tuning': {'enabled': False}, 'env': {}}
+        with self.assertRaises(Skipped) as ctx:
+            suite.test_host_os_tuning(_orch({'n1': _OS_PROBE}), config, {}, {}, None)
+        self.assertEqual(str(ctx.exception), 'os_tuning is disabled')
+        with self.assertRaises(Skipped) as ctx:
+            suite.test_host_kernel_params(_orch({'n1': _kernel_probe()}), config, {}, {}, None)
+        self.assertEqual(str(ctx.exception), 'kernel_params is not configured')
+        with patch('cvs.lib.platform.host_env.is_managed_compute', return_value=False):
+            suite.test_host_persistent_env(_orch({'n1': _ENV_PROBE}), config, {}, {}, None)
+
+    def test_a_malformed_section_fails_only_its_own_test_and_names_the_key(self):
+        config = {'env': {'optional': {'HIP_FORCE_DEV_KERNARG': '1'}}, 'os_tuning': {}}
+        host_res_dict = {}
+        orch = _orch({'n1': _ENV_PROBE, 'n2': _ENV_PROBE})
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_persistent_env(orch, config, host_res_dict, {}, None)
+        self.assertIn('Invalid env', str(ctx.exception))
+        self.assertIn('HIP_FORCE_DEV_KERNARG cannot be in both required and optional', str(ctx.exception))
+        nodes = host_res_dict['groups']['host_persistent_env']['nodes']
+        self.assertEqual([record['items_summary'] for record in nodes.values()], ['config error'] * 2)
+        orch.all.exec.assert_not_called()
+        suite.test_host_os_tuning(_orch({'n1': _OS_PROBE}), config, {}, {}, None)
+
+    def test_env_session_check_is_skipped_under_managed_compute(self):
+        orch = _orch({'n1': _ENV_PROBE})
+        with patch('cvs.lib.platform.host_env.is_managed_compute', return_value=True):
+            suite.test_host_persistent_env(orch, _readiness_config('env'), {}, {}, None)
+        self.assertNotIn('printenv', orch.all.exec.call_args.args[0])
+
+    def test_an_untuned_cpu_fails_os_tuning_and_a_warn_setting_keeps_it_green(self):
+        untuned = 'CPUIDLE_DRIVER=intel_idle\nIDLE_DISABLE=/sys/devices/system/cpu/cpu0/cpuidle/state2/disable:0\n'
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_os_tuning(_orch({'n1': untuned}), _readiness_config('os_tuning'), {}, {}, None)
+        self.assertIn('Check failed on 1 node(s): n1', str(ctx.exception))
+        host_res_dict = {}
+        suite.test_host_os_tuning(
+            _orch({'n1': untuned}), _readiness_config('os_tuning', on_mismatch='warn'), host_res_dict, {}, None
+        )
+        record = host_res_dict['groups']['host_os_tuning']['nodes']['n1']
+        self.assertEqual(record['status'], 'pass')
+        self.assertIn('CPU idle state 2 is enabled', record['items_summary'])
 
 
 if __name__ == '__main__':

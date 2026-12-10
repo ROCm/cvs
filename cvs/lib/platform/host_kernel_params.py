@@ -60,18 +60,18 @@ def split_cmdline(text):
         in_quote = quoted
         begin = position + 1 if quoted else position
         end = begin
-        equals = 0
+        eq_offset = 0
         while end < len(text) and not (text[end].isspace() and not in_quote):
-            if not equals and text[end] == '=':
-                equals = end - begin
+            if not eq_offset and text[end] == '=':
+                eq_offset = end - begin
             if text[end] == '"':
                 in_quote = not in_quote
             end += 1
         argument = text[begin:end]
         position = end
         strip_last = quoted and argument.endswith('"')
-        if equals:
-            key, value = argument[:equals], argument[equals + 1 :]
+        if eq_offset:
+            key, value = argument[:eq_offset], argument[eq_offset + 1 :]
             if value.startswith('"'):
                 value = value[1:]
                 strip_last = strip_last or argument.endswith('"')

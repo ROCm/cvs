@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from cvs.lib.utils_lib import omit_doc_config_keys
 from cvs.parsers.schemas import (
     HOST_READINESS_SECTION_MODELS,
+    HostEnvConfig,
     HostKernelParamsConfig,
+    HostOsTuningConfig,
 )
 
 _SAMPLE = Path(cvs.__file__).parent / 'input' / 'config_file' / 'platform' / 'host_config.json'
@@ -28,13 +30,13 @@ class TestSectionDefaults(unittest.TestCase):
             self.assertEqual(section.on_mismatch, 'fail', name)
 
     def test_drift_defaults_to_warn_where_the_section_has_peers_to_compare(self):
-        for model in (HostKernelParamsConfig,):
+        for model in (HostKernelParamsConfig, HostOsTuningConfig, HostEnvConfig):
             self.assertEqual(model().drift, 'warn')
 
     def test_registry_names_the_documented_sections(self):
         self.assertEqual(
             sorted(HOST_READINESS_SECTION_MODELS),
-            ['kernel_params'],
+            ['env', 'kernel_params', 'os_tuning'],
         )
 
     def test_documented_defaults(self):
@@ -44,11 +46,23 @@ class TestSectionDefaults(unittest.TestCase):
         self.assertEqual(kernel.required_intel, ['intel_iommu=on'])
         for key in ('BOOT_IMAGE', 'BOOTIF', 'ip', 'root'):
             self.assertIn(key, kernel.drift_ignore)
+        tuning = HostOsTuningConfig()
+        self.assertEqual(
+            (tuning.disable_idle_states_from, tuning.max_cstate_params, tuning.cpu_governor), (2, [], None)
+        )
+        env = HostEnvConfig()
+        self.assertEqual(env.required, {'HIP_FORCE_DEV_KERNARG': '1', 'HSA_OVERRIDE_CPU_AFFINITY_DEBUG': '0'})
+        self.assertEqual((env.optional, env.sources, env.check_session), ({}, ['/etc/environment'], True))
 
     def test_defaults_are_not_shared_between_instances(self):
         first, second = HostKernelParamsConfig(), HostKernelParamsConfig()
         first.required.append('x')
         self.assertNotIn('x', second.required)
+        first_env, second_env = HostEnvConfig(), HostEnvConfig()
+        first_env.required['X'] = '1'
+        first_env.optional['Y'] = '1'
+        self.assertNotIn('X', second_env.required)
+        self.assertNotIn('Y', second_env.optional)
 
 
 class TestStrictness(unittest.TestCase):
@@ -87,6 +101,52 @@ class TestTokens(unittest.TestCase):
         for field in ('required_intel', 'required_amd', 'optional', 'forbidden'):
             with self.assertRaises(ValidationError, msg=field):
                 HostKernelParamsConfig(**{field: ['a b']})
+
+
+class TestOsTuning(unittest.TestCase):
+    def test_idle_state_index_may_be_zero_or_null_but_not_negative(self):
+        self.assertEqual(HostOsTuningConfig(disable_idle_states_from=0).disable_idle_states_from, 0)
+        self.assertIsNone(HostOsTuningConfig(disable_idle_states_from=None).disable_idle_states_from)
+        with self.assertRaises(ValidationError):
+            HostOsTuningConfig(disable_idle_states_from=-1)
+
+    def test_max_cstate_params_use_the_token_rule(self):
+        with self.assertRaises(ValidationError) as error:
+            HostOsTuningConfig(max_cstate_params=['processor.max_cstate 1'])
+        self.assertIn('is not a kernel parameter token', _message(error))
+
+    def test_an_empty_governor_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            HostOsTuningConfig(cpu_governor='')
+
+
+class TestEnv(unittest.TestCase):
+    def test_a_number_is_read_as_text_but_a_boolean_is_not(self):
+        self.assertEqual(HostEnvConfig(required={'A': 1, 'B': 0.5}).required, {'A': '1', 'B': '0.5'})
+        with self.assertRaises(ValidationError):
+            HostEnvConfig(required={'A': True})
+
+    def test_a_name_that_is_not_an_environment_variable_is_rejected_in_both_maps(self):
+        for field in ('required', 'optional'):
+            for name in ('1A', 'A-B', 'A B', ''):
+                with self.assertRaises(ValidationError, msg=f'{field} {name!r}') as error:
+                    HostEnvConfig(**{field: {name: '1'}})
+                self.assertIn('is not a valid environment variable name', _message(error))
+
+    def test_a_source_must_be_a_plain_absolute_path(self):
+        for path in ('etc/environment', '/etc/a b', '/etc/$HOME', '/etc/a;b'):
+            with self.assertRaises(ValidationError, msg=path) as error:
+                HostEnvConfig(sources=[path])
+            self.assertIn('must be an absolute path', _message(error))
+
+    def test_a_name_cannot_be_both_required_and_optional(self):
+        with self.assertRaises(ValidationError) as error:
+            HostEnvConfig(required={'A': '1'}, optional={'A': '2'})
+        self.assertIn('A cannot be in both required and optional', _message(error))
+
+    def test_check_session_must_be_a_real_boolean(self):
+        with self.assertRaises(ValidationError):
+            HostEnvConfig(check_session='yes')
 
 
 class TestShippedSample(unittest.TestCase):

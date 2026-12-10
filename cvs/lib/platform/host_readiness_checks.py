@@ -9,10 +9,14 @@ validated section.
 '''
 
 from cvs.lib import host_configs_rundeck
+from cvs.lib.platform.host_env import PersistentEnvCheck
 from cvs.lib.platform.host_kernel_params import KernelParamsCheck
+from cvs.lib.platform.host_os_tuning import OsTuningCheck
 
 HOST_READINESS_CHECKS = {
     host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', KernelParamsCheck),
+    host_configs_rundeck.HOST_OS_TUNING: ('os_tuning', OsTuningCheck),
+    host_configs_rundeck.HOST_PERSISTENT_ENV: ('env', PersistentEnvCheck),
 }
 
 

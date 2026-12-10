@@ -1,9 +1,12 @@
-'''Unit tests for the PyTorch Vision Run Deck run-card hook.'''
+'''Unit tests for the PyTorch Vision and PyTorch Training Run Deck run-card hooks.'''
 
 import unittest
 from types import SimpleNamespace
 
-from cvs.lib.report.profiles.hooks.pytorch_vision_run_card import pytorch_vision_run_card_display
+from cvs.lib.report.profiles.hooks.pytorch_run_card import (
+    pytorch_training_run_card_display,
+    pytorch_vision_run_card_display,
+)
 
 _DASH = "\u2014"
 
@@ -59,6 +62,22 @@ class TestPyTorchVisionRunCard(unittest.TestCase):
         rows = _by_label(pytorch_vision_run_card_display(SimpleNamespace(), provenance))
         self.assertEqual(rows["Pytest report"], ("report.html", True))
         self.assertEqual(rows["Run log"], ("run.log", True))
+
+
+class TestPyTorchTrainingRunCard(unittest.TestCase):
+    def test_models_come_from_the_enabled_sweeps_when_the_variant_names_none(self):
+        sweeps = [
+            SimpleNamespace(model="llama-3.1-8b"),
+            SimpleNamespace(model="llama-3.1-8b"),
+            SimpleNamespace(model="qwen"),
+        ]
+        variant = SimpleNamespace(
+            training=SimpleNamespace(workload="W2", distributed=True, enabled_sweeps=lambda: sweeps)
+        )
+        rows = _by_label(pytorch_training_run_card_display(variant, {}))
+        self.assertEqual(rows["Framework"][0], "PyTorch Training")
+        self.assertEqual(rows["Model"][0], "llama-3.1-8b, qwen")
+        self.assertEqual(rows["Mode"][0], "distributed")
 
 
 if __name__ == "__main__":
