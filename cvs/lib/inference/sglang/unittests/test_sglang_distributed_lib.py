@@ -6,7 +6,8 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_distributed_lib
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
-from cvs.lib.inference.sglang.unittests._fixtures import CELL, perf_cell, sglang_config
+from cvs.lib.inference.sglang.sglang_parsing import reported_metrics
+from cvs.lib.inference.sglang.unittests._fixtures import BENCH_LOG, CELL, perf_cell, sglang_config
 
 
 class TestHosts(unittest.TestCase):
@@ -72,6 +73,14 @@ class TestCommands(unittest.TestCase):
         for flag in ('--num-prompts 7 ', '--random-range-ratio 0.5 ', '--max-concurrency 32 ', '--port 8010 '):
             self.assertIn(flag, client)
         self.assertEqual(self.im.inference_results_dict['n0']['mfu'], '0.003000')
+
+
+class TestParsedMetrics(unittest.TestCase):
+    def test_parsed_metrics_are_the_ones_sglang_reports_in_this_mode(self):
+        im = SglangDistributed(sglang_config('distributed'), orch=mock.Mock(hosts=['n0', 'n1']))
+        im._bench_num_prompts = 100
+        parsed = im.get_inference_results_dict({'n0': BENCH_LOG})['n0']
+        self.assertEqual(set(parsed) | {'mfu'}, reported_metrics('distributed'))
 
 
 if __name__ == '__main__':
