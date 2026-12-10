@@ -87,6 +87,11 @@ def is_pending(value):
     return isinstance(value, str) and bool(_PENDING_RE.fullmatch(value))
 
 
+def is_pending_spec(spec):
+    """True for a threshold spec AMD has not supplied: a pending value, or a spec holding one."""
+    return is_pending(spec) or (isinstance(spec, dict) and any(is_pending(value) for value in spec.values()))
+
+
 def is_inside_attempt(path):
     """True for a non-empty relative path that cannot climb out of the attempt folder."""
     if not isinstance(path, str) or not path.strip() or os.path.isabs(path):

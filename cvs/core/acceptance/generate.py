@@ -21,7 +21,7 @@ import os
 import re
 
 from cvs.core.acceptance.launcher import generator_environment, run_cvs
-from cvs.core.acceptance.manifest import is_pending, resolve_config_file
+from cvs.core.acceptance.manifest import is_pending, is_pending_spec, resolve_config_file
 from cvs.input.generate.suite_config_json import (
     THRESHOLD_KEY,
     THRESHOLD_SUFFIX,
@@ -65,6 +65,7 @@ class GeneratedConfig:
         self.suites = suites
         self.skipped_globals = []
         self.pending = []
+        self.pending_thresholds = []
         self.bkc_notes = []
         self.exit_code = None
 
@@ -233,7 +234,11 @@ def build_overrides(config, runs, tokens, bkc):
 
 
 def apply_threshold_overrides(result, runs):
-    """Merge the planned suites' threshold_overrides into the threshold copy beside ``result``'s config."""
+    """Merge the planned suites' threshold_overrides into the threshold copy beside ``result``'s config.
+
+    A pending spec writes nothing, so the shipped threshold stays; it is listed in
+    ``result.pending_thresholds``.
+    """
     merged, owner = {}, {}
     for run in runs:
         for cell, metrics in run.inputs.threshold_overrides.items():
@@ -242,6 +247,14 @@ def apply_threshold_overrides(result, runs):
             if not isinstance(metrics, dict):
                 raise GenerateError(f'suite_inputs.{run.suite}.threshold_overrides.{cell} must map metrics to specs')
             for metric, spec in metrics.items():
+                if is_pending_spec(spec):
+                    result.pending_thresholds.append((run.suite, cell, metric, spec))
+                    print(
+                        f'  note: suite_inputs.{run.suite} threshold_overrides {cell} {metric} is pending; '
+                        'the shipped threshold is used until it is set',
+                        flush=True,
+                    )
+                    continue
                 other = owner.get((cell, metric))
                 if other and merged[cell][metric] != spec:
                     raise GenerateError(

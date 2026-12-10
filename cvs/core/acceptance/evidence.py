@@ -66,6 +66,14 @@ def cvs_source():
     }
 
 
+def _user():
+    """The login name, or the numeric user id where the account has no password entry."""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):
+        return str(os.getuid())
+
+
 def describe_environment(manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s):
     """Who ran what, where and when, and the hashes of every input."""
     source = cvs_source()
@@ -75,7 +83,7 @@ def describe_environment(manifest, cluster_file, cluster, facts, started_at, fin
         'cvs_source': source,
         'install': 'source checkout' if source else 'installed package',
         'runner_host': socket.gethostname(),
-        'user': getpass.getuser(),
+        'user': _user(),
         'command': ' '.join(sys.argv),
         'started_at': started_at,
         'finished_at': finished_at,

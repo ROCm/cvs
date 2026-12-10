@@ -76,6 +76,11 @@ class TestEnvironment(unittest.TestCase):
         self.assertEqual(ev.sha256_file(self.cluster_file), ev.hashlib.sha256(b'{}').hexdigest())
         self.assertIsNone(ev.sha256_file(os.path.join(self.tmp.name, 'absent')))
 
+    def test_user_without_a_password_entry(self):
+        for error in (OSError('no name'), KeyError('uid')):
+            with self.subTest(error=type(error).__name__), mock.patch.object(ev.getpass, 'getuser', side_effect=error):
+                self.assertEqual(ev._user(), str(os.getuid()))
+
     def test_describe_environment(self):
         with (
             mock.patch.object(ev, 'cvs_source', return_value=None),

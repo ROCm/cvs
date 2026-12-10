@@ -16,7 +16,7 @@ import os
 import tempfile
 
 from cvs.core.acceptance import PREVIEW
-from cvs.core.acceptance.attempt import MANIFEST_COPY
+from cvs.core.acceptance.attempt import MANIFEST_COPY, umask
 from cvs.core.acceptance.generate import bkc_pending
 from cvs.core.acceptance.outcome import (
     REQ_DISABLED,
@@ -26,7 +26,6 @@ from cvs.core.acceptance.outcome import (
     gate,
     readiness,
 )
-from cvs.input.generate.suite_config_json import _umask
 
 SCHEMA_VERSION = 1
 UNLABELED = 'Unlabeled'
@@ -104,6 +103,8 @@ def _deviations(plan, judgement, generated):
     for config in generated:
         for suite, key, value in config.pending:
             pending.append({'where': f'suite_inputs.{suite}.config_overrides.{key}', 'value': value})
+        for suite, cell, metric, spec in config.pending_thresholds:
+            pending.append({'where': f'suite_inputs.{suite}.threshold_overrides.{cell}.{metric}', 'value': spec})
     return {'disabled_requirements': disabled, 'skipped_tests': skipped, 'amd_pending': pending}
 
 
@@ -193,7 +194,7 @@ def write_summary(path, summary):
         with handle:
             json.dump(summary, handle, indent=2, ensure_ascii=False)
             handle.write('\n')
-        os.chmod(handle.name, 0o666 & ~_umask())
+        os.chmod(handle.name, 0o666 & ~umask())
         os.replace(handle.name, path)
     finally:
         if os.path.exists(handle.name):

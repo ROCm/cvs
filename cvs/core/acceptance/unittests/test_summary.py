@@ -49,13 +49,14 @@ class TestDisplayVerdict(unittest.TestCase):
 
 
 class FakeGenerated:
-    def __init__(self, output, suites, pending=()):
+    def __init__(self, output, suites, pending=(), pending_thresholds=()):
         self.config_file = os.path.basename(output)
         self.output = output
         self.override_file = output + '.overrides'
         self.suites = suites
         self.skipped_globals = [('rocm_dir', 'x.rocm_dir')]
         self.pending = list(pending)
+        self.pending_thresholds = list(pending_thresholds)
 
 
 class FakeFacts:
@@ -90,7 +91,12 @@ class SummaryCase(AcceptanceCase):
         self.attempt.use_config_gen_dir('gen')
         output = os.path.join(self.attempt.config_gen_dir, 'site', 'a_config.json')
         self.generated = [
-            FakeGenerated(output, ['install_rvs', 'suite_a', 'rvs_cvs'], [('rvs_cvs', 'x.image', '<amd-pending: i>')])
+            FakeGenerated(
+                output,
+                ['install_rvs', 'suite_a', 'rvs_cvs'],
+                [('rvs_cvs', 'x.image', '<amd-pending: i>')],
+                [('suite_a', 'CELL=1', 'm', '<amd-pending: bar>')],
+            )
         ]
         for run in self.plan.runs:
             run.config = self.generated[0]
@@ -181,6 +187,7 @@ class TestBuildSummary(SummaryCase):
             [
                 {'where': 'bkc.rocm_version', 'value': '<amd-pending: version>'},
                 {'where': 'suite_inputs.rvs_cvs.config_overrides.x.image', 'value': '<amd-pending: i>'},
+                {'where': 'suite_inputs.suite_a.threshold_overrides.CELL=1.m', 'value': '<amd-pending: bar>'},
             ],
         )
 

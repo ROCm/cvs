@@ -343,6 +343,28 @@ class TestThresholdOverrides(AcceptanceCase):
         gen.apply_threshold_overrides(result, runs)
         self.assertEqual(self.read_threshold()['CELL=1'], {'m': {'kind': 'min', 'value': 5}, 'n': {'value': 2}})
 
+    def test_pending_specs_keep_the_shipped_threshold(self):
+        result = self.result()
+        runs = [
+            FakeRun(
+                'suite_a',
+                threshold_overrides={'CELL=1': {'m': '<amd-pending: bar>', 'n': {'value': '<amd-pending: n>'}}},
+            ),
+            FakeRun('suite_b', threshold_overrides={'CELL=1': {'m': {'value': 7}}}),
+        ]
+        with redirect_stdout(io.StringIO()) as out:
+            gen.apply_threshold_overrides(result, runs)
+        self.assertEqual(self.read_threshold()['CELL=1']['m'], {'value': 7})
+        self.assertNotIn('n', self.read_threshold()['CELL=1'])
+        self.assertEqual(
+            result.pending_thresholds,
+            [
+                ('suite_a', 'CELL=1', 'm', '<amd-pending: bar>'),
+                ('suite_a', 'CELL=1', 'n', {'value': '<amd-pending: n>'}),
+            ],
+        )
+        self.assertIn('threshold_overrides CELL=1 m is pending', out.getvalue())
+
     def test_nothing_to_apply_leaves_the_file(self):
         result = self.result()
         gen.apply_threshold_overrides(result, [FakeRun('suite_a')])
