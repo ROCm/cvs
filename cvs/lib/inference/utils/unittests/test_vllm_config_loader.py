@@ -379,6 +379,13 @@ class TestDisaggregationKeys(unittest.TestCase):
         self.assertEqual((server.kv_transfer_backend, server.side_channel_port), ("nixl", 5700))
         self.assertEqual(validate(new_config()).server_params.side_channel_port, 5600)
 
+    def test_moriio_port_clash_names_the_two_ports_and_their_value(self):
+        with self.assertRaisesRegex(
+            ValidationError,
+            "server_params.prefill_port and server_params.handshake_port are both 8100",
+        ):
+            validate(disagg_config(handshake_port=8100))
+
     def test_side_channel_port_only_matters_for_nixl(self):
         self.assertEqual(problems(disagg_config(side_channel_port=8100)), [])
 

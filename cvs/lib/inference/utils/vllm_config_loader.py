@@ -139,8 +139,13 @@ def _check_disaggregation(self):
             "server_params.handshake_port": server.handshake_port,
             "server_params.notify_port": server.notify_port,
         }
-        if len(set(moriio_ports.values())) != len(moriio_ports):
-            raise ValueError(f"MoRIIOConnector needs different ports for {', '.join(moriio_ports)}")
+        seen = {}
+        for name, value in moriio_ports.items():
+            if value in seen:
+                raise ValueError(
+                    f"MoRIIOConnector needs different ports, but {seen[value]} and {name} are both {value}"
+                )
+            seen[value] = name
     extra_port = {NIXL_CONNECTOR: "side_channel_port", MOONCAKE_CONNECTOR: "bootstrap_port"}.get(connector)
     if extra_port and getattr(server, extra_port) in ports:
         raise ValueError(
