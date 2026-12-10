@@ -30,6 +30,10 @@ def _fingerprint(state, device):
     Holding a reference copy of a 70B model's fp32 weights and Adam moments
     would need about 100 GB of host memory per rank, so equality is decided
     on a positional integer checksum of the raw bits instead.
+
+    The int64 sums wrap modulo 2**64 on purpose. The same wrap applies before
+    the save and after the reload, so equal states always match, and reducing
+    the sums would not make a collision any less likely.
     """
     digest = torch.zeros(2, dtype=torch.int64, device=device)
     chunk = 1 << 26
@@ -118,6 +122,10 @@ def checkpoint_roundtrip(model, optimizer, scheduler, data, step, args, rank, lo
     The replayed losses match the uninterrupted ones only if model weights,
     optimizer moments, step counts, and the LR schedule all came back intact.
     """
+    if args.resume_steps < 1:
+        # With no replayed step there is nothing to compare, and an empty
+        # comparison would report a zero loss delta as if the reload matched.
+        raise ValueError(f"checkpoint round trip needs resume_steps >= 1, got {args.resume_steps}")
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import get_state_dict, set_state_dict
 
