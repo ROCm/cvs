@@ -80,7 +80,8 @@ _NOT_IMPLEMENTED_FIELDS = (
     ("accuracy.quant_parity", ()),
     ("accuracy.mtp_quality", ()),
 )
-# custom_eval is absent: one threshold file serves every mode, and only a config's entries run its NIAH bars.
+# A config's accuracy.custom_eval entries run only in disaggregated mode (above), but a threshold
+# file's custom_eval bars load in every mode, because one file serves every mode.
 _NOT_IMPLEMENTED_THRESHOLD_SECTIONS = ("quant_parity", "mtp_quality")
 # The lm-eval task fields SGLang's lm-eval command passes on.
 _LM_EVAL_FIELDS = frozenset(
@@ -381,7 +382,6 @@ _OLD_TOLERANCE = 0.05
 _OLD_NIAH_PROMPTS = 16
 _FLAG_RE = re.compile(r"^--[a-z][a-z0-9-]*$")
 ACC_CELL_RE = re.compile(r"^ACC_ISL=(?P<isl>\d+),OSL=(?P<osl>\d+)$")
-_NIAH_ID_RE = re.compile(r"^niah_isl([0-9]+)_osl([0-9]+)$")
 _BENCH_PREFIX = "BENCH="
 
 
@@ -909,6 +909,9 @@ def _runs_rule(config):
     return rows
 
 
+_NIAH_ID_RE = re.compile(r"^niah_isl([0-9]+)_osl([0-9]+)$")
+
+
 def _niah_rule(mode):
     """NIAH runs only in disaggregated mode with ``lng_ctx_activate`` true; otherwise its keys drop."""
 
@@ -916,7 +919,9 @@ def _niah_rule(mode):
         niah = config.get("long_ctx_niah")
         acc_cells = {key: cell for key, cell in _threshold_cells(config).items() if ACC_CELL_RE.fullmatch(key)}
         used = mode == "disaggregated" and long_context_requested(_server(config).get("lng_ctx_activate"))
-        if niah is None and not acc_cells and not used:
+        # A 0.3.0 config can read a new-shape threshold file, such as a shipped one.
+        bars = _section(_section(_section(config, "thresholds"), "accuracy"), "custom_eval")
+        if niah is None and not acc_cells and not (used and bars):
             return {}
         if not used:
             rows = {("thresholds", key): OLD_KEY_DROPPED for key in acc_cells}
@@ -952,8 +957,6 @@ def _niah_rule(mode):
             rows[("thresholds", key)] = OldKey(
                 ("thresholds", "accuracy", "custom_eval", entry_id), value=_converted_specs(cell, fold)
             )
-        # A 0.3.0 config can read a new-shape threshold file, such as a shipped one.
-        bars = _section(_section(_section(config, "thresholds"), "accuracy"), "custom_eval")
         if acc_cells and bars:
             raise ValueError(
                 "SGLang NIAH is on and the threshold file sets both ACC_ISL cells and accuracy.custom_eval bars; "

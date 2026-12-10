@@ -814,6 +814,14 @@ class TestNiah(_Case):
         with self.assertRaisesRegex(ValueError, "no NIAH cells"):
             self.load(self.disagg(), mode="disaggregated", thresholds=thresholds)
 
+    def test_niah_on_without_block_or_niah_cells_loads_without_niah(self):
+        thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
+        config = self.disagg()
+        del config["long_ctx_niah"]
+        loaded = self.load(config, mode="disaggregated", thresholds=thresholds)
+        self.assertEqual(loaded.accuracy.custom_eval, [])
+        self.assertEqual(loader.acc_cells_for_variant(loaded), [])
+
     def test_niah_on_takes_new_shape_bars(self):
         thresholds = {key: cell for key, cell in OLD_THRESHOLDS.items() if not key.startswith("ACC_")}
         thresholds["accuracy"] = {

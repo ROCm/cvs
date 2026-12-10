@@ -398,8 +398,9 @@ name to a ``min``, ``max`` or ``info`` spec with a ``value``, as in :ref:`vllm-t
 
 With a threshold file, every selected run needs a cell with its exact key, whether or not
 ``enforce_thresholds`` is true. A spec in a selected run's cell for a metric SGLang does not report in
-that mode, ``info`` included, fails at load. lm-eval and NIAH specs take kind ``min``; each lm-eval
-spec is checked as on 0.3.0, so the score must fall within 5% of the value.
+that mode, ``info`` included, fails at load. lm-eval and NIAH specs take kind ``min``. An lm-eval
+score passes when it is within 5% of the spec's value, above or below. See :ref:`sglang-metrics` for
+the metric names each mode reports.
 
 A cell that sets at least one spec also gets an ``info`` spec for each metric the shipped vLLM
 threshold files gate that SGLang reports in that mode and the cell leaves out. P90, P95 and P99
@@ -425,6 +426,39 @@ Accuracy tests
   runs one cell per entry, gated by ``accuracy.custom_eval.<id>.pass_rate`` in the threshold file.
   The single and distributed suites refuse ``custom_eval`` entries in the config, but load the
   threshold file's ``custom_eval`` section, so one threshold file serves all three suites.
+
+  A non-empty ``custom_eval`` turns NIAH on, so the shipped disaggregated configs keep these two
+  blocks as ``accuracy._custom_eval_example`` and ``server_params._long_context_example``, and NIAH
+  stays off. To run it, copy both into place. The probe sends 131072 input tokens, so the server needs
+  the longer context length:
+
+  .. code:: json
+
+      {
+          "server_params": {
+              "max_model_length": 163840,
+              "prefill_engine_args": { "chunked_prefill_size": 8192, "max_prefill_tokens": 8192 }
+          },
+          "accuracy": {
+              "custom_eval": [
+                  {
+                      "type": "niah",
+                      "id": "niah_isl131072_osl1024",
+                      "isl": 131072,
+                      "osl": 1024,
+                      "num_prompts": 6,
+                      "seed": 42,
+                      "enable_thinking": false
+                  }
+              ]
+          }
+      }
+
+  The entry's bar lives in the threshold file:
+
+  .. code:: json
+
+      { "accuracy": { "custom_eval": { "niah_isl131072_osl1024": { "pass_rate": { "kind": "min", "value": 0.8 } } } } }
 
 .. _sglang-volume-mounts:
 
@@ -477,6 +511,8 @@ Use ``sglang_disagg_distributed`` with a ``*_disaggregated.json`` template. Unif
 multi-node serving (no PD split) uses ``sglang_distributed``. The node split follows
 ``cluster.json`` order and ``server_params.nnodes``, as described above.
 
+.. _sglang-metrics:
+
 Performance metrics
 ===================
 
@@ -489,6 +525,17 @@ The results table uses the shared inference metric names:
 - **Success rate** (``success_rate``) — fraction of successful requests.
 - **MFU** (``mfu``) — model FLOPs utilization derived from ``sglang.model_num_params`` and
   ``sglang.peak_gpu_tflops``.
+
+A threshold cell can gate any metric SGLang reports in its mode. A spec for any other metric fails
+at load.
+
+- **Every mode:** ``output_throughput``, ``request_throughput``, ``mean_ttft_ms``,
+  ``median_ttft_ms``, ``p99_ttft_ms``, ``mean_tpot_ms``, ``median_tpot_ms``, ``p99_tpot_ms``,
+  ``mean_e2el_ms``, ``median_e2el_ms``, ``p99_e2el_ms``, ``success_rate``, ``mfu`` and
+  ``benchmark_duration``, plus the counts ``successful_requests``, ``total_requests``,
+  ``total_input_tokens`` and ``total_generated_tokens``.
+- **Disaggregated only:** ``mean_itl_ms``, ``median_itl_ms``, ``p99_itl_ms``, ``p90_e2el_ms``,
+  ``p95_e2el_ms`` and ``output_throughput_per_gpu``.
 
 Troubleshooting
 ===============
