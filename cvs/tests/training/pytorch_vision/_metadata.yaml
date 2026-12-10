@@ -5,12 +5,12 @@
 schema_version: 1
 suites:
   pytorch_vision_distributed:
-    platforms: {mi300x: beta, mi350x: beta, mi355x: beta, mi45xx: unsupported}
+    platforms: {mi300x: beta}
     schedulers: {}
     configs:
       "training/pytorch_vision/*_distributed_*.json":
   pytorch_vision_single:
-    platforms: {mi300x: beta, mi350x: beta, mi355x: beta, mi45xx: unsupported}
+    platforms: {mi300x: beta}
     schedulers: {}
     configs:
       "training/pytorch_vision/*_single_*.json":

@@ -6,12 +6,12 @@
 schema_version: 1
 suites:
   jaxmaxtext_distributed:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "training/jaxmaxtext/*_distributed*.json":
   jaxmaxtext_single:
-    platforms: {mi45xx: unsupported}
+    platforms: {}
     schedulers: {}
     configs:
       "training/jaxmaxtext/*_single*.json":
