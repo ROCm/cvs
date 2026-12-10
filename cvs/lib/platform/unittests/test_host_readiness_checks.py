@@ -4,12 +4,16 @@ import unittest
 from unittest.mock import MagicMock
 
 from cvs.lib import host_configs_rundeck
+from cvs.lib.platform.host_env import PersistentEnvCheck
 from cvs.lib.platform.host_kernel_params import KernelParamsCheck
+from cvs.lib.platform.host_os_tuning import OsTuningCheck
 from cvs.lib.platform.host_readiness_base import section_settings
 from cvs.lib.platform.host_readiness_checks import HOST_READINESS_CHECKS, build_check, section_of
 
 EXPECTED = {
     host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', KernelParamsCheck),
+    host_configs_rundeck.HOST_OS_TUNING: ('os_tuning', OsTuningCheck),
+    host_configs_rundeck.HOST_PERSISTENT_ENV: ('env', PersistentEnvCheck),
 }
 
 
@@ -32,9 +36,11 @@ class TestRegistry(unittest.TestCase):
             list(HOST_READINESS_CHECKS),
             [
                 'host_kernel_params',
+                'host_os_tuning',
+                'host_persistent_env',
             ],
         )
-        self.assertEqual(list(host_configs_rundeck.CHECK_IDS[-1:]), list(HOST_READINESS_CHECKS))
+        self.assertEqual(list(host_configs_rundeck.CHECK_IDS[-3:]), list(HOST_READINESS_CHECKS))
 
     def test_settings_reach_the_check(self):
         check = _build(
@@ -47,6 +53,12 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual((check.on_mismatch, check.drift), ('fail', 'warn'))
         self.assertIn('iommu=pt', check.required)
         self.assertEqual(check.required_intel, ['intel_iommu=on'])
+
+    def test_os_tuning_and_env_settings_reach_their_checks(self):
+        tuning = _build(host_configs_rundeck.HOST_OS_TUNING, {'cpu_governor': 'performance', 'drift': 'off'})
+        self.assertEqual((tuning.cpu_governor, tuning.drift), ('performance', 'off'))
+        env = _build(host_configs_rundeck.HOST_PERSISTENT_ENV, {'optional': {'HIP_X': '1'}, 'on_mismatch': 'warn'})
+        self.assertEqual((env.optional, env.on_mismatch), ({'HIP_X': '1'}, 'warn'))
 
 
 if __name__ == '__main__':
