@@ -35,8 +35,9 @@ class AcceptPlugin(SubcommandPlugin):
         )
         parser.add_argument(
             "--job_id",
-            help="Slurm job to run in: every node-side action becomes a step of this allocation, started from this "
-            "submit host (outside the job, or in its salloc shell or batch script)",
+            help="Slurm job or SPUR allocation to run in: every node-side action becomes a step of it. On Slurm, run "
+            "on a submit host (outside the job, or in its salloc shell or batch script); on SPUR, in the "
+            "allocation's shell or batch script",
         )
         parser.add_argument(
             "--workspace",

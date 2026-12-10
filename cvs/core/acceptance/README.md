@@ -12,7 +12,7 @@ CVS ships one manifest per guide. This release ships the AMD Instinct Customer A
 
 ## Before you begin
 
-- A cluster file for the nodes, as for `cvs run`, and passwordless SSH from the machine running `cvs` to the nodes. On a cluster reachable only through Slurm, a Slurm job instead (see [Run on a Slurm cluster](#run-on-a-slurm-cluster)).
+- A cluster file for the nodes, as for `cvs run`, and passwordless SSH from the machine running `cvs` to the nodes. On a cluster reachable only through Slurm or SPUR, a job instead (see [Run on a Slurm or SPUR cluster](#run-on-a-slurm-or-spur-cluster)).
 - A node you trust to be configured correctly, passed as `--golden_node`. Its readings fill the configs, and every node is compared with them.
 
 ## Copy the manifest
@@ -73,7 +73,7 @@ Run the same command without `--dry_run`. The run can take many hours, so start 
 
 Each suite runs only the tests its enabled requirements name, plus the setup and report tests it needs (for example the RCCL firewall and host-information tests, or the preflight report); a requirement that names `*` runs the whole suite, and the training, inference and benchmark suites always run whole, because their checks read the workload run earlier in the suite. A test name selects that test with all its cases, `name[case]` selects one case, and a test in a class is named `TestClass::test_name`; names are matched exactly, and the older preflight names are understood as `cvs run` understands them. A test that needs another one's results brings it in (for example Node Smoke Tier 2 brings Tier 1). `PYTEST_ADDOPTS` is not passed to these runs. Before anything is installed, the run, and the dry run, collect each suite with your generated config and stop if a test a requirement names is not found.
 
-## Run on a Slurm cluster
+## Run on a Slurm or SPUR cluster
 
 When the nodes are reachable only through Slurm, allocate them first and pass the job ID. `cvs accept` runs on a Slurm submit host, never as a job step, and starts every node-side action as a step of that job, one at a time: fact detection, each installer and each suite. Everything else (the manifest, the configs, the unresolved gate, the collect-only check, judging, the summary and the report) runs on the submit host.
 
@@ -100,7 +100,19 @@ with the Slurm and `srun` options of the shell removed from its environment (the
 - **Time.** The job's time limit covers the whole attempt. The dry run prints the time left next to the guide's minimum run times of the planned suites, and warns when the job looks too short; those are the guide's minimums, not what CVS takes. After every step the job is read again; if it has ended, or now runs on other nodes, the remaining runs are not run, and the summary is still written.
 - **Ctrl-C** cancels the running step (`scancel <job>.<step>`), never the job. Keep the submit-host session alive (`tmux` or `screen`): a step ends with its `srun`.
 - The summary records the job in `evidence.test_environment.cluster` (scheduler, job ID, nodes, GPUs per node) and each run's step name.
-- SPUR is not supported yet: `--job_id` on a SPUR cluster stops with a message.
+
+### SPUR
+
+On SPUR, start `cvs accept` from the allocation's own shell or batch script, where `SPUR_JOB_ID` is set; `--job_id` must be that allocation. Attaching to an allocation from outside it is not supported. Each step is
+
+```
+spur run --overlap -N N -n N --ntasks-per-node 1 --mpi=none [--gpus-per-node G]
+```
+
+- The nodes come from `SPUR_NODES`, and GPUs per node from `SPUR_GPUS_PER_NODE` or `SLURM_GPUS_PER_NODE`; allocate with `--gpus-per-node`, or the steps request no GPUs (the run warns).
+- SPUR 0.11 ignores `--nodelist` on steps, so every step uses the whole allocation. Its steps are unnamed: Ctrl-C stops the running step through `spur run`, and the allocation keeps running.
+- The allocation is not read again after a step and its time left is not known, so the dry run shows no time check and a step that cannot start fails its suite.
+- The node check, facts as a step, the collect-only check and the summary work as on Slurm, with `"scheduler": "spur"`.
 
 ## Read the results
 
