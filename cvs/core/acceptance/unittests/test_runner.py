@@ -363,6 +363,12 @@ class TestRun(RunnerCase):
         self.assertIn('Interrupted before any suite ran.', err)
 
 
+class TestFactsFolderOverSsh(RunnerCase):
+    def test_facts_stays_a_valid_config_gen_dir_over_ssh(self):
+        code, _, err = self.run_accept(config_gen_dir='facts')
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+
+
 class TestJobMode(RunnerCase):
     """cvs accept --job_id end to end, with Slurm and every child cvs replaced by stand-ins."""
 
@@ -387,7 +393,7 @@ class TestJobMode(RunnerCase):
 
     def open_job(self, job_id, cluster, golden_node):
         self.opened = (job_id, cluster, golden_node)
-        return JobTarget(self.job)
+        return JobTarget(self.job, token='t1')
 
     def fake_step(self, *args, env=None, prefix=None, on_interrupt=None):
         self.launches.append((args, prefix, env))
@@ -411,6 +417,22 @@ class TestJobMode(RunnerCase):
                 handle.write(junit_xml([('test_a', 'passed', None)]))
             return 0
         return self.fake_cvs(*args, env=env)
+
+    def test_a_cluster_file_is_staged_for_the_steps_and_collection_names_every_node(self):
+        code, _, err = self.run_accept(job_id='4813', dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        collect = next(call for call in self.cvs_calls if '--collect-only' in call)
+        self.assertTrue(collect[collect.index('--cluster_file') + 1].endswith('job_cluster.json'))
+        args = next(launch[0] for launch in self.launches if launch[0][0] == 'run')
+        staged = args[args.index('--cluster_file') + 1]
+        self.assertEqual(os.path.basename(staged), runner.STAGED_CLUSTER_FILE)
+        with open(staged, 'rb') as copy, open(self.cluster, 'rb') as original:
+            self.assertEqual(copy.read(), original.read())
+
+    def test_facts_is_reserved_only_in_a_job(self):
+        code, _, err = self.run_accept(cluster_file=None, job_id='4813', config_gen_dir='facts')
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn('is a name cvs accept uses in the attempt folder', err)
 
     def test_neither_a_cluster_file_nor_a_job(self):
         code, _, err = self.run_accept(cluster_file=None)
@@ -437,7 +459,7 @@ class TestJobMode(RunnerCase):
         JobTarget.check_nodes.assert_called_once()
         facts_step = next(launch for launch in self.launches if '--local' in launch[0])
         self.assertEqual(facts_step[1][:2], ['srun', '--jobid=4813'])
-        self.assertIn('--job-name=cvs-accept:facts', facts_step[1])
+        self.assertIn('--job-name=cvs-accept:t1:facts', facts_step[1])
         collect = next(call for call in self.cvs_calls if '--collect-only' in call)
         self.assertTrue(
             collect[collect.index('--cluster_file') + 1].endswith(os.path.join('collect', 'job_cluster.json'))
@@ -458,7 +480,7 @@ class TestJobMode(RunnerCase):
             summary = json.load(handle)
         cluster = summary['evidence']['test_environment']['cluster']
         self.assertEqual((cluster['scheduler'], cluster['job_id'], cluster['nodes']), ('slurm', '4813', ['g38', 'g39']))
-        self.assertEqual(summary['suite_runs'][0]['step'], 'cvs-accept:suite_a')
+        self.assertEqual(summary['suite_runs'][0]['step'], 'cvs-accept:t1:suite_a')
         self.assertEqual(summary['detected_config_provenance']['scheduler'], 'slurm')
 
 

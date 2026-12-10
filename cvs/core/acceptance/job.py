@@ -22,7 +22,7 @@ import uuid
 from cvs.core.acceptance.launcher import capture_command, cvs_executable
 from cvs.core.scheduler import SCHEDULER_ENV_VAR, Scheduler, detect_scheduler
 from cvs.core.schedulers import slurm_job
-from cvs.core.schedulers.slurm_job import JobError
+from cvs.core.schedulers.slurm_job import JobError, JobGone
 
 _DURATION_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(min|h|d)\b')
 _DURATION_UNITS = {'min': 60, 'h': 3600, 'd': 86400}
@@ -40,12 +40,17 @@ def current_user():
 
 
 class JobTarget:
-    """The Slurm job an attempt runs in, and how each of its steps is started."""
+    """The Slurm job an attempt runs in, and how each of its steps is started.
+
+    Step names carry a token of this attempt, so cancelling one never finds another attempt's
+    step in the same job.
+    """
 
     scheduler = 'slurm'
 
-    def __init__(self, job):
+    def __init__(self, job, token=None):
         self.job = job
+        self.token = token or uuid.uuid4().hex[:8]
 
     @property
     def job_id(self):
@@ -58,20 +63,23 @@ class JobTarget:
     def describe(self):
         return self.job.describe()
 
+    def _step(self, name):
+        return f'{self.token}:{name}'
+
     def step_prefix(self, name, gpus=True):
         """The srun options that start ``name`` as a step on every node of the job."""
-        return slurm_job.step_command(self.job, name, gpus)
+        return slurm_job.step_command(self.job, self._step(name), gpus)
 
     def step_environment(self, environ):
         return slurm_job.step_environment(environ)
 
     def step_name(self, name):
-        return slurm_job.step_name(name)
+        return slurm_job.step_name(self._step(name))
 
     def cancel(self, name):
         """Cancel the running step of ``name``, never the job; a failure is printed, not raised."""
         try:
-            step = slurm_job.running_step(self.job_id, name)
+            step = slurm_job.running_step(self.job_id, self._step(name))
             if step:
                 slurm_job.cancel_step(step)
                 print(f'Cancelled step {step} ({name}); job {self.job_id} keeps running', flush=True)
@@ -125,12 +133,23 @@ class JobTarget:
         print(f'All {len(self.nodes)} nodes see the attempt folder and run {_one_line(local)}', flush=True)
 
     def ended(self):
-        """Why the job can take no more steps, or None while it is running."""
+        """Why the job can take no more steps for this attempt, or None while it still can.
+
+        A job that runs on other nodes than the ones checked (requeued) counts as ended. A query
+        that fails is not proof the job ended, so it is a warning and the run goes on.
+        """
         try:
             job = slurm_job.read_job(self.job_id)
-        except JobError as exc:
+        except JobGone as exc:
             return f'job {self.job_id} ended ({exc})'
-        return None if job.state == slurm_job.RUNNING else f'job {self.job_id} ended ({job.state})'
+        except JobError as exc:
+            print(f'WARNING: could not read job {self.job_id} after a step ({exc}); carrying on', file=sys.stderr)
+            return None
+        if job.state != slurm_job.RUNNING:
+            return f'job {self.job_id} ended ({job.state})'
+        if job.nodes != self.job.nodes:
+            return f'job {self.job_id} now runs on {", ".join(job.nodes)}, not the nodes this attempt checked'
+        return None
 
 
 def _one_line(text):

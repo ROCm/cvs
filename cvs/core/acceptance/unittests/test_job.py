@@ -7,7 +7,7 @@ from unittest import mock
 
 from cvs.core.acceptance import job as jb
 from cvs.core.scheduler import Scheduler
-from cvs.core.schedulers.slurm_job import Job, JobError
+from cvs.core.schedulers.slurm_job import Job, JobError, JobGone
 
 NODES = ['tus1-p3-g38', 'tus1-p3-g39']
 
@@ -76,14 +76,19 @@ class TestOpenJob(JobCase):
 
 class TestJobTarget(unittest.TestCase):
     def setUp(self):
-        self.target = jb.JobTarget(running_job())
+        self.target = jb.JobTarget(running_job(), token='t1')
 
     def test_step_prefix_and_name(self):
         prefix = self.target.step_prefix('rvs_cvs')
         self.assertEqual(prefix[:2], ['srun', '--jobid=4813'])
         self.assertIn('--gpus-per-node=8', prefix)
         self.assertNotIn('--gpus-per-node=8', self.target.step_prefix('check', gpus=False))
-        self.assertEqual(self.target.step_name('rvs_cvs'), 'cvs-accept:rvs_cvs')
+        self.assertIn('--job-name=cvs-accept:t1:rvs_cvs', prefix)
+        self.assertIn('--nodelist=tus1-p3-g38,tus1-p3-g39', prefix)
+        self.assertEqual(self.target.step_name('rvs_cvs'), 'cvs-accept:t1:rvs_cvs')
+
+    def test_every_attempt_has_its_own_token(self):
+        self.assertNotEqual(jb.JobTarget(running_job()).token, jb.JobTarget(running_job()).token)
 
     def test_cancel_the_running_step(self):
         with (
@@ -92,7 +97,7 @@ class TestJobTarget(unittest.TestCase):
             mock.patch('sys.stdout'),
         ):
             self.target.cancel('rvs_cvs')
-        find.assert_called_once_with('4813', 'rvs_cvs')
+        find.assert_called_once_with('4813', 't1:rvs_cvs')
         cancel.assert_called_once_with('4813.5')
 
     def test_cancel_without_a_step_or_with_slurm_failing(self):
@@ -116,11 +121,25 @@ class TestJobTarget(unittest.TestCase):
         for found, expected in (
             (running_job(), None),
             (running_job(state='TIMEOUT'), 'job 4813 ended (TIMEOUT)'),
-            (JobError('Slurm has no job 4813'), 'job 4813 ended (Slurm has no job 4813)'),
+            (JobGone('Slurm has no job 4813'), 'job 4813 ended (Slurm has no job 4813)'),
+            (running_job(nodes=['tus1-p3-g40', 'tus1-p3-g41']), 'job 4813 now runs on tus1-p3-g40, tus1-p3-g41'),
         ):
             side = {'side_effect': found} if isinstance(found, Exception) else {'return_value': found}
             with self.subTest(expected=expected), mock.patch.object(jb.slurm_job, 'read_job', **side):
-                self.assertEqual(self.target.ended(), expected)
+                result = self.target.ended()
+                if expected is None:
+                    self.assertIsNone(result)
+                else:
+                    self.assertIn(expected, result)
+
+    def test_a_failed_query_is_not_the_end_of_the_job(self):
+        err = unittest.mock.MagicMock()
+        with (
+            mock.patch.object(jb.slurm_job, 'read_job', side_effect=JobError('squeue did not answer')),
+            mock.patch('sys.stderr', err),
+        ):
+            self.assertIsNone(self.target.ended())
+        self.assertIn('could not read job 4813 after a step', ''.join(c.args[0] for c in err.write.call_args_list))
 
 
 class TestClusterFile(unittest.TestCase):
@@ -143,7 +162,7 @@ class TestNodeCheck(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cvs = os.path.join(self.tmp.name, 'cvs')
         self.write_cvs('cvs: 0.4.0')
-        self.target = jb.JobTarget(running_job())
+        self.target = jb.JobTarget(running_job(), token='t1')
 
     def write_cvs(self, version):
         with open(self.cvs, 'w', encoding='utf-8') as handle:
@@ -221,7 +240,7 @@ class TestNodeCheck(unittest.TestCase):
         ):
             self.target.check_nodes(self.tmp.name)
         command, env = calls[1]
-        self.assertIn('--job-name=cvs-accept:node_check', command)
+        self.assertIn('--job-name=cvs-accept:t1:node_check', command)
         self.assertFalse(any(arg.startswith('--gpus-per-node') for arg in command))
         self.assertNotIn('SLURM_NTASKS', env)
 

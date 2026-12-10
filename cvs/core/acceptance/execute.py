@@ -158,7 +158,12 @@ def execute_plan(plan, attempt, cluster_file, fail_fast=False, target=None):
             execution.interrupted = True
             stop_reason = 'the run was interrupted'
             continue
-        ended = target.ended() if target else None
+        try:
+            ended = target.ended() if target else None
+        except KeyboardInterrupt:
+            execution.interrupted = True
+            stop_reason = 'the run was interrupted'
+            continue
         if ended:
             stop_reason = ended
             print(f'WARNING: {ended}; the remaining runs are not run', file=sys.stderr, flush=True)

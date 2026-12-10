@@ -285,5 +285,18 @@ class TestJobSteps(ExecuteCase):
         )
 
 
+class TestCtrlCAfterAStep(ExecuteCase):
+    def test_ctrl_c_while_the_job_is_read_still_records_the_run(self):
+        class Interrupting(FakeTarget):
+            def ended(self):
+                raise KeyboardInterrupt
+
+        with mock.patch.object(ex, 'run_cvs', side_effect=FakeCvsRun()), redirect_stdout(io.StringIO()):
+            execution = ex.execute_plan(self.plan, self.attempt, None, target=Interrupting())
+        self.assertTrue(execution.interrupted)
+        self.assertEqual(execution.records[0].status, ex.PASSED)
+        self.assertTrue(all(r.status == ex.NOT_RUN for r in execution.records[1:]))
+
+
 if __name__ == '__main__':
     unittest.main()
