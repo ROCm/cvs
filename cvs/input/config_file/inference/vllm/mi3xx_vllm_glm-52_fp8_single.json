@@ -15,6 +15,9 @@
     "lifetime": "per_run",
     "name": "vllm_glm-52_fp8_single_mi325x",
     "image": "<changeme>",
+    "_comment_VLLM_ROCM_USE_AITER": "Turns ROCm AITER kernels on (1) or off (0). Keep the copied file's value.",
+    "_comment_VLLM_ROCM_USE_AITER_MHA": "Turns AITER multi-head attention kernels on (1) or off (0).",
+    "_comment_GPU_ARCHS": "GPU architecture that kernels build for.",
     "env": {
       "VLLM_ROCM_USE_AITER": "1",
       "VLLM_ROCM_USE_AITER_MHA": "0",
@@ -54,22 +57,34 @@
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
     "model": "<changeme>",
+    "_comment_tp": "Tensor-parallel size: the GPUs that share each layer.",
     "tp": 8,
+    "_comment_pp": "Pipeline-parallel size: the stages the layers are split into.",
     "pp": 1,
+    "_comment_port": "HTTP port the client sends requests to.",
     "port": 8888,
+    "_comment_master_port": "Torch distributed port on the head node.",
     "master_port": 29501,
+    "_comment_trust_remote_code": "Runs the model repository's own code.",
     "engine_args": {
       "trust_remote_code": true
     }
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "_comment_num_prompts": "Requests sent per cell.",
     "num_prompts": 320,
+    "_comment_random_range_ratio": "0.0 keeps every prompt at exactly ISL input and OSL output tokens.",
     "random_range_ratio": 0.0,
+    "_comment_seed": "Fixes the random prompts so cells are repeatable.",
     "seed": 0,
+    "_comment_request_rate": "inf sends every request at once, bounded by the cell's concurrency.",
     "request_rate": "inf",
+    "_comment_burstiness": "1.0 gives Poisson arrivals when request_rate is finite.",
     "burstiness": 1.0,
+    "_comment_random_prefix_len": "Shared prefix tokens added to each prompt.",
     "random_prefix_len": 0,
+    "_comment_tokenizer_mode": "Client tokenizer implementation.",
     "tokenizer_mode": "auto",
     "client_args": {
       "trust_remote_code": true
