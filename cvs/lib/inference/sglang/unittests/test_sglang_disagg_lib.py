@@ -6,7 +6,8 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_disagg_lib
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
-from cvs.lib.inference.sglang.unittests._fixtures import CELL, perf_cell, sglang_config
+from cvs.lib.inference.sglang.sglang_parsing import reported_metrics
+from cvs.lib.inference.sglang.unittests._fixtures import BENCH_LOG, CELL, perf_cell, sglang_config
 
 
 def _orch():
@@ -74,7 +75,13 @@ class TestCommands(unittest.TestCase):
     def test_cell_client_command_and_mfu(self):
         self.im.poll_for_inference_completion = mock.Mock()
         self.im.inference_results_dict = {
-            'n0': {'benchmark_duration': '10', 'total_input_tokens': '1000', 'total_generated_tokens': '1000'}
+            'n0': {
+                'benchmark_duration': '10',
+                'total_input_tokens': '1000',
+                'total_generated_tokens': '1000',
+                'success_rate': '0.990000',
+                'output_throughput_per_gpu': '12.500000',
+            }
         }
         with mock.patch.object(sglang_disagg_lib.time, 'sleep'):
             self.im.benchserv_test_random(perf_cell(self.config))
@@ -87,6 +94,19 @@ class TestCommands(unittest.TestCase):
         ):
             self.assertIn(flag, client)
         self.assertEqual(self.im.inference_results_dict['n0']['mfu'], '0.001500')
+        derived = next(
+            call.args[0] for call in self.orch.exec.call_args_list if 'Derived Benchmark Results' in call.args[0]
+        )
+        self.assertIn('=>  0.990000', derived)
+        self.assertIn('(tok/s/GPU): 12.500000', derived)
+
+
+class TestParsedMetrics(unittest.TestCase):
+    def test_parsed_metrics_are_the_ones_sglang_reports_in_this_mode(self):
+        im = SglangDisaggPD(sglang_config('disaggregated'), orch=mock.Mock(hosts=['n0', 'n1']))
+        im._bench_num_prompts = 100
+        parsed = im.get_inference_results_dict({'n0': BENCH_LOG})['n0']
+        self.assertEqual(set(parsed) | {'mfu'}, reported_metrics('disaggregated'))
 
 
 if __name__ == '__main__':

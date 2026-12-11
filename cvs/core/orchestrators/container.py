@@ -123,8 +123,9 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         # Set orchestrator type for runtime identification
         self.orchestrator_type = "container"
 
-        # Override SSH port for container SSH daemons
+        # Override SSH port for container SSH daemons; the host key path means nothing inside the container
         self.ssh_port = 2224
+        self.ssh_identity_file = None
 
         # Container-specific initialization
         self.container_config = config.get('container', {})

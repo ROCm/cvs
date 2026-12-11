@@ -415,6 +415,11 @@ def resolve_cluster_config_placeholders(cluster_dict):
     Supported placeholders:
       - {user-id}: Replaced with current system user from environment
 
+    A leading ``~`` in ``priv_key_file`` is expanded on this machine after
+    ``{user-id}`` replacement. CVS's own SSH and ``mpirun`` both use that path,
+    and ``shlex.quote`` leaves an absolute path unchanged. The home is this
+    process's home, which matches the nodes when they share it.
+
     Args:
       cluster_dict: Cluster configuration dictionary (can be nested dict/list/str)
 
@@ -427,6 +432,9 @@ def resolve_cluster_config_placeholders(cluster_dict):
 
       Input priv_key_file: "/home/{user-id}/.ssh/id_rsa"
       Output priv_key_file: "/home/master/.ssh/id_rsa"
+
+      Input priv_key_file: "~/.ssh/id_rsa"
+      Output priv_key_file: "/home/master/.ssh/id_rsa"
     """
     # Get username from environment (fallback chain: USER -> LOGNAME -> USERNAME -> 'root')
     username = os.getenv('USER') or os.getenv('LOGNAME') or os.getenv('USERNAME') or 'root'
@@ -437,6 +445,10 @@ def resolve_cluster_config_placeholders(cluster_dict):
     }
 
     resolved_cluster = _resolve_placeholders_in_dict(cluster_dict, replacements, context_name="cluster file")
+
+    key_file = resolved_cluster.get('priv_key_file') if isinstance(resolved_cluster, dict) else None
+    if isinstance(key_file, str):
+        resolved_cluster['priv_key_file'] = os.path.expanduser(key_file)
 
     return resolved_cluster
 

@@ -123,5 +123,56 @@ class TestConfigFiles(unittest.TestCase):
                 self.assertTrue(os.path.isdir(os.path.join(tmpdir, label)))
 
 
+class TestThresholdFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        os.makedirs(os.path.join(self.root, "vllm"))
+        for name, text in (
+            ("named.json", '{"threshold_json": " mi325x_x_threshold.json "}'),
+            ("placeholder.json", '{"threshold_json": "mi325x_x_threshold.json <changeme>"}'),
+            ("only_placeholder.json", '{"threshold_json": "<changeme>"}'),
+            ("missing.json", '{"threshold_json": "gone_threshold.json"}'),
+            ("none.json", "{}"),
+            ("list.json", "[]"),
+            ("number.json", '{"threshold_json": 3}'),
+            ("broken.json", "{"),
+            ("mi325x_x_threshold.json", "{}"),
+        ):
+            with open(os.path.join(self.root, "vllm", name), "w") as f:
+                f.write(text)
+
+    def test_is_threshold_file(self):
+        self.assertTrue(config_files.is_threshold_file("vllm/mi325x_x_threshold.json"))
+        self.assertFalse(config_files.is_threshold_file("vllm/named.json"))
+
+    def test_named_threshold(self):
+        cases = (
+            ("named.json", "mi325x_x_threshold.json"),
+            ("placeholder.json", "mi325x_x_threshold.json <changeme>"),
+            ("none.json", ""),
+            ("list.json", ""),
+            ("number.json", ""),
+            ("broken.json", ""),
+            ("absent.json", ""),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(config_files.named_threshold(self.root, f"vllm/{name}"), expected)
+
+    def test_threshold_path(self):
+        cases = (
+            ("named.json", "vllm/mi325x_x_threshold.json"),
+            ("placeholder.json", "vllm/mi325x_x_threshold.json"),
+            ("only_placeholder.json", ""),
+            ("missing.json", ""),
+            ("none.json", ""),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(config_files.threshold_path(self.root, f"vllm/{name}"), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

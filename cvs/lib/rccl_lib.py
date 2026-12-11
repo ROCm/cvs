@@ -21,6 +21,7 @@ from urllib.parse import quote
 import pandas as pd
 from pydantic import ValidationError
 
+from cvs.core.orchestrators.base import mpi_rsh_args
 from cvs.core.scheduler import Scheduler, detect_scheduler, is_managed_compute, scheduler_hosts
 from cvs.lib import globals
 from cvs.schema.rccl import RcclTests, RcclTestsAggregated, RcclTestsMultinodeRaw
@@ -652,14 +653,12 @@ class MpiRun:
             f'--hostfile {shlex.quote(self.hosts_file_path)}',
             '--bind-to numa',
         ]
-        if self.orch.ssh_port != 22:
-            mpirun_args.extend(
-                [
-                    '--mca plm_rsh_agent ssh',
-                    f'--mca plm_rsh_args "-p {self.orch.ssh_port} '
-                    '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"',
-                ]
-            )
+        mpirun_args.extend(
+            [
+                '--mca plm_rsh_agent ssh',
+                f'--mca plm_rsh_args "{mpi_rsh_args(self.orch.ssh_port, self.orch.ssh_identity_file)}"',
+            ]
+        )
         mpirun_args.extend(f'-x {key}={value}' for key, value in mpi_init['env'].items())
         mpirun_args.extend(f'--mca {key} {value}' for key, value in mpi_init['mca'].items())
         mpirun_args.extend(self._rendered_extra_args)

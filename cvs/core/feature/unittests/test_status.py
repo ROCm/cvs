@@ -2,7 +2,15 @@ import os
 import unittest
 from unittest import mock
 
-from cvs.core.feature.status import CLI_STATUSES, STATUS_SWITCHES, cli_status_enabled, switch_enabled
+from cvs.core.feature.status import (
+    STATUS_SWITCHES,
+    STATUSES,
+    cli_status_enabled,
+    enabled_switches,
+    missing_switches,
+    needed_switches,
+    switch_enabled,
+)
 
 
 class TestSwitchEnabled(unittest.TestCase):
@@ -53,9 +61,28 @@ class TestCliStatusEnabled(unittest.TestCase):
                 cli_status_enabled(status)
 
     def test_every_status_has_a_description(self):
-        self.assertEqual(set(CLI_STATUSES), {"supported", "beta", "preview"})
-        self.assertTrue(all(CLI_STATUSES.values()))
-        self.assertLessEqual(set(STATUS_SWITCHES), set(CLI_STATUSES))
+        self.assertEqual(set(STATUSES), {"supported", "beta", "preview"})
+        self.assertTrue(all(STATUSES.values()))
+        self.assertLessEqual(set(STATUS_SWITCHES), set(STATUSES))
+
+
+class TestSwitchesForStatuses(unittest.TestCase):
+    def test_each_status_pair(self):
+        cases = (
+            ({}, ("supported", "supported"), set(), []),
+            ({}, ("beta", "preview"), {"CVS_BETA", "CVS_PREVIEW"}, ["CVS_BETA", "CVS_PREVIEW"]),
+            ({"CVS_BETA": "1"}, ("beta", "preview"), {"CVS_BETA", "CVS_PREVIEW"}, ["CVS_PREVIEW"]),
+            ({"CVS_BETA": "1", "CVS_PREVIEW": "1"}, ("beta", "preview"), {"CVS_BETA", "CVS_PREVIEW"}, []),
+            ({"CVS_BETA": "1", "CVS_PREVIEW": "1"}, ("supported", "unsupported"), None, None),
+        )
+        for env, statuses, needed, missing in cases:
+            with self.subTest(env=env, statuses=statuses), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(needed_switches(statuses), needed)
+                self.assertEqual(missing_switches(statuses), missing)
+
+    def test_enabled_switches(self):
+        with mock.patch.dict(os.environ, {"CVS_PREVIEW": "on", "CVS_BETA": "0"}, clear=True):
+            self.assertEqual(enabled_switches(), {"CVS_PREVIEW"})
 
 
 if __name__ == "__main__":

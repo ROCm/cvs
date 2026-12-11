@@ -15,6 +15,23 @@ from cvs.lib.inference.sglang import sglang_config_loader as loader
 
 CELL = "ISL=1024,OSL=256,TP={tp},PP={pp},CONC=32"
 _NNODES = {"single": None, "distributed": 2, "disaggregated": 2}
+# The result lines sglang.bench_serving prints that SGLang parses.
+BENCH_LOG = "\n".join(
+    [
+        "Successful requests: 100",
+        "Benchmark duration (s): 120.5",
+        "Total input tokens: 819200",
+        "Total generated tokens: 51200",
+        "Request throughput (req/s): 0.83",
+        "Output token throughput (tok/s): 426.67",
+        *(
+            f"{stat} {name} (ms): 10.0"
+            for name in ("E2E Latency", "TTFT", "TPOT", "ITL")
+            for stat in ("Mean", "Median", "P90", "P95", "P99")
+        ),
+        "Serving Benchmark Result",
+    ]
+)
 
 
 def sglang_config(mode, server=None, env=None, hosts=None, **top):

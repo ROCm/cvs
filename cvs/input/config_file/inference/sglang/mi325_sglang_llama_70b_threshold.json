@@ -1,76 +1,443 @@
 {
-  "_comment": "Llama 3.1 70B thresholds for MI30X SGLang disaggregated. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64.",
+  "_comment": "Llama 3.1 70B thresholds for MI30X SGLang single, distributed and disaggregated runs. The distributed cells copy the matching single-node bars. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64. The accuracy.custom_eval NIAH bar (niah_isl131072_osl1024) runs only for a disaggregated config whose accuracy.custom_eval lists an entry with that id; no shipped config does.",
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=4": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 150 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.004 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 150
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.004
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=8": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 245 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.004 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 245
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.004
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 460 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.009 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 460
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.009
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=32": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 800 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.01 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 800
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.01
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 900 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.02 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 900 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.02 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 900 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.02 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
   },
   "ISL=8192,OSL=1024,TP=8,PP=1,CONC=64": {
-    "output_throughput_per_sec": { "kind": "min_tok_s", "value": 900 },
-    "mean_ttft_ms": { "kind": "max_ms", "value": 60000 },
-    "mean_tpot_ms": { "kind": "max_ms", "value": 150 },
-    "mean_e2e_latency_ms": { "kind": "max_ms", "value": 120000 },
-    "goodput": { "kind": "min", "value": 0.99 },
-    "mfu": { "kind": "min", "value": 0.02 }
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
   },
-  "ACC_ISL=131072,OSL=1024": {
-    "pass_rate": { "kind": "min", "value": 0.80 }
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=4": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 150
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.004
+    }
   },
-  "BENCH=lm_eval_hellaswag": {
-    "acc_norm,none": { "kind": "min", "value": 0.23 }
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=8": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 245
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.004
+    }
   },
-  "BENCH=lm_eval_gsm8k": {
-    "exact_match,flexible-extract": { "kind": "min", "value": 0.95 }
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=16": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 460
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.009
+    }
+  },
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=32": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 800
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.01
+    }
+  },
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=64": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
+  },
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
+  },
+  "ISL=1024,OSL=1024,TP=8,PP=2,CONC=256": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
+  },
+  "ISL=8192,OSL=1024,TP=8,PP=2,CONC=64": {
+    "output_throughput": {
+      "kind": "min",
+      "value": 900
+    },
+    "mean_ttft_ms": {
+      "kind": "max",
+      "value": 60000
+    },
+    "mean_tpot_ms": {
+      "kind": "max",
+      "value": 150
+    },
+    "mean_e2el_ms": {
+      "kind": "max",
+      "value": 120000
+    },
+    "success_rate": {
+      "kind": "min",
+      "value": 0.99
+    },
+    "mfu": {
+      "kind": "min",
+      "value": 0.02
+    }
+  },
+  "accuracy": {
+    "lm_eval": {
+      "lm_eval_hellaswag": {
+        "hellaswag.acc_norm__none": {
+          "kind": "min",
+          "value": 0.23
+        }
+      },
+      "lm_eval_gsm8k": {
+        "gsm8k.exact_match__flexible-extract": {
+          "kind": "min",
+          "value": 0.95
+        }
+      }
+    },
+    "custom_eval": {
+      "niah_isl131072_osl1024": {
+        "pass_rate": {
+          "kind": "min",
+          "value": 0.8
+        }
+      }
+    }
   }
 }

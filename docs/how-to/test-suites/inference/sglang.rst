@@ -62,10 +62,10 @@ Set up config
 
      cvs config copy cluster_container.json --output ~/cvs_workspace/cluster.json
 
-4. Edit the config — set ``container.image``, replace every ``<changeme>`` with
+4. Edit the config — replace every ``<changeme>`` (including ``container.image``) with
    cluster-specific values, and ensure ``threshold_json`` resolves to your threshold JSON.
-   Do not set ``benchmark_serv_node``, ``server_node_list``, or the disaggregated role
-   lists. The suite assigns those from ``cluster.json`` ``node_dict`` order and ``nnodes``.
+   The suite assigns hosts and roles from ``cluster.json`` ``node_dict`` order and
+   ``server_params.nnodes``.
 
 Shipped templates are named ``mi3xx_sglang_<model>_<topology>.json`` and
 ``mi35x_sglang_<model>_<topology>.json``. ``<model>`` is ``llama_70b``,
@@ -88,13 +88,12 @@ MI35x configs use the ``mi355_sglang_*_threshold.json`` files.
 
 .. note::
 
-  Each file is one workload. ``sweep.runs`` selects which ``ISL,OSL,TP,PP,CONC`` cells
-  to parametrize. Empty ``runs`` uses every performance cell in the threshold JSON.
+  Each file is one workload. ``runs`` selects which ``ISL,OSL,TP,PP,CONC`` cells
+  to parametrize; it names at least one ``sweeps`` key.
   Order the hosts in ``cluster.json`` the way the suite should assign ranks.
-  Disaggregated ``nnodes`` must be even. HTTP defaults to port 8000; set
-  ``server_params.serve_port`` to change the client port (MI35x multi-node templates
-  use ``8010``). ``HSA_FORCE_FINE_GRAIN_PCIE`` is read from ``container.runtime.args.env``
-  and defaults to ``1`` when the key is omitted or blank.
+  Disaggregated ``nnodes`` must be even. ``server_params.port`` is the client port
+  (MI35x multi-node templates use ``8010``). ``HSA_FORCE_FINE_GRAIN_PCIE`` is read from
+  ``container.env`` and defaults to ``1`` when the key is omitted or blank.
 
 .. _sglang-run-tests:
 
@@ -127,10 +126,8 @@ List stages in a suite:
     - test_print_results_table
     - test_teardown
 
-``test_run_performance_benchmark_test`` is parametrized once per combo in ``sweep.runs``
-(for example ``isl1024-osl1024-c64``). Empty ``runs`` uses every performance cell in the
-threshold file. TP/PP in the combo might differ from the threshold-file key; matching is
-exact, then unique ``ISL,OSL,CONC``.
+``test_run_performance_benchmark_test`` is parametrized once per cell in ``runs``
+(for example ``isl1024-osl1024-c64``). Each run needs a threshold cell with the same key.
 
 Example run:
 
@@ -172,13 +169,14 @@ Example run:
     --config_file ~/cvs_workspace/mi3xx_sglang_llama_70b_distributed.json \
     -vvv
 
-Run wide expert parallelism (wide-EP) with the same suite. Set ``server_params.enable_wideEP`` to
-``true`` in a distributed config, for example ``mi3xx_sglang_deepseek_v4_flash_distributed.json``
-or ``mi35x_sglang_deepseek_v4_flash_distributed.json``. These templates serve
+Run wide expert parallelism (wide-EP) with the same suite. Set ``server_params.ep`` to
+``true`` and ``server_params.dp`` equal to ``server_params.tp`` in a distributed config, as
+``mi3xx_sglang_deepseek_v4_flash_distributed.json`` and
+``mi35x_sglang_deepseek_v4_flash_distributed.json`` do. These templates serve
 ``deepseek-ai/DeepSeek-V4-Flash-Base``. The run card shows EP in place of PP for a
-wide-EP run. When the flag is missing or ``false``, the suite runs plain distributed serving and
-``test_wide_ep_preflight`` is skipped; ``add_flags`` still applies, so remove the MoRI entry for a
-run without MoRI. See :ref:`sglang-wide-ep-config` for the layout rules.
+wide-EP run. Without ``ep``, the suite runs plain distributed serving and
+``test_wide_ep_preflight`` is skipped; ``engine_args`` still applies, so remove
+``moe_a2a_backend`` for a run without MoRI. See :ref:`sglang-wide-ep-config` for the layout rules.
 
 ``sglang_disagg_distributed`` stages
 ------------------------------------
@@ -246,13 +244,13 @@ Key lifecycle stages to watch:
   ``server is fired up and ready to roll``. ``test_scan_inference_logs_for_failure`` runs only
   when that poll fails.
 - **Smoke** — ``test_openai_compatible_http_endpoints`` probes the OpenAI-compatible API.
-- **Long context** — ``test_run_long_context_accuracy`` (disaggregated only) runs when
-  ``server_params.lng_ctx_activate`` is true. Shipped templates leave it false, so the stage skips.
+- **Long context** — ``test_run_long_context_accuracy`` (disaggregated only) runs once per
+  ``accuracy.custom_eval`` NIAH entry. Shipped templates have none, so the stage skips.
 - **Performance** — ``test_run_performance_benchmark_test`` runs ``sglang.benchmark.serving``
   (``sglang.bench_serving`` on older images) for each selected sweep cell. Set top-level ``enforce_thresholds: false`` to record metrics
   without failing on uncalibrated gates.
 - **Accuracy** — ``test_run_lm_eval_hellaswag_benchmark_test`` and
-  ``test_run_lm_eval_gsm8k_benchmark_test`` run lm-eval tasks configured in ``accuracy.tasks``.
+  ``test_run_lm_eval_gsm8k_benchmark_test`` run lm-eval tasks configured in ``accuracy.lm_eval.tasks``.
 - **Logs and GPUs** — after the benchmark, the suite scans dmesg and the inference logs.
   Distributed and disaggregated runs also record GPU occupancy with ``amd-smi metric --json``
   on the host (no sudo).

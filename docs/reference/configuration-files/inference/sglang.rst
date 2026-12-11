@@ -9,7 +9,8 @@ SGLang inference benchmark configuration for Cluster Validation Suite (CVS)
 CVS ships three SGLang inference suites for AMD MI30x and MI35x clusters. Each suite reads a JSON
 configuration file from |cvs-input-config-file-inference-sglang|_ and a matching
 threshold file referenced by top-level ``threshold_json``. Hosts come from ``cluster.json``
-``node_dict`` order. Role lists in the workload JSON are ignored.
+``node_dict`` order. SGLang configs use the shared inference config names described in
+:doc:`vllm`; this page covers what SGLang adds or runs differently.
 
 .. list-table::
    :widths: 2 3 5
@@ -51,7 +52,11 @@ Copy a template locally:
 .. note::
 
   - ``{user-id}`` in path strings is resolved to the current username at runtime.
-  - Replace every ``<changeme>`` placeholder before running; unresolved placeholders cause a hard exit at startup.
+  - Shipped files mark each value to fill with a bare ``<changeme>``, with a ``_..._example``
+    sibling key showing a sample value. A ``<changeme>`` left in any value fails config load,
+    naming each field.
+  - A 0.3.x SGLang config and its threshold file still load: CVS converts the old keys and logs
+    one deprecation warning naming each of them. A config older than 0.3.0 fails at load.
 
 Configuration files
 ===================
@@ -125,17 +130,16 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
    * - ``mi355_sglang_qwen35_397b_threshold.json``
      - MI35x Qwen3.5-397B configs (single, distributed, disaggregated)
 
-Threshold keys use the form ``ISL=<n>,OSL=<n>,TP=<n>,PP=<n>,CONC=<n>``. Each value is a
-metric map (for example ``output_throughput_per_sec``, ``mean_ttft_ms``, ``mean_tpot_ms``,
-``goodput``, ``mfu``) with ``kind`` and ``value`` fields. Accuracy cells use
-``BENCH=lm_eval_hellaswag`` and ``BENCH=lm_eval_gsm8k``.
+A threshold file shared by several configs holds a cell for every run each of them can select (see
+:ref:`sglang-thresholds`). The distributed configs' ``PP=2`` cells, and the ``TP=16`` cells in
+``mi325_sglang_qwen35_397b_threshold.json``, copy the single-node bars. They are placeholders while
+the shipped configs keep ``enforce_thresholds`` false; measure them before turning enforcement on.
 
 File structure
 ==============
 
-Shipped templates use these top-level keys:
-
-The following table describes each top-level key in a SGLang configuration file.
+The following table describes each top-level key in a SGLang configuration file. Shared keys
+mean what they mean for vLLM; follow the link for the full description.
 
 .. list-table::
    :widths: 2 6
@@ -143,43 +147,43 @@ The following table describes each top-level key in a SGLang configuration file.
 
    * - Key
      - Description
+   * - ``hf_id``
+     - The model's Hugging Face repo ID, as ``org/name``, read by the hardware support matrix. The
+       weights path goes in ``server_params.model``.
    * - ``enforce_thresholds``
      - When ``false``, performance metrics are recorded but do not fail the run. When ``true``,
        results are compared against the threshold file. Does not gate lm-eval accuracy.
    * - ``threshold_json``
-     - Filename of the threshold JSON in the same directory.
+     - Filename of the threshold JSON in the same directory. Without it, every metric records
+       without gating and CVS logs a warning. See :ref:`vllm-threshold-file`.
    * - ``paths``
-     - ``shared_fs``, ``models_dir``, ``log_dir``, ``hf_token_file``.
+     - ``shared_fs``, ``models_dir``, ``log_dir``, ``hf_token_file``. See :ref:`vllm-paths`.
    * - ``container``
-     - Image, name, lifetime, and ``runtime.args`` (volumes, devices, env).
-   * - ``sglang_cli``
-     - Names the CLI forms of the image instead of letting CVS detect them in the container.
-       Shipped templates set the forms for SGLang v0.5.23 and later images. Change the values for
-       older images, or delete the block to detect the image in the container. When present, set all
-       three fields: ``split_cuda_graph_flags`` (``true`` for
-       ``--disable-decode-cuda-graph`` and ``--disable-prefill-cuda-graph``, ``false`` for
-       ``--disable-cuda-graph``), ``router_binary`` (``sgl-router`` or
-       ``sglang_router.launch_router``), and ``benchmark_module`` (``sglang.benchmark.serving`` or
-       ``sglang.bench_serving``). Use the older values for older images, or set this block when
-       detection fails.
-   * - ``gpu_name``
-     - Cluster GPU label. Shipped values contain ``<changeme>`` and must be replaced.
+     - Image, name, lifetime, ``env`` and ``runtime.args`` (volumes, devices). See :ref:`vllm-container`.
    * - ``server_params``
-     - Model, TP/PP, ``nnodes``, optional ``serve_port``, and launch flags. Do not set node lists.
+     - Model, ``tp``, ``pp``, ``nnodes``, ports, long-context settings, and ``engine_args``. See
+       :ref:`sglang-server-params`.
    * - ``benchmark_params``
-     - ``bench_serving`` workload (``num_prompts``, ``data_set_name``, MFU inputs).
-   * - ``long_ctx_niah``
-     - Disaggregated only. Needle-in-a-haystack probe settings. The stage runs only when
-       ``server_params.lng_ctx_activate`` is true.
-   * - ``accuracy``
-     - ``tasks`` list (``lm_eval_hellaswag``, ``lm_eval_gsm8k``).
+     - ``num_prompts`` and ``random_range_ratio`` for ``sglang.benchmark.serving``.
+   * - ``timeouts``
+     - ``server_ready_s``, the wait in seconds for the server to come up, and ``client_s``, the wait for one
+       cell's client run. Unset, each wait is as in 0.3.0.
    * - ``sweeps``
-     - Optional per-combo overrides (for example ``num_prompts``).
-   * - ``sweep``
-     - ``runs`` list of combo keys to parametrize. Empty ``runs`` uses every performance cell
-       in the threshold JSON.
+     - Canonical run-cell keys mapped to client options for that cell. See :ref:`vllm-sweep`.
+   * - ``runs``
+     - Ordered list of the sweep cells to run; it names at least one ``sweeps`` key.
+   * - ``accuracy``
+     - ``lm_eval.tasks`` (``lm_eval_hellaswag``, ``lm_eval_gsm8k``) and, for disaggregated runs,
+       ``custom_eval`` NIAH entries. See :ref:`sglang-accuracy`.
+   * - ``sglang``
+     - MFU inputs: ``model_num_params`` and ``peak_gpu_tflops``. Unset, CVS uses 70e9 parameters
+       and 1300 TFLOPS.
 
-The HuggingFace or filesystem path loaded by SGLang is ``server_params.model``.
+CVS detects the SGLang image's CLI forms (cuda-graph flags, proxy router, benchmark module) in the
+container, so the same config runs on ROCm 10 ``sgl-dev`` v0.5.23 images and older ones.
+
+A shared field SGLang does not run yet, such as ``benchmark_params.request_rate`` or
+``benchmark_params.client_args``, fails at load with a not-implemented error naming it.
 
 Example: single-node template
 =============================
@@ -189,6 +193,7 @@ Example: single-node template
   .. code:: json
 
     {
+        "hf_id": "meta-llama/Llama-3.1-70B-Instruct",
         "enforce_thresholds": false,
         "threshold_json": "mi325_sglang_llama_70b_threshold.json",
         "paths": {
@@ -200,7 +205,12 @@ Example: single-node template
         "container": {
             "lifetime": "per_run",
             "name": "sglang_container",
+            "_image_example": "rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120",
             "image": "<changeme>",
+            "env": {
+                "NCCL_DEBUG": "ERROR",
+                "SGLANG_USE_AITER": "1"
+            },
             "runtime": {
                 "name": "docker",
                 "args": {
@@ -212,41 +222,42 @@ Example: single-node template
                         "/home/{user-id}:/home/{user-id}",
                         "/mnt/dtni/models:/root/models"
                     ],
-                    "devices": [ "/dev/dri", "/dev/kfd" ],
-                    "env": {
-                        "NCCL_DEBUG": "ERROR",
-                        "SGLANG_USE_AITER": "1"
-                    }
+                    "devices": [ "/dev/dri", "/dev/kfd" ]
                 }
             }
         },
         "server_params": {
-            "backend": "sglang",
-            "nnodes": "1",
             "model": "meta-llama/Llama-3.1-70B-Instruct",
-            "tensor_parallelism": "8",
-            "pipeline_parallelism": "1",
-            "add_flags": [ "--attention-backend aiter" ]
+            "tp": 8,
+            "pp": 1,
+            "port": 8000,
+            "master_port": 40001,
+            "nnodes": 1,
+            "engine_args": {
+                "attention_backend": "aiter",
+                "mem_fraction_static": 0.85,
+                "log_level": "info"
+            }
         },
-        "benchmark_params": {
-            "backend": "sglang",
-            "data_set_name": "random",
-            "num_prompts": "25",
-            "model_num_params": "70000000000",
-            "peak_gpu_tflops": "2615"
+        "benchmark_params": { "num_prompts": 25, "random_range_ratio": 0.5 },
+        "timeouts": { "client_s": 1500 },
+        "sweeps": { "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {} },
+        "runs": [ "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64" ],
+        "accuracy": {
+            "lm_eval": {
+                "tasks": [
+                    { "id": "lm_eval_hellaswag", "tasks": "hellaswag", "num_fewshot": 0, "limit": 100 },
+                    { "id": "lm_eval_gsm8k", "tasks": "gsm8k", "num_fewshot": 5, "limit": 100 }
+                ]
+            }
         },
-        "accuracy": { "tasks": [ { "id": "lm_eval_hellaswag" }, { "id": "lm_eval_gsm8k" } ] },
-        "sweep": {
-            "runs": [
-                { "combo": "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64" }
-            ]
-        }
+        "sglang": { "model_num_params": 70000000000, "peak_gpu_tflops": 2615 }
     }
 
-General ``config`` parameters
-=============================
+.. _sglang-server-params:
 
-General configuration parameters and their descriptions are listed below.
+``server_params``
+=================
 
 .. list-table::
    :widths: 3 3 5
@@ -255,52 +266,40 @@ General configuration parameters and their descriptions are listed below.
    * - Parameter
      - Example
      - Description
-   * - ``container.image``
-     - ``rocm/sgl-dev:…``
-     - Docker image with SGLang and ROCm. Use an MI30x image for ``mi3xx`` configs and an MI35x image for ``mi35x`` configs.
-   * - ``container.name``
-     - ``sglang_container``
-     - Container instance name on each participating node.
-   * - ``server_params.nnodes``
+   * - ``model``
+     - ``meta-llama/Llama-3.1-70B-Instruct``
+     - HuggingFace ID or container path (for example ``/root/models/DeepSeek-R1-0528``).
+   * - ``tp``, ``pp``
+     - ``8``, ``1`` or ``2``
+     - TP size across the whole server (``16`` on two 8-GPU nodes); PP across nodes for distributed runs.
+   * - ``nnodes``
      - ``1``, ``2``, ``4``, …
      - How many hosts to take from ``cluster.json``, in ``node_dict`` order. Single-node configs use ``1``. Distributed configs need at least ``2``. Disaggregated configs need an even count of at least ``2``.
-   * - ``server_params.serve_port``
-     - ``8010``
-     - Client HTTP port. Omitted configs use ``8000``. On disaggregated runs this is the proxy port. Prefill and decode stay on ``30001`` and ``30002``.
-   * - ``paths.hf_token_file``
-     - ``/home/{user-id}/.hf_token``
-     - HuggingFace token file for model download.
-   * - ``container.runtime.args.shm_size``
-     - ``128G``
-     - Docker shared memory size.
-   * - ``paths.log_dir``
-     - ``/home/{user-id}/LOGS/sglang``
-     - Shared log root. ``test_launch_container`` deletes and recreates this directory. Passwordless sudo uses ``sudo -n rm``; otherwise the suite runs a plain ``rm``.
-   * - ``server_params.log_level``
-     - ``info``
-     - SGLang server log level.
-   * - ``container.runtime.args.env.HSA_FORCE_FINE_GRAIN_PCIE``
-     - ``0`` or ``1``
-     - Exported into every server, proxy, and benchmark script. Blank or omitted values become ``1``.
-   * - ``container.runtime.args.env.NCCL_DEBUG``
-     - ``ERROR``
-     - NCCL log level (multi-node).
-   * - ``container.runtime.args.devices``
-     - ``[ "/dev/dri", "/dev/kfd" ]`` (single)
-     - GPU devices passed into the container. MI30x multi-node configs also include ``/dev/infiniband/rdma_cm``. MI35x multi-node configs include ``/dev/infiniband``.
-   * - ``container.runtime.args.volumes``
-     - list of ``host:container[:opts]`` strings
-     - Bind mounts for home, models, and (multi-node) RDMA libraries. See :ref:`sglang-volume-mounts`.
+   * - ``port``
+     - ``8000`` or ``8010``
+     - Client HTTP port. On disaggregated runs this is the proxy port. Prefill and decode stay on ``30001`` and ``30002``, and their coordinators on ``40001`` and ``40002``.
+   * - ``master_port``
+     - ``40001``
+     - Distributed init port on rank 0.
+   * - ``dp``, ``ep``
+     - ``16``, ``true``
+     - Wide expert parallelism, distributed only. See :ref:`sglang-wide-ep-config`.
+   * - ``max_model_length``
+     - ``205000``
+     - Server context length (``--context-length``). On its own it does not turn long context on. Disaggregated long-context runs default to ``131072``. For long-context single or distributed runs, set it with ``chunked_prefill_size`` (and optionally ``max_prefill_tokens``) in ``engine_args``.
+   * - ``engine_args``
+     - ``{"attention_backend": "aiter"}``
+     - Other ``sglang.launch_server`` options in snake case, flattened as in vLLM (see :ref:`vllm-backends`). ``false`` is rejected. Shipped templates set ``attention_backend``, ``mem_fraction_static`` and ``log_level`` here.
 
 Single-node only (``sglang_single``)
 ------------------------------------
 
-The suite uses the first host in ``cluster.json`` and ignores the rest. Leave ``benchmark_serv_node`` unset. ``server_params.nnodes`` must be ``1``.
+The suite uses the first host in ``cluster.json`` and ignores the rest. ``server_params.nnodes`` must be ``1``.
 
 Unified multi-node (``sglang_distributed``)
 -------------------------------------------
 
-The suite takes the first ``nnodes`` hosts from ``cluster.json``. Rank 0 is the dist-init master and the benchmark node. Leave ``server_node_list`` and ``benchmark_serv_node`` unset. If ``nnodes`` is larger than the cluster, the suite fails at load time.
+The suite takes the first ``nnodes`` hosts from ``cluster.json``. Rank 0 is the dist-init master and the benchmark node. If ``nnodes`` is larger than the cluster, the suite fails at load time.
 
 .. list-table::
    :widths: 3 5
@@ -308,30 +307,25 @@ The suite takes the first ``nnodes`` hosts from ``cluster.json``. Rank 0 is the 
 
    * - Parameter
      - Description
-   * - ``server_params.dist_init_port``
-     - Distributed init port on rank 0. Omitted configs use ``40001``.
    * - ``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``
-     - NCCL InfiniBand/RoCE device list and GID index (``container.runtime.args.env``).
-   * - ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, ``GLOO_TCP_IFNAME``
-     - Ethernet interfaces for socket/Gloo fallback.
+     - NCCL InfiniBand/RoCE device list and GID index (``container.env``).
+   * - ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``
+     - Ethernet interfaces for socket/Gloo fallback. ``GLOO_TCP_IFNAME`` is exported from ``GLOO_SOCKET_IFNAME``.
    * - ``SGLANG_HACK_FLASHMLA_BACKEND``
-     - Set to ``triton`` in the DeepSeek-V4-Flash templates (``container.runtime.args.env``). CVS passes it to the container unchanged.
-   * - Other scalar ``env`` entries
-     - Copied into the in-container ``export`` block. The NCCL, Gloo, and ``HSA_FORCE_FINE_GRAIN_PCIE`` keys above are applied on their own and are not duplicated in that block.
+     - Set to ``triton`` in the DeepSeek-V4-Flash templates (``container.env``). CVS passes it to the container unchanged.
+   * - ``HSA_FORCE_FINE_GRAIN_PCIE``
+     - Exported into every server, proxy, and benchmark script. Blank or omitted values become ``1``.
 
 .. _sglang-wide-ep-config:
 
-Wide expert parallelism (``server_params.enable_wideEP``)
-----------------------------------------------------------
+Wide expert parallelism (``server_params.ep``)
+----------------------------------------------
 
-Set ``server_params.enable_wideEP`` to ``true`` (a JSON boolean or the string ``"true"``) in a
+Set ``server_params.ep`` to ``true`` and ``server_params.dp`` equal to ``server_params.tp`` in a
 ``sglang_distributed`` config to launch the server with ``--ep-size`` and attention data parallelism.
 Newer SGLang images take ``--attn-dp-size``; older images take ``--dp-size`` with
 ``--enable-dp-attention``. CVS reads the image's ``sglang.launch_server --help`` and uses the form
-it accepts. When the flag is missing or ``false``, CVS ignores the wide-EP keys (with a warning if
-they are present) and launches plain distributed serving. ``add_flags`` still applies in that case,
-so remove a ``--moe-a2a-backend mori`` entry from a config you want to run without MoRI. Any other
-value fails at load time. The flag requires ``nnodes`` of at least ``2``.
+it accepts. Without ``ep``, ``dp`` must stay ``1``.
 
 The shipped wide-EP templates serve ``deepseek-ai/DeepSeek-V4-Flash-Base``. ``deepseek-ai/DeepSeek-V4.1-Flash``
 is not shipped as a wide-EP template: its vision-enabled architecture rejects the MoRI all-to-all
@@ -343,27 +337,22 @@ backend in the SGLang images CVS has been tested against.
 
    * - Parameter
      - Description
-   * - ``server_params.expert_parallelism``
-     - EP size. Must equal ``tensor_parallelism``.
-   * - ``server_params.attn_data_parallelism``
-     - Attention data-parallel size. Must equal ``expert_parallelism``.
-   * - ``server_params.deepep_mode``
-     - ``normal``, ``low_latency`` or ``auto``. Omitted configs use ``normal``.
-   * - ``server_params.add_flags``
-     - Set the all-to-all backend here, for example ``--moe-a2a-backend mori``. Entries that repeat a
-       flag CVS sets (``--ep-size``, ``--dp-size``, ``--attn-dp-size``, ``--tp-size`` and similar) fail at load time.
+   * - ``engine_args.moe_a2a_backend``
+     - The all-to-all backend, for example ``mori``.
+   * - ``engine_args.deepep_mode``
+     - ``normal``, ``low_latency`` or ``auto``. Unset, CVS uses ``normal``.
 
-Also required: ``pipeline_parallelism`` of ``1`` and ``tensor_parallelism`` divisible by ``nnodes``.
+``engine_args`` may not set the flags CVS derives (``model_path``, ``tp_size``, ``pp_size``,
+``ep_size``, ``dp_size``, ``attn_dp_size``, ``enable_dp_attention`` and ``dist_init_addr``). Also required: ``pp`` of ``1`` and ``tp`` divisible by ``nnodes``.
 
 ``test_wide_ep_preflight`` runs before the server launch and fails the run when a node has fewer
-than ``tensor_parallelism / nnodes`` GPUs, when ``import mori`` fails in the container (checked
-only when ``add_flags`` selects the ``mori`` backend), or when ``config.json`` is missing under an
-absolute model path.
+than ``tp / nnodes`` GPUs, when ``import mori`` fails in the container (checked only when
+``moe_a2a_backend`` is ``mori``), or when ``config.json`` is missing under an absolute model path.
 
 Disaggregated prefill-decode (``sglang_disagg_distributed``)
 ------------------------------------------------------------
 
-Uses the multi-node network env fields above. The loader drops any configured role lists and assigns them from the first ``nnodes`` hosts:
+Uses the multi-node network env fields above. The suite assigns roles from the first ``nnodes`` hosts:
 
 1. Rank 0 is the prefill coordinator, the proxy router, and the benchmark node.
 2. Rank 1 is the decode coordinator.
@@ -377,79 +366,104 @@ Uses the multi-node network env fields above. The loader drops any configured ro
 
    * - Parameter
      - Description
-   * - ``server_params.serve_port``
-     - Proxy client port. Omitted configs use ``8000``. MI35x templates set ``8010``.
-   * - ``prefill_serv_port``, ``decode_serv_port``
-     - Internal service ports. Omitted configs use ``30001`` and ``30002``.
-   * - ``prefill_coordinator_port``, ``decode_coordinator_port``
-     - Coordinator ports. Omitted configs use ``40001`` and ``40002``.
-   * - ``server_params.prefill_policy``, ``decode_policy``
-     - PD routing policy. Shipped templates use ``cache_aware``.
+   * - ``server_params.kv_transfer_backend``
+     - Required. The library that moves the KV cache from prefill to decode: ``mooncake``, ``mori`` or ``nixl``. CVS passes it as ``--disaggregation-transfer-backend``, so ``engine_args`` cannot set that flag. The ``mi3xx`` templates set ``mori`` and the ``mi35x`` templates ``mooncake``.
+   * - ``server_params.prefill_engine_args``
+     - Flags for the prefill servers only, in the same form as ``engine_args``. SGLang takes ``chunked_prefill_size`` and ``max_prefill_tokens`` here, each a positive integer; any other flag fails at load as not implemented. Either one, or a NIAH entry, turns on long-context mode, which then needs ``chunked_prefill_size``.
+   * - ``server_params.decode_engine_args``
+     - Flags for the decode servers only. SGLang does not run any yet, so any flag here fails at load as not implemented.
    * - ``MC_GID_INDEX``, ``MC_DISABLE_HIP``
-     - Mooncake Transfer Engine settings on MI35x disaggregated templates (``container.runtime.args.env``). ``MC_GID_INDEX`` is the RoCEv2 GID index shared by the configured HCAs. ``MC_DISABLE_HIP=1`` keeps cross-node KV transfer on RDMA. SGLang selects Mooncake when ``--disaggregation-transfer-backend`` is omitted.
-   * - ``server_params.lng_ctx_activate``
-     - When true, ``test_run_long_context_accuracy`` runs the ``long_ctx_niah`` probe. Shipped templates set this to false, so the stage skips.
+     - Mooncake Transfer Engine settings on MI35x disaggregated templates (``container.env``). ``MC_GID_INDEX`` is the RoCEv2 GID index shared by the configured HCAs. ``MC_DISABLE_HIP=1`` keeps cross-node KV transfer on RDMA.
 
-``benchmark_params`` / model settings
-=====================================
+.. _sglang-thresholds:
 
-Benchmark and model configuration parameters are listed below.
+Thresholds
+==========
 
-.. list-table::
-   :widths: 3 3 5
-   :header-rows: 1
+Threshold keys use the form ``ISL=<n>,OSL=<n>,TP=<n>,PP=<n>,CONC=<n>``. Each cell maps a metric
+name to a ``min``, ``max`` or ``info`` spec with a ``value``, as in :ref:`vllm-thresholds`:
 
-   * - Parameter
-     - Example
-     - Description
-   * - ``server_params.model``
-     - ``meta-llama/Llama-3.1-70B-Instruct``
-     - HuggingFace ID or container path (for example ``/root/models/DeepSeek-R1-0528``).
-   * - ``threshold_json``
-     - filename under ``cvs/input/config_file/inference/sglang/``
-     - External JSON with per-cell performance thresholds.
-   * - ``server_params.tensor_parallelism``, ``pipeline_parallelism``
-     - ``8``, ``1`` or ``2``
-     - TP size per node; PP across nodes for distributed/disaggregated runs. Sweep combo TP/PP
-       labels the cell; they do not relaunch the server.
-   * - ``server_params.memory_fraction``
-     - ``0.85`` or ``0.7``
-     - Static KV-cache memory fraction passed to ``launch_server``. Llama templates use ``0.85``. DeepSeek templates use ``0.7``. Qwen single-node uses ``0.85``; Qwen multi-node uses ``0.7``.
-   * - ``server_params.max_concurrency``
-     - ``256``
-     - ``bench_serving`` concurrency sweep upper bound.
-   * - ``server_params.tokenizer_mode``
-     - ``auto``
-     - Tokenizer mode passed to ``launch_server``.
-   * - ``server_params.inference_poll_iterations``
-     - ``16``
-     - Server-ready poll attempts. The poll looks for ``server is fired up and ready to roll`` in the server log.
-   * - ``container.runtime.args.env``, ``server_params.add_flags``
-     - Scalar env such as ``SGLANG_USE_AITER``, ``AMDGCN_USE_BUFFER_OPS``, and ``ROCM_QUICK_REDUCE_QUANTIZATION``, plus ``--attention-backend aiter``. MI30x DeepSeek templates and MI30x multi-node Qwen templates set ``GPU_ARCHS=gfx942``. MI35x disaggregated templates use SGLang's default Mooncake transfer backend and set ``MC_GID_INDEX`` and ``MC_DISABLE_HIP``.
-   * - ``server_params.context_length``
-     - ``205000`` or ``163840``
-     - Long-context cap on distributed (``205000``) and disaggregated (``163840``) templates.
+.. code:: json
 
-Inference tests
-===============
+    {
+      "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {
+        "output_throughput": {"kind": "min", "value": 900},
+        "mean_ttft_ms": {"kind": "max", "value": 60000},
+        "success_rate": {"kind": "min", "value": 0.99},
+        "mfu": {"kind": "min", "value": 0.02}
+      },
+      "accuracy": {
+        "lm_eval": {
+          "lm_eval_gsm8k": {"gsm8k.exact_match__flexible-extract": {"kind": "min", "value": 0.95}}
+        }
+      }
+    }
 
-``benchmark_params``
-  Random synthetic load using ``sglang.benchmark.serving`` (``sglang.bench_serving`` on older
-  images). ISL/OSL/concurrency cells come from
-  ``sweep.runs`` (or every performance cell in the threshold file if ``runs`` is empty).
-  ``input_length`` and ``output_length`` are injected at collection time.
+With a threshold file, every selected run needs a cell with its exact key, whether or not
+``enforce_thresholds`` is true. A spec in a selected run's cell for a metric SGLang does not report in
+that mode, ``info`` included, fails at load. lm-eval and NIAH specs take kind ``min``. An lm-eval
+score passes when it is within 5% of the spec's value, above or below. See :ref:`sglang-metrics` for
+the metric names each mode reports.
 
-  Combo keys match a threshold cell by the full ``ISL,OSL,TP,PP,CONC`` key. If that key is missing and exactly one threshold cell has the same ``ISL,OSL,CONC``, that cell is used. TP and PP on the combo then only label the run; they do not relaunch the server. If several threshold cells share that shape, collection fails and the combo must use the exact key. ``sweeps`` supplies per-combo overrides such as ``num_prompts``. Empty ``runs`` selects each performance cell in the threshold JSON once.
+A cell that sets at least one spec also gets an ``info`` spec for each metric the shipped vLLM
+threshold files gate that SGLang reports in that mode and the cell leaves out. P90, P95 and P99
+E2E latency are left out, because ``sglang.bench_serving`` before v0.5.14 does not print all
+three. An empty cell gets no ``info`` specs, so with ``enforce_thresholds`` true it fails. An
+``info`` spec never gates its value, but a metric the client does not print fails its row, as it
+does for ``min`` and ``max`` specs. With ``enforce_thresholds`` true, a metric with no value fails
+its row too, such as ``success_rate`` when a run completes no requests.
 
-  - ``enforce_thresholds`` (top-level): when ``false``, measured throughput/latency is recorded
-    and reported but does not fail the run. When ``true``, results are compared against the
-    matched threshold cell.
-  - ``num_prompts``, ``random_range_ratio``, ``model_num_params``, ``peak_gpu_tflops``: bench workload
-    and MFU calculation inputs.
+.. _sglang-accuracy:
 
-``accuracy.tasks`` (``lm_eval_hellaswag``, ``lm_eval_gsm8k``)
-  Accuracy tasks using lm-eval. Thresholds for accuracy metrics are always enforced when configured
-  in the threshold file.
+Accuracy tests
+==============
+
+``accuracy.lm_eval.tasks`` (``lm_eval_hellaswag``, ``lm_eval_gsm8k``)
+  Accuracy tasks using lm-eval. Each task's threshold lives in the threshold file under
+  ``accuracy.lm_eval.<id>``, with metric names of the form ``<task>.<metric>__<filter>``. Accuracy
+  thresholds are always enforced when configured.
+
+``accuracy.custom_eval`` (disaggregated only)
+  Needle-in-a-haystack entries, each ``{"type": "niah", "id": ..., "isl": ...}`` with optional ``osl``
+  (default ``32``), ``num_prompts`` (default ``8``), ``seed`` and ``enable_thinking``. The ``id`` names
+  the entry's bar in the threshold file. ``test_run_long_context_accuracy``
+  runs one cell per entry, gated by ``accuracy.custom_eval.<id>.pass_rate`` in the threshold file.
+  The single and distributed suites refuse ``custom_eval`` entries in the config, but load the
+  threshold file's ``custom_eval`` section, so one threshold file serves all three suites. The
+  shipped threshold files hold a bar for ``niah_isl131072_osl1024``.
+
+  A non-empty ``custom_eval`` turns NIAH on, so the shipped disaggregated configs keep these two
+  blocks as ``accuracy._custom_eval_example`` and ``server_params._long_context_example``, and NIAH
+  stays off. To run it, copy both into place. The probe sends 131072 input tokens, so the server needs
+  the longer context length:
+
+  .. code:: json
+
+      {
+          "server_params": {
+              "max_model_length": 163840,
+              "prefill_engine_args": { "chunked_prefill_size": 8192, "max_prefill_tokens": 8192 }
+          },
+          "accuracy": {
+              "custom_eval": [
+                  {
+                      "type": "niah",
+                      "id": "niah_isl131072_osl1024",
+                      "isl": 131072,
+                      "osl": 1024,
+                      "num_prompts": 6,
+                      "seed": 42,
+                      "enable_thinking": false
+                  }
+              ]
+          }
+      }
+
+  The entry's bar lives in the threshold file:
+
+  .. code:: json
+
+      { "accuracy": { "custom_eval": { "niah_isl131072_osl1024": { "pass_rate": { "kind": "min", "value": 0.8 } } } } }
 
 .. _sglang-volume-mounts:
 
@@ -485,7 +499,9 @@ Volume mounts
         ]
     }
 
-Those host paths must exist on every participating node. Change the mount source if the library lives somewhere else.
+Those host paths must exist on every participating node. Change the mount source if the library
+lives somewhere else. Shipped files with a models mount to fill show sample entries in
+``_volumes_example``.
 
 Disaggregated architecture overview
 ====================================
@@ -500,25 +516,40 @@ Use ``sglang_disagg_distributed`` with a ``*_disaggregated.json`` template. Unif
 multi-node serving (no PD split) uses ``sglang_distributed``. The node split follows
 ``cluster.json`` order and ``server_params.nnodes``, as described above.
 
+.. _sglang-metrics:
+
 Performance metrics
 ===================
 
-The results table and threshold files use:
+The results table and threshold files use the shared inference metric names:
 
-- **Output throughput** (``output_throughput_per_sec``) — output tokens per second.
+- **Output throughput** (``output_throughput``) — output tokens per second.
 - **TTFT** (``mean_ttft_ms``) — mean time to first token.
 - **TPOT** (``mean_tpot_ms``) — mean time per output token.
-- **E2E latency** (``mean_e2e_latency_ms``) — end-to-end request latency.
-- **Goodput** — fraction of successful requests.
-- **MFU** — model FLOPs utilization derived from ``model_num_params`` and ``peak_gpu_tflops``.
+- **E2E latency** (``mean_e2el_ms``) — end-to-end request latency.
+- **Success rate** (``success_rate``) — fraction of successful requests.
+- **MFU** (``mfu``) — model FLOPs utilization derived from ``sglang.model_num_params`` and
+  ``sglang.peak_gpu_tflops``.
+
+A threshold cell can gate any metric SGLang reports in its mode. A spec for any other metric fails
+at load.
+
+- **Every mode:** ``output_throughput``, ``request_throughput``, ``mean_ttft_ms``,
+  ``median_ttft_ms``, ``p99_ttft_ms``, ``mean_tpot_ms``, ``median_tpot_ms``, ``p99_tpot_ms``,
+  ``mean_e2el_ms``, ``median_e2el_ms``, ``p99_e2el_ms``, ``success_rate``, ``mfu`` and
+  ``benchmark_duration``, plus the counts ``successful_requests``, ``total_requests``,
+  ``total_input_tokens`` and ``total_generated_tokens``.
+- **Disaggregated only:** ``mean_itl_ms``, ``median_itl_ms``, ``p99_itl_ms``, ``p90_e2el_ms``,
+  ``p95_e2el_ms`` and ``output_throughput_per_gpu``.
 
 Troubleshooting
 ===============
 
 **Container launch**
   Verify ``container.image`` on all nodes, ``devices`` GPU paths, and ``shm_size``. Single-node
-  runs need only ``/dev/dri`` and ``/dev/kfd``. Put ROCm/SGLang knobs as scalar ``env``
-  keys (``SGLANG_USE_AITER``, ``GPU_ARCHS``, ``HSA_FORCE_FINE_GRAIN_PCIE``, ...).
+  runs need only ``/dev/dri`` and ``/dev/kfd``. Put ROCm/SGLang knobs in ``container.env``
+  (``SGLANG_USE_AITER``, ``GPU_ARCHS``, ``HSA_FORCE_FINE_GRAIN_PCIE``, ...).
+  ``test_launch_container`` deletes and recreates ``paths.log_dir``, so earlier logs there are lost.
   If ``paths.log_dir`` is owned by root and passwordless sudo is unavailable, the cleanup
   ``rm`` fails.
 
@@ -534,10 +565,8 @@ Troubleshooting
   into equal prefill and decode groups.
 
 **Sweep collection**
-  Each listed ``sweep.runs`` combo must match a threshold cell by the full key, or be the
-  only cell with that ``ISL,OSL,CONC``. Empty ``runs`` selects every performance cell in
-  the threshold JSON once. A sweep TP/PP that differs from the server TP/PP does not
-  relaunch the server.
+  Each run in ``runs`` must be declared in ``sweeps`` and, with a threshold file, have a
+  threshold cell with the same key.
 
 **Model access**
   Set ``paths.hf_token_file`` for HuggingFace models or mount local weights under ``/root/models`` using

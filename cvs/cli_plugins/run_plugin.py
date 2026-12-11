@@ -6,7 +6,9 @@ from pathlib import Path
 
 from cvs.core.agent.lifecycle import AgentRunner
 from cvs.core.run_layout import RunLayout
+from cvs.core.feature.run_gate import check_run
 from cvs.core.scheduler import is_managed_compute
+from cvs.lib import globals
 
 from .list_plugin import ListPlugin
 
@@ -135,6 +137,10 @@ Run Commands:
             self._validate_json_config(args.cluster_file, "--cluster_file")
         self._validate_json_config(args.config_file, "--config_file")
         test_file = self._resolve_test_file(args.test)
+        error = check_run(self.load_suite_metadata(), args.test, args.cluster_file, globals.log)
+        if error:
+            print(f"Error: {error}")
+            return sys.exit(1)
 
         try:
             layout = RunLayout.get(args.workspace)

@@ -1,0 +1,9 @@
+# Platform statuses of every suite under training/; a suite's _metadata.yaml
+# entry overrides these per name, and a name left out takes
+# cvs/tests/_metadata_defaults.yaml.
+schema_version: 1
+
+platforms:
+  mi350x: beta
+  mi355x: beta
+  mi45xx: unsupported
