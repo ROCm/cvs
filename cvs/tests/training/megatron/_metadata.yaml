@@ -1,0 +1,17 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  megatron_distributed:
+    platforms: {}
+    schedulers: {}
+    configs:
+      "training/megatron/*_distributed*.json":
+  megatron_single:
+    platforms: {}
+    schedulers: {}
+    configs:
+      "training/megatron/*_single*.json":

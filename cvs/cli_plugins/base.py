@@ -1,6 +1,8 @@
+import difflib
 import sys
 
-from cvs.core.feature.status import CLI_STATUSES, STATUS_SWITCHES, cli_status_enabled
+from cvs.cli_plugins.output import Printer
+from cvs.core.feature.status import STATUSES, STATUS_SWITCHES, cli_status_enabled
 
 
 class CliStatusMixin:
@@ -11,7 +13,7 @@ class CliStatusMixin:
     """
 
     def get_cli_status(self):
-        """Return this command's status, a key of CLI_STATUSES. Default is "supported".
+        """Return this command's status, a key of STATUSES. Default is "supported".
 
         A "beta" command is shown only with CVS_BETA set, a "preview" command only with
         CVS_PREVIEW set. A feature ships by removing its override.
@@ -26,7 +28,7 @@ def visible_plugins(plugins, parent):
     it names the plugin in the error.
 
     Raises:
-        ValueError: A plugin's get_cli_status() is not a key of CLI_STATUSES.
+        ValueError: A plugin's get_cli_status() is not a key of STATUSES.
     """
     visible = []
     for plugin in plugins:
@@ -47,7 +49,37 @@ def warn_if_not_supported(plugin, parent):
     """Print one line on stderr before a beta or preview command runs."""
     status = plugin.get_cli_status()
     if status in STATUS_SWITCHES:
-        print(f"{parent} {plugin.get_name()} is a {status} command ({CLI_STATUSES[status]}).", file=sys.stderr)
+        print(f"{parent} {plugin.get_name()} is a {status} command ({STATUSES[status]}).", file=sys.stderr)
+
+
+def parse_selector(text, keys):
+    """Parse a kubectl-style selector, ``key=value[,key=value]``, into a dict.
+
+    Values are lower-cased. Raises ValueError for a malformed term, an empty
+    value, a repeated key or a key not in ``keys``.
+    """
+    selected = {}
+    for term in (text or "").split(","):
+        key, sep, value = (part.strip() for part in term.partition("="))
+        if not sep or not key or not value:
+            raise ValueError(f"--selector: expected key=value, got {term.strip()!r}")
+        if key not in keys:
+            raise ValueError(f"--selector: unknown key {key!r}; keys: {', '.join(keys)}")
+        if key in selected:
+            raise ValueError(f"--selector: {key} given twice")
+        selected[key] = value.lower()
+    return selected
+
+
+def check_selector_value(key, value, known):
+    """Raise ValueError when ``value`` is not one of ``known``, naming the closest known value."""
+    if value in known:
+        return
+    close = difflib.get_close_matches(value, known, n=1)
+    hint = f"; did you mean {close[0]}?" if close else ""
+    shown = Printer.shorten(known)
+    more = "; --show-selectors lists them all" if shown != ",".join(known) else ""
+    raise ValueError(f"unknown {key} {value!r}{hint} (known: {shown}{more})")
 
 
 class SubcommandPlugin(CliStatusMixin):

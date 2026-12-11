@@ -54,11 +54,20 @@ class TestSeriesViewer(unittest.TestCase):
             self.assertNotIn(placeholder, text)
         self.assertNotIn("__THEME_", text)
         self.assertIn('<div class="cvs-header"', text)
-        self.assertNotIn("cvs-theme-toggle", text)
+        self.assertIn('class="cvs-theme-toggle"', text)
+        self.assertIn("cvs-theme-change", text)
+        self.assertIn("cvsTheme.color(", text)
         self.assertIn('id="embedded-report-json"', text)
         self.assertIn(chart_title, text)
         self.assertIn("all_reduce_perf", text)
         self.assertNotIn("metricLabels", text)
+
+    def test_theme_redraw_puts_back_the_series_filter_and_the_zoom(self):
+        text = self._write(title="RCCL")
+        redraw = re.search(r"function redrawLineCharts\(\) \{.*?\n\}\n", text, re.S).group(0)
+        self.assertLess(redraw.index("chart.destroy()"), redraw.index("applyFilters()"))
+        self.assertIn("isZoomedOrPanned", redraw)
+        self.assertIn("zoomScale('x'", redraw)
 
     def test_loads_same_chartjs_and_zoom_scripts_as_interactive_viewer(self):
         interactive = (Path(series_viewer.__file__).with_name("interactive.html")).read_text(encoding="utf-8")

@@ -39,24 +39,24 @@ class TestViewerConfig(unittest.TestCase):
         profile = json.loads(profile_json_path("sglang").read_text(encoding="utf-8"))
         inter = profile["viewer"]["interactivity"]
         self.assertEqual(inter["tpot_metric"], "mean_tpot_ms")
-        self.assertEqual(inter["output_throughput_metric"], "output_throughput_per_sec")
+        self.assertEqual(inter["output_throughput_metric"], "output_throughput")
 
         config = resolve_report_config(generic_sweep_profile())
         config = InferenceReportConfig(
             **{
                 **config.__dict__,
                 "suite_id": "sglang",
-                "headline_metric": "output_throughput_per_sec",
+                "headline_metric": "output_throughput",
                 "metric_prefix": "",
                 "results_columns": (
-                    ("Output tok/s", "output_throughput_per_sec"),
+                    ("Output tok/s", "output_throughput"),
                     ("Mean TPOT (ms)", "mean_tpot_ms"),
                 ),
             }
         )
         vc = ViewerConfigBuilder(profile, config).build()
         self.assertEqual(vc["interactivity"]["tpot_metric"], "mean_tpot_ms")
-        self.assertIn("output_throughput_per_sec", vc["metrics"])
+        self.assertIn("output_throughput", vc["metrics"])
         self.assertIn("mean_tpot_ms", vc["metrics"])
 
     def test_megatron_profile_viewer_config(self):

@@ -250,6 +250,24 @@ class TestBaremetalOrchestrator(unittest.TestCase):
         self.assertTrue(orch.cleanup(orch.hosts))
 
     @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_build_mpi_cmd_passes_cluster_file_key_to_mpirun_ssh(self, _mock_pssh):
+        orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        env_patch = patch.dict(os.environ, {"TMPDIR": temp.name})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+        with patch.object(orch, "exec_on_head", side_effect=_run_in_sh):
+            cmd = orch.build_mpi_cmd("echo hi", ["10.0.0.1"], 1, {}, "/opt/mpi")
+            orch.release_mpi_hostfiles()
+        tokens = shlex.split(cmd)
+        self.assertEqual(
+            tokens[tokens.index("plm_rsh_args") + 1],
+            "-i /dev/null -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
+        )
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
     def test_build_mpi_cmd_creates_private_hostfile(self, _mock_pssh):
         orch = BaremetalOrchestrator(MagicMock(), _make_orch_config())
         temp = tempfile.TemporaryDirectory()

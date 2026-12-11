@@ -151,7 +151,7 @@ The following table describes every key accepted at the top level of the cluster
      - SSH username for all hosts. ``{user-id}`` is expanded by every ``cvs`` command that reads the cluster file.
    * - ``priv_key_file``
      - ``/home/{user-id}/.ssh/id_rsa``
-     - Absolute path to the SSH private key used for every host. The same ``{user-id}`` rule as ``username``.
+     - Path to the SSH private key used for every host. The same ``{user-id}`` rule as ``username``. A leading ``~`` is expanded on the machine running CVS.
    * - ``head_node_dict.mgmt_ip``
      - (optional)
      - Stored and schema-checked. The orchestrator does not SSH here. See "Which host is the head" below.

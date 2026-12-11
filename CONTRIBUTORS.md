@@ -228,6 +228,27 @@ While the command is beta or preview:
 
 To move a command from preview to beta, return `"beta"`. To ship it, remove the `get_cli_status()` override and, in the same PR, add its docs, sample configs and a `CHANGELOG.md` entry.
 
+## Suite Platform and Scheduler Support
+
+Every test suite has a status on each platform and scheduler: `supported`, `beta`, `preview` (the same switches as above) or `unsupported`. `cvs list -l` and `cvs config list -l` show a suite only where its status is allowed, and `cvs run` refuses to start it elsewhere; `cvs list -o wide` shows them all.
+
+- `cvs/tests/_metadata_defaults.yaml` lists the known platform and scheduler names and the default status of each. It applies to every suite, so do not promote a platform there; promote it in each suite that is qualified on it.
+- Each suite folder has a `_metadata.yaml` with an entry for every suite in it. An entry lists only the names where the suite differs from the defaults:
+
+  ```yaml
+  schema_version: 1
+  suites:
+    rccl_perf:
+      platforms: {mi300x: beta}
+      schedulers: {}
+      configs:
+        "rccl/rccl_config.json":
+  ```
+
+- `configs` names the sample configs under `cvs/input/config_file/` the suite takes, as paths or fnmatch patterns (`*` also matches `/`). Without it, a suite takes the configs in its matching `config_file/` folder. A config's platforms come from its file-name prefix (`mi300x_`, `mi35x_`, `mi3xx_`), or every platform without one; add `{platforms: [mi355x]}` to a config to narrow it.
+
+When you add a suite, add its entry to the folder's `_metadata.yaml`, creating the file if needed. When you add a GPU, add its name to `_metadata_defaults.yaml` as `preview` or `beta`, add its amd-smi PCI IDs to `cvs/core/gpu_sku.py` so `cvs run` recognizes it, then promote it per suite. `cvs/core/feature/unittests/test_metadata_files.py` fails when a suite has no entry, when a status names an unknown platform or scheduler, and when a suite is `supported` on a platform none of its sample configs cover.
+
 ## Building for Distribution
 
 To build the package for distribution:

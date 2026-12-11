@@ -14,7 +14,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
-  background: linear-gradient(160deg, #0a0c12 0%, #12151f 40%, #0f1117 100%);
+  background: var(--bg);
   color: var(--text); padding: 1.25rem; line-height: 1.45; }
 .wrap { max-width: 1200px; margin: 0 auto; }
 .hero { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
@@ -41,7 +41,7 @@ h1 { margin: 0 0 0.25rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -
 .subsection-title { margin: 0; font-size: 0.9rem; font-weight: 600; color: var(--text); }
 .subsection-hint { margin: 0 0 0.75rem; font-size: 0.75rem; color: var(--muted); }
 .summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; }
-.summary-card { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; }
+.summary-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; }
 .summary-card h3 { margin: 0 0 0.35rem; font-size: 0.85rem; font-weight: 600; }
 .summary-stat { font-size: 1.35rem; font-weight: 700; color: var(--accent); }
 .summary-meta { font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem; }
@@ -70,12 +70,12 @@ h1 { margin: 0 0 0.25rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -
   .toolbar label.filter-baseline { grid-column: span 1; }
 }
 .toolbar select, .toolbar input[type="search"], .toolbar input[type="number"], .toolbar input[type="file"] {
-  background: #12151f; color: var(--text); border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.5rem; width: 100%; min-width: 0; font-size: 0.85rem; }
 .toolbar input[type="number"] { max-width: 5.5rem; }
 .toolbar input[type="file"] { font-size: 0.78rem; padding: 0.3rem 0.45rem; }
 .toolbar button {
-  background: #12151f; color: var(--text); border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.65rem; min-width: auto; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
 .toolbar button:hover { border-color: var(--accent); }
 .toolbar-actions {
@@ -86,14 +86,14 @@ h1 { margin: 0 0 0.25rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -
 .meta-line strong { color: var(--text); font-weight: 600; }
 .chart-mode-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .chart-mode-toggle button {
-  background: #12151f; color: var(--muted); border: none; border-right: 1px solid var(--border);
+  background: var(--panel); color: var(--muted); border: none; border-right: 1px solid var(--border);
   padding: 0.35rem 0.75rem; font-size: 0.78rem; cursor: pointer; min-width: auto;
 }
 .chart-mode-toggle button:last-child { border-right: none; }
 .chart-mode-toggle button.active { background: rgba(107,159,255,0.2); color: var(--text); }
 .chart-mode-toggle button:hover:not(.active) { color: var(--text); }
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
-.chart-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem; }
+.chart-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem; }
 .chart-card-title { margin: 0 0 0.5rem; font-size: 0.72rem; text-transform: uppercase;
   letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
 .chart-wrap { position: relative; height: 240px; }
@@ -105,7 +105,7 @@ h1 { margin: 0 0 0.25rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -
    curve panels to show. */
 details.metric-pick { position: relative; }
 details.metric-pick > summary {
-  cursor: pointer; list-style: none; background: #12151f; color: var(--text);
+  cursor: pointer; list-style: none; background: var(--panel); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.55rem; font-size: 0.85rem;
 }
 details.metric-pick > summary::-webkit-details-marker { display: none; }
@@ -122,7 +122,7 @@ details.metric-pick > summary::-webkit-details-marker { display: none; }
 .metric-menu .menu-actions { display: flex; gap: 0.4rem; margin-bottom: 0.5rem; padding-bottom: 0.5rem;
   border-bottom: 1px solid var(--border); }
 .metric-menu .menu-actions button {
-  background: #12151f; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
   padding: 0.25rem 0.5rem; font-size: 0.72rem; cursor: pointer;
 }
 .metric-menu .menu-actions button:hover { border-color: var(--accent); }
@@ -155,7 +155,7 @@ details.metric-pick > summary::-webkit-details-marker { display: none; }
 .interactivity-tooltip {
   position: absolute; pointer-events: none; z-index: 30; opacity: 0;
   transition: opacity 0.12s ease; max-width: 22rem;
-  background: rgba(22, 26, 36, 0.96); border: 1px solid #3a4255; border-radius: 10px;
+  background: var(--panel); border: 1px solid var(--f-border-strong); border-radius: 10px;
   padding: 0.65rem 0.85rem; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   font-size: 0.78rem; line-height: 1.45;
 }
@@ -167,7 +167,7 @@ details.metric-pick > summary::-webkit-details-marker { display: none; }
 .interactivity-tooltip-title {
   font-weight: 700; font-size: 0.85rem; margin-bottom: 0.45rem; color: var(--text);
 }
-.interactivity-tooltip-row { display: flex; gap: 0.5rem; justify-content: space-between; color: #c8d0e0; }
+.interactivity-tooltip-row { display: flex; gap: 0.5rem; justify-content: space-between; color: var(--f-text-2); }
 .interactivity-tooltip-row span:first-child { color: var(--muted); flex-shrink: 0; }
 .interactivity-tooltip-row span:last-child { text-align: right; word-break: break-word; }
 .interactivity-tooltip-link {
@@ -177,11 +177,11 @@ details.metric-pick > summary::-webkit-details-marker { display: none; }
 .interactivity-tooltip-link:hover { text-decoration: underline; }
 .toolbar-inline { display: flex; align-items: center; gap: 0.5rem; font-size: 0.72rem; color: var(--muted); }
 .toolbar-inline select {
-  background: #12151f; color: var(--text); border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.85rem; min-width: 9rem;
 }
 .shape-details { margin-bottom: 0.75rem; border: 1px solid var(--border); border-radius: 10px;
-  background: rgba(255,255,255,0.02); overflow: hidden; }
+  background: var(--panel2); overflow: hidden; }
 .shape-details summary { cursor: pointer; padding: 0.65rem 0.85rem; font-size: 0.9rem; font-weight: 600;
   list-style: none; display: flex; align-items: center; justify-content: space-between; }
 .shape-details summary::-webkit-details-marker { display: none; }
@@ -190,7 +190,7 @@ details.metric-pick > summary::-webkit-details-marker { display: none; }
 .shape-details .chart-grid { padding: 0 0.85rem 0.85rem; }
 table.data { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 table.data th, table.data td { border: 1px solid var(--border); padding: 0.45rem 0.55rem; text-align: right; }
-table.data th { background: rgba(255,255,255,0.04); color: var(--muted); font-size: 0.68rem; text-transform: uppercase; }
+table.data th { background: var(--f-surface-2); color: var(--muted); font-size: 0.68rem; text-transform: uppercase; }
 table.data td:first-child, table.data th:first-child { text-align: left; }
 tr.fail td { background: rgba(255,92,106,0.08); }
 tr.regression td { background: rgba(255,92,106,0.14); }
@@ -203,12 +203,12 @@ tr.changed td { background: rgba(255,107,53,0.1); }
 .matrix-na { color: var(--muted); }
 .rd-pager { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem;
   margin-top: 0.75rem; font-size: 0.8rem; color: var(--muted); }
-.rd-pager button { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.rd-pager button { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.3rem 0.7rem; cursor: pointer; }
 .rd-pager button:hover { border-color: var(--accent); }
 footer.page-foot { text-align: center; margin-top: 2rem; }
 .to-top { display: block; width: max-content; margin: 0.85rem auto 0; padding: 0.3rem 0.75rem;
-  border: 1px solid var(--border); border-radius: 6px; background: #12151f; color: var(--accent2);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--accent2);
   text-decoration: none; font-size: 0.8rem; }
 .to-top:hover { border-color: var(--accent); }
 @media (max-width: 640px) {
@@ -412,6 +412,7 @@ __EMBEDDED_JSON__
 const JSON_PATH = __JSON_PATH__;
 const tierOrder = __TIER_ORDER__;
 let reportData = null;
+window.addEventListener('cvs-theme-change', () => { if (reportData) render(); });
 let allCells = [];
 let chartInstances = [];
 let comparisonChartMode = 'bar';
@@ -1147,7 +1148,7 @@ function lineStyle(index) {
 
 function lineLegendLabels(textColor) {
   return {
-    color: textColor || '#e8eaef',
+    color: textColor || cvsTheme.color('--f-text'),
     usePointStyle: true,
     pointStyle: 'line',
     boxWidth: 28,
@@ -1171,7 +1172,7 @@ function buildLineDataset(series, index) {
     pointHoverRadius: 7,
     pointStyle: style.point,
     pointBackgroundColor: style.color,
-    pointBorderColor: '#1a1d27',
+    pointBorderColor: cvsTheme.color('--f-surface-1'),
     pointBorderWidth: 2,
     spanGaps: true,
     // Dashed / alternate styles draw on top so overlapping trends stay visible.
@@ -1234,15 +1235,15 @@ function makeChart(canvas, type, labels, datasets, unit, title) {
         legend: {
           labels: type === 'line'
             ? lineLegendLabels()
-            : { color: '#e8eaef', boxWidth: 12, font: { size: 11 } },
+            : { color: cvsTheme.color('--f-text'), boxWidth: 12, font: { size: 11 } },
         },
-        title: title ? { display: true, text: title, color: '#9aa3b5', font: { size: 11, weight: '600' }, padding: { bottom: 8 } } : undefined,
+        title: title ? { display: true, text: title, color: cvsTheme.color('--f-text-3'), font: { size: 11, weight: '600' }, padding: { bottom: 8 } } : undefined,
         tooltip: {
-          backgroundColor: '#2a3142',
-          borderColor: '#3a4255',
+          backgroundColor: cvsTheme.color('--f-surface-3'),
+          borderColor: cvsTheme.color('--f-border-strong'),
           borderWidth: 1,
-          titleColor: '#e8eaef',
-          bodyColor: '#c8d0e0',
+          titleColor: cvsTheme.color('--f-text'),
+          bodyColor: cvsTheme.color('--f-text-2'),
         },
         zoom: type === 'line' ? {
           pan: { enabled: true, mode: 'x' },
@@ -1250,9 +1251,9 @@ function makeChart(canvas, type, labels, datasets, unit, title) {
         } : {},
       },
       scales: {
-        x: { ticks: { color: '#9aa3b5', maxRotation: 0 }, grid: { color: '#2a2f3d' } },
-        y: { ticks: { color: '#9aa3b5' }, grid: { color: '#2a2f3d' },
-          title: unit ? { display: true, text: unit, color: '#9aa3b5', font: { size: 11 } } : undefined },
+        x: { ticks: { color: cvsTheme.color('--f-text-3'), maxRotation: 0 }, grid: { color: cvsTheme.color('--f-border') } },
+        y: { ticks: { color: cvsTheme.color('--f-text-3') }, grid: { color: cvsTheme.color('--f-border') },
+          title: unit ? { display: true, text: unit, color: cvsTheme.color('--f-text-3'), font: { size: 11 } } : undefined },
       },
     },
   });
@@ -1588,7 +1589,7 @@ const interactivityPointLabelPlugin = {
         const raw = dataset.data[index];
         if (!raw || !raw.pointLabel) return;
         ctx.save();
-        ctx.fillStyle = '#c8d0e0';
+        ctx.fillStyle = cvsTheme.color('--f-text-2');
         ctx.font = '10px "Segoe UI", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(raw.pointLabel, element.x, element.y - 10);
@@ -1602,15 +1603,15 @@ function makeInteractivityChart(canvas, datasets, logY, showLabels) {
   const yScale = logY
     ? {
         type: 'logarithmic',
-        title: { display: true, text: 'Token Throughput per GPU (tok/s/gpu)', color: '#9aa3b5', font: { size: 11 } },
-        ticks: { color: '#9aa3b5' },
-        grid: { color: '#2a2f3d' },
+        title: { display: true, text: 'Token Throughput per GPU (tok/s/gpu)', color: cvsTheme.color('--f-text-3'), font: { size: 11 } },
+        ticks: { color: cvsTheme.color('--f-text-3') },
+        grid: { color: cvsTheme.color('--f-border') },
       }
     : {
         type: 'linear',
-        title: { display: true, text: 'Token Throughput per GPU (tok/s/gpu)', color: '#9aa3b5', font: { size: 11 } },
-        ticks: { color: '#9aa3b5' },
-        grid: { color: '#2a2f3d' },
+        title: { display: true, text: 'Token Throughput per GPU (tok/s/gpu)', color: cvsTheme.color('--f-text-3'), font: { size: 11 } },
+        ticks: { color: cvsTheme.color('--f-text-3') },
+        grid: { color: cvsTheme.color('--f-border') },
       };
   const ch = new Chart(canvas, {
     type: 'scatter',
@@ -1658,11 +1659,11 @@ function makeInteractivityChart(canvas, datasets, logY, showLabels) {
           title: {
             display: true,
             text: 'Interactivity (tok/s/user)',
-            color: '#9aa3b5',
+            color: cvsTheme.color('--f-text-3'),
             font: { size: 11 },
           },
-          ticks: { color: '#9aa3b5' },
-          grid: { color: '#2a2f3d' },
+          ticks: { color: cvsTheme.color('--f-text-3') },
+          grid: { color: cvsTheme.color('--f-border') },
         },
         y: yScale,
       },
@@ -1729,7 +1730,7 @@ function buildInteractivityChart(rows) {
       pointHoverRadius: 7,
       pointStyle: style.point,
       pointBackgroundColor: points.map(p => (p.status === 'fail' ? '#ff5c6a' : style.color)),
-      pointBorderColor: '#1a1d27',
+      pointBorderColor: cvsTheme.color('--f-surface-1'),
       pointBorderWidth: 2,
       order: style.dash.length ? index : index + 10,
     });
@@ -1917,7 +1918,7 @@ function buildStepChart(rows, spec) {
       pointRadius: pts.length > 40 ? 0 : 3,
       pointHoverRadius: 5,
       pointBackgroundColor: color,
-      pointBorderColor: '#1a1d27',
+      pointBorderColor: cvsTheme.color('--f-surface-1'),
       pointBorderWidth: 1,
       spanGaps: true,
     });
