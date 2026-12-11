@@ -98,7 +98,12 @@ The ``platform`` row lists every GPU the matching configs serve, not only the on
 filtered on. ``cvs list --show-selectors`` works the same way for suites. Without ``-l``,
 both list every value.
 
-An unknown value fails and names the closest known one. For scripts, add ``-o json`` or
-``-o yaml`` to get every field with no value cut.
+An unknown value fails and names the closest known one.
+
+To see why a suite is missing from a filtered list, add ``-o wide``. It shows each suite's
+status on every GPU and scheduler: a name with no suffix is supported, other names carry their
+status, for example ``mi300x(beta)``, and ``all`` stands for every name not listed with a status.
+For configs, ``-o wide`` shows each config's model, threshold file, suites and platforms.
+For scripts, use ``-o json`` or ``-o yaml``: the same fields as ``wide``, with no character limit.
 
 For every option and output column, see :doc:`/reference/cli/cvs-run`.
