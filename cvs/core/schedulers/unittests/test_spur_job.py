@@ -51,6 +51,12 @@ class TestAllocationJob(unittest.TestCase):
         for env, gpus in (
             ({'SPUR_GPUS_PER_NODE': '4', 'SLURM_GPUS_PER_NODE': '8'}, 4),
             ({'SLURM_GPUS_PER_NODE': 'mi325x:8'}, 8),
+            ({'SLURM_GPUS_PER_NODE': 'mi325x:4,mi300x:4'}, 8),
+            ({'SLURM_GPUS_PER_NODE': 'gpu:a:4, gpu:b:2'}, 6),
+            ({'SLURM_GPUS_PER_NODE': 'lots'}, 0),
+            ({'SLURM_GPUS_PER_NODE': 'a::4,b:4'}, 0),
+            ({'SLURM_GPUS_PER_NODE': 'gpu:8'}, 8),
+            ({'SPUR_GPUS_PER_NODE': 'lots', 'SLURM_GPUS_PER_NODE': '8'}, 8),
             ({'SLURM_GPUS_PER_NODE': ''}, 0),
             ({}, 0),
         ):
