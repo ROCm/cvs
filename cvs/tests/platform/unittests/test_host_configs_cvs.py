@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 from _pytest.outcomes import Failed, Skipped
 
 from cvs.lib import globals
+from cvs.lib.utils.placeholders import is_placeholder
 from cvs.tests.platform import host_configs_cvs as suite
 
 
@@ -727,6 +728,33 @@ class TestHostInventoryTest(unittest.TestCase):
     def test_unresolvable_run_layout_means_no_export_and_no_failure(self):
         with patch('cvs.core.run_layout.RunLayout.get', side_effect=RuntimeError('no workspace')):
             self.assertIsNone(suite._inventory_export_dir())
+
+
+class TestShippedHostConfigSources(unittest.TestCase):
+    """Each value the shipped host_config.json asks the user to fill says where to read it."""
+
+    @staticmethod
+    def _host():
+        path = Path(__file__).resolve().parents[3] / 'input/config_file/platform/host_config.json'
+        with path.open(encoding='utf-8') as stream:
+            return json.load(stream)['host']
+
+    def test_every_field_to_fill_names_where_to_read_it(self):
+        host = self._host()
+        missing = [
+            key
+            for key, value in host.items()
+            if not key.startswith('_')
+            and not isinstance(value, dict)
+            and (is_placeholder(value) or (isinstance(value, list) and any(is_placeholder(v) for v in value)))
+            and f'_source_{key}' not in host
+        ]
+        self.assertEqual(missing, [])
+
+    def test_fw_dict_names_where_to_read_it(self):
+        fw_dict = self._host()['fw_dict']
+        self.assertIn('amd-smi firmware', fw_dict['_comment'])
+        self.assertTrue(any(is_placeholder(v) for k, v in fw_dict.items() if not k.startswith('_')))
 
 
 if __name__ == '__main__':
