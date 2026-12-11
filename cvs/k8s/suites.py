@@ -12,7 +12,7 @@ from cvs.lib.suite_metadata import suite_metadata_lib as metadata
 HOST = "host"
 GPU = "gpu"
 
-Suite = namedtuple("Suite", ["name", "profile", "gpus", "nics", "ssh"])
+Suite = namedtuple("Suite", ["name", "profile", "gpus", "nics", "ssh", "node_count"])
 Suite.__doc__ = """How a suite's pods are shaped on Kubernetes, from cvs/tests/suite_metadata.yaml.
 
 profile: HOST (privileged cvs container with host access) or GPU (the suite's
@@ -20,6 +20,7 @@ profile: HOST (privileged cvs container with host access) or GPU (the suite's
 gpus: the pod requests amd.com/gpu.
 nics: the metadata NIC mode; see uses_nics.
 ssh: the run starts sshd in the workload containers and gets the <job>-ssh Secret.
+node_count: key path of the suite config's own node count, or None.
 """
 
 _REFUSED = (
@@ -41,7 +42,7 @@ def lookup(name):
     for key, reason in _REFUSED:
         if getattr(entry, key):
             raise UnsupportedSuite(f"suite {name!r} cannot run on Kubernetes: {reason}")
-    return Suite(name, HOST if entry.host_access else GPU, entry.gpus, entry.nics, entry.ssh)
+    return Suite(name, HOST if entry.host_access else GPU, entry.gpus, entry.nics, entry.ssh, entry.node_count)
 
 
 def uses_nics(suite, nodes):
