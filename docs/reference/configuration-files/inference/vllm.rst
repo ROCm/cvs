@@ -328,7 +328,7 @@ Multinode prerequisites
 Beyond the validation rules, a multinode run needs:
 
 - ``server_params.master_port`` — default ``29501``; CVS derives the head address from the cluster.
-- ``container.env.NCCL_IB_HCA`` — comma-separated RDMA device names as ``ibv_devinfo -l`` lists them, not network interface names, present on every node. The packaged multi-host files ship ``rdma0`` through ``rdma7`` as an example; replace it with your cluster's own names.
+- ``container.env.NCCL_IB_HCA`` — comma-separated RDMA device names as ``ibv_devinfo -l`` lists them, not network interface names, present on every node. The packaged multi-host files leave it unset, so CVS discovers the HCAs; set it to pin them, for example ``rdma0`` through ``rdma7``.
 - ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — the network interface (``ip -br addr``) that NCCL bootstraps over and PyTorch's Gloo and TensorPipe use. The other nodes must reach its address, and it has the same name on every node. Set all three together.
 - ``container.env.NCCL_IB_GID_INDEX`` — the index for the intended RoCE/IB fabric. Use ``show_gids`` inside the container and choose an entry available on every selected HCA and node. If that command is unavailable, inspect ``ibv_devinfo -v`` and ``/sys/class/infiniband/<hca>/ports/<port>/gid_attrs/``.
 
@@ -742,9 +742,9 @@ The generated per-command environment always exports:
   if [ -s <paths.hf_token_file> ]; then export HF_TOKEN="$(tr -d '[:space:]' < <paths.hf_token_file>)"; else export HF_TOKEN=; fi
   export HF_HUB_CACHE=<paths.models_dir>
 
-Packaged multi-host MI3xx files set the HCA, socket-interface, GID, and NCCL
-debug settings in ``container.env`` so every command inherits them and
-topology discovery does not overwrite ``NCCL_IB_HCA``. The packaged Llama
+Packaged multi-host MI3xx files set the socket-interface, GID, and NCCL debug
+settings in ``container.env`` so every command inherits them. They leave
+``NCCL_IB_HCA`` unset, so topology discovery exports the HCAs it finds. The packaged Llama
 single-node file sets no ``container.env``. The legacy top-level
 ``ib_hca_devices`` and ``ib_netdev`` fields remain fallbacks for external
 configurations that omit their corresponding container environment variables.
