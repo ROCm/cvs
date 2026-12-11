@@ -182,7 +182,7 @@ Replace these before a run. The first-run walkthrough for the DeepSeek single-no
      - Change to
    * - ``container.image``
      - Image on the GPU nodes that provides the selected driver. Shipped files use ``<changeme>``.
-   * - ``container.runtime.args.volumes`` (``<changeme-models-mount>``)
+   * - ``container.runtime.args.volumes`` (``<changeme>``)
      - Host directory of weights, mounted read-only at ``/models``.
    * - Cluster file
      - SSH user, private key, and node addresses. Host count matches ``nnodes``.
@@ -197,7 +197,7 @@ Placeholder substitution
 - ``{user-id}`` becomes the cluster ``username``, or the local login name when that field is empty.
 - ``{shared_fs}`` expands inside ``paths``.
 - ``{paths.models_dir}`` and other ``{paths.*}`` expand anywhere else in the file.
-- ``<changeme>`` and ``<changeme-models-mount>`` are literal strings you replace. They are not substituted.
+- ``<changeme>`` is a literal string you replace, in ``container.image`` and in the models mount volume. It is not substituted, and a config that still holds one fails at load.
 - ``{head-node-ip}`` is not substituted. Replace it in copied multinode configs.
 - ``threshold_json`` is a literal filename.
 
@@ -467,10 +467,8 @@ Threshold kinds:
      - Actual is greater than or equal to ``value``.
    * - ``max``
      - Actual is less than or equal to ``value``.
-   * - ``max_ms``
-     - Actual is less than or equal to ``value`` (milliseconds).
-   * - ``min_tok_s``
-     - Actual is greater than or equal to ``value`` (tokens per second).
+   * - ``max_ms``, ``min_tok_s``
+     - Deprecated 0.3.0 names for ``max`` and ``min``. They load with a deprecation warning; write ``max`` or ``min``.
    * - ``within``
      - Actual is inside the tolerance fields on the spec.
    * - ``min_ratio``
@@ -483,8 +481,8 @@ Example single-node cell:
 .. code:: json
 
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128": {
-    "output_throughput": {"kind": "min_tok_s", "value": 1500},
-    "p99_ttft_ms": {"kind": "max_ms", "value": 5000},
+    "output_throughput": {"kind": "min", "value": 1500},
+    "p99_ttft_ms": {"kind": "max", "value": 5000},
     "success_rate": {"kind": "min", "value": 1},
     "failed": {"kind": "max", "value": 0}
   }
@@ -494,7 +492,7 @@ Example multinode cell:
 .. code:: json
 
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
-    "output_throughput": {"kind": "min_tok_s", "value": 2500},
+    "output_throughput": {"kind": "min", "value": 2500},
     "scaling_efficiency_pct": {"kind": "min", "value": 80}
   }
 

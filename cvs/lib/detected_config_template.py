@@ -80,8 +80,6 @@ NOT_DETECTED_KEYS = {
         'model',
         'training_iterations',
         'gpus_per_node',
-        'benchmark_serv_node',
-        'server_node_list',
         'NCCL_DEBUG',
         'NCCL_MIN_NCHANNELS',
         'NCCL_MAX_NCHANNELS',
