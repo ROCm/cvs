@@ -5,8 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from cvs.lib.platform.host_readiness_base import (
+    PRODUCT_NAME_PROBE,
     HostReadinessCheck,
     count_summary,
+    denied_lines,
     first_marker,
     is_timed_out,
     is_unreachable,
@@ -14,6 +16,7 @@ from cvs.lib.platform.host_readiness_base import (
     node_result,
     parse_markers,
     section_settings,
+    to_number,
 )
 
 
@@ -35,6 +38,18 @@ class TestMarkers(unittest.TestCase):
     def test_unreachable_detection(self):
         self.assertTrue(is_unreachable('x\nABORT: Host Unreachable Error'))
         self.assertFalse(is_unreachable('fine'))
+
+    def test_to_number_reads_integers_and_decimals_and_rejects_the_rest(self):
+        self.assertEqual(to_number(' 42 '), 42)
+        self.assertIsInstance(to_number('3.0'), int)
+        self.assertEqual(to_number('2.5'), 2.5)
+        for text in ('', 'abc', None, 'nan', 'inf', '-inf'):
+            self.assertIsNone(to_number(text), text)
+
+    def test_denied_lines_finds_only_lines_that_start_with_the_marker(self):
+        output = 'A=1\nCVS_CMD_DENIED sudo -n lspci: a password is required\nnote CVS_CMD_DENIED inside\n'
+        self.assertEqual(denied_lines(output), ['CVS_CMD_DENIED sudo -n lspci: a password is required'])
+        self.assertEqual(denied_lines(None), [])
 
 
 class TestNodeResult(unittest.TestCase):
@@ -153,7 +168,19 @@ class TestRun(unittest.TestCase):
     def test_probe_runs_once_through_orch_all_with_the_probe_timeout(self):
         orch = self._orch({'n1': 'ok'})
         _EchoCheck(orch).run()
-        orch.all.exec.assert_called_once_with('echo probe', timeout=120, print_console=False)
+        orch.all.exec.assert_called_once_with(f'echo probe; {PRODUCT_NAME_PROBE}', timeout=120, print_console=False)
+
+    def test_an_empty_check_command_still_sends_a_valid_probe(self):
+        orch = self._orch({'n1': 'ok'})
+        check = _EchoCheck(orch)
+        check.build_command = lambda: ''
+        check.run()
+        self.assertEqual(orch.all.exec.call_args.args[0], PRODUCT_NAME_PROBE)
+
+    def test_the_product_name_is_recorded_on_the_node(self):
+        results = _EchoCheck(self._orch({'n1': 'PRODUCT_NAME=Helios 8x\n', 'n2': 'PRODUCT_NAME=\n'})).run()
+        self.assertEqual(results['n1']['details']['product_name'], 'Helios 8x')
+        self.assertNotIn('product_name', results['n2']['details'])
 
     def test_one_failing_node_does_not_affect_the_others(self):
         results = _EchoCheck(self._orch({'n1': 'ok', 'n2': 'bad', 'n3': 'ok'})).run()
@@ -206,11 +233,68 @@ class TestRun(unittest.TestCase):
         ).run()
         self.assertEqual([result['warnings'] for result in results.values()], [[], [], []])
 
+    def test_finish_runs_once_with_the_final_results(self):
+        seen = []
+        check = _EchoCheck(self._orch({'n1': 'ok', 'n2': 'bad'}))
+        check.finish = seen.append
+        results = check.run()
+        self.assertEqual(seen, [results])
+        self.assertEqual(results['n2']['status'], 'FAIL')
+
     def test_settings_and_results_are_kept_on_the_check(self):
         check = _EchoCheck(self._orch({'n1': 'ok'}), on_mismatch='warn')
         results = check.run()
         self.assertIs(check.results, results)
         self.assertEqual((check.on_mismatch, check.drift), ('warn', 'off'))
+
+
+class TestGroupedDrift(unittest.TestCase):
+    OUTPUTS = {
+        'a1': 'PRODUCT_NAME=A\n',
+        'a2': 'PRODUCT_NAME=A\n',
+        'a3': 'PRODUCT_NAME=A\n',
+        'b1': 'PRODUCT_NAME=B\n',
+        'x1': 'PRODUCT_NAME=\n',
+    }
+
+    def _run(self, signatures, group_of=None, tolerances=None):
+        orch = MagicMock()
+        orch.all.exec.return_value = self.OUTPUTS
+        check = _EchoCheck(orch, signatures=signatures, drift='warn')
+        check.group_of = group_of
+        if tolerances:
+            check.drift_tolerances = tolerances
+        return check.run()
+
+    @staticmethod
+    def _by_product(node, product_name):
+        return product_name or 'unknown'
+
+    def test_nodes_are_compared_only_within_their_group(self):
+        signatures = {'a1': {'x': 1}, 'a2': {'x': 1}, 'a3': {'x': 2}, 'b1': {'x': 9}, 'x1': {'x': 7}}
+        results = self._run(signatures, self._by_product)
+        self.assertEqual(results['a3']['warnings'], ['x 2 differs from 2/3 nodes in profile A (1)'])
+        self.assertEqual(results['a1']['warnings'], [])
+        self.assertEqual(results['b1']['warnings'], [])
+        self.assertEqual(results['b1']['details']['drift'], 'Drift not checked: b1 is the only node in profile B')
+        self.assertEqual(results['x1']['details']['drift'], 'Drift not checked: x1 is the only node in profile unknown')
+
+    def test_without_a_group_function_all_nodes_form_one_group(self):
+        signatures = {'a1': {'x': 1}, 'a2': {'x': 1}, 'a3': {'x': 1}, 'b1': {'x': 9}, 'x1': {'x': 1}}
+        results = self._run(signatures)
+        self.assertEqual(results['b1']['warnings'], ['x 9 differs from 4/5 nodes in the cluster (1)'])
+
+    def test_a_tolerance_treats_close_numbers_as_equal(self):
+        signatures = {
+            'a1': {'mem': 1000.0},
+            'a2': {'mem': 1005.0},
+            'a3': {'mem': 1100.0},
+            'b1': {'mem': 1000.0},
+            'x1': {'mem': 1000.0},
+        }
+        results = self._run(signatures, tolerances={'mem': 0.01})
+        self.assertEqual(results['a2']['warnings'], [])
+        self.assertEqual(results['a3']['warnings'], ['mem 1100.0 differs from 4/5 nodes in the cluster (1000.0)'])
 
 
 if __name__ == '__main__':

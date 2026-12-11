@@ -17,6 +17,7 @@ Every check sends one probe per node through ``orch.all.exec``. The probe prints
 - a warning: informational, or a missing ``optional`` setting. Optional settings never fail the node.
 '''
 
+import math
 import re
 
 from cvs.lib import globals
@@ -25,12 +26,14 @@ from cvs.parsers.schemas import HOST_READINESS_SECTION_MODELS, ValidationError, 
 
 log = globals.log
 
+CVS_CMD_DENIED = 'CVS_CMD_DENIED'
 ON_MISMATCH_FAIL = 'fail'
 ON_MISMATCH_WARN = 'warn'
 STATUS_PASS = 'PASS'
 STATUS_FAIL = 'FAIL'
 UNREACHABLE_TOKENS = ('ABORT: Host Unreachable', 'Host Unreachable Error')
 TIMEOUT_TOKENS = ('ABORT: Timeout Error',)
+PRODUCT_NAME_PROBE = 'echo "PRODUCT_NAME=$(cat /sys/class/dmi/id/product_name 2>/dev/null)"'
 
 _MARKER_RE = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
 
@@ -50,9 +53,25 @@ def first_marker(markers, key, default=None):
     return values[0] if values else default
 
 
+def to_number(text):
+    '''Parse a finite number, or return None.'''
+    try:
+        value = float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return int(value) if value.is_integer() else value
+
+
 def is_unreachable(output):
     text = str(output or '')
     return any(token in text for token in UNREACHABLE_TOKENS)
+
+
+def denied_lines(output):
+    '''Lines in which the probe reported a refused privileged command.'''
+    return [line for line in str(output or '').splitlines() if line.startswith(CVS_CMD_DENIED)]
 
 
 def is_timed_out(output):
@@ -123,20 +142,30 @@ class HostReadinessCheck:
     ``settings`` is the validated config section, so its defaults live only in the schema.
     Subclasses set ``label`` and implement ``build_command`` and ``evaluate_node``. A check
     that compares nodes with their peers also sets ``found['signature']`` to ``{field: value}``.
+
+    Every probe also reads the DMI product name, so that drift can be compared within a SKU
+    profile. ``group_of(node, product_name)`` names the group of a node, and the suite sets it
+    when the config has SKU profiles; without it all nodes form one group. ``drift_tolerances``
+    maps a signature field to the relative difference that still counts as equal.
     '''
 
     label = 'Host readiness'
     probe_timeout = 120
+    drift_tolerances = {}
 
     def __init__(self, orch, settings):
         self.orch = orch
         self.settings = settings
         self.on_mismatch = settings.on_mismatch
         self.drift = getattr(settings, 'drift', DRIFT_OFF)
+        self.group_of = None
         self.results = {}
 
     def validate_host_config(self, config_dict):
-        '''Raise ``ValueError`` when this section contradicts another field of the host config.'''
+        '''Raise ``ValueError`` when this section contradicts another field of the host config.
+
+        A check also reads here the host fields it depends on.
+        '''
 
     def build_command(self):
         raise NotImplementedError
@@ -144,8 +173,12 @@ class HostReadinessCheck:
     def evaluate_node(self, node, output):
         raise NotImplementedError
 
+    def finish(self, results):
+        '''Hook run once the results are final, for example to export files.'''
+
     def collect(self):
-        return self.orch.all.exec(self.build_command(), timeout=self.probe_timeout, print_console=False)
+        command = '; '.join(part for part in (self.build_command(), PRODUCT_NAME_PROBE) if part)
+        return self.orch.all.exec(command, timeout=self.probe_timeout, print_console=False)
 
     def unreachable(self, node):
         found = new_found()
@@ -158,15 +191,27 @@ class HostReadinessCheck:
         return found
 
     def drift_findings(self, founds):
-        '''Return ``{node: [message, ...]}``, and put a note on the node when it was the only one to compare.'''
-        signatures = {node: found['signature'] for node, found in founds.items() if found['signature'] is not None}
-        if not signatures:
-            return {}
-        messages, note = group_drift(signatures, 'in the cluster')
-        if note:
-            for node in signatures:
-                founds[node]['details']['drift'] = note
+        '''Return ``{node: [message, ...]}``, and put a note on nodes whose group had no peer to compare.'''
+        groups = {}
+        for node, found in founds.items():
+            if found['signature'] is None:
+                continue
+            label = self.group_of(node, found['details'].get('product_name')) if self.group_of else None
+            groups.setdefault(label, {})[node] = found['signature']
+        messages = {}
+        for label, signatures in groups.items():
+            scope = 'in the cluster' if label is None else f'in profile {label}'
+            group_messages, note = group_drift(signatures, scope, self.drift_tolerances)
+            messages.update(group_messages)
+            if note:
+                for node in signatures:
+                    founds[node]['details']['drift'] = note
         return messages
+
+    def record_product_name(self, found, output):
+        product = first_marker(parse_markers(output), 'PRODUCT_NAME', '').strip()
+        if product:
+            found['details'].setdefault('product_name', product)
 
     def run(self):
         outputs = self.collect()
@@ -178,9 +223,11 @@ class HostReadinessCheck:
                 founds[node] = self.timed_out(node)
             else:
                 founds[node] = self.evaluate_node(node, output)
+                self.record_product_name(founds[node], output)
         drift_messages = self.drift_findings(founds) if self.drift != DRIFT_OFF else {}
         self.results = {
             node: node_result(found, self.on_mismatch, drift_messages.get(node, ()), self.drift)
             for node, found in founds.items()
         }
+        self.finish(self.results)
         return self.results

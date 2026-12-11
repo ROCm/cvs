@@ -3149,8 +3149,11 @@ HOST_KERNEL_DRIFT_IGNORE_DEFAULT = [
     "ostree",
 ]
 HOST_ENV_REQUIRED_DEFAULT = {"HIP_FORCE_DEV_KERNARG": "1", "HSA_OVERRIDE_CPU_AFFINITY_DEBUG": "0"}
+HOST_RDMA_MODULES_DEFAULT = ["ib_core", "ib_uverbs", "rdma_ucm", "rdma_cm"]
+HOST_IDLE_ALLOWED_PROCS_DEFAULT = "gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter"
 
 _HOST_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_HOST_MODULE_RE = re.compile(r"^[A-Za-z0-9_]+$")
 # The paths go into a shell command, so only characters that need no quoting are accepted.
 _HOST_PATH_RE = re.compile(r"^/[A-Za-z0-9_./@+-]*$")
 
@@ -3306,10 +3309,146 @@ HostEnvConfig = create_model(
 )
 
 
+HostIdleTempLimits = create_model(
+    "HostIdleTempLimits",
+    __base__=_Forbid,
+    hotspot=(Optional[float], Field(default=85, ge=0, description="Hotspot ceiling in C; null ignores the sensor")),
+    mem=(Optional[float], Field(default=85, ge=0, description="Memory ceiling in C; null ignores the sensor")),
+    edge=(Optional[float], Field(default=85, ge=0, description="Edge ceiling in C; null ignores the sensor")),
+)
+
+HostIdleStateConfig = create_model(
+    "HostIdleStateConfig",
+    __base__=_HostReadinessSection,
+    samples=(int, Field(default=3, ge=1, description="Number of amd-smi samples")),
+    interval_sec=(float, Field(default=2, ge=0, description="Seconds between samples")),
+    gfx_util_max_pct=(float, Field(default=5, ge=0, le=100, description="GFX utilization ceiling, lowest sample")),
+    mem_util_max_pct=(float, Field(default=5, ge=0, le=100, description="Memory utilization ceiling, lowest sample")),
+    vram_used_max_pct=(float, Field(default=5, ge=0, le=100, description="VRAM used ceiling, lowest sample")),
+    temp_max_c=(
+        Optional[HostIdleTempLimits],
+        Field(default_factory=HostIdleTempLimits, description="Temperature ceilings, highest sample; null ignores all"),
+    ),
+    allowed_procs=(
+        str,
+        Field(
+            default=HOST_IDLE_ALLOWED_PROCS_DEFAULT, description="Comma-separated process names allowed to hold a GPU"
+        ),
+    ),
+    fail_on_gpu_processes=(
+        StrictBool,
+        Field(default=True, description="Fail on a GPU process outside allowed_procs"),
+    ),
+)
+
+HostSkuProfile = create_model(
+    "HostSkuProfile",
+    __base__=_Forbid,
+    name=(str, Field(min_length=1)),
+    nodes=(List[str], Field(default_factory=list)),
+    dmi_product_name=(Optional[str], None),
+    cpu_sockets=(Optional[int], Field(default=None, ge=0)),
+    min_cpu_cores=(Optional[int], Field(default=None, ge=0)),
+    dimm_count=(Optional[int], Field(default=None, ge=0)),
+    dimm_size_gb=(Optional[float], Field(default=None, ge=0)),
+    nvme_count=(Optional[int], Field(default=None, ge=0)),
+    nvme_min_size_gb=(Optional[float], Field(default=None, ge=0)),
+    frontend_nic_count=(Optional[int], Field(default=None, ge=0)),
+    frontend_nic_interfaces=(Optional[List[str]], None),
+    min_ram_gb=(Optional[float], Field(default=None, ge=0)),
+)
+
+
+def _check_sku_profiles(self):
+    names = [profile.name for profile in self.sku_profiles]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f"sku_profiles has duplicate profile name(s): {', '.join(duplicates)}")
+    listed = {}
+    for profile in self.sku_profiles:
+        for node in profile.nodes:
+            if node in listed and listed[node] != profile.name:
+                raise ValueError(f"node {node} is listed in profiles {listed[node]} and {profile.name}")
+            listed[node] = profile.name
+    if self.default_profile and self.default_profile not in names:
+        raise ValueError(f"default_profile '{self.default_profile}' does not name a profile in sku_profiles")
+    return self
+
+
+HostInventoryConfig = create_model(
+    "HostInventoryConfig",
+    __base__=_HostDriftSection,
+    __validators__={"_check_sku_profiles": model_validator(mode="after")(_check_sku_profiles)},
+    default_profile=(
+        Optional[str],
+        Field(default=None, description="Profile for nodes no other rule matches; must name a profile"),
+    ),
+    sku_profiles=(
+        List[HostSkuProfile],
+        Field(default_factory=list, description="Expected hardware per node group; empty records the inventory only"),
+    ),
+    export_json=(StrictBool, Field(default=True, description="Write the inventory of every node as JSON")),
+)
+
+HostLimitsConfig = create_model(
+    "HostLimitsConfig",
+    __base__=_Forbid,
+    memlock=(Optional[Literal["unlimited"]], Field(default="unlimited", description="null skips memlock")),
+    nofile_min=(Optional[int], Field(default=1048576, ge=0, description="null skips nofile")),
+)
+
+HostRocmLibDepsConfig = create_model(
+    "HostRocmLibDepsConfig",
+    __base__=_Forbid,
+    enabled=(StrictBool, False),
+    max_depth=(int, Field(default=2, ge=1)),
+    timeout_sec=(int, Field(default=120, ge=1)),
+)
+
+
+def _check_rdma_modules(cls, modules):
+    for module in modules:
+        if not _HOST_MODULE_RE.match(module):
+            raise ValueError(f"'{module}' is not a kernel module name")
+    return modules
+
+
+def _check_rocm_path(cls, path):
+    if not _HOST_PATH_RE.match(path):
+        raise ValueError("rocm_path must be an absolute path without spaces or shell characters")
+    return path
+
+
+HostPlatformExtrasConfig = create_model(
+    "HostPlatformExtrasConfig",
+    __base__=_HostReadinessSection,
+    __validators__={
+        "_check_rdma_modules": field_validator("rdma_modules")(_check_rdma_modules),
+        "_check_rocm_path": field_validator("rocm_path")(_check_rocm_path),
+    },
+    large_bar=(StrictBool, True),
+    atomic_ops=(StrictBool, True),
+    cwsr_enable=(
+        Optional[int],
+        Field(default=None, ge=0, description="null records the value and does not compare"),
+    ),
+    limits=(
+        Optional[HostLimitsConfig],
+        Field(default_factory=HostLimitsConfig, description="null skips both limits"),
+    ),
+    rdma_modules=(List[str], Field(default_factory=lambda: list(HOST_RDMA_MODULES_DEFAULT))),
+    rocm_lib_deps=(HostRocmLibDepsConfig, Field(default_factory=HostRocmLibDepsConfig)),
+    rocm_path=(str, "/opt/rocm"),
+)
+
+
 HOST_READINESS_SECTION_MODELS = {
+    "idle_state": HostIdleStateConfig,
     "kernel_params": HostKernelParamsConfig,
     "os_tuning": HostOsTuningConfig,
     "env": HostEnvConfig,
+    "inventory": HostInventoryConfig,
+    "platform_extras": HostPlatformExtrasConfig,
 }
 
 
