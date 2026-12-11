@@ -496,3 +496,46 @@ With ``drift`` on, nodes are compared with the others of their profile. The JSON
      - ROCm install path, an absolute path without spaces
 
 This section has no ``drift`` field.
+
+Version compatibility
+=====================
+
+``version_compatibility_check.json`` configures :ref:`version-compatibility-check`. Every field has a default. Drift always runs. The matrix check runs only when ``version_matrix_file`` is set; ``input/config_file/version_matrix/mi3xx.json`` and ``mi4xx.json`` are blank templates to copy and fill in; a template that is not filled in fails setup. The matrix check is also skipped when the matrix has no rows. The expected-values check runs only when ``expected_values_file`` is set. ``input/config_file/version_matrix/expected_values.json`` is the template for that file. A blank expected value is not checked. A key whose name starts with ``_`` in a version matrix or an expected-values file is an example or a comment and is ignored.
+
+.. dropdown:: ``version_compatibility_check.json``
+
+   .. code:: json
+
+      {
+          "version": {
+              "version_matrix_file": "",
+              "version_matrix_enforce": "True",
+              "version_drift_reference": "",
+              "expected_values_file": ""
+          }
+      }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - Field
+     - Meaning
+   * - ``version_matrix_file``
+     - Path to a version matrix. Blank skips the matrix check. Copy ``mi3xx.json`` or ``mi4xx.json`` to make one.
+   * - ``version_matrix_enforce``
+     - ``"True"`` fails a node that matches no approved or deprecated entry; a match with a deprecated entry passes with a warning. ``"False"`` records compliance without failing the test. Drift always fails.
+   * - ``version_drift_reference``
+     - Hostname or IP of the node every other node is compared with. It must be one of the nodes in ``node_dict`` in ``cluster.json``. Blank uses the head node. A host that is not in the run fails setup.
+   * - ``expected_values_file``
+     - Path to an expected-values file. Blank skips the expected-values check. Copy ``expected_values.json`` to make one. A blank value in the file is not checked. A set value must match on every node.
+
+A version matrix is a JSON file with ``schema_version`` 1, a ``platform`` string, a ``skus`` object, and a ``bkcs`` list. A SKU names itself and may add ``match.market_name`` and ``match.device_id`` to select it. Without ``match``, the SKU name is matched inside the GPU market name, so ``MI325X`` selects ``AMD Instinct MI325X``. Each ``bkcs`` entry is one whole stack: a unique ``bkc_id``, ``status`` of ``approved`` or ``deprecated``, ``comments``, the SKU names it covers in ``skus``, and every component value it constrains, such as ``rocm``, ``amdgpu``, ``nic`` and ``gpu_fw``. A node is compliant only when it matches every value of one entry, so components from two entries never combine. List an approved entry and a deprecated prior entry for the same SKU side by side. ``PLDM_BUNDLE.bundle`` is the PLDM bundle version and ``PLDM_BUNDLE.ifwi`` is the GPU IFWI. Comparison is exact after trimming whitespace. A component omitted from an entry is not constrained. ``required_env`` is optional. It lists variables a BKC depends on, mapped to the expected value or to ``null`` when the variable only has to be set. ``ROCM_PATH`` is not part of a packaged matrix or ``expected_values.json``, and drift does not compare it. ``unset_env`` is optional and lists variables that must not be set. ``SLURM_*`` and ``SPUR_*`` are not part of the check.
+
+Component values are lists of approved strings. A node passes when every value it reports is in the list; it does not need to report all of them. ``gpu_fw`` maps a firmware ID to a list of versions. ``nic`` is keyed by driver name (``version`` and ``firmware``). These are the ``version`` and ``firmware-version`` lines of ``ethtool -i``, compared exactly as printed and not parsed per driver. ``transceiver`` is keyed by module part number (``firmware`` and ``revision``). ``nvme`` is keyed by controller model (``firmware``). A bad matrix fails setup and names the file and the key. It is not reported as a node failure.
+
+A bare ``bios`` or ``bmc`` string such as ``2.0a`` can mean different releases on different server vendors. To scope an entry to an OEM and board, list ``system_vendor``, ``product_name``, ``board_vendor`` and ``board_name`` beside ``bios``, and ``bmc_vendor`` beside ``bmc``. CVS reads the first four from ``/sys/class/dmi/id/`` and ``bmc_vendor`` from ``Manufacturer Name`` in ``ipmitool mc info``, which needs passwordless ``sudo``. Copy the values exactly as the node reports them. A second vendor gets its own entry. The same keys are available in the expected-values file, where a blank value is not checked.
+
+For ``nic``, ``transceiver`` and ``nvme``, the check covers the devices that are on the node. A listed driver, part number or model that the node does not have is not required. A device on the node whose driver, part number or model is not listed fails the node. A node with no devices of a class the entry lists fails, because the hardware is missing. The expected-values file works differently: it names one driver, part or model, and a node without that device fails. Other devices are not checked there.
+
+When the devices on one node report different values and every one is in the approved list, the node is still compliant. The summary starts with ``WARN`` and names the component, the log lists it, and the report marks the cell. Different values on different nodes are reported by ``test_check_version_drift``, which fails them.
