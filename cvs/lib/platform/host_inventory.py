@@ -15,7 +15,7 @@ import json
 import os
 import re
 
-from cvs.lib import globals
+from cvs.lib import globals, linux_utils
 from cvs.lib.platform.host_readiness_base import (
     HostReadinessCheck,
     denied_lines,
@@ -150,19 +150,12 @@ def parse_nics(markers):
 
 
 def frontend_nics(nics, backend_interfaces):
-    '''PCI, non-VF NICs that are not backend. With no backend list, every RDMA-capable NIC is backend.
+    '''PCI, non-VF NICs that are not backend.
 
     A NIC on USB, such as a BMC host interface, has no PCI vendor file and is not a front-end NIC.
     '''
     backend = set(backend_interfaces or [])
-    selected = []
-    for nic in nics:
-        if not nic['physical'] or nic['vf'] or nic['name'] in backend:
-            continue
-        if not backend and nic['rdma']:
-            continue
-        selected.append(nic)
-    return selected
+    return [nic for nic in nics if nic['physical'] and not nic['vf'] and nic['name'] not in backend]
 
 
 def _safe_name(node):
@@ -212,6 +205,7 @@ class HostInventoryCheck(HostReadinessCheck):
         self.sku_profiles = [profile.model_dump() for profile in settings.sku_profiles]
         self.default_profile = settings.default_profile
         self.backend_interfaces = []
+        self.detected_backend = {}
         self.export_dir = None
         self.exported = False
 
@@ -219,6 +213,12 @@ class HostInventoryCheck(HostReadinessCheck):
         '''Read the backend NIC names from ``nic_link_interfaces``, which tell frontend from backend NICs.'''
         names = (config_dict or {}).get('nic_link_interfaces') or []
         self.backend_interfaces = [name for name in names if isinstance(name, str)]
+
+    def collect(self):
+        '''Without ``nic_link_interfaces``, find the backend NICs the way test_check_be_nic_link_speed does.'''
+        if not self.backend_interfaces:
+            self.detected_backend = linux_utils.get_backend_nic_dict(self.orch.all, exclude_management=True)
+        return super().collect()
 
     def build_command(self):
         edac = '/sys/devices/system/edac/mc/mc*'
@@ -268,7 +268,11 @@ class HostInventoryCheck(HostReadinessCheck):
                 mismatch(f'NVMe drive count{suffix}', len(counted), profile['nvme_count'])
         if profile.get('frontend_nic_count') is not None:
             count = len(inventory['frontend_nics'])
-            if count != profile['frontend_nic_count']:
+            if not inventory['backend_nics']:
+                found['errors'].append(
+                    'Front-end NICs cannot be counted: no backend NIC was found; set host.nic_link_interfaces'
+                )
+            elif count != profile['frontend_nic_count']:
                 mismatch('Frontend NIC count', count, profile['frontend_nic_count'])
         for interface in profile.get('frontend_nic_interfaces') or []:
             nic = next((entry for entry in inventory['nics'] if entry['name'] == interface), None)
@@ -335,6 +339,7 @@ class HostInventoryCheck(HostReadinessCheck):
         mem_kb = to_number(first_marker(markers, 'MEM_TOTAL_KB', ''))
         dimms, dimm_source = parse_dimms(markers, output)
         nics = parse_nics(markers)
+        backend = self.backend_interfaces or self.detected_backend.get(node, [])
         inventory = {
             'product_name': product,
             'cpu': cpu,
@@ -343,7 +348,8 @@ class HostInventoryCheck(HostReadinessCheck):
             'dimms': dimms,
             'nvme': nvme_devices(parse_block_devices(markers)),
             'nics': nics,
-            'frontend_nics': [nic['name'] for nic in frontend_nics(nics, self.backend_interfaces)],
+            'backend_nics': backend,
+            'frontend_nics': [nic['name'] for nic in frontend_nics(nics, backend)],
         }
         found['details']['product_name'] = product
         found['details']['inventory'] = inventory

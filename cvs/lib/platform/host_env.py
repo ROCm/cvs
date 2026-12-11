@@ -192,7 +192,6 @@ class PersistentEnvCheck(HostReadinessCheck):
                 )
 
     def _tracked(self, name):
-        # DRIFT_PREFIXES is a tuple: str.startswith matches any one of its prefixes.
         return name in self.required or name in self.optional or name.startswith(DRIFT_PREFIXES)
 
     def evaluate_node(self, node, output):

@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from cvs.lib.platform.host_inventory import (
     HostInventoryCheck,
@@ -87,6 +87,7 @@ def _check(profiles=(), default=None, **settings):
         {'sku_profiles': list(profiles), 'default_profile': default, **settings}
     )
     check = HostInventoryCheck(MagicMock(), section)
+    check.validate_host_config({'nic_link_interfaces': ['rdma0']})
     check.group_of = make_group_resolver([profile.model_dump() for profile in section.sku_profiles], default)
     return check
 
@@ -153,7 +154,7 @@ class TestParsers(unittest.TestCase):
     def test_nics_and_frontend_selection(self):
         nics = parse_nics(parse_markers(_probe()))
         self.assertEqual([nic['name'] for nic in nics], ['eno1', 'rdma0'])
-        self.assertEqual([nic['name'] for nic in frontend_nics(nics, [])], ['eno1'])
+        self.assertEqual([nic['name'] for nic in frontend_nics(nics, ['rdma0'])], ['eno1'])
 
     def test_a_listed_backend_interface_is_excluded_and_others_are_frontend(self):
         nics = parse_nics(parse_markers(_probe(nics=(('a', 'up', 1, 'x', 0, 0, 1), ('b', 'up', 1, 'x', 1, 0, 1)))))
@@ -422,22 +423,47 @@ class TestExport(unittest.TestCase):
 
 class TestBackendInterfaces(unittest.TestCase):
     NICS = (('eno1', 'up', 25000, 'bnxt', 0, 0, 1), ('rdma0', 'up', 400000, 'ionic', 1, 0, 1))
+    DETECT = 'cvs.lib.platform.host_inventory.linux_utils.get_backend_nic_dict'
 
     def _frontend(self, config_dict):
         check = _check()
         check.validate_host_config(config_dict)
         return check.evaluate_node('n1', _probe(nics=self.NICS))['details']['inventory']['frontend_nics']
 
-    def test_without_a_list_the_rdma_nics_are_backend(self):
-        self.assertEqual(self._frontend({}), ['eno1'])
-        self.assertEqual(self._frontend(None), ['eno1'])
-        self.assertEqual(self._frontend({'nic_link_interfaces': []}), ['eno1'])
+    def _run(self, detected, config_dict, nics, profiles=()):
+        check = _check(profiles, 'gpu-a' if profiles else None)
+        check.validate_host_config(config_dict)
+        check.orch.all.exec.return_value = {'n1': _probe(nics=nics)}
+        with patch(self.DETECT, return_value=detected) as detect:
+            result = check.run()['n1']
+        return check, detect, result
 
     def test_a_listed_nic_is_backend_and_the_rest_are_frontend(self):
         self.assertEqual(self._frontend({'nic_link_interfaces': ['eno1']}), ['rdma0'])
 
     def test_entries_that_are_not_names_are_ignored(self):
         self.assertEqual(self._frontend({'nic_link_interfaces': [None, 7, 'eno1']}), ['rdma0'])
+
+    def test_without_a_list_the_detected_backend_nics_are_used(self):
+        nics = self.NICS + (('mlx0', 'up', 200000, 'mlx5_core', 1, 0, 1),)
+        check, detect, result = self._run({'n1': ['rdma0']}, {'nic_link_interfaces': []}, nics)
+        detect.assert_called_once_with(check.orch.all, exclude_management=True)
+        self.assertEqual(result['details']['inventory']['backend_nics'], ['rdma0'])
+        self.assertEqual(result['details']['inventory']['frontend_nics'], ['eno1', 'mlx0'])
+
+    def test_a_list_skips_the_detection(self):
+        _, detect, result = self._run({}, {'nic_link_interfaces': ['rdma0']}, self.NICS)
+        detect.assert_not_called()
+        self.assertEqual(result['details']['inventory']['frontend_nics'], ['eno1'])
+
+    def test_no_backend_nic_found_is_an_error_when_the_profile_counts_frontend_nics(self):
+        profile = {'name': 'gpu-a', 'frontend_nic_count': 1}
+        _, _, result = self._run({}, {}, self.NICS, profiles=[profile])
+        self.assertEqual(
+            result['errors'],
+            ['Front-end NICs cannot be counted: no backend NIC was found; set host.nic_link_interfaces'],
+        )
+        self.assertEqual(result['status'], 'FAIL')
 
 
 class TestCommand(unittest.TestCase):
