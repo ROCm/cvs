@@ -51,15 +51,14 @@ Requirements
   the same paths on every node.
 - Allow network connections in both directions between rank 0 and every worker.
   Each rank's agent listens on a random high port chosen at startup, so allow
-  the ephemeral port range between job nodes, not a single fixed port.
+  the ephemeral port range between job nodes. To allow agent traffic through
+  one firewall port instead, set ``CVS_AGENT_PORT`` to the same free port
+  (1 to 65535) on every node.
 - Pick a suite that supports your scheduler: ``cvs list -l scheduler=slurm``
   or ``cvs list -l scheduler=spur`` lists them. ``cvs run`` stops before a
   suite that is unsupported on the scheduler or GPU, or that needs
   ``CVS_BETA=1`` or ``CVS_PREVIEW=1`` when it is not set; see
   :ref:`cli-suite-support-status`.
-- To allow agent traffic through one firewall port, set ``CVS_AGENT_PORT`` to
-  the same free port (1 to 65535) on every node. Otherwise each agent takes
-  any free port.
 - Request the node and GPU count required by the suite.
 - If the login node cannot create a virtual environment, update the checkout
   there and run ``make install`` inside a GPU-node job step.
