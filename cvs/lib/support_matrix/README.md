@@ -235,6 +235,9 @@ Everything lives in one module, `support_matrix_lib.py`:
 - `model_names(matrix, framework, variant_config)`: `(label, names)` for the model a
   config serves. `label` is the matrix model key, else the lower-cased basename of
   `served_model_name()`; `names` holds every normalized spelling the matrix knows.
+  When the served name is not in the matrix, the config's other model fields are
+  tried, such as `maxtext_config.model_name` or each sweep's `model`, which is what
+  those suites pass to the gate; the served name then does not match.
   `cvs config list` uses it for the MODEL column and the `model=` selector.
 
 ## Files in this folder
