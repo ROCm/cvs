@@ -157,9 +157,11 @@ and NIC lines, and also replace:
   bootstraps over and Gloo and TensorPipe use, with the same name on every node.
 - ``container.env.NCCL_IB_GID_INDEX`` (``<changeme>``): the GID table row every
   selected NIC uses; on RoCE, the ``RoCE v2`` row.
-- ``container.env.NCCL_IB_HCA`` (``<changeme>``): your nodes' RDMA device
-  names from ``ibv_devinfo -l``, for example ``rdma0`` through ``rdma7``. A
-  wrong name fails HCA preflight.
+
+The multi-host files leave ``container.env.NCCL_IB_HCA`` unset, so CVS
+discovers the HCAs on each node. To pin them, add it with your nodes' RDMA
+device names from ``ibv_devinfo -l``, for example ``rdma0`` through ``rdma7``;
+a wrong name fails HCA preflight.
 
 The **disaggregated** file has the same placeholders as the distributed file.
 
@@ -402,7 +404,6 @@ If you set nothing else, the suite uses ``mp``. Two or more hosts require pipeli
     {
       "container": {
         "env": {
-          "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
           "NCCL_SOCKET_IFNAME": "eno0",
           "GLOO_SOCKET_IFNAME": "eno0",
           "TP_SOCKET_IFNAME": "eno0",

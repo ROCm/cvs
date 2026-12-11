@@ -15,7 +15,7 @@
     "lifetime": "per_run",
     "name": "vllm_kimi-k26_mxfp4_distributed_mi325x",
     "image": "<changeme>",
-    "_comment_NCCL_IB_HCA": "RDMA devices NCCL uses, from ibv_devinfo -l on every node. Example: rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7.",
+    "_comment_NCCL_IB_HCA": "Left unset, CVS discovers the HCAs on each node. To pin them, add NCCL_IB_HCA to env, for example rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7.",
     "_comment_NCCL_SOCKET_IFNAME": "Network interface NCCL bootstraps over; same name on every node, reachable from the others.",
     "_comment_GLOO_SOCKET_IFNAME": "Network interface PyTorch's Gloo process group uses; set with NCCL_SOCKET_IFNAME.",
     "_comment_TP_SOCKET_IFNAME": "Network interface PyTorch's TensorPipe RPC uses; set with NCCL_SOCKET_IFNAME.",
@@ -28,7 +28,6 @@
     "_comment_VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS": "Turns AITER fused shared-expert kernels on (1) or off (0).",
     "_comment_VLLM_ROCM_USE_AITER": "Turns ROCm AITER kernels on (1) or off (0). Keep the copied file's value.",
     "env": {
-      "NCCL_IB_HCA": "<changeme>",
       "NCCL_SOCKET_IFNAME": "<changeme>",
       "GLOO_SOCKET_IFNAME": "<changeme>",
       "TP_SOCKET_IFNAME": "<changeme>",
