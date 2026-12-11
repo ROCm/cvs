@@ -86,7 +86,7 @@ cvs accept --manifest /shared/$USER/acc/mi325x_acceptance_manifest.json \
   --workspace /shared/$USER/acc --job_id 1234
 ```
 
-It can also run inside the job's own `salloc` shell or batch script; `--job_id` must then be that job. Each step is
+It can also run inside the job's own `salloc` shell or batch script; `--job_id` must then be that job. On a site whose `salloc` shell is itself a step (`use_interactive_step`), `cvs accept` refuses it: allocate with `salloc --no-shell` and run it on the submit host. Each step is
 
 ```
 srun --jobid=1234 --overlap --nodes=N --ntasks=N --nodelist=<the job's nodes> --ntasks-per-node=1 --mpi=none \

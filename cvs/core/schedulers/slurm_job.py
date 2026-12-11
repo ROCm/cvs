@@ -40,13 +40,14 @@ class JobGone(JobError):
 class Job:
     """One Slurm job: its state, owner, nodes, GPUs per node and time left."""
 
-    def __init__(self, job_id, state, user, nodes, gpus_per_node=0, time_left=None):
+    def __init__(self, job_id, state, user, nodes, gpus_per_node=0, time_left=None, gpu_counts=()):
         self.job_id = str(job_id)
         self.state = state
         self.user = user
         self.nodes = list(nodes)
         self.gpus_per_node = gpus_per_node
         self.time_left = time_left
+        self.gpu_counts = sorted(set(gpu_counts))
 
     @property
     def node_count(self):
@@ -94,11 +95,14 @@ def parse_time_left(text):
     return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
 
 
+def node_gpu_counts(detail):
+    """The GPU count of each node line of ``scontrol show job -d``, every GPU type added up."""
+    return [sum(int(count) for count in _GPU_GRES_RE.findall(gres)) for gres in _NODE_GRES_RE.findall(detail)]
+
+
 def parse_gpus_per_node(detail, node_count):
     """GPUs per node from ``scontrol show job -d``: the fewest any node has, else the job's GPU TRES per node."""
-    per_node = []
-    for gres in _NODE_GRES_RE.findall(detail):
-        per_node.append(sum(int(count) for count in _GPU_GRES_RE.findall(gres)))
+    per_node = node_gpu_counts(detail)
     if per_node:
         return min(per_node)
     total = _ALLOC_GPUS_RE.search(detail)
@@ -129,8 +133,9 @@ def read_job(job_id):
     nodes = expand_nodes(node_list) if state == RUNNING else []
     if state == RUNNING and count.isdigit() and len(nodes) != int(count):
         raise JobError(f'job {job_id} has {count} nodes but its node list {node_list!r} names {len(nodes)}')
-    gpus = parse_gpus_per_node(query('scontrol', 'show', 'job', '-d', str(job_id)), len(nodes)) if nodes else 0
-    return Job(job_id, state, user, nodes, gpus, parse_time_left(time_left))
+    detail = query('scontrol', 'show', 'job', '-d', str(job_id)) if nodes else ''
+    gpus = parse_gpus_per_node(detail, len(nodes)) if nodes else 0
+    return Job(job_id, state, user, nodes, gpus, parse_time_left(time_left), node_gpu_counts(detail))
 
 
 def require_usable(job, user):

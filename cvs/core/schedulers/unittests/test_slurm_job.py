@@ -86,6 +86,12 @@ class TestParsing(unittest.TestCase):
         )
         self.assertEqual(sj.parse_gpus_per_node(untyped, 2), 4)
 
+    def test_gpu_count_of_each_node_line(self):
+        mixed = '     Nodes=n1 CPU_IDs=0-7 Mem=1 GRES=gpu:a:4(IDX:0-3),gpu:b:4(IDX:4-7)\n     Nodes=n2 CPU_IDs=0-7 Mem=1 GRES=gpu:a:4(IDX:0-3)\n'
+        self.assertEqual(sj.node_gpu_counts(mixed), [8, 4])
+        self.assertEqual(sj.node_gpu_counts(SHOW_JOB_D), [8])
+        self.assertEqual(sj.node_gpu_counts(''), [])
+
     def test_gpus_from_the_tres_when_no_node_line(self):
         self.assertEqual(sj.parse_gpus_per_node('   AllocTRES=cpu=256,node=2,gres/gpu=16\n', 2), 8)
 
@@ -109,6 +115,17 @@ class TestReadJob(SlurmCase):
         self.assertEqual(fake.calls[0], ['squeue', '-h', '-j', '4813', '-o', '%T|%u|%D|%N|%L'])
         self.assertIn(['scontrol', 'show', 'job', '-d', '4813'], fake.calls)
         self.assertIn('2 nodes (tus1-p3-g38, tus1-p3-g39), 8 GPUs per node, 5h 38m left', job.describe())
+        self.assertEqual(job.gpu_counts, [8])
+
+    def test_nodes_with_different_gpu_counts_are_recorded(self):
+        mixed = SHOW_JOB_D.replace(
+            '     Nodes=tus1-p3-g[38-39] CPU_IDs=0-127 Mem=3000000 GRES=gpu:mi325x:8(IDX:0-7)\n',
+            '     Nodes=tus1-p3-g38 CPU_IDs=0-127 Mem=3000000 GRES=gpu:mi325x:8(IDX:0-7)\n'
+            '     Nodes=tus1-p3-g39 CPU_IDs=0-127 Mem=3000000 GRES=gpu:mi325x:4(IDX:0-3)\n',
+        )
+        self.slurm(FakeSlurm(detail=mixed))
+        job = sj.read_job('4813')
+        self.assertEqual((job.gpus_per_node, job.gpu_counts), (4, [4, 8]))
 
     def test_node_list_hash_depends_on_nodes_and_order_only(self):
         a = sj.Job('1', 'RUNNING', 'u', ['n1', 'n2'])
