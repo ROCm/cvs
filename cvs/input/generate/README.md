@@ -1,6 +1,6 @@
 # Detect node facts and fill test suite configs
 
-> **NOTE: `cvs generate detected_config_json` and `cvs generate suite_config_json` are BETA features. Use them at your own risk.** They are complete but not yet tested end to end, and their options, files and output may change in a later CVS release. They are not in the CVS documentation, and `cvs generate` hides them unless `CVS_BETA` is set to `1`, `true`, `yes` or `on`.
+> **NOTE: `cvs generate detected_config_json` and `cvs generate suite_config_json` are BETA features. Use them at your own risk.** They are complete but not yet tested end to end, and their options, files and output may change in a later CVS release. `cvs generate` hides them unless `CVS_BETA` is set to `1`, `true`, `yes` or `on`. The CVS documentation describes them in "Detect node facts for test suite configs" (`docs/how-to/configure/test-suite-config/detect-cluster-facts.rst`) and explains beta features in "Use beta features" (`docs/how-to/use-beta-features.rst`).
 
 ```bash
 export CVS_BETA=1
@@ -99,13 +99,13 @@ An override file is a JSON object. Keys starting with `_` are comments:
 {
   "_comment": "Values for our nodes",
   "backend_nic_count": "8",
-  "host.pci_realloc": "off",
+  "host.bios_version": "2.0a",
   "host": { "fw_dict": { "PLDM_BUNDLE": "01.26.01.03" } }
 }
 ```
 
 - A key without dots, such as `backend_nic_count`, sets every field with that name. The output lists each field it set. If the name is a block in one place and a value in another, as `model` is in the ATOM configs, the key is refused; use a dotted key instead. Put a `.` in front of a name to set only the top-level field, as in `.model`.
-- A dotted key, such as `host.pci_realloc` or `container.runtime.args.volumes[1]`, sets exactly one field. A nested object means the same as its dotted path. Use one of these forms for a name such as `image` that means different things in different places: `container.image` is an image, while elsewhere in an inference config `image` can be a count.
+- A dotted key, such as `host.bios_version` or `container.runtime.args.volumes[1]`, sets exactly one field. A nested object means the same as its dotted path. Use one of these forms for a name such as `image` that means different things in different places: `container.image` is an image, while elsewhere in an inference config `image` can be a count.
 - `null` deletes the field. A list replaces the whole list. A key that matches no field stops the run, because it is usually a typo.
 
 A placeholder separated from the rest of its value by a space, as in `"eno0 <changeme>"`, is replaced with the whole value. One that touches other text, as in `"<changeme>/bin"` or `"<changeme-models-mount>:/models:ro"`, is replaced in place and the rest is kept.

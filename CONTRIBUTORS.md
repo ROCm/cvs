@@ -224,9 +224,11 @@ While the command is beta or preview:
 
 - Unit tests that need the command set its switch with `patch.dict(os.environ, {"CVS_PREVIEW": "1"})`. Tests that list the default commands clear both switches with `{"CVS_BETA": "", "CVS_PREVIEW": ""}`.
 - `test_cli.sh` checks for the command run it as `CVS_PREVIEW=1 $CVS my-feature ...` (or `CVS_BETA=1`).
-- Do not add user docs, `CHANGELOG.md` entries or sample configs under `cvs/input/config_file/` for it. Users should not find an unfinished feature.
+- Do not add `CHANGELOG.md` entries or sample configs under `cvs/input/config_file/` for it.
+- A preview command gets no user docs. Users should not find an unfinished feature.
+- A beta command may have user docs. Every page that describes it starts with a note that it is beta, that it needs `CVS_BETA`, and a link to `docs/how-to/use-beta-features.rst`. List the command in that page's "Beta commands" table.
 
-To move a command from preview to beta, return `"beta"`. To ship it, remove the `get_cli_status()` override and, in the same PR, add its docs, sample configs and a `CHANGELOG.md` entry.
+To move a command from preview to beta, return `"beta"`. To ship it, remove the `get_cli_status()` override and, in the same PR, drop its beta notes and its row in the "Beta commands" table, and add any missing docs, sample configs and a `CHANGELOG.md` entry.
 
 ## Suite Platform and Scheduler Support
 
