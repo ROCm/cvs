@@ -376,7 +376,7 @@ cvs run rccl_multinode_default_cvs \
   --config_file rccl_config.json
 
 # 4. Run inference workloads
-cvs run pytorch_xdit_wan \
+cvs run atom \
   --cluster_file cluster.json \
   --config_file inference_config.json
 ```
