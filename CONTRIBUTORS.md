@@ -198,6 +198,13 @@ make clean
 
 7. Create a pull request
 
+## Changelog
+
+`CHANGELOG.md`'s `Unreleased` section is read by users, not reviewers. See `AGENTS.md` for the full rules; two to call out specifically:
+
+- **No Jira or PR references.** Don't link a ticket or PR number in an entry; the changelog is read on its own, and those links go stale once the issue tracker changes.
+- **No implementation detail.** Say what changed for someone running CVS — the command, config field or result — not which function, file or internal test/stage changed. That belongs in the PR description, not the changelog.
+
 ## Beta and Preview CLI Commands
 
 A new `cvs` command, `cvs generate` generator or `cvs monitor` monitor whose feature lands over several PRs or releases can be merged before it is ready for users. Its plugin returns its status from `get_cli_status()`, which `SubcommandPlugin`, `GeneratorPlugin` and `MonitorPlugin` all inherit from `CliStatusMixin`:
