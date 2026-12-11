@@ -499,7 +499,7 @@ With ``drift`` on, each node is compared with the others of its profile on produ
      - The ``amdgpu`` ``cwsr_enable`` parameter is always recorded; it is compared only when set to a number
    * - ``limits``
      - ``memlock`` ``"unlimited"``, ``nofile_min`` ``1048576``
-     - Persistent login limits from ``limits.conf`` and ``limits.d``, resolved the way ``pam_limits`` does for the SSH user. ``null`` skips both; ``null`` on one field skips it
+     - Persistent login limits from ``limits.conf`` and ``limits.d``, resolved the way ``pam_limits`` does for the SSH user. A limit set elsewhere, such as by systemd, is not read, so a node can pass or fail here and still show a different value in ``ulimit``. ``null`` skips both; ``null`` on one field skips it
    * - ``rdma_modules``
      - ``ib_core``, ``ib_uverbs``, ``rdma_ucm``, ``rdma_cm``
      - Kernel modules that must be loaded. With a non-empty list, at least one RDMA device must also be listed in ``/sys/class/infiniband``
