@@ -663,12 +663,9 @@ These blocks are the same for every inference engine; SGLang differences are lis
    * - Tensor and pipeline parallelism
      - ``server_params.tp``, ``server_params.pp`` (see :ref:`vllm-roles`)
      - ``"tp": 8``, ``"pp": 2``
-   * - Attention backend and memory fraction
+   * - Server launch options (attention, memory, KV cache, etc.)
      - ``server_params.engine_args``
-     - ``"attention_backend": "TRITON_ATTN"``, ``"gpu_memory_utilization": 0.85``
-   * - Other server launch options
-     - ``server_params.engine_args``
-     - ``"kv_cache_dtype": "fp8"``
+     - ``"attention_backend": "TRITON_ATTN"``, ``"gpu_memory_utilization": 0.85``, ``"kv_cache_dtype": "fp8"``
    * - Environment for the server and benchmark
      - ``container.env``
      - ``"NCCL_DEBUG": "ERROR"``

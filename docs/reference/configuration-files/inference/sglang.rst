@@ -301,7 +301,7 @@ Per-model settings go in the same blocks as for vLLM (see :ref:`vllm-per-model-k
 - ``benchmark_params.client_args`` is not run yet and fails at load.
 - Client options for one cell: ``num_prompts`` and ``random_range_ratio`` in ``sweeps.<cell>``. SGLang ignores any other key in a cell.
 - Older configs put launch flags in ``server_params.add_flags``, for example ``"--attention-backend aiter"``.
-  CVS moves those flags into ``engine_args``, so new configs should set ``engine_args`` directly.
+  CVS reads them as ``engine_args`` when it loads the config and does not rewrite your file, so new configs should set ``engine_args`` directly.
 
 Single-node only (``sglang_single``)
 ------------------------------------
