@@ -94,6 +94,9 @@ Cluster-specific edits
      - ``log_dir`` / ``scripts_dir`` / ``data_cache_dir``
      - Replace ``{user-id}`` with your username.
    * - ``config``
+     - ``rocm_dir``
+     - ROCm path inside the container, for example ``/opt/rocm``, or ``""`` to auto-detect it.
+   * - ``config``
      - ``nnodes``, ``master_address``
      - Node count and head-node IP (**distributed only**).
    * - ``config``
@@ -181,6 +184,9 @@ Top-level fields
    * - ``data_cache_dir``
      - ``/home/{user-id}/cache``
      - Tokenizer and dataset cache directory.
+   * - ``rocm_dir``
+     - ``<changeme>``
+     - ROCm installation path inside the container. Set the path (for example ``/opt/rocm``), or ``""`` to auto-detect it. ``<changeme>`` stops the run during placeholder resolution, before auto-detect.
    * - ``torchtitan_root``
      - ``/workspace/torchtitan``
      - TorchTitan path inside the container.
