@@ -11,12 +11,13 @@ import json
 import shutil
 from pathlib import Path, PurePosixPath
 
+from cvs.core.acceptance.attempt import MANIFEST_COPY
+from cvs.core.acceptance.manifest import is_pending
 from cvs.lib.report.consolidate.warning_log import ACCEPTANCE_FILE_MISSING
 
 SUPPORTED_SCHEMAS = (1, 2)
 ACCEPTANCE_DIR = "acceptance"
 SUMMARY_COPY = "acceptance_compliance_summary.json"
-MANIFEST_COPY = "acceptance_manifest.json"
 MAX_MESSAGE_CHARS = 2000
 _OVERRIDE_KINDS = (
     ("swapped_configs", "Swapped config"),
@@ -230,7 +231,7 @@ def _guide(summary):
     return {
         "title": _text(guide.get("title")),
         "version": _text(guide.get("guide_version")),
-        "approvedBy": "" if approver.startswith("<") else approver,
+        "approvedBy": "" if is_pending(approver) else approver,
     }
 
 

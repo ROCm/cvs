@@ -165,7 +165,7 @@ class TestRenderIndex(unittest.TestCase):
 
     def test_acceptance_code_is_included_only_with_acceptance_data(self):
         plain = writer.render_index({"summary": {}, "details": {}, "areas": []})
-        self.assertNotIn("cvsAcceptance", plain.split("function acceptancePanel", 1)[0])
+        self.assertNotIn("var cvsAcceptance", plain)
         self.assertNotIn(".acc-verdict", plain)
 
         page = writer.render_index({"summary": {}, "details": {}, "areas": [], "acceptance": {"label": "x"}})

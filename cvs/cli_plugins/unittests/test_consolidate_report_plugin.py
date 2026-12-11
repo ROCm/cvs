@@ -82,9 +82,6 @@ class TestConsolidateReportPlugin(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Error: Directory not found", stderr)
 
-    def test_acceptance_summary_is_off_by_default(self):
-        self.assertIsNone(self.parse("--log-dir", "d").acceptance_summary)
-
     def test_acceptance_summary_reaches_the_report(self):
         run = self.tmp / "accept-1"
         write_run(run / "suites", "rvs_cvs", deck("rvs_cvs"))

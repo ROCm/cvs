@@ -176,6 +176,7 @@ var cvsAcceptance = (function () {
 
   function section(a) {
     var refs = {}, state = { filter: 'all', query: '', open: {} }, update = {};
+    // refs.search is set below, once toolbar() has built the input; jump only runs from click handlers, after that.
     function jump(id) {
       state.filter = 'all'; state.query = ''; state.open[id] = true;
       refs.search.value = '';
