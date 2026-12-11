@@ -2694,6 +2694,109 @@ class TestRcclLib(unittest.TestCase):
         orch.exec_on_head.assert_called_once()
         orch.head.exec.assert_not_called()
 
+    def _prepared_openmpi(self, mpi_params, drivers):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': '1'}
+        orch.exec.return_value = drivers
+        openmpi = rccl_lib.OpenMPI(mpi_params)
+        with patch.object(rccl_lib.linux_utils, 'get_ucx_net_devices', return_value='rdma0:1') as devices:
+            openmpi.prepare(orch, 'head')
+        return openmpi, devices
+
+    def test_openmpi_auto_uses_ob1_when_any_node_has_ainic(self):
+        ainic = '\n'.join(f'ionic_{i} ionic' for i in range(8))
+        broadcom = '\n'.join(f'bnxt_re{i} bnxt_en' for i in range(8))
+        for drivers in ({'n1': ainic, 'n2': ainic}, {'n1': broadcom, 'n2': ainic}):
+            with self.subTest(drivers=drivers):
+                openmpi, devices = self._prepared_openmpi({'mpi_pml': 'auto'}, drivers)
+                self.assertEqual(openmpi.pml, 'ob1')
+                self.assertEqual(openmpi.ucx_env, {})
+                devices.assert_not_called()
+                self.assertEqual(openmpi.mpi_init_settings()['mca']['pml'], 'ob1')
+
+    def test_openmpi_auto_without_mpi_pml_key_uses_ob1_on_ainic(self):
+        openmpi, _ = self._prepared_openmpi({}, {'n1': 'ionic_0 ionic'})
+        self.assertEqual(openmpi.pml, 'ob1')
+
+    def test_pairwise_jobs_probe_only_their_rank_hosts(self):
+        orch = _FakeOrch()
+        drivers = {'ref': 'rdma0 bnxt_en', 'peer': 'rdma0 bnxt_en', 'ionic-peer': 'rdma0 ionic'}
+        orch.hosts = list(drivers)
+        orch.head_node = 'launcher'
+        orch.exec_on_head.return_value = {'launcher': '1'}
+        orch.exec.side_effect = lambda cmd, hosts=None: {
+            h: drivers[h] for h in (orch.hosts if hosts is None else hosts)
+        }
+        for nodes, expected in ((['ref'], 'ucx'), (['ref', 'peer'], 'ucx'), (['ref', 'ionic-peer'], 'ob1')):
+            with self.subTest(nodes=nodes):
+                orch.exec.reset_mock()
+                job = rccl_lib.RcclJob.from_config(
+                    orch,
+                    'all_reduce_perf',
+                    {
+                        'mpi_params': {'net_dev_list': 'rdma0:1', 'no_of_nodes': len(nodes)},
+                        'rccl_test_params': {},
+                        'cvs_params': {},
+                    },
+                    nodes,
+                    [f'{n}-vpc' for n in nodes],
+                )
+                with (
+                    patch.object(job, '_prepare_result_directory'),
+                    patch.object(job.launcher, 'prepare'),
+                    patch.object(job, '_detect_output_flag'),
+                ):
+                    job.prepare()
+                    job.prepare()
+                orch.exec.assert_called_once_with(rccl_lib.linux_utils.RDMA_DEVICE_DRIVER_CMD, hosts=nodes)
+                self.assertEqual(job.openmpi.pml, expected)
+
+    def test_openmpi_auto_matches_ainic_by_driver_name_alone(self):
+        openmpi, _ = self._prepared_openmpi({'mpi_pml': 'auto'}, {'n1': 'rocep28s0 ionic_rdma'})
+        self.assertEqual(openmpi.pml, 'ob1')
+
+    def test_openmpi_auto_keeps_ucx_on_other_nics(self):
+        for drivers in (
+            {'n1': 'bnxt_re0 bnxt_en\nbnxt_re1 bnxt_en'},
+            {'n1': 'mlx5_0 mlx5_core'},
+            {'n1': ''},
+        ):
+            with self.subTest(drivers=drivers):
+                openmpi, devices = self._prepared_openmpi({'mpi_pml': 'auto'}, drivers)
+                self.assertEqual(openmpi.pml, 'ucx')
+                devices.assert_called_once()
+
+    def test_openmpi_forced_ucx_is_kept_on_ainic_with_a_warning(self):
+        with self.assertLogs(rccl_lib.log, level='WARNING') as logs:
+            openmpi, _ = self._prepared_openmpi({'mpi_pml': 'ucx'}, {'n1': 'ionic_0 ionic'})
+        self.assertEqual(openmpi.pml, 'ucx')
+        self.assertTrue(any('n1: ionic_0' in line and 'ud_ep.c' in line for line in logs.output))
+
+    def test_openmpi_forced_ob1_never_probes_nics(self):
+        orch = _FakeOrch()
+        openmpi = rccl_lib.OpenMPI({'mpi_pml': 'ob1'})
+        openmpi.prepare(orch, 'head')
+        self.assertEqual(openmpi.pml, 'ob1')
+        orch.exec.assert_not_called()
+        orch.exec_on_head.assert_not_called()
+
+    def test_openmpi_without_ucx_never_probes_nics(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': '0'}
+        openmpi = rccl_lib.OpenMPI({'mpi_pml': 'auto'})
+        openmpi.prepare(orch, 'head')
+        self.assertEqual(openmpi.pml, 'ob1')
+        orch.exec.assert_not_called()
+
+    def test_openmpi_auto_keeps_ucx_when_the_nic_probe_fails(self):
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'head': '1'}
+        orch.exec.side_effect = OSError('ssh failed')
+        openmpi = rccl_lib.OpenMPI({'mpi_pml': 'auto'})
+        with patch.object(rccl_lib.linux_utils, 'get_ucx_net_devices', return_value='rdma0:1'):
+            openmpi.prepare(orch, 'head')
+        self.assertEqual(openmpi.pml, 'ucx')
+
     def test_managed_prepare_rejects_result_directory_invisible_to_cvs(self):
         orch = _FakeOrch()
         orch.exec_on_head.return_value = {'head': {'output': '', 'exit_code': 0}}
