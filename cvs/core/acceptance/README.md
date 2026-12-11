@@ -103,6 +103,8 @@ with the Slurm and `srun` options of the shell removed from its environment (the
 
 ### SPUR
 
+> **NOTE: SPUR support has not been run on a SPUR cluster yet.** It follows what CVS knows of SPUR from its managed `cvs run` support and is covered by unit tests only, so `--job_id` on SPUR may not work as described here. Run a dry run first, and report what you find.
+
 On SPUR, start `cvs accept` from the allocation's own shell or batch script, where `SPUR_JOB_ID` is set; `--job_id` must be that allocation. Attaching to an allocation from outside it is not supported. Each step is
 
 ```

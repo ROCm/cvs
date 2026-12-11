@@ -27,15 +27,22 @@ STEP_VAR_PREFIXES = tuple(
     for scheduler in ('SLURM', 'SPUR')
     for name in ('STEP_', 'CPU_BIND', 'DISTRIBUTION', 'CPUS_PER_TASK')
 ) + ('SRUN_',)
-_GPU_COUNT_RE = re.compile(r'(?:^|:)(\d+)$')
+_GPU_ENTRY_RE = re.compile(r'(?:gpu:)?(?:[^:,\s]+:)?(\d+)')
 
 
 def gpus_per_node(environ):
-    """GPUs per node from the allocation's environment (``8`` or ``type:8``); 0 when it does not say."""
+    """GPUs per node from the allocation's environment; 0 when it does not say, or says it in a form not read.
+
+    ``8`` and ``type:8`` give 8, and several types (``a:4,b:4``) are added up, so a node with two
+    GPU types is not undercounted.
+    """
     for name in GPU_VARS:
-        match = _GPU_COUNT_RE.search(environ.get(name, '').strip())
-        if match:
-            return int(match.group(1))
+        value = environ.get(name, '').strip()
+        if not value:
+            continue
+        counts = [_GPU_ENTRY_RE.fullmatch(part.strip()) for part in value.split(',')]
+        if all(counts):
+            return sum(int(match.group(1)) for match in counts)
     return 0
 
 
