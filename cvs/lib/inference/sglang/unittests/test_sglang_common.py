@@ -1,12 +1,16 @@
 '''Unit tests for cvs/lib/inference/sglang/sglang_common.py.'''
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from cvs.lib import globals as cvs_globals
-from cvs.lib.inference.sglang import sglang_common
+from cvs.lib.inference.sglang import sglang_common, sglang_config_loader
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
 from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
@@ -1235,6 +1239,86 @@ class TestSglangGpuTopology(unittest.TestCase):
         host_exec.assert_called_once_with(
             'amd-smi metric --mem-usage --json', hosts=['n0'], timeout=30, print_console=False
         )
+
+
+class TestRunLmEvalBenchmarkKinds(unittest.TestCase):
+    BELOW_FLOOR_IN_OLD_BAND = "|hellaswag| 1|none | 0|acc_norm |up |0.6700|+- |0.0043|"
+    ABOVE_FLOOR = "|hellaswag| 1|none | 0|acc_norm |up |0.7600|+- |0.0043|"
+
+    @staticmethod
+    def _config(enforce_thresholds=True):
+        cell = "ISL=1024,OSL=256,TP=8,PP=1,CONC=32"
+        thresholds = {
+            cell: {},
+            "accuracy": {
+                "lm_eval": {
+                    "lm_eval_hellaswag": {"hellaswag.acc_norm__none": {"kind": "min", "value": 0.70}},
+                }
+            },
+        }
+        config = {
+            "enforce_thresholds": enforce_thresholds,
+            "threshold_json": "thresholds.json",
+            "paths": {
+                "shared_fs": "/home/u",
+                "models_dir": "/root/models",
+                "log_dir": "/logs",
+                "hf_token_file": "/home/u/.hf_token",
+            },
+            "container": {"name": "sglang_container", "image": "rocm/sgl-dev:tag", "env": {}},
+            "server_params": {"model": "/root/models/m", "tp": 8, "pp": 1, "port": 8010, "master_port": 41000},
+            "benchmark_params": {"num_prompts": 10, "random_range_ratio": 1.0},
+            "sweeps": {cell: {}},
+            "runs": [cell],
+        }
+        cluster = {"username": "u", "node_dict": {"n0": {}}, "head_node_dict": {"mgmt_ip": "n0"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "thresholds.json").write_text(json.dumps(thresholds))
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(config))
+            return sglang_config_loader.load_variant(path, cluster, "single", warn=False)
+
+    def _run(self, output, config):
+        with mock.patch.object(sglang_common.time, "sleep"), mock.patch.object(sglang_common, "fail_test") as fail:
+            summary = sglang_common.run_lm_eval_benchmark_test(
+                "lm_eval_hellaswag",
+                config=config,
+                router_serv_port="8000",
+                client_host="0.0.0.0",
+                log_dir="/logs",
+                env_script="/tmp/env.sh",
+                exec_bench=lambda cmd, timeout: {"node0": output},
+            )
+        return summary, fail
+
+    def test_score_above_a_min_floor_passes(self):
+        summary, fail = self._run(self.ABOVE_FLOOR, self._config(enforce_thresholds=True))
+        fail.assert_not_called()
+        self.assertTrue(summary["passed"])
+        self.assertEqual(summary["actual"], 0.76)
+
+    def test_score_below_a_min_floor_fails_even_within_old_tolerance_and_when_perf_unenforced(self):
+        for enforce in (True, False):
+            with self.subTest(enforce_thresholds=enforce):
+                summary, fail = self._run(self.BELOW_FLOOR_IN_OLD_BAND, self._config(enforce_thresholds=enforce))
+                fail.assert_called_once()
+                self.assertFalse(summary["passed"])
+                self.assertIn("< min", fail.call_args.args[0])
+
+    def test_unparsable_output_fails(self):
+        _summary, fail = self._run("lm-eval crashed before printing a table", self._config(enforce_thresholds=False))
+        fail.assert_called()
+
+    def test_unknown_kind_raises_value_error(self):
+        bad_config = SimpleNamespace(
+            server_params=SimpleNamespace(model="/root/models/m"),
+            lm_eval_settings=lambda _key: {
+                "expected_results": {"hellaswag": {"hellaswag.acc_norm__none": 0.70}},
+                "expected_kinds": {"hellaswag": {"hellaswag.acc_norm__none": "mni"}},
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "accuracy kind 'mni'"):
+            self._run(self.BELOW_FLOOR_IN_OLD_BAND, bad_config)
 
 
 if __name__ == '__main__':

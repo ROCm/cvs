@@ -246,7 +246,7 @@ Key lifecycle stages to watch:
   ``accuracy.custom_eval`` NIAH entry. Shipped templates have none, so the stage skips.
 - **Performance** — ``test_run_performance_benchmark_test`` runs ``sglang.benchmark.serving``
   (``sglang.bench_serving`` on older images) for each selected sweep cell. Set top-level ``enforce_thresholds: false`` to record metrics
-  without failing on uncalibrated gates.
+  without failing on uncalibrated gates. It does not affect accuracy, which is always gated.
 - **Accuracy** — ``test_run_lm_eval_hellaswag_benchmark_test`` and
   ``test_run_lm_eval_gsm8k_benchmark_test`` run lm-eval tasks configured in ``accuracy.lm_eval.tasks``.
 - **Logs and GPUs** — after the benchmark, the suite scans dmesg and the inference logs.

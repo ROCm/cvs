@@ -10,13 +10,19 @@ import re
 import shlex
 from typing import Any, Mapping, Optional
 
+from cvs.lib.utils.verdict import _check_one
+
 JsonDict = dict[str, Any]
+
+# Accuracy threshold kinds: min is a floor, target a flat legacy value with a tolerance band.
+LM_EVAL_EXPECTED_KINDS = ("min", "target")
 
 # Keys passed from scoring_config into LmEvalBenchmark.check_results().
 LM_EVAL_CHECK_RESULT_KEYS = (
     "task_name",
     "parse_metric",
     "expected",
+    "expected_kind",
     "metric_key",
     "tasks",
     "tolerance_frac",
@@ -442,6 +448,7 @@ class LmEvalBenchmark:
         tolerance_frac: float = DEFAULT_TOLERANCE_FRAC,
         log_path: str = "",
         label: str = "",
+        expected_kind="target",
     ) -> tuple[bool, dict[str, Any] | None, str | None]:
         """
         Validate lm-eval stdout after exec.
@@ -452,6 +459,12 @@ class LmEvalBenchmark:
         """
         display = label or task_name
         log_hint = f" (see {log_path})" if log_path else ""
+
+        # A bad kind is a configuration error rather than a score miss, so raise instead of returning a miss.
+        if expected_kind not in LM_EVAL_EXPECTED_KINDS:
+            raise ValueError(
+                f"lm-eval {display}: accuracy kind {expected_kind!r} is not one of {', '.join(LM_EVAL_EXPECTED_KINDS)}"
+            )
 
         if not text or not str(text).strip():
             return False, None, f"lm-eval {display} produced no output"
@@ -473,12 +486,15 @@ class LmEvalBenchmark:
             )
 
         expected_f = float(expected)
-        if abs(actual - expected_f) > tolerance_frac * abs(expected_f):
-            short_metric = "flexible-extract" if "flexible" in metric_key.lower() else parse_metric
-            err = (
-                f"{task_name} {short_metric} {actual:.4f} not within "
-                f"{tolerance_frac * 100:.0f}% of expected {expected_f:.4f}"
-            )
+        short_metric = "flexible-extract" if "flexible" in metric_key.lower() else parse_metric
+        # A legacy flat value is a target with a symmetric tolerance; min is a floor (verdict._check_one).
+        if expected_kind == "target":
+            spec = {"kind": "within", "value": expected_f, "tolerance_pct": tolerance_frac * 100}
+        else:
+            spec = {"kind": expected_kind, "value": expected_f}
+        violation = _check_one(short_metric, actual, spec)
+        if violation:
+            err = f"{task_name} {violation}"
             summary = {
                 "task": str(tasks or task_name),
                 "metric_key": metric_key,
@@ -538,6 +554,16 @@ class LmEvalBenchmark:
         if default_metric_key not in task_expected:
             raise KeyError(f"expected_results[{task_name!r}][{default_metric_key!r}] missing")
         expected = float(task_expected[default_metric_key])
+        kinds_block = i_dict.get("expected_kinds") or {}
+        if not isinstance(kinds_block, Mapping):
+            raise ValueError("expected_kinds must be a mapping")
+        task_kinds = kinds_block.get(task_name) or {}
+        if not isinstance(task_kinds, Mapping):
+            raise ValueError(f"expected_kinds[{task_name!r}] must be a mapping")
+        if default_metric_key in task_kinds:
+            expected_kind = task_kinds[default_metric_key]
+        else:
+            expected_kind = "target"
 
         inner_cmd = cls.build_command(
             lm_eval_model=lm_eval_model,
@@ -558,6 +584,7 @@ class LmEvalBenchmark:
             "parse_metric": default_metric,
             "metric_key": default_metric_key,
             "expected": expected,
+            "expected_kind": expected_kind,
             "tasks": tasks,
             "tolerance_frac": tolerance_frac,
             "log_path": log_path,
