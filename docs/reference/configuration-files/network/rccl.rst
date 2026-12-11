@@ -161,7 +161,7 @@ Configuration parameters for RCCL suites:
      - Description
    * - ``mpi_pml``
      - ``"auto"``
-     - MPI point-to-point messaging layer (auto, ucx, ob1).
+     - MPI point-to-point messaging layer (auto, ucx, ob1). ``auto`` uses UCX when the OpenMPI build includes it, but uses ``ob1`` when any node running ranks for this job has AMD Pensando AINIC (``ionic_*``) RDMA devices, because UCX's UD transport aborts every rank on them with ``ud_ep.c: Fatal: UD endpoint unhandled timeout`` (exit 134). ``ucx`` forces UCX and only logs a warning on AINIC nodes.
    * - ``mpi_extra_args``
      - ``["--report-bindings"]``
      - Extra ``mpirun`` arguments, appended before the rank command. Each entry is parsed into shell words and quoted, so one entry can hold a flag and value. Do not repeat MCA keys CVS sets; use ``mpi_pml`` and ``mpi_oob_port``. Ignored under managed compute.
