@@ -44,6 +44,8 @@ from cvs.lib.inference.sglang.sglang_common import (
     scan_sglang_error_logs,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
+    dead_server_tail,
+    server_exit_check_cmd,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -253,6 +255,12 @@ class SglangDistributed:
             if _SERVER_READY_RE.search(text):
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
+                return
+            tail = dead_server_tail(self._container_exec_text(server_exit_check_cmd(log_path), hosts=[self.rank0_node]))
+            if tail is not None:
+                fail_test(
+                    f'Distributed rank-0 server on {self.rank0_node} exited before becoming ready; last log lines:\n{tail}'
+                )
                 return
             log.info('Wait 120 secs and continue polling')
             time.sleep(120)

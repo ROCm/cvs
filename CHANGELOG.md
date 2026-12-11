@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Platform `test_check_dmesg_driver_errors` reads kernel journal entries logged since the platform run started with `journalctl -k`, so stale amdgpu events from before the run no longer fail healthy nodes. The user that runs CVS must be in the `systemd-journal` or `adm` group or have passwordless sudo for `journalctl -k`; a node where neither works fails the check as denied, so a sudo rule that allows only `dmesg` must add `journalctl -k`.
 - `mpirun` uses the cluster file's `priv_key_file` on port 22 as well as other ports. RCCL and other MPI runs on port 22 no longer fail with `Permission denied (publickey)`.
 - RCCL with `mpi_pml` `auto` (the default) uses `ob1` instead of UCX when any node running ranks for this job has AMD Pensando AINIC (`ionic_*`) RDMA devices. UCX's UD transport aborts every rank on them (`ud_ep.c: Fatal: UD endpoint unhandled timeout`, exit 134), and 0.3.0 picked UCX whenever the OpenMPI build had it. `mpi_pml` `ucx` still forces UCX and logs a warning on AINIC nodes; the NIC check is skipped when it cannot be read.
+- `sglang_single`, `sglang_distributed` and `sglang_disagg_pd` readiness polls fail within one poll interval when the server process has exited (bad flag, missing model, OOM), quoting the last 30 log lines; before, the poll waited up to 16 x 120 s for a ready line that could never appear. The launch command records the server PID next to its log (`<server.log>.pid`), as the vLLM suites do.
 
 ### Deprecated
 

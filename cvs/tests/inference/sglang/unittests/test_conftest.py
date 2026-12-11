@@ -61,6 +61,18 @@ class TestModeAndCollection(unittest.TestCase):
         self.assertIn(other, items)
         config.hook.pytest_deselected.assert_called_once_with(items=[placeholder])
 
+    def test_server_ready_failure_skips_proxy_router_but_keeps_log_scans_and_teardown(self):
+        lifecycle = conftest._Lifecycle()
+        lifecycle.server_ready_failed = True
+        for name in ("test_launch_proxy_router", "test_run_performance_benchmark_test"):
+            request = SimpleNamespace(node=SimpleNamespace(originalname=name, name=name))
+            with self.subTest(skipped=name), self.assertRaises(conftest.pytest.skip.Exception):
+                conftest._skip_after_sglang_fatal_stage_failure.__wrapped__(request, lifecycle)
+        for name in ("test_scan_inference_logs_for_failure", "test_teardown"):
+            request = SimpleNamespace(node=SimpleNamespace(originalname=name, name=name))
+            with self.subTest(kept=name):
+                conftest._skip_after_sglang_fatal_stage_failure.__wrapped__(request, lifecycle)
+
 
 if __name__ == "__main__":
     unittest.main()
