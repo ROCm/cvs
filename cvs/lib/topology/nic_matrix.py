@@ -350,7 +350,7 @@ def to_topology_json(matrix, flags, meta=None, node_failures=None, out_of_scope=
     A run that measured nothing writes this file too, and a reader of it has
     to be able to tell "the cluster is fine" from "most of it was never
     tested". ``unvalidated`` names each node that failed and why;
-    ``out_of_scope`` names those the configured ``nic_filter`` left out,
+    ``out_of_scope`` names those the ``CVS_TOPO_NICS`` override left out,
     which is not a fault.
     """
     return {

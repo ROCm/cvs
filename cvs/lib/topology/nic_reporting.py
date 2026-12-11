@@ -225,7 +225,7 @@ def record_results(
     failed for a reason the matrix cannot show did not pass, and a record
     saying otherwise contradicts the suite's own verdict.
 
-    ``out_of_scope`` names the nodes the configured ``nic_filter`` left out.
+    ``out_of_scope`` names the nodes the ``CVS_TOPO_NICS`` override left out.
     They are 'na' rather than failed, and say so: they do have backend NICs,
     so reporting them as having none would describe the wrong cluster.
 
@@ -260,7 +260,7 @@ def record_results(
             summary = f'{len(heatmaps)} heatmap(s)'
         elif node in out_of_scope:
             status = 'na'
-            summary = 'not in scope: no NIC matches nic_filter'
+            summary = 'not in scope: no NIC matches CVS_TOPO_NICS'
         else:
             status = 'na'
             reasons = sorted({nic.get('reason') for nic in excluded if nic.get('reason')})

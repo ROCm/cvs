@@ -497,12 +497,14 @@ class TestAnNaCellKeepsWhatTheCallerSaid(unittest.TestCase):
     def test_a_reason_on_an_na_cell_is_rendered(self):
         cell = {
             "status": "na",
-            "items_summary": "not in scope: no NIC matches nic_filter",
-            "items": [{"name": "mlx0 excluded", "status": "na", "message": "nic_filter does not match this device"}],
+            "items_summary": "not in scope: no NIC matches CVS_TOPO_NICS",
+            "items": [
+                {"name": "mlx0 excluded", "status": "na", "message": "not selected by CVS_TOPO_NICS"},
+            ],
         }
         rendered = DeckCardRenderer._status_cell_html(cell)
-        self.assertIn("no NIC matches nic_filter", rendered)
-        self.assertIn("nic_filter does not match this device", rendered)
+        self.assertIn("no NIC matches CVS_TOPO_NICS", rendered)
+        self.assertIn("not selected by CVS_TOPO_NICS", rendered)
         self.assertNotIn("group not on node", rendered, 'the group did apply to this node')
 
     def test_an_na_cell_with_nothing_to_say_is_unchanged(self):
