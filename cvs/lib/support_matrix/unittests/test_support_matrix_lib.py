@@ -6,6 +6,7 @@ Unit tests for the support-matrix compatibility gate. All cluster access is
 mocked via a fake handle whose .exec() returns canned per-host output.
 '''
 
+import json
 import os
 import unittest
 from unittest.mock import MagicMock, patch
@@ -336,6 +337,67 @@ class ModelNamesTests(unittest.TestCase):
 
     def test_config_without_a_model(self):
         self.assertEqual(sm.model_names(self.MATRIX, "vllm", {"rccl": {}}), ("", set()))
+
+    TRAINING = {
+        "frameworks": {
+            "jaxmaxtext": {"models": {"llama-3.3-70b": {}, "llama-3.1-8b": {"aliases": ["llama31-8b"]}}},
+            "pytorch_vision": {"models": {"vim_small": {}, "resnet50": {}}},
+        }
+    }
+
+    def test_unlisted_served_name_falls_back_to_a_listed_nested_model_name(self):
+        config = {
+            "train_params": {
+                "hf_model_id": "NousResearch/Meta-Llama-3-70B",
+                "maxtext_config": {"model_name": "llama3.3-70b"},
+            }
+        }
+        self.assertEqual(sm.model_names(self.TRAINING, "jaxmaxtext", config), ("llama-3.3-70b", {"llama3370b"}))
+
+    def test_listed_served_name_wins_over_other_model_fields(self):
+        config = {"model_id": "llama-3.1-8b", "train_params": {"maxtext_config": {"model_name": "llama3.3-70b"}}}
+        self.assertEqual(sm.model_names(self.TRAINING, "jaxmaxtext", config), ("llama-3.1-8b", {"llama318b"}))
+
+    def test_every_listed_sweep_model_labels_the_config(self):
+        config = {
+            "model": {"model_id": "hustvl/Vim-small-midclstok"},
+            "training": {
+                "sweeps": [{"model": "vim_small"}, {"model": "resnet50"}, {"model": "vim_small"}, {"model": "other"}]
+            },
+        }
+        self.assertEqual(
+            sm.model_names(self.TRAINING, "pytorch_vision", config), ("vim_small,resnet50", {"vimsmall", "resnet50"})
+        )
+
+    def test_no_listed_name_anywhere_keeps_the_served_basename(self):
+        config = {"model_id": "Org/Unknown-Model", "training": {"sweeps": [{"model": "other"}]}}
+        self.assertEqual(sm.model_names(self.TRAINING, "pytorch_vision", config), ("unknown-model", {"unknownmodel"}))
+
+
+# Suites that pass a model to run_support_matrix_gate; their sample configs must list a
+# model the matrix knows, or `cvs config list -l model=` misses configs the gate checks.
+GATED_SUITES = {
+    "inference": ("vllm",),
+    "training": ("jaxmaxtext", "megatron", "pytorch_training", "pytorch_vision", "torchtitan"),
+}
+
+
+class ShippedConfigModelTests(unittest.TestCase):
+    def test_gated_sample_configs_list_a_matrix_model(self):
+        config_dir = os.path.join(os.path.dirname(sm.__file__), "..", "..", "input", "config_file")
+        for category, frameworks in GATED_SUITES.items():
+            matrix = sm.load_matrix(category)
+            for framework in frameworks:
+                folder = os.path.join(config_dir, category, framework)
+                for name in sorted(os.listdir(folder)):
+                    if not name.endswith(".json") or name.endswith("threshold.json"):
+                        continue
+                    with open(os.path.join(folder, name)) as f:
+                        config = json.load(f)
+                    label, _ = sm.model_names(matrix, framework, config)
+                    with self.subTest(config=f"{category}/{framework}/{name}", label=label):
+                        models = sm._framework_models(matrix, framework)
+                        self.assertTrue(label and all(key in models for key in label.split(",")))
 
 
 class LoadMatrixValidationTests(unittest.TestCase):
