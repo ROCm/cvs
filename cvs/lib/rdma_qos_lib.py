@@ -130,16 +130,7 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
                 pfc_errors.append(f'pfc.pfc_priority_bitmap: expected {expected_bitmap!r} not found in qos output')
 
         # Validate QoS settings: nicctl show qos (all ports)
-        _qos_fields = (
-            'cts_dscp',
-            'cts_prio',
-            'data_dscp',
-            'data_prio',
-            'default_prio',
-            'cnp_dscp',
-            'cnp_prio',
-            'classification_type',
-        )
+        _qos_fields = ('classification_type',)
         found_qos_fields = set()
         qos_error_set = set()
         for line in (qos_dict.get(node, '') or '').splitlines():

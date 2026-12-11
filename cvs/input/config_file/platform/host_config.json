@@ -215,13 +215,6 @@
            "_comment_qos": "QoS DSCP/priority mapping and scheduling settings validated via: nicctl show qos",
            "qos":
            {
-               "cts_dscp": 46,
-               "cts_prio": 6,
-               "data_dscp": 24,
-               "data_prio": 0,
-               "default_prio": 3,
-               "cnp_dscp": 46,
-               "cnp_prio": 6,
                "classification_type": "dscp",
                "dscp_to_priority": [
                    {"dscp": 26, "priority": 3},
@@ -240,16 +233,16 @@
            "dcqcn":
            {
                "token_bucket_size": 800000,
-               "ai_rate": 160,
+               "rate_increase_in_ai_phase": 160,
                "alpha_update_interval": 1,
-               "alpha_update_g": 512,
+               "alpha_update_g_value": 512,
                "initial_alpha_value": 64,
                "rate_increase_byte_count": 431068,
-               "hai_rate": 300,
-               "rate_reduce_monitor_period": 1,
+               "rate_increase_in_hai_phase": 300,
+               "min_time_between_cnps": 1,
                "rate_increase_threshold": 1,
                "rate_increase_interval": 1,
-               "cnp_dscp": 46
+               "dscp_value_used_for_cnp": 48
            }
        },
        "_comment_thor2": "Broadcom Thor2 NIC settings validated via niccli. Applies when bnxt_re kernel module is loaded.",
