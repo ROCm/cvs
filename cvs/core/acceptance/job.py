@@ -27,6 +27,8 @@ from cvs.core.schedulers.slurm_job import JobError, JobGone
 _DURATION_RE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(min|h|d)\b')
 _DURATION_UNITS = {'min': 60, 'h': 3600, 'd': 86400}
 MARKER_NAME = '.cvs_accept_node_check'
+# Every task srun or spur run starts has both; SPUR mirrors its own to these names.
+STEP_TASK_VARS = ('SLURM_STEP_ID', 'SLURM_PROCID')
 CLUSTER_FILE_NAME = 'job_cluster.json'
 OUTPUT_TAIL_LINES = 10
 
@@ -211,7 +213,18 @@ def time_note(target, plan):
 
 
 def open_job(job_id, cluster=None, golden_node=None):
-    """The JobTarget for ``job_id`` once every check of step 1 passes; JobError naming the one that fails."""
+    """The JobTarget for ``job_id`` once every check of step 1 passes; JobError naming the one that fails.
+
+    Refused inside a step, whatever scheduler is detected: cvs accept starts the steps itself,
+    and the variables of its own step would reach every step it starts.
+    """
+    if all(os.environ.get(name) for name in STEP_TASK_VARS):
+        step = f'{os.environ.get("SLURM_JOB_ID", "?")}.{os.environ["SLURM_STEP_ID"]}'
+        raise JobError(
+            f'cvs accept --job_id is running inside job step {step}; run it outside any step: on the submit '
+            "host, or in the job's salloc shell or batch script (where the salloc shell is itself a step, "
+            'allocate with salloc --no-shell and run it on the submit host)'
+        )
     scheduler = detect_scheduler()
     if scheduler == Scheduler.SPUR:
         raise JobError('--job_id is not supported on SPUR yet; run cvs accept over SSH with --cluster_file')
@@ -226,6 +239,18 @@ def open_job(job_id, cluster=None, golden_node=None):
         )
     job = slurm_job.read_job(job_id)
     slurm_job.require_usable(job, current_user())
+    if len(job.gpu_counts) > 1:
+        print(
+            f'WARNING: the nodes of job {job_id} have different GPU counts '
+            f'({", ".join(map(str, job.gpu_counts))}); '
+            + (
+                f'every step requests {job.gpus_per_node} GPUs per node, so nodes with more run on part of their GPUs'
+                if job.gpus_per_node
+                else "no step requests GPUs, so they get Slurm's default"
+            ),
+            file=sys.stderr,
+            flush=True,
+        )
     node_dict = (cluster or {}).get('node_dict') or {}
     outside = sorted(set(node_dict) - set(job.nodes))
     if outside:

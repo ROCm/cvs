@@ -59,6 +59,47 @@ class TestOpenJob(JobCase):
                 self.open(**kwargs)
             self.assertIn(text, str(ctx.exception))
 
+    def test_inside_a_step_refuses_whatever_the_scheduler(self):
+        step = {'SLURM_JOB_ID': '4813', 'SLURM_STEP_ID': '3', 'SLURM_PROCID': '0'}
+        for forced in ({}, {'CVS_SCHEDULER': 'bare_metal'}):
+            with self.subTest(forced=forced), mock.patch.dict(os.environ, {**step, **forced}):
+                with self.assertRaises(JobError) as ctx:
+                    self.open()
+            self.assertIn('running inside job step 4813.3', str(ctx.exception))
+            self.assertIn('salloc --no-shell', str(ctx.exception))
+
+    def test_a_lone_step_id_is_not_a_step(self):
+        with mock.patch.dict(os.environ, {'SLURM_JOB_ID': '4813', 'SLURM_STEP_ID': '4294967291'}):
+            target, _ = self.open()
+        self.assertEqual(target.job_id, '4813')
+
+    def test_a_salloc_shell_is_not_a_step(self):
+        shell = {'SLURM_JOB_ID': '4813', 'SLURM_NNODES': '2', 'SLURM_NODELIST': 'tus1-p3-g[38-39]', 'SLURM_NTASKS': '2'}
+        with mock.patch.dict(os.environ, shell):
+            target, _ = self.open()
+        self.assertEqual(target.job_id, '4813')
+
+    def test_nodes_with_different_gpu_counts_are_a_warning(self):
+        mixed = Job('4813', 'RUNNING', 'me', NODES, gpus_per_node=4, time_left=3600, gpu_counts=[8, 4])
+        err = unittest.mock.MagicMock()
+        with mock.patch('sys.stderr', err):
+            target, _ = self.open(job=mixed)
+        self.assertEqual(target.job.gpus_per_node, 4)
+        self.assertIn(
+            'have different GPU counts (4, 8); every step requests 4',
+            ''.join(c.args[0] for c in err.write.call_args_list),
+        )
+
+    def test_nodes_with_and_without_gpus(self):
+        mixed = Job('4813', 'RUNNING', 'me', NODES, gpus_per_node=0, time_left=3600, gpu_counts=[0, 8])
+        err = unittest.mock.MagicMock()
+        with mock.patch('sys.stderr', err):
+            self.open(job=mixed)
+        self.assertIn(
+            "(0, 8); no step requests GPUs, so they get Slurm's default",
+            ''.join(c.args[0] for c in err.write.call_args_list),
+        )
+
     def test_a_forced_scheduler_is_named(self):
         with mock.patch.dict(os.environ, {'CVS_SCHEDULER': 'bare_metal'}), self.assertRaises(JobError) as ctx:
             self.open(scheduler=Scheduler.BARE_METAL)
