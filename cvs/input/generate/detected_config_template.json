@@ -80,8 +80,8 @@
                       "checkpoint_dir", "cluster_key_private_path", "cluster_key_public_path",
                       "models_dir"],
     "_containers":   ["image", "volumes"],
-    "_test_design":  ["model", "training_iterations", "gpus_per_node", "benchmark_serv_node", "server_node_list",
-                      "NCCL_DEBUG", "NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS"],
+    "_test_design":  ["model", "training_iterations", "gpus_per_node", "NCCL_DEBUG", "NCCL_MIN_NCHANNELS",
+                      "NCCL_MAX_NCHANNELS"],
     "_build_inputs": ["rccl_git_tag", "rccl_tests_git_tag", "arc_release_url", "rack_config"],
     "_mpi":          ["mpi_dir", "mpi_oob_port"],
     "_thresholds":   ["threshold_json"]
