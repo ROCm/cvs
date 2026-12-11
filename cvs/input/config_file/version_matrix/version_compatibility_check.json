@@ -3,7 +3,7 @@
     "version_matrix_file": "",
     "_comment_version_matrix_file": "Path to a version matrix JSON. Leave blank to skip the matrix check. To use it, copy mi3xx.json or mi4xx.json (cvs config copy version_matrix/mi3xx.json), fill it in, and set this path.",
     "version_matrix_enforce": "True",
-    "_comment_version_matrix_enforce": "True fails nodes that match no approved combination. False reports compliance without failing. Drift always fails.",
+    "_comment_version_matrix_enforce": "True fails nodes that match no approved or deprecated combination; a deprecated match passes with a warning. False reports compliance without failing. Drift always fails.",
     "version_drift_reference": "",
     "_comment_version_drift_reference": "Hostname or IP of the node every other node is compared with. It must be one of the nodes in node_dict in cluster.json, written exactly as it appears there. Leave blank to use the head node. When expected_values.json and the version matrix are blank, this comparison is the only version check that runs.",
     "expected_values_file": "",
