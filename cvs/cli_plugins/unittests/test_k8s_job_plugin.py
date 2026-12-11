@@ -43,6 +43,9 @@ class TestK8sJobGenerate(unittest.TestCase):
         discover = mock.patch("cvs.cli_plugins.k8s_job_plugin.discover", return_value=[])
         self.discover = discover.start()
         self.addCleanup(discover.stop)
+        check_run = mock.patch("cvs.cli_plugins.k8s_job_plugin.check_run", return_value=[])
+        self.check_run = check_run.start()
+        self.addCleanup(check_run.stop)
 
     def _write_config(self, config):
         with open(self.config, "w") as handle:
@@ -101,6 +104,13 @@ class TestK8sJobGenerate(unittest.TestCase):
         kubectl, spec, facts = self.discover.call_args[0]
         self.assertEqual((kubectl.kubeconfig, spec.suite), ("/tmp/kc", "rvs_cvs"))
         self.assertIn("Warning: no NetworkPolicy right", err)
+        _, _, _, objects = self.check_run.call_args[0]
+        self.assertEqual(objects[-1]["kind"], "Job")
+        os.remove(self.output)
+        self.check_run.side_effect = DiscoveryError("the namespace refuses the run's pod: x")
+        with self.assertRaises(SystemExit):
+            self._run()
+        self.assertFalse(os.path.exists(self.output))
         self.discover.side_effect = DiscoveryError("cannot reach the Kubernetes API server: x")
         with self.assertRaises(SystemExit) as cm:
             self._run()
