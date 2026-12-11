@@ -191,7 +191,7 @@ The following parameters are available in the platform configuration file. Set e
 Host readiness parameters
 =========================
 
-Each host readiness section is a key of ``host``, next to the other fields of this file. The ``idle_state``, ``kernel_params``, ``os_tuning``, ``env``, ``inventory`` and ``platform_extras`` sections configure the six tests described in :ref:`platform-host-readiness`. They ship with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test, and a section name that is mistyped is a missing section, so its test is skipped with ``kernel_params is not configured``. A section that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key.
+Each host readiness section is a key of ``host``. A section that is missing or has ``enabled`` set to ``false`` skips its test; a mistyped section name counts as missing. A section set to ``null`` fails its test. The shipped defaults have no ``<changeme>`` values.
 
 .. dropdown:: ``host.idle_state``
 
@@ -305,7 +305,7 @@ Common fields
      - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes. It does not apply to ``optional`` entries, which only ever warn
    * - ``drift``
      - ``"warn"``
-     - Sections that compare nodes (``kernel_params``, ``os_tuning``, ``env`` and ``inventory``). How a difference from the other nodes is reported: ``warn``, ``fail`` or ``off``. The nodes are compared as one group, or by SKU profile when ``inventory.sku_profiles`` is set
+     - How a difference from the other nodes is reported: ``warn``, ``fail`` or ``off``. With ``inventory.sku_profiles`` set, nodes are compared within a profile
 
 ``idle_state``
 --------------
@@ -347,7 +347,7 @@ This section has no ``drift`` field.
      - Description
    * - ``required``
      - ``pci=realloc=off``, ``iommu=pt``, ``numa_balancing=disable``
-     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter, and options given on separate arguments (``pci=realloc=off pci=bfsort``) are combined. When the same parameter or option is given more than once, the last one applies and a warning is recorded, so ``pci=realloc=off pci=realloc=on`` does not satisfy ``pci=realloc=off``. A ``numa_balancing`` token (``disable`` or ``0``, ``enable`` or ``1``) is judged from ``/proc/sys/kernel/numa_balancing``, whether it is listed here or in ``required_intel`` or ``required_amd``: a node in the wrong state fails, and a node in the right state without the token on its command line, for example one tuned with ``sysctl``, passes with a warning
+     - Tokens that must be on the kernel command line; a ``key=value`` token needs that value. If a parameter is given twice, the last one applies and a warning is recorded. ``numa_balancing`` is judged from ``/proc/sys/kernel/numa_balancing``, so a node tuned with ``sysctl`` passes with a warning
    * - ``required_intel``
      - ``["intel_iommu=on"]``
      - Extra required tokens, applied only on Intel CPUs. If the CPU vendor cannot be read from ``/proc/cpuinfo`` or is neither Intel nor AMD, a node fails with an error while either vendor list is not empty; set both to ``[]`` to skip them
@@ -380,7 +380,7 @@ When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``requ
      - Description
    * - ``disable_idle_states_from``
      - ``2``
-     - Every CPU idle state at this index or deeper must be disabled on every CPU, read from ``/sys/devices/system/cpu/cpu*/cpuidle/state*/disable``. The failure names the state and the command ``cpupower idle-set -d <index>``, but ``cpupower`` itself is not required. A node with no cpuidle driver passes with a note. A node whose driver is loaded but whose state files cannot be read fails in both ``on_mismatch`` modes, because its idle states cannot be verified; on a VM or cloud guest that hides these files, set this field to ``null``. ``null`` skips this part
+     - Every CPU idle state at this index or deeper must be disabled. A node with no cpuidle driver passes with a note. A driver whose state files cannot be read fails the node; set ``null`` on a VM or cloud guest that hides them, or to skip this part
    * - ``max_cstate_params``
      - ``[]``
      - Kernel parameters that must be on the command line, for example ``["processor.max_cstate=1"]``, matched the same way as ``kernel_params.required``. Empty skips this part
@@ -435,7 +435,7 @@ With ``drift`` on, each node is compared with the others on every variable whose
      - ``true``
      - Write the inventory JSON to the run directory. A write failure is logged and does not fail the test
 
-A node resolves to a profile by, in order: its name in a profile's ``nodes``, its DMI product name equal (case-insensitive) to ``dmi_product_name``, then ``default_profile``. A node that matches no profile and has no ``default_profile`` fails. A profile name used twice, a node in two profiles, and a ``default_profile`` that names no profile are configuration errors.
+A node uses the profile that lists it in ``nodes``, else the one whose ``dmi_product_name`` matches, else ``default_profile``. A node with no profile fails.
 
 Each profile sets only the fields it checks:
 
@@ -452,31 +452,16 @@ Each profile sets only the fields it checks:
    * - ``cpu_sockets``, ``min_cpu_cores``
      - Expected CPU sockets, and minimum total cores
    * - ``dimm_count``, ``dimm_size_gb``
-     - Expected DIMM count and size per DIMM, from ``sudo -n dmidecode -t 17``. When ``sudo`` is refused, the node gets a warning and the DIMMs come from EDAC ``dimm*`` entries; the node fails only when the profile sets a DIMM field and EDAC lists no DIMMs either
+     - Expected DIMM count and size per DIMM in GB, read with ``sudo -n dmidecode``. When ``sudo`` is refused, EDAC is used with a warning
    * - ``min_ram_gb``
      - Minimum RAM in GiB
    * - ``nvme_count``, ``nvme_min_size_gb``
      - Expected NVMe drive count and minimum size in decimal GB
    * - ``frontend_nic_count``, ``frontend_nic_interfaces``
-     - Expected front-end NICs: PCI, non-VF NICs (a USB BMC interface does not count) that are not backend; a NIC that is down still counts. Backend NICs are those in ``host.nic_link_interfaces``; when that list is empty, they are auto-detected as in ``test_check_be_nic_link_speed``, leaving out the NIC that carries the default route or the SSH session, and a profile that counts front-end NICs fails the node if none is found. Each listed interface must exist and be up
+     - Expected front-end NICs and interfaces that must exist and be up. Backend NICs come from ``host.nic_link_interfaces``, or are auto-detected as in ``test_check_be_nic_link_speed`` when it is empty
 
-Example profile:
 
-.. code:: json
-
-  {
-      "name": "gpu-node",
-      "dmi_product_name": "<product string from host_inventory.json>",
-      "cpu_sockets": 2,
-      "min_cpu_cores": 128,
-      "dimm_count": 24,
-      "dimm_size_gb": 64,
-      "nvme_count": 8,
-      "nvme_min_size_gb": 3000,
-      "min_ram_gb": 1500
-  }
-
-With ``drift`` on, each node is compared with the others of its profile on product name, CPU, DIMM, NVMe and NIC values. ``MemTotal`` may differ by 1%. With ``sku_profiles`` set, the ``kernel_params``, ``os_tuning`` and ``env`` tests compare nodes within a profile too, even when ``inventory`` is disabled; nodes that match no profile are compared with each other. The JSON is written to ``host_inventory_<timestamp>/`` in the run directory, one ``<node>.json`` per node plus ``host_inventory.json``, each with ``schema_version`` ``1``.
+With ``drift`` on, nodes are compared with the others of their profile. The JSON is written to ``host_inventory_<timestamp>/`` in the run directory, one ``<node>.json`` per node plus ``host_inventory.json``.
 
 ``platform_extras``
 -------------------
@@ -499,13 +484,13 @@ With ``drift`` on, each node is compared with the others of its profile on produ
      - The ``amdgpu`` ``cwsr_enable`` parameter is always recorded; it is compared only when set to a number
    * - ``limits``
      - ``memlock`` ``"unlimited"``, ``nofile_min`` ``1048576``
-     - Persistent login limits from ``limits.conf`` and ``limits.d``, resolved the way ``pam_limits`` does for the SSH user. A limit set elsewhere, such as by systemd, is not read, so a node can pass or fail here and still show a different value in ``ulimit``. ``null`` skips both; ``null`` on one field skips it
+     - Persistent login limits from ``limits.conf`` and ``limits.d`` for the SSH user. Limits set elsewhere, such as by systemd, are not read. ``null`` skips both; ``null`` on one field skips it
    * - ``rdma_modules``
      - ``ib_core``, ``ib_uverbs``, ``rdma_ucm``, ``rdma_cm``
-     - Kernel modules that must be loaded. With a non-empty list, at least one RDMA device must also be listed in ``/sys/class/infiniband``
+     - Kernel modules that must be loaded; an RDMA device must also be listed in ``/sys/class/infiniband``
    * - ``rocm_lib_deps``
      - ``enabled`` ``false``, ``max_depth`` ``2``, ``timeout_sec`` ``120``
-     - When enabled, runs ``ldd`` on the ROCm libraries under ``rocm_path`` down to ``max_depth`` directories and fails a node for shared libraries that are not found. The scan stops after ``timeout_sec`` and a warning says later libraries were not checked
+     - Checks that the libraries under ``rocm_path`` resolve their dependencies, to ``max_depth`` directories. Off by default
    * - ``rocm_path``
      - ``/opt/rocm``
      - ROCm install path, an absolute path without spaces

@@ -15,6 +15,8 @@ Prerequisites
 
 ``test_check_dmesg_driver_errors`` reads each node's kernel journal with ``journalctl -k``. The user that runs CVS must be in the ``systemd-journal`` or ``adm`` group, or have passwordless ``sudo`` for ``journalctl -k``. A node where neither works fails the check as denied. A ``sudo`` rule that allows only ``dmesg`` is no longer enough.
 
+The host readiness tests need passwordless ``sudo`` for ``lspci`` and ``dmidecode`` (set ``host.platform_extras.atomic_ops`` to ``false`` to skip ``lspci``; DIMMs then fall back to EDAC), ``amd-smi`` on the ``PATH`` or in ``/opt/rocm/bin``, and, when ``nic_link_interfaces`` is empty, the same requirements as ``test_check_be_nic_link_speed``.
+
 .. _platform-set-up-config:
 
 Set up config
@@ -35,7 +37,7 @@ Set up config
    - ``nic_link_interfaces``
    - ``backend_nic_count``
 
-3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list of kernel parameters, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. ``host.os_tuning`` and ``host.env`` also have no ``<changeme>`` values: a node fails when a CPU idle state at index 2 or deeper is enabled, or when ``HIP_FORCE_DEV_KERNARG=1`` or ``HSA_OVERRIDE_CPU_AFFINITY_DEBUG=0`` is not set in ``/etc/environment``. ``host.idle_state`` fails a node when a GPU is busy or holds a process that is not allowed. ``host.platform_extras`` needs passwordless ``sudo`` for ``lspci`` on every node; set ``atomic_ops`` to ``false`` if that is not available. ``host.inventory`` ships with no SKU profiles, so on the first run it only records each node's hardware. Change the values or turn a check off if your platform differs. See :ref:`platform-host-readiness`.
+3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. ``host.os_tuning`` and ``host.env`` also have no ``<changeme>`` values. ``host.inventory`` ships with no SKU profiles, so the first run only records each node's hardware; copy the values from ``host_inventory.json`` in the run directory into ``sku_profiles`` and list the node names in ``nodes``. See :ref:`platform-host-readiness`.
 
 For the complete field reference and expected-value format, see :doc:`/reference/configuration-files/burn-in-diag/platform`.
 
@@ -121,7 +123,7 @@ The host readiness tests check that each node is configured for a GPU workload. 
    * - Test
      - What it checks
    * - ``test_gpu_idle_state``
-     - Every GPU is idle: low utilization and VRAM use, temperatures under the limits, and no GPU process outside the allowed list. It only reads ``amd-smi`` and starts no workload.
+     - Every GPU is idle: low utilization and VRAM, temperatures under the limits, and no GPU process outside the allowed list. It starts no workload.
    * - ``test_host_kernel_params``
      - The kernel command line has the required parameters, such as ``iommu=pt``, and none of the forbidden ones.
    * - ``test_host_os_tuning``
@@ -129,9 +131,9 @@ The host readiness tests check that each node is configured for a GPU workload. 
    * - ``test_host_persistent_env``
      - The required environment variables, such as ``HIP_FORCE_DEV_KERNARG=1``, are set in ``/etc/environment``, and a new SSH session sees the same values.
    * - ``test_host_inventory``
-     - Each node's CPU, memory, DIMM, NVMe and NIC inventory matches its SKU profile, and nodes of the same profile match each other. The inventory of every node is written as JSON to the run directory.
+     - Each node's hardware matches its SKU profile and its peers. The inventory is written as JSON to the run directory.
    * - ``test_host_platform_extras``
-     - Large BAR, PCIe AtomicOps, persistent ``memlock`` and ``nofile`` limits and the RDMA kernel modules are in place, and optionally every ROCm library resolves its dependencies.
+     - Large BAR, PCIe AtomicOps, login limits and RDMA modules are in place, and optionally ROCm libraries resolve their dependencies.
 
 A test is skipped, and its Run Deck cells show n/a with the reason, when its section, such as ``kernel_params``, is missing or ``enabled`` is ``false``. A mistyped section name counts as missing. A malformed section, or one set to ``null``, fails only its own test and names the field.
 
