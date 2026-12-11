@@ -52,7 +52,9 @@ appended. Aorta's `launch_rocm.sh` reads only `$1`; it would need to forward `"$
 The shared loader resolves `{user-id}`, references within `paths` such as `{shared_fs}`, and
 cross-block references such as `{paths.shared_fs}`. Unknown placeholders and `<changeme>`
 markers fail before container launch. The common schema includes `model`, `models_dir` and
-`hf_token_file`; this suite does not download models or require a Hugging Face token.
+`hf_token_file`; this suite does not download models or require a Hugging Face token. The
+shipped `hf_token_file` is `/home/{user-id}/.hf_token` only because the schema requires the
+key; Aorta never reads the file.
 
 ## Outputs and validation
 
