@@ -36,6 +36,8 @@ Distributed training benchmarks validate multi-node GPU training before producti
 
 See also :doc:`/how-to/test-suites/index` for common ``cvs run`` flags and workflow.
 
+Every training suite except Aorta first checks that the model is supported on the nodes' GPU architecture and ROCm version, and stops the run when it is not. See :doc:`/how-to/test-suites/support-matrix-gate`.
+
 .. _training-common-prerequisites:
 
 Common prerequisites

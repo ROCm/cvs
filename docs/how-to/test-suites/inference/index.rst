@@ -30,6 +30,8 @@ LLM serving, disaggregated prefill/decode, and diffusion workloads for cluster-s
 
 See also :doc:`/how-to/test-suites/index` for common ``cvs run`` flags and workflow.
 
+Every inference suite first checks that the model is supported on the nodes' GPU architecture and ROCm version, and stops the run when it is not. See :doc:`/how-to/test-suites/support-matrix-gate`.
+
 .. _inference-common-prerequisites:
 
 Common prerequisites
