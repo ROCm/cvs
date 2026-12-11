@@ -458,7 +458,7 @@ Each profile sets only the fields it checks:
    * - ``nvme_count``, ``nvme_min_size_gb``
      - Expected NVMe drive count and minimum size in decimal GB
    * - ``frontend_nic_count``, ``frontend_nic_interfaces``
-     - Expected front-end NICs: physical, non-VF NICs that are not backend. Backend NICs are those in ``host.nic_link_interfaces``; when that list is empty, every RDMA-capable NIC counts as backend. Each listed interface must exist and be up
+     - Expected front-end NICs: PCI, non-VF NICs (a USB BMC interface does not count) that are not backend; a NIC that is down still counts. Backend NICs are those in ``host.nic_link_interfaces``; when that list is empty, every RDMA-capable NIC counts as backend. Each listed interface must exist and be up
 
 Example profile:
 

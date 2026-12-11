@@ -150,7 +150,10 @@ def parse_nics(markers):
 
 
 def frontend_nics(nics, backend_interfaces):
-    '''Physical, non-VF NICs that are not backend. With no backend list, every RDMA-capable NIC is backend.'''
+    '''PCI, non-VF NICs that are not backend. With no backend list, every RDMA-capable NIC is backend.
+
+    A NIC on USB, such as a BMC host interface, has no PCI vendor file and is not a front-end NIC.
+    '''
     backend = set(backend_interfaces or [])
     selected = []
     for nic in nics:
@@ -232,7 +235,7 @@ class HostInventoryCheck(HostReadinessCheck):
                 '|$(basename "$(readlink "$n/device/driver" 2>/dev/null)" 2>/dev/null)'
                 '|$([ -e "$n/device/infiniband" ] && echo 1 || echo 0)'
                 '|$([ -e "$n/device/physfn" ] && echo 1 || echo 0)'
-                '|$([ -e "$n/device" ] && echo 1 || echo 0)"; done',
+                '|$([ -e "$n/device/vendor" ] && echo 1 || echo 0)"; done',
             ]
         )
 

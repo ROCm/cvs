@@ -451,6 +451,7 @@ class TestCommand(unittest.TestCase):
             'lsblk -d -e 7 -b -n -P -o NAME,SIZE,TRAN,TYPE,MODEL',
             '/sys/class/net/*',
             'device/physfn',
+            'device/vendor',
             'device/infiniband',
         ):
             self.assertIn(fragment, command)
