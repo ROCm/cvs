@@ -296,16 +296,12 @@ Example: single-node template
 Per-model launch settings
 -------------------------
 
-Each model's config sets its own launch values:
+Per-model settings go in the same blocks as for vLLM (see :ref:`vllm-per-model-knobs`). SGLang differs here:
 
-- Parallelism: ``server_params.tp`` and ``server_params.pp``. They must match the cell key in ``runs``.
-- Attention backend, memory fraction, and other ``launch_server`` options: ``server_params.engine_args``,
-  in snake case, for example ``"attention_backend": "aiter"`` and ``"mem_fraction_static": 0.7``.
-- Environment for the server and benchmark: ``container.env``, for example ``"SGLANG_USE_AITER": "1"``.
-- Client options for one cell: ``sweeps.<cell>``.
-
-Older configs put launch flags in ``server_params.add_flags``, for example ``"--attention-backend aiter"``.
-CVS moves those flags into ``engine_args``, so new configs should set ``engine_args`` directly.
+- ``benchmark_params.client_args`` is not run yet and fails at load.
+- Client options for one cell: ``num_prompts`` and ``random_range_ratio`` in ``sweeps.<cell>``. SGLang ignores any other key in a cell.
+- Older configs put launch flags in ``server_params.add_flags``, for example ``"--attention-backend aiter"``.
+  CVS moves those flags into ``engine_args``, so new configs should set ``engine_args`` directly.
 
 Single-node only (``sglang_single``)
 ------------------------------------

@@ -649,7 +649,9 @@ intentional opt-out: CVS emits no flag, so vLLM uses the model or image default.
 Per-model launch settings
 -------------------------
 
-Each model's config sets its own launch values. Put each setting in the block that owns it:
+Each model's config sets its own launch values. Put each setting in the block that owns it.
+These blocks are the same for every inference engine; SGLang differences are listed in
+:ref:`sglang-per-model-knobs`.
 
 .. list-table::
    :widths: 3 3 5
@@ -659,24 +661,26 @@ Each model's config sets its own launch values. Put each setting in the block th
      - Where it goes
      - Example
    * - Tensor and pipeline parallelism
-     - ``server_params.tp``, ``server_params.pp``
-     - ``"tp": 8``, ``"pp": 2``. Must match the cell key in ``runs``.
+     - ``server_params.tp``, ``server_params.pp`` (see :ref:`vllm-roles`)
+     - ``"tp": 8``, ``"pp": 2``
    * - Attention backend and memory fraction
      - ``server_params.engine_args``
      - ``"attention_backend": "TRITON_ATTN"``, ``"gpu_memory_utilization": 0.85``
-   * - Other ``vllm serve`` options
+   * - Other server launch options
      - ``server_params.engine_args``
      - ``"kv_cache_dtype": "fp8"``
    * - Environment for the server and benchmark
      - ``container.env``
-     - ``"VLLM_ROCM_USE_AITER": "1"``, ``"GPU_ARCHS": "gfx942"``
+     - ``"NCCL_DEBUG": "ERROR"``
+   * - Client options for every cell
+     - ``benchmark_params.client_args``
+     - ``"trust_remote_code": true``
    * - Client options for one cell
      - ``sweeps.<cell>``
      - ``"num_prompts": 50``
 
-Do not set ``served_model_name`` in ``engine_args``. CVS uses ``server_params.model``
-for the readiness probe and for ``vllm bench serve``, so a different served name is
-not supported.
+In a disaggregated run, launch options for one role go in ``server_params.prefill_engine_args``
+or ``server_params.decode_engine_args``; see :ref:`vllm-disagg-reference`.
 
 .. _vllm-disagg-reference:
 
