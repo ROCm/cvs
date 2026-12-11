@@ -2718,6 +2718,39 @@ class TestRcclLib(unittest.TestCase):
         openmpi, _ = self._prepared_openmpi({}, {'n1': 'ionic_0 ionic'})
         self.assertEqual(openmpi.pml, 'ob1')
 
+    def test_pairwise_jobs_probe_only_their_rank_hosts(self):
+        orch = _FakeOrch()
+        drivers = {'ref': 'rdma0 bnxt_en', 'peer': 'rdma0 bnxt_en', 'ionic-peer': 'rdma0 ionic'}
+        orch.hosts = list(drivers)
+        orch.head_node = 'launcher'
+        orch.exec_on_head.return_value = {'launcher': '1'}
+        orch.exec.side_effect = lambda cmd, hosts=None: {
+            h: drivers[h] for h in (orch.hosts if hosts is None else hosts)
+        }
+        for nodes, expected in ((['ref'], 'ucx'), (['ref', 'peer'], 'ucx'), (['ref', 'ionic-peer'], 'ob1')):
+            with self.subTest(nodes=nodes):
+                orch.exec.reset_mock()
+                job = rccl_lib.RcclJob.from_config(
+                    orch,
+                    'all_reduce_perf',
+                    {
+                        'mpi_params': {'net_dev_list': 'rdma0:1', 'no_of_nodes': len(nodes)},
+                        'rccl_test_params': {},
+                        'cvs_params': {},
+                    },
+                    nodes,
+                    [f'{n}-vpc' for n in nodes],
+                )
+                with (
+                    patch.object(job, '_prepare_result_directory'),
+                    patch.object(job.launcher, 'prepare'),
+                    patch.object(job, '_detect_output_flag'),
+                ):
+                    job.prepare()
+                    job.prepare()
+                orch.exec.assert_called_once_with(rccl_lib.linux_utils.RDMA_DEVICE_DRIVER_CMD, hosts=nodes)
+                self.assertEqual(job.openmpi.pml, expected)
+
     def test_openmpi_auto_matches_ainic_by_driver_name_alone(self):
         openmpi, _ = self._prepared_openmpi({'mpi_pml': 'auto'}, {'n1': 'rocep28s0 ionic_rdma'})
         self.assertEqual(openmpi.pml, 'ob1')

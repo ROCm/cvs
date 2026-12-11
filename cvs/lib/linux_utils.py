@@ -383,16 +383,22 @@ def parse_rdma_device_drivers(output):
     return drivers
 
 
-def get_rdma_device_driver_dict(phdl):
+def get_rdma_device_driver_dict(phdl, hosts=None):
     """
     Map each node's RDMA devices to the kernel driver of their PCI function.
 
-    Reads /sys/class/infiniband in one exec across the nodes. Returns
+    Reads /sys/class/infiniband in one exec. With an orchestrator, pass ``hosts``
+    to probe only the nodes that will run ranks. Returns
     {node: {rdma_dev: driver}}, for example {'n1': {'bnxt_re0': 'bnxt_en'}} for
     Broadcom or {'n1': {'ionic_0': 'ionic'}} for AMD Pensando AINIC; the driver is
     '' when /sys has no driver link for the device.
     """
-    out_dict = phdl.exec(RDMA_DEVICE_DRIVER_CMD)
+    if hosts is None:
+        out_dict = phdl.exec(RDMA_DEVICE_DRIVER_CMD)
+    elif not hosts:
+        return {}
+    else:
+        out_dict = phdl.exec(RDMA_DEVICE_DRIVER_CMD, hosts=hosts)
     return {node: parse_rdma_device_drivers(output) for node, output in out_dict.items()}
 
 

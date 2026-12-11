@@ -12,7 +12,7 @@
         },
         "mpi_params": {
             "no_of_local_ranks": "8",
-            "_comment_mpi_pml": "MPI Point-to-Point Messaging Layer: 'auto' (use UCX when the OpenMPI build has it, except ob1 when any node has AMD Pensando AINIC (ionic_*) RDMA devices, whose UD transport aborts every UCX rank), 'ucx' (force UCX), or 'ob1' (force OpenIB/TCP fallback). This remains in config because it is an MPI launch option, not an env-script setting.",
+            "_comment_mpi_pml": "MPI Point-to-Point Messaging Layer: 'auto' (use UCX when the OpenMPI build has it, except ob1 when any node running ranks for this job has AMD Pensando AINIC (ionic_*) RDMA devices, whose UD transport aborts every UCX rank), 'ucx' (force UCX), or 'ob1' (force OpenIB/TCP fallback). This remains in config because it is an MPI launch option, not an env-script setting.",
             "mpi_pml": "auto",
             "_comment_mpi_dir": "Open MPI install prefix. A trailing /bin is stripped. Used for mpirun and, on Spur/Slurm, OPAL_PREFIX plus OMPI_MCA_* exports \u2014 do not put those in the env script.",
             "mpi_dir": "/home/{user-id}/openmpi",

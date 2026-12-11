@@ -923,6 +923,11 @@ class TestRdmaDeviceDrivers(unittest.TestCase):
         )
         phdl.exec.assert_called_once_with(linux_utils.RDMA_DEVICE_DRIVER_CMD)
 
+    def test_explicit_empty_subset_never_fans_out(self):
+        orch = MagicMock()
+        self.assertEqual(linux_utils.get_rdma_device_driver_dict(orch, hosts=[]), {})
+        orch.exec.assert_not_called()
+
     def test_command_lists_infiniband_devices_and_skips_an_empty_glob(self):
         self.assertIn('/sys/class/infiniband/*', linux_utils.RDMA_DEVICE_DRIVER_CMD)
         self.assertIn('|| continue', linux_utils.RDMA_DEVICE_DRIVER_CMD)
