@@ -20,11 +20,10 @@ from cvs.lib.report.benchmark_metric_registry import (
     stamp_benchmark_metric_rows_on_report,
 )
 from cvs.lib.report.render.perf_metric_table import render_benchmark_metrics_html
-from cvs.lib.training.pytorch_vision.staging import RUN_ID, staged_container
-from cvs.lib.training.pytorch_vision.utils.config_loader import (
-    load_vision_variant,
-    validate_sweep_selector,
-)
+from cvs.lib.training.pytorch_common import suite
+from cvs.lib.training.pytorch_common.config import validate_sweep_selector
+from cvs.lib.training.pytorch_vision.staging import staged_container
+from cvs.lib.training.pytorch_vision.utils.config_loader import load_vision_variant
 from cvs.lib.utils_lib import resolve_cluster_config_placeholders
 from cvs.tests.training.pytorch_vision import _common
 
@@ -167,12 +166,13 @@ def _attach_metric_verdict_extras(report, nodeid, rows):
 
 @pytest.fixture(scope="module")
 def orch(cluster_dict, variant_config, lifecycle):
-    container = _common.run_scoped_container(
+    container = suite.run_scoped_container(
         staged_container(
             _deep_merge(cluster_dict.get("container", {}), variant_config.container.model_dump()),
             variant_config.training.dataset_staging,
         ),
-        RUN_ID,
+        suite.RUN_ID,
+        "cvs_pytorch_vision",
     )
     config = OrchestratorConfig.from_configs(
         cluster_dict,
@@ -186,7 +186,7 @@ def orch(cluster_dict, variant_config, lifecycle):
 
 
 def pytest_collection_modifyitems(items):
-    _common.order_suite_items(items, Path(__file__).parent)
+    suite.order_suite_items(items, Path(__file__).parent, _common.LIFECYCLE_ORDER)
 
 
 @pytest.hookimpl(hookwrapper=True)

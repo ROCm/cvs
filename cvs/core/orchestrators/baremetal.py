@@ -8,7 +8,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 import posixpath
 import shlex
 
-from cvs.core.orchestrators.base import Orchestrator
+from cvs.core.orchestrators.base import Orchestrator, mpi_rsh_args
 from cvs.core.scheduler import is_managed_compute
 from cvs.lib.env_lib import redact_secrets
 from cvs.lib.parallel.config import ParallelConfig
@@ -63,6 +63,8 @@ class BaremetalOrchestrator(Orchestrator):
 
         self.user = config.get('username')
         self.pkey = config.get('priv_key_file')
+        # Private key mpirun's ssh uses to reach peer nodes (overridable by subclasses)
+        self.ssh_identity_file = self.pkey
         self.password = config.get('password')  # Optional
 
         # Initialize TWO ParallelSSH handles like original CVS pattern:
@@ -450,7 +452,9 @@ class BaremetalOrchestrator(Orchestrator):
         mpi_runner_args_str = ' '.join(mpi_runner_args)
 
         # Add SSH options to auto-resolve host key issues in test environments
-        ssh_options = f'--mca plm_rsh_agent ssh --mca plm_rsh_args "-p {self.ssh_port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"'
+        ssh_options = (
+            f'--mca plm_rsh_agent ssh --mca plm_rsh_args "{mpi_rsh_args(self.ssh_port, self.ssh_identity_file)}"'
+        )
 
         # Construct full MPI command
         full_mpi_cmd = f'{mpi_install_dir}/mpirun {ssh_options} {mpi_runner_args_str} {" ".join(env_args)} {rank_cmd}'

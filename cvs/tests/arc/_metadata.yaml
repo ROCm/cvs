@@ -1,0 +1,32 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+schema_version: 1
+suites:
+  arc_installation:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_anc:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_diag:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_disruptive:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_disruptive_flows:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_examples:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_flows:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_telemetry:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  arc_test_workload:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}

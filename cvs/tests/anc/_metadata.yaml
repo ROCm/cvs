@@ -1,0 +1,41 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+schema_version: 1
+suites:
+  anc_installation:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_babel:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_basic:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_computerocker:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_cpu:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_gemm:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_gpu:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_memrocker:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_oblex:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_pcie:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_ualink:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}
+  anc_test_xgmi:
+    platforms: {mi300x: unsupported, mi325x: unsupported, mi350x: unsupported, mi355x: unsupported}
+    schedulers: {}

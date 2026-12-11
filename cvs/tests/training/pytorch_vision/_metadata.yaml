@@ -1,0 +1,16 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+# beta: the suite ships no sample config for that GPU yet; its owner confirms.
+schema_version: 1
+suites:
+  pytorch_vision_distributed:
+    platforms: {mi300x: beta}
+    schedulers: {}
+    configs:
+      "training/pytorch_vision/*_distributed_*.json":
+  pytorch_vision_single:
+    platforms: {mi300x: beta}
+    schedulers: {}
+    configs:
+      "training/pytorch_vision/*_single_*.json":

@@ -77,6 +77,17 @@ class _FakeSubtests:
 
 
 class TestSglangCommonHelpers(unittest.TestCase):
+    def test_latency_metric_matches_the_ms_suffix_only(self):
+        for name in ('mean_ttft_ms', 'p99_e2el_ms', 'P95_QUEUE_TIME_MS', 'latency'):
+            with self.subTest(name=name):
+                self.assertTrue(sglang_common._is_sglang_latency_metric(name))
+        for name in ('items_per_sec', 'msg_count', 'mfu', 'success_rate', 'ms'):
+            with self.subTest(name=name):
+                self.assertFalse(sglang_common._is_sglang_latency_metric(name))
+        self.assertEqual(
+            sglang_common.normalize_sglang_threshold_spec('items_per_sec', 5.0), {'kind': 'min', 'value': 5.0}
+        )
+
     def test_hsa_force_fine_grain_pcie_uses_config_or_defaults_to_one(self):
         self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({}), '1')
         self.assertEqual(sglang_common.hsa_force_fine_grain_pcie({'HSA_FORCE_FINE_GRAIN_PCIE': '  '}), '1')
@@ -605,7 +616,7 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertEqual(node['successful_requests'], '100')
         self.assertEqual(node['benchmark_duration'], '120.5')
         self.assertEqual(node['median_tpot_ms'], '12.9')
-        self.assertEqual(node['goodput'], '1.000000')
+        self.assertEqual(node['success_rate'], '1.000000')
 
     def test_parse_inference_bench_results_reads_padded_bench_serving_output(self):
         log = "\n".join(
@@ -628,8 +639,8 @@ class TestSglangCommonHelpers(unittest.TestCase):
         node = sglang_common.parse_inference_bench_results({'n1': log}, include_itl=True)['n1']
         self.assertEqual(node['successful_requests'], '100')
         self.assertEqual(node['total_generated_tokens'], '51200')
-        self.assertEqual(node['output_throughput_per_sec'], '426.67')
-        self.assertEqual(node['mean_e2e_latency_ms'], '250.00')
+        self.assertEqual(node['output_throughput'], '426.67')
+        self.assertEqual(node['mean_e2el_ms'], '250.00')
         self.assertEqual(node['mean_itl_ms'], '11.00')
 
     def test_parse_inference_bench_results_disagg_extras(self):
@@ -641,8 +652,8 @@ class TestSglangCommonHelpers(unittest.TestCase):
         )
         node = parsed['node1']
         self.assertEqual(node['mean_itl_ms'], '11.0')
-        self.assertEqual(node['p90_e2e_latency_ms'], '300.0')
-        self.assertEqual(node['output_throughput_per_gpu_per_sec'], '26.666667')
+        self.assertEqual(node['p90_e2el_ms'], '300.0')
+        self.assertEqual(node['output_throughput_per_gpu'], '26.666667')
 
     def test_finalize_inference_verification(self):
         host_exec = mock.Mock(return_value={'head': 'Mon Aug 12 18:00'})
