@@ -5,7 +5,7 @@ from importlib import metadata
 
 from .base import SubcommandPlugin
 from cvs.k8s import spec as k8s_spec
-from cvs.k8s.facts import PRIVILEGED, ClusterFacts
+from cvs.k8s.facts import NETWORK_POLICY, NIC_RESOURCE, PRIVILEGED, QUEUE, ClusterFacts
 from cvs.k8s.manifest import (
     CONFIG_MAP_WARN_BYTES,
     ManifestError,
@@ -39,6 +39,20 @@ def _load_config(path):
     except (OSError, ValueError) as exc:
         _fail(f"--config_file {path}: {exc}")
     return config
+
+
+def _flag_facts(args):
+    """Cluster facts the user stated with a flag; each wins over a default or a discovered value."""
+    facts = ClusterFacts()
+    if args.privileged is not None:
+        facts.set(PRIVILEGED, args.privileged, "--privileged" if args.privileged else "--no-privileged")
+    if args.nic_resource:
+        facts.set(NIC_RESOURCE, k8s_spec.parse_resource_name(args.nic_resource, "--nic-resource"), "--nic-resource")
+    if not args.network_policy:
+        facts.set(NETWORK_POLICY, False, "--no-network-policy")
+    if args.queue:
+        facts.set(QUEUE, k8s_spec.parse_label_value(args.queue, "--queue"), "--queue")
+    return facts
 
 
 def _write_private(path, text):
@@ -92,6 +106,15 @@ class K8sJobPlugin(SubcommandPlugin):
             action="store_false",
             help="The namespace refuses privileged pods; host-check suites cannot run",
         )
+        gen.add_argument("--nic-resource", help="NIC device plugin resource, such as rdma/rdma_ionic or amd.com/nic")
+        gen.add_argument("--nic-count", help="Units of --nic-resource per pod (default 1, for a shared plugin)")
+        gen.add_argument(
+            "--no-network-policy",
+            dest="network_policy",
+            action="store_false",
+            help="Leave out the NetworkPolicy that admits traffic only from the run's own pods",
+        )
+        gen.add_argument("--queue", help="Kueue LocalQueue for the Job")
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
         gen.add_argument("--node-selector", action="append", default=[], help="key=value; repeat for more labels")
@@ -134,6 +157,7 @@ Kubernetes Commands:
             workspace=args.workspace,
             data=args.data,
             host_paths=args.host_paths,
+            nic_count=args.nic_count,
             node_selector=k8s_spec.parse_node_selector(args.node_selector),
             tolerations=[k8s_spec.parse_toleration(t) for t in args.toleration],
             image_pull_secret=args.image_pull_secret,
@@ -146,9 +170,7 @@ Kubernetes Commands:
         run_spec.ship_env_scripts()
         cli_version = _cli_version()
         names = RunNames(run_spec.suite, run_spec.nodes)
-        facts = ClusterFacts()
-        if args.privileged is not None:
-            facts.set(PRIVILEGED, args.privileged, "--privileged" if args.privileged else "--no-privileged")
+        facts = _flag_facts(args)
         objects = build_manifest(run_spec, facts, names, cli_version)
         size = config_map_bytes(objects[0])
         if size > CONFIG_MAP_WARN_BYTES:

@@ -29,6 +29,25 @@ spec:
   selector:
     cvs.amd.com/run: 7f3a0b1c
 ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cvs-rvs-cvs-7f3a0b1c
+  namespace: cvs
+  labels:
+    cvs.amd.com/run: 7f3a0b1c
+  annotations:
+    cvs.amd.com/cli-version: 0.4.0
+spec:
+  podSelector: &id001
+    matchLabels:
+      cvs.amd.com/run: 7f3a0b1c
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector: *id001
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
