@@ -643,6 +643,41 @@ An explicit non-null ``server_params.max_model_length`` takes precedence and
 emits exactly one ``--max-model-len`` flag. An explicit null value is an
 intentional opt-out: CVS emits no flag, so vLLM uses the model or image default.
 
+.. _vllm-per-model-knobs:
+
+Per-model launch settings
+-------------------------
+
+Each model's config sets its own launch values. Put each setting in the block that owns it.
+These blocks are the same for every inference engine; SGLang differences are listed in
+:ref:`sglang-per-model-knobs`.
+
+.. list-table::
+   :widths: 3 3 5
+   :header-rows: 1
+
+   * - Setting
+     - Where it goes
+     - Example
+   * - Tensor and pipeline parallelism
+     - ``server_params.tp``, ``server_params.pp`` (see :ref:`vllm-roles`)
+     - ``"tp": 8``, ``"pp": 2``
+   * - Server launch options (attention, memory, KV cache, etc.)
+     - ``server_params.engine_args``
+     - ``"attention_backend": "TRITON_ATTN"``, ``"gpu_memory_utilization": 0.85``, ``"kv_cache_dtype": "fp8"``
+   * - Environment for the server and benchmark
+     - ``container.env``
+     - ``"NCCL_DEBUG": "ERROR"``
+   * - Client options for every cell
+     - ``benchmark_params.client_args``
+     - ``"trust_remote_code": true``
+   * - Client options for one cell
+     - ``sweeps.<cell>``
+     - ``"num_prompts": 50``
+
+In a disaggregated run, launch options for one role go in ``server_params.prefill_engine_args``
+or ``server_params.decode_engine_args``; see :ref:`vllm-disagg-reference`.
+
 .. _vllm-disagg-reference:
 
 Disaggregated prefill and decode
