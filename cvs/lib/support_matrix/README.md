@@ -13,7 +13,8 @@ Examples of what it catches:
 
 This README is the canonical reference for the feature — the data-file format,
 the runtime behaviour, the environment switch, and the library API are all
-documented here.
+documented here. The user-facing guide is "Check model support before a run" in the
+CVS documentation (`docs/how-to/test-suites/support-matrix-gate.rst`).
 
 ## How it runs
 
@@ -175,8 +176,8 @@ CVS_SUPPORT_MATRIX_GATE
 
 | Value (case-insensitive) | Behaviour |
 |---|---|
-| unset (default), `1`, `ON`, `TRUE` | **Enforce** — on a violation the gate fails and the run stops. |
-| `0`, `OFF`, `FALSE` | **Disabled** — violations are printed as warnings and the run continues, with a NOTE that the gate is disabled. |
+| unset (default), or any value not listed below | **Enforce** — on a violation the gate fails and the run stops. |
+| `0`, `OFF`, `FALSE`, `NO`, `DISABLE`, `DISABLED` | **Disabled** — violations are printed as warnings and the run continues, with a NOTE that the gate is disabled. |
 
 If the data file itself fails to load, the stage **fails** when the gate is on, and
 warns-and-continues when it is off.

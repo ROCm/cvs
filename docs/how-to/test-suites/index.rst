@@ -118,6 +118,8 @@ Run suites in the order shown: validate single-node health before exercising the
      - LLM serving throughput, latency, accuracy, and diffusion model performance on AMD Instinct GPUs.
      - vLLM, ATOM, SGLang, xDiT
 
+Before any workload runs, the training and inference suites check that the model is supported on the nodes' GPU architecture and ROCm version. See :doc:`/how-to/test-suites/support-matrix-gate`.
+
 Scalability
 ===========
 

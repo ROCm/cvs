@@ -332,6 +332,8 @@ stops when the suite is unsupported there, when it needs ``CVS_BETA=1`` or
 error names the status and the metadata file that sets it, or the GPU's PCI IDs.
 Set ``CVS_SUITE_GATE=OFF`` to print the reason and run anyway.
 
+Once the container is up, the training and inference suites also check the model against the nodes' GPU architecture and ROCm version. ``CVS_SUPPORT_MATRIX_GATE=OFF`` logs a violation and continues instead of stopping; see :doc:`/how-to/test-suites/support-matrix-gate`.
+
 See :doc:`/how-to/test-suites/index`.
 
 ``cvs consolidate-report``

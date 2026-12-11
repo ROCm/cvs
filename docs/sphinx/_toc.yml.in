@@ -86,6 +86,8 @@ subtrees:
             title: SGLang tests
           - file: how-to/test-suites/inference/xdit
             title: xDiT tests
+      - file: how-to/test-suites/support-matrix-gate
+        title: Check model support before a run
   - file: how-to/run-on-managed-compute
     title: Run on managed compute
   - file: how-to/execute-cluster-commands
