@@ -242,7 +242,7 @@ Run the commands in the second column on the golden node and copy the value. CVS
    * - ``nic_link_interfaces``
      - The netdev names of the backend NICs: the ``netdev`` column of ``rdma link``, leaving out the interface that carries the default route (``ip route show default``). Set ``[]`` to auto-detect
      - ``/sys/class/net/<netdev>/speed`` of each listed netdev
-     - Site specific, for example ``["tw-eth0", ..., "tw-eth7"]``
+     - Eight netdev names; the names are site specific, for example ``["enp28s0np0", ..., "enp222s0np0"]``
    * - ``fw_dict``
      - ``amd-smi firmware``. Copy each ``FW_VERSION`` next to its ``FW_ID``. Every GPU of the node must report the same value
      - ``amd-smi firmware``
