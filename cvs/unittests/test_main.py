@@ -95,8 +95,8 @@ class TestMain(unittest.TestCase):
         expected_plugins = ["generate", "list", "run"]
         self.assertEqual(plugin_names, expected_plugins)
 
-    @patch("cvs.main.pkgutil.iter_modules")
-    @patch("cvs.main.importlib.import_module")
+    @patch.object(main.pkgutil, "iter_modules")
+    @patch.object(main.importlib, "import_module")
     def test_failed_plugin_import_exits(self, mock_import, mock_iter_modules):
         """A plugin that raises on import must abort with exit code 1 and name the plugin"""
         mock_iter_modules.return_value = [
@@ -104,7 +104,7 @@ class TestMain(unittest.TestCase):
         ]
         mock_import.side_effect = TypeError("unsupported operand type(s) for |: 'type' and 'NoneType'")
 
-        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+        with patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
             with self.assertRaises(SystemExit) as ctx:
                 main.discover_plugins()
         self.assertEqual(ctx.exception.code, 1)
