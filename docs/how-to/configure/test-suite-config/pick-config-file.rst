@@ -184,7 +184,7 @@ Each segment in the filename has a defined meaning.
    * - ``{gpu}``
      - Target GPU architecture — for example ``mi300x``, ``mi30x``, ``mi355x``.
    * - ``{framework}``
-     - Inference stack — for example ``atom``, ``vllm``, ``sglang``, ``pytorch_xdit``.
+     - Inference stack — for example ``atom``, ``vllm``, ``sglang``, ``xdit``.
    * - ``{model}``
      - Model identifier — for example ``llama_70b``, ``deepseek-r1``, ``flux1_dev``, ``gpt-oss-120b``.
    * - ``{precision}``
@@ -200,10 +200,10 @@ Without ``{precision}``:
 .. code:: text
 
   input/config_file/inference/xdit/
-  ├── mi3xx_pytorch_xdit_flux1_dev_single.json
-  └── mi3xx_pytorch_xdit_wan22_14b_single.json
+  ├── mi3xx_xdit_flux1_dev_single.json
+  └── mi3xx_xdit_wan22_14b_single.json
 
-``mi3xx_pytorch_xdit_flux1_dev_single.json`` → ``mi3xx`` · ``pytorch_xdit`` · ``flux1_dev`` · ``single``.
+``mi3xx_xdit_flux1_dev_single.json`` → ``mi3xx`` · ``xdit`` · ``flux1_dev`` · ``single``.
 
 With ``{precision}``:
 
@@ -241,5 +241,5 @@ Inference suites and their config template paths are listed below.
      - ``input/config_file/inference/sglang/`` — ``mi{gpu}_sglang_{model}_{single|distributed|disaggregated}.json``
      - - ``cvs config list inference/sglang``
    * - xDiT
-     - ``input/config_file/inference/xdit/`` — ``mi{gpu}_pytorch_xdit_{model}_{single|distributed}.json``
+     - ``input/config_file/inference/xdit/`` — ``mi{gpu}_xdit_{model}_{single|distributed}.json``
      - - ``cvs config list inference/xdit``
