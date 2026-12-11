@@ -107,7 +107,14 @@ class TestHostConfigsDeck(unittest.TestCase):
         self.assertNotIn("hover for tier status", self.html)
 
 
-_READINESS_CHECKS = ("host_kernel_params", "host_os_tuning", "host_persistent_env")
+_READINESS_CHECKS = (
+    "gpu_idle_state",
+    "host_kernel_params",
+    "host_os_tuning",
+    "host_persistent_env",
+    "host_inventory",
+    "host_platform_extras",
+)
 
 
 _WARNING = "warning: Kernel parameter iommu is given more than once (off, pt); the last one applies"
@@ -171,7 +178,7 @@ class TestHostReadinessColumns(unittest.TestCase):
 
     def test_disabled_check_is_a_not_applicable_chip_with_the_skip_reason(self):
         self.assertIn("kernel_params is disabled", self.html)
-        self.assertEqual(self.payload["datasets"]["status_matrix"]["counts"], {"pass": 7, "fail": 1, "na": 1})
+        self.assertEqual(self.payload["datasets"]["status_matrix"]["counts"], {"pass": 16, "fail": 1, "na": 1})
 
 
 if __name__ == "__main__":

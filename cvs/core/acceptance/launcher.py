@@ -55,26 +55,45 @@ def pytest_environment():
     return {key: value for key, value in os.environ.items() if key != 'PYTEST_ADDOPTS'}
 
 
-def run_cvs(*args, env=None):
+def run_cvs(*args, env=None, prefix=None, on_interrupt=None):
     """Run ``cvs <args>`` with the console passed through and return its exit code.
 
-    On Ctrl-C the child is given time to stop on its own, so a suite can still write its
-    results, then KeyboardInterrupt is raised again for the caller to record.
+    ``prefix`` goes before the command, such as the srun options of a job step. On Ctrl-C,
+    ``on_interrupt`` runs first (a job step is cancelled that way), the child is given time to
+    stop on its own, so a suite can still write its results, then KeyboardInterrupt is raised
+    again for the caller to record.
     """
-    process = subprocess.Popen(cvs_command(*args), env=env)  # nosec B603 - fixed executable, argument list
+    command = [*(prefix or []), *cvs_command(*args)]
+    process = subprocess.Popen(command, env=env)  # nosec B603 - fixed executable, argument list
     try:
         return process.wait()
     except KeyboardInterrupt:
+        if on_interrupt:
+            on_interrupt()
         _stop(process)
         raise
 
 
-def capture_cvs(*args, env=None):
+def capture_cvs(*args, env=None, prefix=None):
     """Run ``cvs <args>`` and return ``(exit code, combined output)``, for short steps whose output is parsed."""
-    done = subprocess.run(  # nosec B603 - fixed executable, argument list
-        cvs_command(*args), capture_output=True, text=True, check=False, env=env
+    return capture_command([*(prefix or []), *cvs_command(*args)], env=env)
+
+
+def capture_command(command, env=None):
+    """Run ``command`` and return ``(exit code, combined output)``.
+
+    On Ctrl-C the child is stopped as run_cvs stops one, so a job step started this way gets the
+    same time to end before KeyboardInterrupt is raised again.
+    """
+    process = subprocess.Popen(  # nosec B603 - argument list built by cvs accept, never a shell
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
-    return done.returncode, (done.stdout or '') + (done.stderr or '')
+    try:
+        stdout, stderr = process.communicate()
+    except KeyboardInterrupt:
+        _stop(process)
+        raise
+    return process.returncode, (stdout or '') + (stderr or '')
 
 
 def _stop(process):

@@ -29,7 +29,16 @@ class AcceptPlugin(SubcommandPlugin):
             required=True,
             help="Acceptance manifest: a copy of a shipped one (cvs config list acceptance_manifest) or your own",
         )
-        parser.add_argument("--cluster_file", required=True, help="Cluster file, as for cvs run")
+        parser.add_argument(
+            "--cluster_file",
+            help="Cluster file, as for cvs run; required without --job_id. With --job_id its nodes must be the job's",
+        )
+        parser.add_argument(
+            "--job_id",
+            help="Slurm job or SPUR allocation to run in: every node-side action becomes a step of it. On Slurm, run "
+            "on a submit host (outside the job, or in its salloc shell or batch script); on SPUR, in the "
+            "allocation's shell or batch script",
+        )
         parser.add_argument(
             "--workspace",
             help=f"Folder for this site's acceptance attempts (default: ./{DEFAULT_WORKSPACE}); "
@@ -68,7 +77,8 @@ class AcceptPlugin(SubcommandPlugin):
         return """
 Accept Commands:
   cvs accept --manifest <manifest.json> --cluster_file <cluster.json> --dry_run   Check the manifest and print the plan
-  cvs accept --manifest <manifest.json> --cluster_file <cluster.json>             Run the acceptance guide"""
+  cvs accept --manifest <manifest.json> --cluster_file <cluster.json>             Run the acceptance guide over SSH
+  cvs accept --manifest <manifest.json> --workspace <shared> --job_id <id>       Run it as steps of a Slurm job"""
 
     def run(self, args):
         unknown = getattr(args, "extra_pytest_args", [])

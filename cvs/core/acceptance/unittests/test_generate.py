@@ -302,7 +302,13 @@ class TestBkc(unittest.TestCase):
     def test_field_missing_from_this_cvs_is_noted(self):
         entries, notes = gen.bkc_overrides({'kernel_parameters': ['iommu=pt']}, 'host_configs_cvs', HOST)
         self.assertEqual(entries, {})
-        self.assertIn('has no field host.host_readiness.kernel_params.required', notes[0])
+        self.assertIn('has no field host.kernel_params.required', notes[0])
+
+    def test_kernel_parameters_become_the_required_tokens_of_the_kernel_params_section(self):
+        config = {'host': {'kernel_params': {'required': ['pci=realloc=off']}}}
+        entries, notes = gen.bkc_overrides({'kernel_parameters': ['iommu=pt']}, 'host_configs_cvs', config)
+        self.assertEqual(entries, {'host.kernel_params.required': ['iommu=pt']})
+        self.assertEqual(notes, [])
 
     def test_gpu_firmware_must_be_a_mapping(self):
         entries, notes = gen.bkc_overrides({'gpu_firmware': '85.1'}, 'host_configs_cvs', HOST)

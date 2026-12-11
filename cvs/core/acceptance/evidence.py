@@ -74,10 +74,25 @@ def _user():
         return str(os.getuid())
 
 
-def describe_environment(manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s):
+def describe_cluster(cluster_file, cluster, target=None):
+    """How the nodes were reached: over SSH from a cluster file, or as steps of a Slurm job."""
+    node_dict = cluster.get('node_dict') if isinstance(cluster.get('node_dict'), dict) else {}
+    file_sha256 = sha256_file(cluster_file) if cluster_file else None
+    if not target:
+        return {'scheduler': 'ssh', 'file_sha256': file_sha256, 'nodes': list(node_dict)}
+    return {
+        'scheduler': target.scheduler,
+        'job_id': target.job_id,
+        'nodes': list(target.nodes),
+        'gpus_per_node': target.job.gpus_per_node,
+        'node_list_sha256': target.job.node_list_sha256(),
+        'file_sha256': file_sha256,
+    }
+
+
+def describe_environment(manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s, target=None):
     """Who ran what, where and when, and the hashes of every input."""
     source = cvs_source()
-    node_dict = cluster.get('node_dict') if isinstance(cluster.get('node_dict'), dict) else {}
     return {
         'cvs_version': get_version().splitlines(),
         'cvs_source': source,
@@ -88,7 +103,7 @@ def describe_environment(manifest, cluster_file, cluster, facts, started_at, fin
         'started_at': started_at,
         'finished_at': finished_at,
         'duration_s': duration_s,
-        'cluster': {'file_sha256': sha256_file(cluster_file), 'nodes': list(node_dict)},
+        'cluster': describe_cluster(cluster_file, cluster, target),
         'manifest_sha256': manifest.sha256,
         'facts_sha256': sha256_file(facts.path),
         'reference_node': {key: facts.data.get(key) for key in REFERENCE_FACTS},
@@ -138,10 +153,10 @@ def bkc_comparison(bkc, facts_data):
     return rows
 
 
-def collect_evidence(manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s):
+def collect_evidence(manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s, target=None):
     return {
         'test_environment': describe_environment(
-            manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s
+            manifest, cluster_file, cluster, facts, started_at, finished_at, duration_s, target
         ),
         'node_inventory': [],
         'bkc_comparison': bkc_comparison(manifest.bkc, facts.data),

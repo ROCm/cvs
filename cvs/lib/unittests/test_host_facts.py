@@ -456,5 +456,25 @@ class TestParsers(unittest.TestCase):
         self.assertFalse(host_facts.has_probe('image'))
 
 
+class TestLocalHandle(unittest.TestCase):
+    def test_output_is_keyed_by_node_stdout_then_stderr(self):
+        handle = host_facts.LocalHandle('n1')
+        self.assertEqual(handle.exec("printf 'a\\tb\\n'; echo err >&2", timeout=10), {'n1': 'a   b\nerr\n'})
+
+    def test_failure_and_detailed(self):
+        handle = host_facts.LocalHandle('n1')
+        self.assertEqual(
+            handle.exec('echo no; exit 3', timeout=10, detailed=True), {'n1': {'output': 'no\n', 'exit_code': 3}}
+        )
+
+    def test_timeout_is_marked_as_over_ssh(self):
+        out = host_facts.LocalHandle('n1').exec('echo started; sleep 5', timeout=0.5)['n1']
+        self.assertIn('ABORT: Timeout Error in Host: n1', out)
+
+    def test_a_reader_runs_probes_through_it(self):
+        reader = host_facts.FactReader(host_facts.LocalHandle('n1'), 'n1')
+        self.assertEqual(reader.run('echo 6.4.1'), '6.4.1\n')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,7 @@
 {
   "_comment": "DeepSeek-R1-0528 thresholds for MI35X SGLang single, distributed and disaggregated runs. The distributed cells copy the matching single-node bars. ISL=1024 OSL=1024 concurrency sweep: 4,8,16,32,64,128,256. Other ISL/OSL at CONC=64. The accuracy.custom_eval NIAH bar (niah_isl131072_osl1024) runs only for a disaggregated config whose accuracy.custom_eval lists an entry with that id; no shipped config does.",
+  "_comment_kind": "min is a floor, max a ceiling, info records only; _ms metrics take max.",
+  "_comment_units": "_ms is milliseconds, output_throughput tokens per second, mfu and success_rate fractions.",
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=4": {
     "output_throughput": {
       "kind": "min",
@@ -23,7 +25,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=8": {
@@ -49,7 +51,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16": {
@@ -75,7 +77,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=32": {
@@ -101,7 +103,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {
@@ -127,7 +129,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128": {
@@ -153,7 +155,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256": {
@@ -179,7 +181,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.02
+      "value": 0.001103
     }
   },
   "ISL=8192,OSL=1024,TP=8,PP=1,CONC=64": {
@@ -205,7 +207,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.05
+      "value": 0.002757
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=4": {
@@ -231,7 +233,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=8": {
@@ -257,7 +259,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=16": {
@@ -283,7 +285,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=32": {
@@ -309,7 +311,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=64": {
@@ -335,7 +337,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
@@ -361,7 +363,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=256": {
@@ -387,7 +389,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.02
+      "value": 0.001103
     }
   },
   "ISL=8192,OSL=1024,TP=8,PP=2,CONC=64": {
@@ -413,7 +415,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.05
+      "value": 0.002757
     }
   },
   "accuracy": {

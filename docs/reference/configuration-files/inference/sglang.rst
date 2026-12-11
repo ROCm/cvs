@@ -220,7 +220,7 @@ Example: single-node template
                     "shm_size": "128G",
                     "volumes": [
                         "/home/{user-id}:/home/{user-id}",
-                        "/mnt/dtni/models:/root/models"
+                        "/data/models:/root/models"
                     ],
                     "devices": [ "/dev/dri", "/dev/kfd" ]
                 }
@@ -308,9 +308,9 @@ The suite takes the first ``nnodes`` hosts from ``cluster.json``. Rank 0 is the 
    * - Parameter
      - Description
    * - ``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``
-     - NCCL InfiniBand/RoCE device list and GID index (``container.env``).
+     - RDMA device names as ``ibv_devinfo -l`` lists them, present on every node, and the GID table row every selected NIC uses; on RoCE, the ``RoCE v2`` row (``container.env``).
    * - ``NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``
-     - Ethernet interfaces for socket/Gloo fallback. ``GLOO_TCP_IFNAME`` is exported from ``GLOO_SOCKET_IFNAME``.
+     - The network interface NCCL bootstraps over and PyTorch's Gloo process group uses; the other nodes must reach its address. ``GLOO_TCP_IFNAME`` is exported from ``GLOO_SOCKET_IFNAME``.
    * - ``SGLANG_HACK_FLASHMLA_BACKEND``
      - Set to ``triton`` in the DeepSeek-V4-Flash templates (``container.env``). CVS passes it to the container unchanged.
    * - ``HSA_FORCE_FINE_GRAIN_PCIE``

@@ -107,7 +107,7 @@ A vLLM configuration file has these top-level keys:
      - Description
    * - ``enforce_thresholds``
      - no (default ``true``)
-     - When ``false``, or without ``threshold_json``, metrics record and no threshold spec is asserted. Packaged Llama files set ``false``.
+     - When ``false``, or without ``threshold_json``, metrics record and no threshold spec is asserted. Packaged files set ``false`` until their thresholds are calibrated, except the MI4xx DeepSeek V4 Flash file.
    * - ``threshold_json``
      - no
      - Path to the threshold file. See :ref:`vllm-threshold-file`.
@@ -180,7 +180,7 @@ Values are resolved in three passes, so later forms can reference earlier ones:
 
     {
       "paths": {
-        "shared_fs": "/mnt/dtni/{user-id}",
+        "shared_fs": "/home/{user-id}",
         "models_dir": "{shared_fs}/models",
         "log_dir": "{shared_fs}/LOGS",
         "hf_token_file": "{shared_fs}/.cache/huggingface/token"
@@ -328,9 +328,8 @@ Multinode prerequisites
 Beyond the validation rules, a multinode run needs:
 
 - ``server_params.master_port`` — default ``29501``; CVS derives the head address from the cluster.
-- ``container.env.NCCL_IB_HCA`` — the comma-separated RDMA HCA names available on every node. The packaged MI3xx configurations set ``rdma0`` through ``rdma7``.
-- ``container.env.NCCL_SOCKET_IFNAME`` — the Linux netdev associated with the selected RNICs.
-- ``container.env.GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — generally the frontend/control-plane interface.
+- ``container.env.NCCL_IB_HCA`` — comma-separated RDMA device names as ``ibv_devinfo -l`` lists them, not network interface names, present on every node. The packaged multi-host files ship ``rdma0`` through ``rdma7`` as an example; replace it with your cluster's own names.
+- ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — the network interface (``ip -br addr``) that NCCL bootstraps over and PyTorch's Gloo and TensorPipe use. The other nodes must reach its address, and it has the same name on every node. Set all three together.
 - ``container.env.NCCL_IB_GID_INDEX`` — the index for the intended RoCE/IB fabric. Use ``show_gids`` inside the container and choose an entry available on every selected HCA and node. If that command is unavailable, inspect ``ibv_devinfo -v`` and ``/sys/class/infiniband/<hca>/ports/<port>/gid_attrs/``.
 
 With wide-EP on, ``test_discover_topology`` also runs on one host and checks GPUs. It counts them with ``torch.cuda.device_count()`` in the container. Each node must have ``tp`` divided by the host count, so a 16-GPU run on two hosts needs 8 per host. A short node fails with the count it saw.
@@ -751,34 +750,9 @@ single-node file sets no ``container.env``. The legacy top-level
 configurations that omit their corresponding container environment variables.
 Put other static ROCm, NCCL, and vLLM exports in ``container.env``.
 
-Packaged ``container.env`` AITER settings differ by recipe. The commit id
-``4bdc8a788`` appears only as documentation context; it is not stored in the
-JSON. Follow the env block of the file you copied. Current files that set
-AITER-related variables:
-
-- DeepSeek V4 Flash, DeepSeek V4 Pro, GLM 5.1 FP8, and GLM 5.2 FP8 single-node
-  files set ``VLLM_ROCM_USE_AITER=1``, ``VLLM_ROCM_USE_AITER_MHA=0``, and
-  ``GPU_ARCHS=gfx942``. Their distributed twins, and GLM 5.1 BF16 distributed,
-  add ``VLLM_ROCM_USE_AITER_FP4BMM=0``.
-- Mistral Large 3 FP8 distributed sets ``VLLM_ROCM_USE_AITER=1``,
-  ``VLLM_ROCM_USE_AITER_MHA=0``, and ``GPU_ARCHS=gfx942``.
-- DeepSeek R1 0528 FP8 distributed sets ``VLLM_ROCM_USE_AITER=1`` and disables
-  ``VLLM_ROCM_USE_AITER_MHA``, ``VLLM_ROCM_USE_AITER_MLA``, and
-  ``VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS``, with ``GPU_ARCHS=gfx942``.
-- Kimi K2.5 sets ``VLLM_ROCM_USE_AITER=1`` and disables
-  ``VLLM_ROCM_USE_AITER_MHA``, ``VLLM_ROCM_USE_AITER_FP4BMM``,
-  ``VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS``, and
-  ``VLLM_ROCM_USE_AITER_MLA``. The distributed file also sets ``GPU_ARCHS=gfx942``.
-- Kimi K2.6 and Kimi K2.7 Code distributed set ``VLLM_ROCM_USE_AITER=0`` and
-  disable the same four feature variables, with ``GPU_ARCHS=gfx942``.
-- DeepSeek R1 0528 MXFP4 distributed and Qwen3.5 397B MXFP4 distributed set
-  only ``VLLM_ROCM_USE_AITER_FP4BMM=0``.
-- The MI455X DeepSeek V4 Flash single file sets ``VLLM_ROCM_USE_AITER=1`` and
-  ``AITER_JIT_DIR``.
-
-Llama 3.3 70B and the other packaged recipes that do not appear above set no
-AITER variables. Do not copy an AITER block from another recipe without
-checking the image you actually run.
+Packaged ``container.env`` AITER settings differ by recipe. Follow the
+``container.env`` block of the file you copied, and do not copy AITER settings
+between recipes without checking the image you run.
 
 .. _vllm-params:
 
