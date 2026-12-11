@@ -11,7 +11,8 @@ The template names every fact and its directive. --template names an existing on
 ships ``detected_config_template.json``), or a path with no file, where a new template
 is written: built from the placeholders in every installed config, or with --config_file
 from that one config only (cvs/lib/detected_config_template.py). Without --cluster_file
-the run stops there. The output,
+the run stops there; with --local it reads the node it runs on instead of one over SSH, so it
+can run as a job step on every node of an allocation. The output,
 ``detected_config_inputs.json``, is keyed by fact name and is the input that fills the
 placeholders of the shipped suite configs.
 '''
@@ -21,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import socket
 import sys
 from datetime import datetime, timezone
 from importlib import resources
@@ -28,6 +30,7 @@ from importlib import resources
 from cvs.cli_plugins.config_files import filter_roots, find_config_roots
 from cvs.cli_plugins.generate_plugin import GeneratorPlugin
 from cvs.core.orchestrators.factory import OrchestratorConfig, OrchestratorFactory
+from cvs.core.scheduler import get_backend, is_managed_compute, scheduler_hosts
 from cvs.lib import detected_config_template, host_facts
 from cvs.lib.detected_config_template import DETECT, DETECT_AMBIGUOUS, MEASURED_ONLY
 from cvs.lib.globals import log, set_log_level
@@ -326,6 +329,52 @@ def detect_from_cluster(cluster, cluster_bytes, template, golden_node=None):
     return {'_provenance': provenance(node, source, verified, cluster_bytes), **detected}, report
 
 
+def local_node():
+    """This node's name: the scheduler's name for it in a job step, else the hostname."""
+    if is_managed_compute():
+        name = get_backend().node_name()
+        if name:
+            return name
+    return socket.gethostname()
+
+
+def local_address(node):
+    """The address ``node``'s name resolves to, which picks its front-end interface."""
+    try:
+        return socket.gethostbyname(node)
+    except OSError:
+        return node
+
+
+def local_provenance(node, hosts):
+    """Provenance of a local reading; in a job step it also names the job and hashes its node list."""
+    prov = {
+        'source_node': node,
+        'source': 'local',
+        'verified': False,
+        'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
+    if is_managed_compute():
+        backend = get_backend()
+        prov['scheduler'] = backend.name
+        prov['job_id'] = backend.job_id()
+        prov['node_list_sha256'] = hashlib.sha256('\n'.join(hosts).encode('utf-8')).hexdigest()
+    return prov
+
+
+def detect_local(template):
+    """Read the node this process runs on and return ``(node, output, report)``.
+
+    The facts the cluster file answers in SSH mode come from the job's node list in a job step,
+    with its first node as the head node, as a managed cvs run orders them.
+    """
+    node = local_node()
+    hosts = scheduler_hosts() if is_managed_compute() else [node]
+    reader = host_facts.FactReader(host_facts.LocalHandle(node), node, node_address=local_address(node))
+    detected, report = build_detected_config(template, node_lookup(reader, {'node_dict': {host: {} for host in hosts}}))
+    return node, {'_provenance': local_provenance(node, hosts), **detected}, report
+
+
 def write_output(path, output, new_file=False):
     """Write ``output`` as JSON; with ``new_file``, refuse a file that already exists, even one that just appeared."""
     text = json.dumps(output, indent=2) + '\n'
@@ -340,7 +389,8 @@ def write_output(path, output, new_file=False):
 
 def print_summary(output_path, output, report):
     prov = output['_provenance']
-    kind = 'golden node' if prov['verified'] else 'head node fallback, unverified'
+    local = prov.get('source') == 'local'
+    kind = 'this node' if local else 'golden node' if prov['verified'] else 'head node fallback, unverified'
     print(f'Wrote {output_path} from {prov["source_node"]} ({kind})')
     print(
         f'  detected: {len(report.detected)}  ambiguous: {len(report.ambiguous)}  '
@@ -357,7 +407,7 @@ def print_summary(output_path, output, report):
     for key, error in report.errors.items():
         if key not in report.unavailable:
             print(f'  Read error for {key}: {error}')
-    if not prov['verified']:
+    if not prov['verified'] and not local:
         print('  WARNING: no --golden_node given; every node will be compared with this unvetted node.')
 
 
@@ -413,11 +463,25 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
             'so it holds only the facts that config needs. Used only when --template names a path with no file',
         )
         parser.add_argument('-o', '--output', default=DEFAULT_OUTPUT, help=f'Output file (default: ./{DEFAULT_OUTPUT})')
+        parser.add_argument(
+            '--local',
+            action='store_true',
+            help='Read the facts on the node this runs on, not over SSH: for a job step with one task per node. '
+            'Needs an existing --template; takes no --cluster_file or --golden_node',
+        )
+        parser.add_argument(
+            '--output_dir',
+            metavar='DIR',
+            help='With --local, write DIR/<node>.json instead of -o, so every node of a job step writes its own file',
+        )
         parser.add_argument('--verbose', '-v', action='store_true', help='Show SSH and command logging')
         return parser
 
     def generate(self, args):
         configure_logging(args.verbose)
+        if args.local or args.output_dir:
+            self.generate_local(args)
+            return
         try:
             if args.config_file:
                 read_json_object(args.config_file, 'Config file')
@@ -435,6 +499,32 @@ class DetectedConfigJsonGenerator(GeneratorPlugin):
             print(f'ERROR: {exc}', file=sys.stderr)
             sys.exit(1)
         print_summary(args.output, output, report)
+
+    @staticmethod
+    def generate_local(args):
+        try:
+            if not args.local:
+                raise DetectionError('--output_dir needs --local')
+            for flag, value in (('--cluster_file', args.cluster_file), ('--golden_node', args.golden_node)):
+                if value:
+                    raise DetectionError(f'{flag} does not go with --local, which reads the node it runs on')
+            if args.config_file or not os.path.isfile(args.template):
+                raise DetectionError(
+                    '--local needs --template to name an existing template, because every node of a step reads it; '
+                    'write one first with --template alone'
+                )
+            template, _ = read_json_object(args.template, 'Template')
+            node, output, report = detect_local(template)
+            path = args.output
+            if args.output_dir:
+                os.makedirs(args.output_dir, exist_ok=True)
+                path = os.path.join(args.output_dir, f'{node}.json')
+            check_output_path(path, args.template)
+            write_output(path, output)
+        except DetectionError as exc:
+            print(f'ERROR: {exc}', file=sys.stderr)
+            sys.exit(1)
+        print_summary(path, output, report)
 
     @staticmethod
     def write_template_only(args):

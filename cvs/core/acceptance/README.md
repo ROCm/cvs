@@ -12,8 +12,7 @@ CVS ships one manifest per guide. This release ships the AMD Instinct Customer A
 
 ## Before you begin
 
-- A cluster file for the nodes, as for `cvs run`.
-- Passwordless SSH from the machine running `cvs` to the nodes.
+- A cluster file for the nodes, as for `cvs run`, and passwordless SSH from the machine running `cvs` to the nodes. On a cluster reachable only through Slurm or SPUR, a job instead (see [Run on a Slurm or SPUR cluster](#run-on-a-slurm-or-spur-cluster)).
 - A node you trust to be configured correctly, passed as `--golden_node`. Its readings fill the configs, and every node is compared with them.
 
 ## Copy the manifest
@@ -74,6 +73,49 @@ Run the same command without `--dry_run`. The run can take many hours, so start 
 
 Each suite runs only the tests its enabled requirements name, plus the setup and report tests it needs (for example the RCCL firewall and host-information tests, or the preflight report); a requirement that names `*` runs the whole suite, and the training, inference and benchmark suites always run whole, because their checks read the workload run earlier in the suite. A test name selects that test with all its cases, `name[case]` selects one case, and a test in a class is named `TestClass::test_name`; names are matched exactly, and the older preflight names are understood as `cvs run` understands them. A test that needs another one's results brings it in (for example Node Smoke Tier 2 brings Tier 1). `PYTEST_ADDOPTS` is not passed to these runs. Before anything is installed, the run, and the dry run, collect each suite with your generated config and stop if a test a requirement names is not found.
 
+## Run on a Slurm or SPUR cluster
+
+When the nodes are reachable only through Slurm, allocate them first and pass the job ID. `cvs accept` runs on a Slurm submit host, never as a job step, and starts every node-side action as a step of that job, one at a time: fact detection, each installer and each suite. Everything else (the manifest, the configs, the unresolved gate, the collect-only check, judging, the summary and the report) runs on the submit host.
+
+```bash
+salloc -N 2 --ntasks-per-node 1 --gpus-per-node 8 --exclusive -t 24:00:00 --no-shell   # job 1234
+export CVS_PREVIEW=1
+cvs accept --manifest /shared/$USER/acc/mi325x_acceptance_manifest.json \
+  --workspace /shared/$USER/acc --job_id 1234 --dry_run
+cvs accept --manifest /shared/$USER/acc/mi325x_acceptance_manifest.json \
+  --workspace /shared/$USER/acc --job_id 1234
+```
+
+It can also run inside the job's own `salloc` shell or batch script; `--job_id` must then be that job. On a site whose `salloc` shell is itself a step (`use_interactive_step`), `cvs accept` refuses it: allocate with `salloc --no-shell` and run it on the submit host. Each step is
+
+```
+srun --jobid=1234 --overlap --nodes=N --ntasks=N --nodelist=<the job's nodes> --ntasks-per-node=1 --mpi=none \
+  --job-name=cvs-accept:<attempt token>:<run> [--gpus-per-node=G]
+```
+
+with the Slurm and `srun` options of the shell removed from its environment (the controller settings `SLURM_CONF`, `SLURM_CONF_SERVER` and `SLURM_CLUSTERS` stay), so nothing else shapes the step. The token keeps the step names of two attempts in one job apart. Inside each step `cvs run` runs as on any managed run: rank 0 runs pytest, the other nodes host agents.
+
+- **Before anything runs** the job must be `RUNNING` and yours. A `--cluster_file` is optional and may name only nodes of the job; it is copied into the attempt folder for the suite steps, and the collect-only check always uses every node of the job; `--golden_node` must be a node of the job (default: its first node, recorded as unverified). One step on every node checks that it sees the attempt folder and runs the same `cvs` as the submit host, so the workspace must be on storage every node mounts at the same path, and CVS must be installed there too.
+- **Facts** are read on every node with `cvs generate detected_config_json --local` into `<attempt>/facts/<node>.json`; the golden node's file is used. A saved facts file is reused only when it was read on the same nodes.
+- **Time.** The job's time limit covers the whole attempt. The dry run prints the time left next to the guide's minimum run times of the planned suites, and warns when the job looks too short; those are the guide's minimums, not what CVS takes. After every step the job is read again; if it has ended, or now runs on other nodes, the remaining runs are not run, and the summary is still written.
+- **Ctrl-C** cancels the running step (`scancel <job>.<step>`), never the job. Keep the submit-host session alive (`tmux` or `screen`): a step ends with its `srun`.
+- The summary records the job in `evidence.test_environment.cluster` (scheduler, job ID, nodes, GPUs per node) and each run's step name.
+
+### SPUR
+
+> **NOTE: SPUR support has not been run on a SPUR cluster yet.** It follows what CVS knows of SPUR from its managed `cvs run` support and is covered by unit tests only, so `--job_id` on SPUR may not work as described here. Run a dry run first, and report what you find.
+
+On SPUR, start `cvs accept` from the allocation's own shell or batch script, where `SPUR_JOB_ID` is set; `--job_id` must be that allocation. Attaching to an allocation from outside it is not supported. Each step is
+
+```
+spur run --overlap -N N -n N --ntasks-per-node 1 --mpi=none [--gpus-per-node G]
+```
+
+- The nodes come from `SPUR_NODES`, and GPUs per node from `SPUR_GPUS_PER_NODE` or `SLURM_GPUS_PER_NODE`; allocate with `--gpus-per-node`, or the steps request no GPUs (the run warns).
+- SPUR 0.11 ignores `--nodelist` on steps, so every step uses the whole allocation. Its steps are unnamed: Ctrl-C stops the running step through `spur run`, and the allocation keeps running.
+- The allocation is not read again after a step and its time left is not known, so the dry run shows no time check and a step that cannot start fails its suite.
+- The node check, facts as a step, the collect-only check and the summary work as on Slurm, with `"scheduler": "spur"`.
+
 ## Read the results
 
 Every run creates a new folder in the workspace, `accept-<timestamp>`, so an earlier attempt is never overwritten. It holds:
@@ -104,4 +146,4 @@ Answering a field that ships as a placeholder never changes the label. Requireme
 
 The summary also records the CVS version, the hashes of the manifest, cluster file and facts, the golden node's software, and each BKC value against the golden node's reading.
 
-`cvs accept` exits `0` when the run passes, `1` when it does not, `2` when it stopped before any suite ran, and `130` when it was interrupted. It runs over SSH; it does not run inside a Slurm or SPUR job step.
+`cvs accept` exits `0` when the run passes, `1` when it does not, `2` when it stopped before any suite ran, and `130` when it was interrupted. It runs over SSH, or with `--job_id` as steps of a Slurm job; it does not run inside a job step itself.

@@ -1,15 +1,11 @@
 import unittest
 
 from cvs.lib.training.pytorch_vision.utils.metrics import (
-    compute_scaling_efficiency,
     ARTIFACT_METRICS,
-    codecarbon_tracking_active,
     gradient_accumulation_overhead_pct,
     loss_decreased,
-    parse_codecarbon_metrics,
     required_metrics_for_run,
     series_relative_delta_pct,
-    throughput_overhead_pct,
     tier_metric_specs,
     to_training_metrics,
     unproducible_metrics,
@@ -123,14 +119,6 @@ class TestTrainingMetrics(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "step 1"):
             series_relative_delta_pct([(1, 0.0)], [(1, 1.0)])
 
-    def test_throughput_overhead_uses_time_per_image(self):
-        self.assertAlmostEqual(throughput_overhead_pct(1000.0, 800.0), 25.0)
-        self.assertAlmostEqual(throughput_overhead_pct(1000.0, 1250.0), -20.0)
-
-    def test_throughput_overhead_rejects_bad_candidate(self):
-        with self.assertRaisesRegex(ValueError, "candidate"):
-            throughput_overhead_pct(1000.0, 0.0)
-
     def test_loss_curve_decreases(self):
         self.assertTrue(loss_decreased([5.0, 4.5, 4.0]))
 
@@ -220,63 +208,6 @@ class TestTrainingMetrics(unittest.TestCase):
         with self.assertRaises(TypeError):
             required_metrics_for_run("smoke", "rocal")
 
-    def test_codecarbon_detection_and_parsing(self):
-        payload = {
-            "version": "3.2.4",
-            "tracker": "amdsmi",
-            "gpu_count": 8,
-            "active": True,
-            "emissions_kg_co2eq": 0.25,
-            "energy_kwh": 1.5,
-        }
-        self.assertTrue(codecarbon_tracking_active(payload, 8))
-        self.assertEqual(
-            parse_codecarbon_metrics(payload, 8)["training.codecarbon_tracking_active"],
-            1.0,
-        )
-        self.assertEqual(parse_codecarbon_metrics(payload, 8)["training.energy_kwh"], 1.5)
-
-    def test_codecarbon_never_maps_unavailable_to_zero(self):
-        with self.assertRaisesRegex(ValueError, "unavailable"):
-            parse_codecarbon_metrics({"active": False, "reason": "no AMDSMI"}, 8)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class TestScalingEfficiency(unittest.TestCase):
-    """P1 scorecard row: efficiency % = throughput_N / ((N/ref_N) * throughput_ref)."""
-
-    def test_perfectly_linear_scaling_is_100_pct(self):
-        self.assertAlmostEqual(compute_scaling_efficiency(20000.0, 2, 10000.0, 1), 100.0)
-
-    def test_sublinear_scaling_reports_below_100(self):
-        self.assertAlmostEqual(compute_scaling_efficiency(18000.0, 2, 10000.0, 1), 90.0)
-
-    def test_superlinear_scaling_reports_above_100(self):
-        self.assertAlmostEqual(compute_scaling_efficiency(21000.0, 2, 10000.0, 1), 105.0)
-
-    def test_honours_a_multi_node_reference(self):
-        """A 2-node reference scaled to 4 nodes must not be treated as 1-node."""
-        self.assertAlmostEqual(compute_scaling_efficiency(40000.0, 4, 20000.0, 2), 100.0)
-
-    def test_single_node_against_itself_is_100_pct(self):
-        self.assertAlmostEqual(compute_scaling_efficiency(10000.0, 1, 10000.0, 1), 100.0)
-
-    def test_uncalibrated_baseline_is_record_only(self):
-        """A zero baseline must report nothing rather than divide by zero or
-        invent a number that could then be gated on."""
-        self.assertIsNone(compute_scaling_efficiency(20000.0, 2, 0.0, 1))
-
-    def test_missing_throughput_is_record_only(self):
-        self.assertIsNone(compute_scaling_efficiency(None, 2, 10000.0, 1))
-        self.assertIsNone(compute_scaling_efficiency(0.0, 2, 10000.0, 1))
-
-    def test_missing_node_counts_are_record_only(self):
-        self.assertIsNone(compute_scaling_efficiency(20000.0, 0, 10000.0, 1))
-        self.assertIsNone(compute_scaling_efficiency(20000.0, 2, 10000.0, 0))
-
 
 class TestTierMetricSpecs(unittest.TestCase):
     CELL = {
@@ -301,3 +232,7 @@ class TestTierMetricSpecs(unittest.TestCase):
         self.assertNotIn("training.mfu_pct", tier_metric_specs(self.CELL, "throughput"))
         self.assertEqual(tier_metric_specs(None, "throughput"), {})
         self.assertEqual(tier_metric_specs(self.CELL, "nope"), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

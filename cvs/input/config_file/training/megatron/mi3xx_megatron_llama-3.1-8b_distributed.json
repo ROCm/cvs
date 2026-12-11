@@ -4,13 +4,13 @@
   "gpu_name": "<changeme>",
   "enforce_thresholds": true,
   "gpus_per_node": 8,
-  "threshold_json": "<changeme>",
+  "threshold_json": "mi325x_megatron_llama-3.1-8b_distributed_threshold.json <changeme>",
   "paths": {
     "hf_token_file": "/home/{user-id}/.hf_token",
     "log_dir": "/home/{user-id}/LOGS/megatron",
     "scripts_dir": "/home/{user-id}/SCRIPTS/megatron",
     "data_cache_dir": "/home/{user-id}/cache",
-    "rocm_dir": ""
+    "rocm_dir": "<changeme>"
   },
   "container": {
     "lifetime": "per_run",

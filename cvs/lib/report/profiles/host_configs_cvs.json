@@ -31,9 +31,12 @@
       "dmesg_reset",
       "ifoe_fw",
       "ifoe_kmod",
+      "gpu_idle_state",
       "host_kernel_params",
       "host_os_tuning",
-      "host_persistent_env"
+      "host_persistent_env",
+      "host_inventory",
+      "host_platform_extras"
     ]
   }
 }

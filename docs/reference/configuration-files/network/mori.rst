@@ -128,7 +128,7 @@ The MORI config's ``container`` object is deep-merged over the cluster file's ``
      - Extra ``host:container`` mounts, appended after ``/home/<user running cvs>/.ssh:/host_ssh``. The Broadcom Thor2 entries, labeled by ``_comment_bnxt_mount``, mount the host ``libbnxt_re-rdmav34.so`` and ``libibverbs.so.1`` read-only so the provider runs with the libibverbs it was built for. Delete them when the nodes have no Thor2 library. ``docker run`` fails when a listed host path is missing.
    * - ``env``
      - See the sample
-     - Exported on every benchmark command. This is separate from ``container.env``. ``MORI_RDMA_DEVICES`` is the device list checked in ``ibv_devinfo``. ``LD_LIBRARY_PATH`` can append ``$LD_LIBRARY_PATH``. ``NCCL_SOCKET_IFNAME`` and ``GLOO_SOCKET_IFNAME`` are exported the same way.
+     - Exported on every benchmark command; separate from ``container.env``. ``MORI_RDMA_DEVICES`` is required: comma-separated RDMA device names, no spaces. Each name must appear in ``ibv_devinfo`` output on every node; the match ignores case and accepts part of a name, so ``rdma1`` also matches ``rdma10``. These are verbs device names such as ``rdma0``, ``mlx5_0`` or ``bnxt_re0``, not network interface names; ``ibv_devinfo -l`` lists them. ``GLOO_SOCKET_IFNAME`` and ``NCCL_SOCKET_IFNAME`` name the network interface PyTorch distributed uses between the two I/O hosts, such as ``ens3``. Pick one whose address the other I/O host can reach (``ip -br addr``); it must have the same name on both hosts. ``LD_LIBRARY_PATH`` points at the image's torch libraries; change the ``python3.12`` path to match your image.
    * - ``mori_dir``
      - ``/home/{user-id}/INSTALL/mori``
      - Where ``install_mori`` builds MoRI, and the benchmarks' working directory. I/O runs ``<mori_dir>/tests/python/io/benchmark.py``. IBGDA and the put binaries run under ``<mori_dir>/build/examples/``. Benchmarks import ``mori`` from ``<mori_dir>/site`` first. Required.
@@ -143,7 +143,7 @@ The MORI config's ``container`` object is deep-merged over the cluster file's ``
      - Lets ``install_mori`` apt-install missing build packages inside the container, or on bare metal with passwordless sudo. Never in a Slurm or SPUR job step. Default ``true``. The string forms ``"True"`` and ``"False"`` are accepted.
    * - ``master_addr``
      - ``<changeme>``
-     - Torchrun node rank 0 and the I/O initiator. It must be one of the cluster hosts. Omitted, the cluster head node is used. The I/O tests run on this host and the host after it in the cluster file, wrapping to the first.
+     - A ``node_dict`` key from the cluster file, written exactly as there. It is torchrun node rank 0 and the I/O initiator, and the other I/O host must reach it on ``master_port``. Omitted, the cluster head node is used. The I/O tests run on this host and the host after it in the cluster file, wrapping to the first.
    * - ``master_port``
      - ``1234``
      - Torchrun rendezvous port. Required.
@@ -161,7 +161,6 @@ Shipped keys the checker does not read
 =======================================
 
 - ``no_of_nodes`` is in the shipped file and is not read. The node list is the cluster file.
-- ``gpu_name`` is not used as a threshold or a device filter.
 - ``_example_options_orchestrator``, ``_example_env``, and the ``_comment_*`` keys are not applied.
 - There is no ``nic_type``, ``oob_port``, ``mori_device_list``, ``torchlib_dir``, or ``container_config`` key. Devices are ``env.MORI_RDMA_DEVICES``. The out-of-band interface is whatever you export in ``env``.
 
@@ -232,7 +231,7 @@ Current behavior
 
 - Concurrent put and put-immediate accept ``test done!`` and do not check the payload. The signal-thread binary looks for ``PASSED``.
 - ``test_cleanup_stale_containers`` always skips. A ``per_run`` launch removes a same-named container itself.
-- ``test_verify_dmesg`` scans host dmesg from orchestrator creation to the end of that test (second resolution, closed window) with ``verify_dmesg_for_errors``. The test skips only when ``orch.sudo_prefix()`` is empty (taken from the head node's ``sudo -n true`` probe).
-- A Docker launch also applies orchestrator defaults: ``privileged`` true, ``network`` ``host``, ``ipc`` ``host``, capabilities ``SYS_PTRACE``, ``IPC_LOCK``, and ``SYS_ADMIN``, group ``video``, ulimit ``memlock=-1``, security options ``seccomp=unconfined`` and ``apparmor=unconfined``, and container environment ``GPUS=8`` and ``MULTINODE=true``. ``container.runtime.args.network``, ``ipc``, and ``privileged`` replace those three. ``cap_add``, ``security_opt``, ``group_add``, and ``ulimit`` are appended to the defaults. ``container.env`` updates the container environment. The top-level ``env`` object is only the benchmark command prefix.
+- ``test_verify_dmesg`` scans host dmesg from orchestrator creation to the end of that test (second resolution, closed window) with ``verify_dmesg_for_errors``. The test skips when the head node has no passwordless sudo.
+- A Docker launch also applies the container orchestrator's defaults; see :doc:`/reference/cluster/cluster-file`. The top-level ``env`` object is only the benchmark command prefix; ``container.env`` sets the container environment.
 - A failed container launch sets the rest of the benchmark tests to skip (``mori container launch failed``). ``test_teardown`` still runs.
 - I/O waits up to 600 seconds for ``MORI_IO_EXIT_CODE=`` on every host, then kills leftover ``benchmark.py`` and torchrun processes.

@@ -907,14 +907,35 @@ class TestHostReadinessRecords(unittest.TestCase):
 
     def test_the_checks_follow_the_documented_column_order(self):
         self.assertEqual(
-            host_configs_rundeck.CHECK_IDS[-3:],
-            ('host_kernel_params', 'host_os_tuning', 'host_persistent_env'),
+            host_configs_rundeck.CHECK_IDS[-6:],
+            (
+                'gpu_idle_state',
+                'host_kernel_params',
+                'host_os_tuning',
+                'host_persistent_env',
+                'host_inventory',
+                'host_platform_extras',
+            ),
         )
 
     def test_clean_pass(self):
         records = host_configs_rundeck.eval_host_readiness('host_os_tuning', {'n1': self._result()})
         self.assertEqual(records['n1']['status'], 'pass')
         self.assertEqual((records['n1']['items_summary'], records['n1']['items']), ('', []))
+
+    def test_a_note_is_the_line_of_a_pass_without_a_warning(self):
+        records = host_configs_rundeck.eval_host_readiness('host_inventory', {'n1': self._result()}, '/run/inv')
+        self.assertEqual(records['n1']['items_summary'], '/run/inv')
+
+    def test_a_warning_wins_over_the_note_and_a_failure_ignores_it(self):
+        warned = host_configs_rundeck.eval_host_readiness(
+            'host_inventory', {'n1': self._result(warnings=['w'])}, '/run/inv'
+        )
+        self.assertEqual(warned['n1']['items_summary'], 'warning: w')
+        failed = host_configs_rundeck.eval_host_readiness(
+            'host_inventory', {'n1': self._result('FAIL', errors=['e'])}, '/run/inv'
+        )
+        self.assertEqual(failed['n1']['items_summary'], 'e')
 
     def test_a_warning_keeps_the_pass_status_and_is_the_line(self):
         result = self._result(warnings=['first', 'second'])

@@ -73,6 +73,23 @@
        "ifoe_kmod_version": "",
        "_example_ifoe_kmod_version": "1.0.0",
         "_comment_ifoe_kmod_version": "Expected 'ifoe' kernel module version from 'modinfo ifoe'. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record and report the detected version (passes when it is a well-formed version). Set a value to require an exact match.",
+       "idle_state":
+       {
+           "_comment": "GPU idle state check (test_gpu_idle_state). Remove this section or set enabled to false to skip that test. on_mismatch is fail or warn, as for kernel_params. It reads amd-smi only and starts no workload.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "samples": 3,
+           "interval_sec": 2,
+           "gfx_util_max_pct": 5,
+           "mem_util_max_pct": 5,
+           "vram_used_max_pct": 5,
+           "_comment_gfx_util_max_pct": "Utilization and VRAM limits apply to the lowest of the samples, so a telemetry daemon blipping to 1-2% does not fail a node.",
+           "temp_max_c": {"hotspot": 85, "mem": 85, "edge": 85},
+           "_comment_temp_max_c": "The highest sample must be at or under each limit. null on one sensor ignores it; null for the whole object ignores temperature.",
+           "allowed_procs": "gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter",
+           "_comment_allowed_procs": "Comma-separated process names allowed to hold a GPU. Any other GPU process fails the node, which catches a workload paused between two kernels.",
+           "fail_on_gpu_processes": true
+       },
        "kernel_params":
        {
            "_comment": "Host kernel parameter check (test_host_kernel_params). Remove this section or set enabled to false to skip that test. on_mismatch is fail (a gap in required fails the node) or warn (it is recorded as a warning). drift is warn, fail or off and sets how a difference from the other nodes in the cluster is reported.",
@@ -116,6 +133,52 @@
            "_comment_sources": "Files to read. A directory means its *.sh files. The last definition of a name wins.",
            "check_session": true,
            "_comment_check_session": "Also compare the value a remote command sees, which is what a new SSH session gets. It is skipped under SPUR and Slurm, where the job does not go through pam_env."
+       },
+       "inventory":
+       {
+           "_comment": "Host hardware inventory check (test_host_inventory). Remove this section or set enabled to false to skip that test. on_mismatch is fail or warn, and drift is warn, fail or off, as for kernel_params.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "drift": "warn",
+           "default_profile": null,
+           "sku_profiles": [],
+           "_comment_sku_profiles": "Leave empty for the first run: nothing is compared with a profile, nodes of the same hardware are still compared with each other, and host_inventory.json lists the real numbers. Then add one object per hardware type. A node uses the profile that lists it in nodes, else the one whose dmi_product_name matches, else default_profile. With profiles set, drift also compares only the nodes of one profile, in the kernel_params, os_tuning and env tests too.",
+           "_example_sku_profiles": [
+               {
+                   "name": "gpu-node",
+                   "nodes": [],
+                   "dmi_product_name": "",
+                   "cpu_sockets": 2,
+                   "min_cpu_cores": 128,
+                   "dimm_count": 24,
+                   "dimm_size_gb": 64,
+                   "nvme_count": 8,
+                   "nvme_min_size_gb": 3000,
+                   "frontend_nic_count": 1,
+                   "frontend_nic_interfaces": [],
+                   "min_ram_gb": 1500
+               }
+           ],
+           "_example_default_profile": "gpu-node",
+           "export_json": true,
+           "_comment_export_json": "Write host_inventory.json and one <node>.json per node under the run directory."
+       },
+       "platform_extras":
+       {
+           "_comment": "Platform extras check (test_host_platform_extras). Remove this section or set enabled to false to skip that test. on_mismatch is fail or warn, as for kernel_params.",
+           "enabled": true,
+           "on_mismatch": "fail",
+           "large_bar": true,
+           "atomic_ops": true,
+           "_comment_atomic_ops": "Needs passwordless sudo for lspci on every node; a refused sudo fails the node. Set to false to skip.",
+           "cwsr_enable": null,
+           "_comment_cwsr_enable": "The amdgpu cwsr_enable value is always recorded. It is compared only when set to a number.",
+           "limits": {"memlock": "unlimited", "nofile_min": 1048576},
+           "_comment_limits": "Persistent login limits from limits.conf and limits.d. null skips both; null on one field skips that field.",
+           "rdma_modules": ["ib_core", "ib_uverbs", "rdma_ucm", "rdma_cm"],
+           "rocm_lib_deps": {"enabled": false, "max_depth": 2, "timeout_sec": 120},
+           "_comment_rocm_lib_deps": "When enabled, runs ldd on the libraries under rocm_path/lib and fails the node on an unresolved dependency.",
+           "rocm_path": "/opt/rocm"
        }
     }
 

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from cvs.lib.training.pytorch_vision import job as job_module
-from cvs.lib.training.pytorch_vision import stop_run
-from cvs.lib.training.pytorch_vision.job import _BoundedHostHandle, image_ids, PyTorchVisionJob
+from cvs.lib.training.pytorch_common import stop_run
+from cvs.lib.training.pytorch_vision.job import PyTorchVisionJob
 from cvs.lib.training.pytorch_vision.utils.metrics import ARTIFACT_METRICS
 
 
@@ -303,38 +303,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "remove staged PyTorch Vision scripts failed"):
             PyTorchVisionJob(orch, _variant(), "w1").remove_staged_files()
 
-    def test_reads_the_image_id_for_every_host(self):
-        orch = FakeOrchestrator(
-            {
-                "node0": {"exit_code": 0, "output": "sha256:aaa\n"},
-                "node1": {"exit_code": 0, "output": "noise\nsha256:bbb\n"},
-            }
-        )
-        orch.sudo_prefix = lambda: "sudo -n "
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": "sha256:aaa", "node1": "sha256:bbb"})
-        self.assertEqual(orch.commands[-1][0], "sudo -n docker image inspect --format '{{.Id}}' cvs/img:1")
-
-    def test_a_host_that_cannot_report_an_image_id_gets_an_empty_one(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "No such image"}})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_a_bare_string_reply_is_not_an_image_id(self):
-        orch = FakeOrchestrator({"node0": "sha256:aaa\n"})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_a_reply_without_an_exit_code_is_not_an_image_id(self):
-        orch = FakeOrchestrator({"node0": {"output": "sha256:aaa\n"}})
-        orch.sudo_prefix = lambda: ""
-        self.assertEqual(image_ids(orch, "cvs/img:1"), {"node0": ""})
-
-    def test_dmesg_fragment_matches_the_shared_scan_command(self):
-        from cvs.lib import verify_lib
-        from cvs.lib.training.pytorch_vision.job import _DMESG_SCAN
-
-        self.assertIn(_DMESG_SCAN, verify_lib._DMESG_ISO_CMD)
-
     def test_image_trainer_uses_the_container_script(self):
         variant = _variant()
         variant.training.trainer = "image"
@@ -552,21 +520,21 @@ class TestPyTorchVisionJob(unittest.TestCase):
 
     def test_a_distributed_launch_reports_every_node_exit_status(self):
         job, result, commands = self._distributed_launch(
-            {"node0": "rank0 log\nPYTORCH_VISION_EXIT_STATUS=0\n", "node1": "PYTORCH_VISION_EXIT_STATUS=0\n"}
+            {"node0": "rank0 log\nCVS_TRAINING_EXIT_STATUS=0\n", "node1": "CVS_TRAINING_EXIT_STATUS=0\n"}
         )
         self.assertEqual(
             result, {"node0": {"output": "rank0 log\n\n", "exit_code": 0}, "node1": {"output": "\n", "exit_code": 0}}
         )
-        self.assertTrue(all(command.endswith("); echo PYTORCH_VISION_EXIT_STATUS=$?") for command in commands))
+        self.assertTrue(all(command.endswith("); echo CVS_TRAINING_EXIT_STATUS=$?") for command in commands))
         job._require_success(result, "run")
 
     def test_a_distributed_node_that_failed_or_never_reported_fails_the_launch(self):
         job, result, _ = self._distributed_launch(
-            {"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "Traceback\nPYTORCH_VISION_EXIT_STATUS=1\n"}
+            {"node0": "CVS_TRAINING_EXIT_STATUS=0\n", "node1": "Traceback\nCVS_TRAINING_EXIT_STATUS=1\n"}
         )
         with self.assertRaisesRegex(RuntimeError, "node1"):
             job._require_success(result, "run")
-        job, result, _ = self._distributed_launch({"node0": "PYTORCH_VISION_EXIT_STATUS=0\n", "node1": "killed"})
+        job, result, _ = self._distributed_launch({"node0": "CVS_TRAINING_EXIT_STATUS=0\n", "node1": "killed"})
         self.assertIsNone(result["node1"]["exit_code"])
         with self.assertRaisesRegex(RuntimeError, "node1"):
             job._require_success(result, "run")
@@ -796,8 +764,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         response = {"node0": {"exit_code": 7, "output": "torchrun failed"}}
         readings = [{"gpu.used_vram": 16, "gpu.max_used_vram": 2}]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
             self.assertRaisesRegex(RuntimeError, "torchrun failed"),
         ):
             PyTorchVisionJob(FakeOrchestrator(response), _variant(), "w1").run_benchmark()
@@ -807,8 +775,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         readings = [{"gpu.used_vram": 16, "gpu.max_used_vram": 2}]
         job = PyTorchVisionJob(orch, _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
         ):
             job.run_benchmark()
         self.assertIn("| sudo -n tee /dev/kmsg", orch.commands[0][0])
@@ -823,8 +791,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
                 variant = _variant()
                 variant.training.distributed = distributed
                 with (
-                    patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller") as start,
-                    patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+                    patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller") as start,
+                    patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
                     patch.object(PyTorchVisionJob, "_launch", return_value={"node0": {"exit_code": 0, "output": ""}}),
                 ):
                     PyTorchVisionJob(FakeOrchestrator(), variant, "w1").run_benchmark()
@@ -838,8 +806,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         job = PyTorchVisionJob(orch, variant, "w1")
         launches = [{"node0": {"exit_code": 0, "output": text}} for text in ("segfault", "PYTORCH_VISION_WARMUP_OK")]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "_keep_failed_start"),
@@ -875,8 +843,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         measured = [{"gpu.used_vram": 16, "gpu.max_used_vram": 4}]
         calls, start, stop, launches = self._two_attempts(job, [failed_start, measured])
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller", side_effect=start),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", side_effect=stop),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller", side_effect=start),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", side_effect=stop),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "_keep_failed_start"),
         ):
@@ -913,8 +881,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
             return real_open(self_, attempt)
 
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller", side_effect=start),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", side_effect=stop),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller", side_effect=start),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", side_effect=stop),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "stop_training_processes"),
             patch.object(PyTorchVisionJob, "_open_dmesg_window", open_window),
@@ -931,9 +899,9 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def _run_with_raising_collector(self, launch):
         job = PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
             patch(
-                "cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller",
+                "cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller",
                 side_effect=ValueError("bad sample"),
             ),
             patch.object(job, "_launch", **launch),
@@ -969,8 +937,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         job = PyTorchVisionJob(orch, _variant(), "w1")
         launch = {"node0": {"exit_code": 0, "output": "PYTORCH_VISION_WARMUP_OK"}}
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", return_value=launch),
         ):
@@ -981,8 +949,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def _run_with_telemetry_failure(self, launch):
         job = PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=[]),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=[]),
             patch.object(job, "_launch", **launch),
         ):
             job.run_benchmark()
@@ -1033,28 +1001,6 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def test_dmesg_scan_requires_an_opened_window(self):
         with self.assertRaisesRegex(RuntimeError, "start marker"):
             PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1").scan_dmesg_for_errors()
-
-    def test_bounded_host_handle_forces_noninteractive_sudo(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 0, "output": "clean"}})
-        output = _BoundedHostHandle(orch, orch.hosts).exec(
-            "sudo dmesg --time-format iso -x",
-            print_console=False,
-        )
-        self.assertEqual(output, {"node0": "clean"})
-        command, kwargs = orch.commands[-1]
-        self.assertIn("sudo -n dmesg", command)
-        self.assertIn("IPVS: .*no destination available", command)
-        # Scheduler-managed runs execute host commands via /bin/sh (dash), which has no
-        # `set -o pipefail`: the pipeline must be wrapped in an explicit bash.
-        self.assertTrue(command.startswith("bash -c "), command)
-        self.assertEqual(kwargs["timeout"], 60)
-        self.assertTrue(kwargs["detailed"])
-        self.assertFalse(kwargs["print_console"])
-
-    def test_bounded_host_handle_rejects_remote_failure(self):
-        orch = FakeOrchestrator({"node0": {"exit_code": 1, "output": "denied"}})
-        with self.assertRaisesRegex(RuntimeError, "denied"):
-            _BoundedHostHandle(orch, orch.hosts).exec("sudo dmesg")
 
     def test_rejects_invalid_environment_name(self):
         variant = _variant()
@@ -1115,8 +1061,8 @@ class TestWorkloadIsolation(unittest.TestCase):
         job = PyTorchVisionJob(FakeOrchestrator(), variant, "w1")
         launches = [{"node0": {"exit_code": 0, "output": text}} for text in outputs]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", side_effect=launches) as launch,
             patch.object(job, "_keep_failed_start") as keep,

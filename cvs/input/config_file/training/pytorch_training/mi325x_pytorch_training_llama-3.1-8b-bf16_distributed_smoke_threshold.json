@@ -1,0 +1,59 @@
+{
+  "W2-LLAMA-3.1-8B-BF16-SL8192-MBS4-GBS128": {
+    "training.tokens_per_sec": {
+      "kind": "info"
+    },
+    "training.tokens_per_sec_per_gpu": {
+      "kind": "info"
+    },
+    "training.step_time_p95_ms": {
+      "kind": "info"
+    },
+    "training.peak_memory_allocated_gb": {
+      "kind": "info"
+    },
+    "training.peak_memory_reserved_gb": {
+      "kind": "info"
+    },
+    "training.checkpoint_state_match": {
+      "kind": "min",
+      "value": 1
+    },
+    "training.checkpoint_loss_delta": {
+      "kind": "info"
+    },
+    "training.tflops_per_sec_per_gpu": {
+      "kind": "info"
+    },
+    "training.mfu_pct": {
+      "kind": "info"
+    },
+    "training.step_time_mean_ms": {
+      "kind": "info"
+    },
+    "training.step_time_p50_ms": {
+      "kind": "info"
+    },
+    "training.peak_memory_used_gb": {
+      "kind": "info"
+    },
+    "training.checkpoint_save_seconds": {
+      "kind": "info"
+    },
+    "training.checkpoint_load_seconds": {
+      "kind": "info"
+    },
+    "training.checkpoint_io_seconds": {
+      "kind": "info"
+    },
+    "training.final_loss": {
+      "kind": "info"
+    },
+    "training.eval_loss": {
+      "kind": "info"
+    },
+    "training.perplexity": {
+      "kind": "info"
+    }
+  }
+}

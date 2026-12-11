@@ -53,6 +53,35 @@ class TestGroupDrift(unittest.TestCase):
         messages, _ = group_drift(signatures, 'in the cluster')
         self.assertEqual(len(messages['n03']), 2)
 
+    def test_scope_names_the_group_in_the_message(self):
+        signatures = _nodes(3, x=1)
+        signatures['n03'] = {'x': 2}
+        messages, _ = group_drift(signatures, 'in profile gpu-a')
+        self.assertEqual(messages['n03'], ['x 2 differs from 2/3 nodes in profile gpu-a (1)'])
+
+
+class TestTolerance(unittest.TestCase):
+    def _drift(self, values, tolerance):
+        signatures = {f'n{index}': {'MemTotal': value} for index, value in enumerate(values, start=1)}
+        return group_drift(signatures, 'in the cluster', {'MemTotal': tolerance})[0]
+
+    def test_numbers_within_the_tolerance_are_equal(self):
+        self.assertEqual(self._drift([1000, 1009, 991, 1000], 0.01), {})
+
+    def test_a_number_beyond_the_tolerance_drifts(self):
+        messages = self._drift([1000, 1000, 1000, 1020], 0.01)
+        self.assertEqual(messages, {'n4': ['MemTotal 1020 differs from 3/4 nodes in the cluster (1000)']})
+
+    def test_a_tolerance_applies_only_to_its_field(self):
+        signatures = {'a': {'x': 100, 'y': 100}, 'b': {'x': 100, 'y': 100}, 'c': {'x': 101, 'y': 101}}
+        messages, _ = group_drift(signatures, 'in the cluster', {'x': 0.05})
+        self.assertEqual(messages, {'c': ['y 101 differs from 2/3 nodes in the cluster (100)']})
+
+    def test_zero_booleans_and_text_are_compared_exactly(self):
+        self.assertEqual(len(self._drift([0, 0, 0, 1], 0.5)), 1)
+        self.assertEqual(len(self._drift([True, True, True, False], 0.5)), 1)
+        self.assertEqual(len(self._drift(['a', 'a', 'a', 'b'], 0.5)), 1)
+
 
 class TestFormatValue(unittest.TestCase):
     def test_none_is_absent(self):

@@ -78,6 +78,7 @@ Set these before a run (full field tables are under `Common parameters`_):
 The following fields must be customized to match your cluster and hardware before invoking any Megatron suite.
 
 * ``gpu_name`` / ``threshold_json`` — on ``mi3xx_`` templates, set ``MI300X`` or ``MI325X`` and the matching SKU threshold filename. ``gpu_name`` must be exactly ``MI300X``, ``MI325X``, or ``MI355X`` after uppercase.
+* ``paths.rocm_dir`` — ROCm path inside the container, for example ``/opt/rocm``, or ``""`` to auto-detect it.
 * ``gpus_per_node`` — number of GPUs available on each node. Packaged templates set ``8``; change it only for systems with a different per-node GPU count.
 * ``container.image`` — Megatron-LM or Primus ROCm image on all nodes.
 * ``train_params.training_iterations`` — default training steps (for example ``"30"``). Each ``sweep.combinations`` body sets ``training_iterations`` (packaged value ``"20"``); that overlay wins for that cell.
@@ -123,8 +124,8 @@ These fields appear at the root of every config file.
      - ``true``
      - If ``false``, threshold checks in ``test_metric`` log results but do not fail the test.
    * - ``threshold_json``
-     - ``mi300x_megatron_llama-3.1-8b_single_threshold.json`` / ``<changeme>``
-     - Filename of the companion threshold file, looked up in the same directory as the config file. On ``mi3xx_`` templates this is ``<changeme>`` until you point it at the ``mi300x_*`` or ``mi325x_*`` threshold for the SKU.
+     - ``mi355x_megatron_llama-3.1-8b_single_threshold.json`` / ``mi325x_megatron_llama-3.1-8b_single_threshold.json <changeme>``
+     - Filename of the companion threshold file, looked up in the same directory as the config file. On ``mi3xx_`` templates the value names the MI325X file followed by ``<changeme>``: replace the whole value with the ``mi300x_*`` or ``mi325x_*`` threshold file for the SKU.
 
 Model configurations
 ====================
@@ -555,8 +556,8 @@ Host paths used by the job. They must be volume-mounted into the container (typi
      - ``/home/{user-id}/cache``
      - Dataset and tokenizer cache. Megatron ``MOCK_DATA=1`` writes ``MockGPTDataset-*-document_index.npy`` (and related index files) here; every rank then loads them. On **distributed** runs the path must be a shared filesystem visible on every node. The packaged ``/home/{user-id}/cache`` value is node-local once ``/home/{user-id}`` is bind-mounted, so replace it with NFS (or similar) and add that path to ``container.runtime.args.volumes``. Single-node can keep the home-directory default.
    * - ``rocm_dir``
-     - ``""``
-     - ROCm installation path inside the container. Leave empty for auto-detection.
+     - ``<changeme>``
+     - ROCm installation path inside the container. Set the path (for example ``/opt/rocm``), or ``""`` to auto-detect it. ``<changeme>`` stops the run during placeholder resolution, before auto-detect.
 
 ``container.env``
 -----------------

@@ -191,7 +191,25 @@ The following parameters are available in the platform configuration file. Set e
 Host readiness parameters
 =========================
 
-Each host readiness section is a key of ``host``, next to the other fields of this file. The ``kernel_params``, ``os_tuning`` and ``env`` sections configure the tests described in :ref:`platform-host-readiness`. They ship with defaults and no ``<changeme>`` values. A section that is missing or has ``enabled`` set to ``false`` skips its test, and a section name that is mistyped is a missing section, so its test is skipped with ``kernel_params is not configured``. A section that is present but not an object, such as ``null``, fails the test; remove the key to skip it. A key that is not listed here is rejected and fails that section's test, naming the key.
+Each host readiness section is a key of ``host``. A section that is missing or has ``enabled`` set to ``false`` skips its test; a mistyped section name counts as missing. A section set to ``null`` fails its test. The shipped defaults have no ``<changeme>`` values.
+
+.. dropdown:: ``host.idle_state``
+
+  .. code:: json
+
+    "idle_state":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "samples": 3,
+        "interval_sec": 2,
+        "gfx_util_max_pct": 5,
+        "mem_util_max_pct": 5,
+        "vram_used_max_pct": 5,
+        "temp_max_c": {"hotspot": 85, "mem": 85, "edge": 85},
+        "allowed_procs": "gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter",
+        "fail_on_gpu_processes": true
+    }
 
 .. dropdown:: ``host.kernel_params``
 
@@ -238,6 +256,37 @@ Each host readiness section is a key of ``host``, next to the other fields of th
         "check_session": true
     }
 
+.. dropdown:: ``host.inventory``
+
+  .. code:: json
+
+    "inventory":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "drift": "warn",
+        "default_profile": null,
+        "sku_profiles": [],
+        "export_json": true
+    }
+
+.. dropdown:: ``host.platform_extras``
+
+  .. code:: json
+
+    "platform_extras":
+    {
+        "enabled": true,
+        "on_mismatch": "fail",
+        "large_bar": true,
+        "atomic_ops": true,
+        "cwsr_enable": null,
+        "limits": {"memlock": "unlimited", "nofile_min": 1048576},
+        "rdma_modules": ["ib_core", "ib_uverbs", "rdma_ucm", "rdma_cm"],
+        "rocm_lib_deps": {"enabled": false, "max_depth": 2, "timeout_sec": 120},
+        "rocm_path": "/opt/rocm"
+    }
+
 Common fields
 -------------
 
@@ -256,7 +305,35 @@ Common fields
      - ``fail`` fails a node that differs from the configured value; ``warn`` records a warning and the node passes. It does not apply to ``optional`` entries, which only ever warn
    * - ``drift``
      - ``"warn"``
-     - Sections that compare nodes (``kernel_params``, ``os_tuning`` and ``env``). How a difference from the other nodes in the cluster is reported: ``warn``, ``fail`` or ``off``
+     - How a difference from the other nodes is reported: ``warn``, ``fail`` or ``off``. With ``inventory.sku_profiles`` set, nodes are compared within a profile
+
+``idle_state``
+--------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``samples``, ``interval_sec``
+     - ``3``, ``2``
+     - Number of ``amd-smi metric`` samples per node and the seconds between them
+   * - ``gfx_util_max_pct``, ``mem_util_max_pct``, ``vram_used_max_pct``
+     - ``5``
+     - Ceilings, compared with the lowest sample so one burst does not fail an idle GPU
+   * - ``temp_max_c``
+     - ``hotspot``, ``mem``, ``edge`` ``85``
+     - Ceilings in degrees C, compared with the highest sample. ``null`` for one sensor ignores it; ``null`` for the object ignores temperature
+   * - ``allowed_procs``
+     - ``gpuagent,rocm-smi-daemon,amd-smi,dcgm-exporter``
+     - Comma-separated process names allowed to hold a GPU
+   * - ``fail_on_gpu_processes``
+     - ``true``
+     - Fail a node when a process outside ``allowed_procs`` holds a GPU
+
+This section has no ``drift`` field.
 
 ``kernel_params``
 -----------------
@@ -270,7 +347,7 @@ Common fields
      - Description
    * - ``required``
      - ``pci=realloc=off``, ``iommu=pt``, ``numa_balancing=disable``
-     - Tokens that must be on the kernel command line. A ``key=value`` token needs that value; a comma-separated value such as ``pci=realloc=off,bfsort`` is split, so order does not matter, and options given on separate arguments (``pci=realloc=off pci=bfsort``) are combined. When the same parameter or option is given more than once, the last one applies and a warning is recorded, so ``pci=realloc=off pci=realloc=on`` does not satisfy ``pci=realloc=off``. A ``numa_balancing`` token (``disable`` or ``0``, ``enable`` or ``1``) is judged from ``/proc/sys/kernel/numa_balancing``, whether it is listed here or in ``required_intel`` or ``required_amd``: a node in the wrong state fails, and a node in the right state without the token on its command line, for example one tuned with ``sysctl``, passes with a warning
+     - Tokens that must be on the kernel command line; a ``key=value`` token needs that value. If a parameter is given twice, the last one applies and a warning is recorded. ``numa_balancing`` is judged from ``/proc/sys/kernel/numa_balancing``, so a node tuned with ``sysctl`` passes with a warning
    * - ``required_intel``
      - ``["intel_iommu=on"]``
      - Extra required tokens, applied only on Intel CPUs. If the CPU vendor cannot be read from ``/proc/cpuinfo`` or is neither Intel nor AMD, a node fails with an error while either vendor list is not empty; set both to ``[]`` to skip them
@@ -303,7 +380,7 @@ When ``amdgpu`` is blacklisted on the kernel command line, whether or not ``requ
      - Description
    * - ``disable_idle_states_from``
      - ``2``
-     - Every CPU idle state at this index or deeper must be disabled on every CPU, read from ``/sys/devices/system/cpu/cpu*/cpuidle/state*/disable``. The failure names the state and the command ``cpupower idle-set -d <index>``, but ``cpupower`` itself is not required. A node with no cpuidle driver passes with a note. ``null`` skips this part
+     - Every CPU idle state at this index or deeper must be disabled. A node with no cpuidle driver passes with a note. A driver whose state files cannot be read fails the node; set ``null`` on a VM or cloud guest that hides them, or to skip this part
    * - ``max_cstate_params``
      - ``[]``
      - Kernel parameters that must be on the command line, for example ``["processor.max_cstate=1"]``, matched the same way as ``kernel_params.required``. Empty skips this part
@@ -337,3 +414,85 @@ With ``drift`` on, each node is compared with the others on which idle states ar
      - Also compare the value a remote command sees, which is what a new SSH session gets, for the ``required`` names. A name set in ``sources`` but not visible to the session is a warning that points at ``pam_env``. With the container orchestrator the value inside the container is compared too. Under SPUR and Slurm this comparison is skipped and every node says so, because the job step does not go through ``pam_env``; the file check still runs
 
 With ``drift`` on, each node is compared with the others on every variable whose name starts with ``HIP_``, ``HSA_``, ``ROCM_`` or ``MIOPEN_`` or is listed in ``required`` or ``optional``. A variable set on some nodes and absent on others is reported.
+
+``inventory``
+-------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``sku_profiles``
+     - ``[]``
+     - One object per hardware type. With the list empty, nothing is compared with a profile, a warning says so, and nodes are still compared with each other
+   * - ``default_profile``
+     - ``null``
+     - Name of the profile for nodes no other rule matches. Must name a profile in ``sku_profiles``
+   * - ``export_json``
+     - ``true``
+     - Write the inventory JSON to the run directory. A write failure is logged and does not fail the test
+
+A node uses the profile that lists it in ``nodes``, else the one whose ``dmi_product_name`` matches, else ``default_profile``. A node with no profile fails.
+
+Each profile sets only the fields it checks:
+
+.. list-table::
+   :widths: 3 7
+   :header-rows: 1
+
+   * - Profile field
+     - Description
+   * - ``name``
+     - Required profile name
+   * - ``nodes``, ``dmi_product_name``
+     - How nodes are matched to the profile
+   * - ``cpu_sockets``, ``min_cpu_cores``
+     - Expected CPU sockets, and minimum total cores
+   * - ``dimm_count``, ``dimm_size_gb``
+     - Expected DIMM count and size per DIMM in GB, read with ``sudo -n dmidecode``. When ``sudo`` is refused, EDAC is used with a warning
+   * - ``min_ram_gb``
+     - Minimum RAM in GiB
+   * - ``nvme_count``, ``nvme_min_size_gb``
+     - Expected NVMe drive count and minimum size in decimal GB
+   * - ``frontend_nic_count``, ``frontend_nic_interfaces``
+     - Expected front-end NICs and interfaces that must exist and be up. Backend NICs come from ``host.nic_link_interfaces``, or are auto-detected as in ``test_check_be_nic_link_speed`` when it is empty
+
+
+With ``drift`` on, nodes are compared with the others of their profile. The JSON is written to ``host_inventory_<timestamp>/`` in the run directory, one ``<node>.json`` per node plus ``host_inventory.json``.
+
+``platform_extras``
+-------------------
+
+.. list-table::
+   :widths: 3 3 7
+   :header-rows: 1
+
+   * - Field
+     - Default
+     - Description
+   * - ``large_bar``
+     - ``true``
+     - Every GPU's CPU-visible VRAM equals its total VRAM. ``false`` skips the check
+   * - ``atomic_ops``
+     - ``true``
+     - PCIe AtomicOps are enabled on every GPU. Needs passwordless ``sudo`` for ``lspci``; a node where ``sudo`` is refused fails in both ``on_mismatch`` modes. ``false`` skips the check
+   * - ``cwsr_enable``
+     - ``null``
+     - The ``amdgpu`` ``cwsr_enable`` parameter is always recorded; it is compared only when set to a number
+   * - ``limits``
+     - ``memlock`` ``"unlimited"``, ``nofile_min`` ``1048576``
+     - Persistent login limits from ``limits.conf`` and ``limits.d`` for the SSH user. Limits set elsewhere, such as by systemd, are not read. ``null`` skips both; ``null`` on one field skips it
+   * - ``rdma_modules``
+     - ``ib_core``, ``ib_uverbs``, ``rdma_ucm``, ``rdma_cm``
+     - Kernel modules that must be loaded; an RDMA device must also be listed in ``/sys/class/infiniband``
+   * - ``rocm_lib_deps``
+     - ``enabled`` ``false``, ``max_depth`` ``2``, ``timeout_sec`` ``120``
+     - Checks that the libraries under ``rocm_path`` resolve their dependencies, to ``max_depth`` directories. Off by default
+   * - ``rocm_path``
+     - ``/opt/rocm``
+     - ROCm install path, an absolute path without spaces
+
+This section has no ``drift`` field.

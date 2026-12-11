@@ -630,5 +630,102 @@ class TestBuiltTemplate(unittest.TestCase):
         self.assertEqual(sorted(not_detected & {key.rsplit('.', 1)[-1] for key in keys}), [])
 
 
+class TestLocal(unittest.TestCase):
+    STEP_ENV = {
+        'CVS_SCHEDULER': 'slurm',
+        'SLURM_JOB_ID': '4813',
+        'SLURM_STEP_ID': '3',
+        'SLURM_PROCID': '1',
+        'SLURM_NTASKS': '2',
+        'SLURM_NODELIST': 'tus1-p3-g[38-39]',
+        'SLURMD_NODENAME': 'tus1-p3-g39',
+    }
+
+    def setUp(self):
+        self.generator = dcj.DetectedConfigJsonGenerator()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.template = os.path.join(self.tmp.name, 'template.json')
+        with open(self.template, 'w') as f:
+            json.dump({'MASTER_ADDR': dcj.DETECT, 'os_version': 'pinned'}, f)
+
+    def run_local(self, argv, env):
+        args = self.generator.get_parser().parse_args(argv)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        code = None
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(dcj.socket, 'gethostname', return_value='plainhost'),
+            patch.object(dcj.socket, 'gethostbyname', side_effect=OSError('no DNS in tests')),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            try:
+                self.generator.generate(args)
+            except SystemExit as exc:
+                code = exc.code
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_flag_rules(self):
+        missing = os.path.join(self.tmp.name, 'none.json')
+        for argv, text in (
+            (['--template', self.template, '--output_dir', self.tmp.name], '--output_dir needs --local'),
+            (
+                ['--template', self.template, '--local', '--cluster_file', 'c.json'],
+                '--cluster_file does not go with --local',
+            ),
+            (['--template', self.template, '--local', '--golden_node', 'n1'], '--golden_node does not go with --local'),
+            (['--template', missing, '--local'], '--local needs --template to name an existing template'),
+            (
+                ['--template', self.template, '--local', '--config_file', 'x.json'],
+                'write one first with --template alone',
+            ),
+        ):
+            with self.subTest(argv=argv):
+                code, _, err = self.run_local(argv, {'CVS_SCHEDULER': 'bare_metal'})
+                self.assertEqual(code, 1)
+                self.assertIn(text, err)
+
+    def test_outside_a_step_reads_this_node(self):
+        out = os.path.join(self.tmp.name, 'out.json')
+        code, stdout, _ = self.run_local(
+            ['--template', self.template, '--local', '-o', out], {'CVS_SCHEDULER': 'bare_metal'}
+        )
+        self.assertIsNone(code)
+        with open(out) as f:
+            written = json.load(f)
+        prov = written['_provenance']
+        self.assertEqual((prov['source_node'], prov['source'], prov['verified']), ('plainhost', 'local', False))
+        self.assertNotIn('job_id', prov)
+        self.assertEqual((written['MASTER_ADDR'], written['os_version']), ('plainhost', 'pinned'))
+        self.assertIn(f'Wrote {out} from plainhost (this node)', stdout)
+        self.assertNotIn('WARNING', stdout)
+
+    def test_in_a_job_step_every_node_writes_its_own_file(self):
+        folder = os.path.join(self.tmp.name, 'facts')
+        code, _, _ = self.run_local(['--template', self.template, '--local', '--output_dir', folder], self.STEP_ENV)
+        self.assertIsNone(code)
+        with open(os.path.join(folder, 'tus1-p3-g39.json')) as f:
+            written = json.load(f)
+        prov = written['_provenance']
+        self.assertEqual((prov['source_node'], prov['scheduler'], prov['job_id']), ('tus1-p3-g39', 'slurm', '4813'))
+        self.assertEqual(prov['node_list_sha256'], hashlib.sha256(b'tus1-p3-g38\ntus1-p3-g39').hexdigest())
+        self.assertEqual(written['MASTER_ADDR'], 'tus1-p3-g38')
+
+    def test_the_reader_uses_the_local_handle_and_the_resolved_address(self):
+        with (
+            patch.dict(os.environ, {'CVS_SCHEDULER': 'bare_metal'}, clear=True),
+            patch.object(dcj.socket, 'gethostname', return_value='n1'),
+            patch.object(dcj.socket, 'gethostbyname', return_value='10.1.0.11'),
+            patch.object(dcj.host_facts, 'FactReader', wraps=host_facts.FactReader) as reader,
+        ):
+            node, output, _ = dcj.detect_local({'os_version': 'pinned'})
+        self.assertEqual(node, 'n1')
+        handle = reader.call_args.args[0]
+        self.assertIsInstance(handle, host_facts.LocalHandle)
+        self.assertEqual(reader.call_args.kwargs['node_address'], '10.1.0.11')
+        self.assertEqual(output['os_version'], 'pinned')
+
+
 if __name__ == '__main__':
     unittest.main()

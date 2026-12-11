@@ -11,7 +11,7 @@ import time
 import pytest
 
 from cvs.lib import globals, host_configs_rundeck, linux_utils
-from cvs.lib.platform import host_readiness_base, host_readiness_checks
+from cvs.lib.platform import host_readiness_base, host_readiness_checks, host_sku_profiles
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.rocm_plib import *
 from cvs.lib.utils_lib import *
@@ -739,6 +739,18 @@ def test_check_dmesg_driver_errors(orch, config_dict, host_res_dict, cluster_dic
     update_test_result()
 
 
+def _inventory_export_dir():
+    """Directory for this run's inventory JSON, or None when the run layout cannot be resolved."""
+    from cvs.core.run_layout import RunLayout
+
+    try:
+        run_dir = RunLayout.get().run_dir
+    except RuntimeError as exc:
+        log.warning('Host inventory JSON will not be written: %s', exc)
+        return None
+    return str(run_dir / f'host_inventory_{time.strftime("%Y%m%d_%H%M%S")}')
+
+
 def _report_host_readiness(check, results):
     """Log one line per finding, then the node count. Return the nodes that failed."""
     for node, result in sorted(results.items()):
@@ -768,6 +780,9 @@ def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict
         if settings is not None:
             check = host_readiness_checks.build_check(check_id, orch, settings)
             check.validate_host_config(config_dict)
+            check.group_of = host_sku_profiles.group_resolver_from_config(config_dict)
+            if check_id == host_configs_rundeck.HOST_INVENTORY and settings.export_json:
+                check.export_dir = _inventory_export_dir()
     except ValueError as exc:
         message = str(exc)
         _capture_host_rundeck(
@@ -785,14 +800,26 @@ def _run_host_readiness(check_id, orch, config_dict, host_res_dict, cluster_dict
     with timed_stage(lifecycle, check_id):
         results = check.run()
     failed = _report_host_readiness(check, results)
+    note = check.export_dir if getattr(check, 'exported', False) else ''
     _capture_host_rundeck(
-        host_res_dict, cluster_dict, check_id, host_configs_rundeck.eval_host_readiness(check_id, results)
+        host_res_dict, cluster_dict, check_id, host_configs_rundeck.eval_host_readiness(check_id, results, note)
     )
     if not results:
         fail_test(f'{check.label}: no node returned output')
     elif failed:
         fail_test(f'Check failed on {len(failed)} node(s): {", ".join(failed)}')
     update_test_result()
+
+
+def test_gpu_idle_state(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify every GPU is idle before a qualification workload starts.
+
+    Reads ``amd-smi`` samples and the GPU process list. It starts no workload. GFX, memory
+    and VRAM use the lowest sample, temperature the highest, and any GPU process outside
+    ``allowed_procs`` fails the node. Configured by ``host.idle_state``.
+    """
+    _run_host_readiness(host_configs_rundeck.GPU_IDLE_STATE, orch, config_dict, host_res_dict, cluster_dict, lifecycle)
 
 
 def test_host_kernel_params(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
@@ -826,4 +853,24 @@ def test_host_persistent_env(orch, config_dict, host_res_dict, cluster_dict, lif
     """
     _run_host_readiness(
         host_configs_rundeck.HOST_PERSISTENT_ENV, orch, config_dict, host_res_dict, cluster_dict, lifecycle
+    )
+
+
+def test_host_inventory(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Collect each node's hardware inventory and compare it with its SKU profile and its peers.
+
+    Writes the inventory JSON under the run directory. Configured by ``host.inventory``.
+    """
+    _run_host_readiness(host_configs_rundeck.HOST_INVENTORY, orch, config_dict, host_res_dict, cluster_dict, lifecycle)
+
+
+def test_host_platform_extras(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    """
+    Verify Large BAR, AtomicOps, login limits and RDMA modules, and optionally ROCm library dependencies.
+
+    Each part is switchable in ``host.platform_extras``.
+    """
+    _run_host_readiness(
+        host_configs_rundeck.HOST_PLATFORM_EXTRAS, orch, config_dict, host_res_dict, cluster_dict, lifecycle
     )

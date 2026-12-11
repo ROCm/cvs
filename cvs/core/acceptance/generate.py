@@ -46,7 +46,7 @@ BKC_FIELDS = (
     ('rocm_version', 'preflight_checks', 'preflight.node_check.expected_rocm_version'),
     ('sbios', 'host_configs_cvs', 'host.bios_version'),
     ('gpu_firmware', 'host_configs_cvs', 'host.fw_dict'),
-    ('kernel_parameters', 'host_configs_cvs', 'host.host_readiness.kernel_params.required'),
+    ('kernel_parameters', 'host_configs_cvs', 'host.kernel_params.required'),
 )
 
 
