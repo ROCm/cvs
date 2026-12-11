@@ -102,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - vLLM waits for the server log's startup line before it starts the benchmark, so a server that is still starting, most often on a distributed run, no longer gets every request refused.
 - Platform `test_check_dmesg_driver_errors` reads kernel journal entries logged since the platform run started with `journalctl -k`, so stale amdgpu events from before the run no longer fail healthy nodes. The user that runs CVS must be in the `systemd-journal` or `adm` group or have passwordless sudo for `journalctl -k`; a node where neither works fails the check as denied, so a sudo rule that allows only `dmesg` must add `journalctl -k` ([AIMVT-883](https://amd.atlassian.net/browse/AIMVT-883)).
 - `mpirun` uses the cluster file's `priv_key_file` on port 22 as well as other ports. RCCL and other MPI runs on port 22 no longer fail with `Permission denied (publickey)` ([AIMVT-596](https://amd.atlassian.net/browse/AIMVT-596)).
+- RCCL with `mpi_pml` `auto` (the default) uses `ob1` instead of UCX when any node has AMD Pensando AINIC (`ionic_*`) RDMA devices. UCX's UD transport aborts every rank on them (`ud_ep.c: Fatal: UD endpoint unhandled timeout`, exit 134), and 0.3.0 picked UCX whenever the OpenMPI build had it. `mpi_pml` `ucx` still forces UCX and logs a warning on AINIC nodes; the NIC check is skipped when it cannot be read ([AIMVT-957](https://amd.atlassian.net/browse/AIMVT-957)).
 
 ### Deprecated
 

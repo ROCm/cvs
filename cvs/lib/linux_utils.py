@@ -366,6 +366,36 @@ def get_rdma_capable_devices_dict(phdl):
     return rdma_cap_dict
 
 
+RDMA_DEVICE_DRIVER_CMD = (
+    'for d in /sys/class/infiniband/*; do [ -e "$d" ] || continue; '
+    'echo "${d##*/} $(basename "$(readlink -f "$d/device/driver" 2>/dev/null)")"; done'
+)
+
+
+def parse_rdma_device_drivers(output):
+    """Return {rdma_dev: kernel_driver} from RDMA_DEVICE_DRIVER_CMD output; a device with no driver link maps to ''."""
+    drivers = {}
+    for line in str(output).splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        drivers[parts[0]] = parts[1] if len(parts) > 1 and parts[1] not in ('.', '/') else ''
+    return drivers
+
+
+def get_rdma_device_driver_dict(phdl):
+    """
+    Map each node's RDMA devices to the kernel driver of their PCI function.
+
+    Reads /sys/class/infiniband in one exec across the nodes. Returns
+    {node: {rdma_dev: driver}}, for example {'n1': {'bnxt_re0': 'bnxt_en'}} for
+    Broadcom or {'n1': {'ionic_0': 'ionic'}} for AMD Pensando AINIC; the driver is
+    '' when /sys has no driver link for the device.
+    """
+    out_dict = phdl.exec(RDMA_DEVICE_DRIVER_CMD)
+    return {node: parse_rdma_device_drivers(output) for node, output in out_dict.items()}
+
+
 def parse_management_netdevs(output):
     """Return unique management netdev names from the discovery command."""
     names = []
