@@ -1,96 +1,92 @@
 {
   "ISL=1024,OSL=8192,TP=8,PP=2,CONC=32": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 312.2
+      "value": 312.2,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 277.2
+      "value": 277.2,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 19.5
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 34.7
+      "value": 19.5,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 413.1
+      "value": 413.1,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 199.8
+      "value": 199.8,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 218.2
+      "value": 218.2,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 7225.1
+      "value": 7225.1,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 90.7
+      "value": 90.7,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 90.7
+      "value": 90.7,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 91.8
+      "value": 91.8,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 92.4
+      "value": 92.4,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 753973.8
+      "value": 753973.8,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 746799.6
+      "value": 746799.6,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1281031.5
+      "value": 1281031.5,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1329410.2
+      "value": 1329410.2,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -99,100 +95,100 @@
     "failed": {
       "kind": "max",
       "value": 1000000000
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 34.7
     }
   },
   "ISL=1024,OSL=8192,TP=8,PP=2,CONC=64": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 625.9
+      "value": 625.9,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 555.7
+      "value": 555.7,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 39.1
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 69.5
+      "value": 39.1,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 250.3
+      "value": 250.3,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 195.8
+      "value": 195.8,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 643.3
+      "value": 643.3,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1474.1
+      "value": 1474.1,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 87.9
+      "value": 87.9,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 88.1
+      "value": 88.1,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 89.5
+      "value": 89.5,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 89.7
+      "value": 89.7,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 731127.5
+      "value": 731127.5,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 726936.7
+      "value": 726936.7,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1238016.7
+      "value": 1238016.7,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1285231.1
+      "value": 1285231.1,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -201,100 +197,100 @@
     "failed": {
       "kind": "max",
       "value": 1000000000
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 69.5
     }
   },
   "ISL=128,OSL=32,TP=8,PP=2,CONC=1": {
     "total_token_throughput": {
-      "kind": "min_tok_s",
-      "value": 89.5
+      "value": 89.5,
+      "kind": "min"
     },
     "output_throughput": {
-      "kind": "min_tok_s",
-      "value": 17.7
+      "value": 17.7,
+      "kind": "min"
     },
     "per_gpu_throughput": {
-      "kind": "min_tok_s",
-      "value": 5.6
-    },
-    "output_tput_per_gpu": {
-      "kind": "min_tok_s",
-      "value": 2.2
+      "value": 5.6,
+      "kind": "min"
     },
     "mean_ttft_ms": {
-      "kind": "max_ms",
-      "value": 118.4
+      "value": 118.4,
+      "kind": "max"
     },
     "median_ttft_ms": {
-      "kind": "max_ms",
-      "value": 116.3
+      "value": 116.3,
+      "kind": "max"
     },
     "p90_ttft_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_ttft_ms": {
-      "kind": "max_ms",
-      "value": 122.0
+      "value": 122.0,
+      "kind": "max"
     },
     "p99_ttft_ms": {
-      "kind": "max_ms",
-      "value": 127.3
+      "value": 127.3,
+      "kind": "max"
     },
     "mean_tpot_ms": {
-      "kind": "max_ms",
-      "value": 42.8
+      "value": 42.8,
+      "kind": "max"
     },
     "median_tpot_ms": {
-      "kind": "max_ms",
-      "value": 42.7
+      "value": 42.7,
+      "kind": "max"
     },
     "p90_tpot_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_tpot_ms": {
-      "kind": "max_ms",
-      "value": 43.5
+      "value": 43.5,
+      "kind": "max"
     },
     "p99_tpot_ms": {
-      "kind": "max_ms",
-      "value": 43.9
+      "value": 43.9,
+      "kind": "max"
     },
     "mean_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "median_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p99_itl_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "mean_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1464.4
+      "value": 1464.4,
+      "kind": "max"
     },
     "median_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1444.7
+      "value": 1444.7,
+      "kind": "max"
     },
     "p90_e2el_ms": {
-      "kind": "max_ms",
-      "value": 1000000
+      "value": 1000000,
+      "kind": "max"
     },
     "p95_e2el_ms": {
-      "kind": "max_ms",
-      "value": 2462.0
+      "value": 2462.0,
+      "kind": "max"
     },
     "p99_e2el_ms": {
-      "kind": "max_ms",
-      "value": 2558.5
+      "value": 2558.5,
+      "kind": "max"
     },
     "success_rate": {
       "kind": "min",
@@ -303,29 +299,35 @@
     "failed": {
       "kind": "max",
       "value": 1000000000
+    },
+    "output_throughput_per_gpu": {
+      "kind": "min",
+      "value": 2.2
     }
   },
   "accuracy": {
-    "gsm8k_flex": {
-      "gsm8k.exact_match__strict-match": {
-        "kind": "info",
-        "value": 0.5618
+    "lm_eval": {
+      "gsm8k_flex": {
+        "gsm8k.exact_match__strict-match": {
+          "kind": "info",
+          "value": 0.5618
+        },
+        "gsm8k.exact_match__flexible-extract": {
+          "kind": "info",
+          "value": 0.1804
+        }
       },
-      "gsm8k.exact_match__flexible-extract": {
-        "kind": "info",
-        "value": 0.1804
-      }
-    },
-    "hellaswag": {
-      "hellaswag.acc_norm__none": {
-        "kind": "info",
-        "value": 0.9139
-      }
-    },
-    "mmlu_pro": {
-      "mmlu_pro.exact_match__custom-extract": {
-        "kind": "info",
-        "value": 0.7891
+      "hellaswag": {
+        "hellaswag.acc_norm__none": {
+          "kind": "info",
+          "value": 0.9139
+        }
+      },
+      "mmlu_pro": {
+        "mmlu_pro.exact_match__custom-extract": {
+          "kind": "info",
+          "value": 0.7891
+        }
       }
     }
   }
