@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "extends": "health_status_base",
+  "profile_id": "version_compatibility_check_rundeck",
+  "suite_id": "version_compatibility_check",
+  "report_basename": "version_compatibility_run_deck",
+  "title": "Version Compatibility Run Deck",
+  "subtitle": "Platform version drift, version matrix, and expected values · checks across the cluster",
+  "footer": "CVS version compatibility · render-only · per-node verdict from drift, the version matrix, and expected values (pass / fail)",
+  "link_name": "Version Compatibility Run Deck",
+  "sources": {
+    "results": "version_res_dict"
+  },
+  "lifecycle": {
+    "session_labels": [
+      "inventory_collection"
+    ]
+  }
+}
