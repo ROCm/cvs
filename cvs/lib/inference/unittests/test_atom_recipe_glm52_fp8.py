@@ -12,7 +12,7 @@ from cvs.lib.inference.atom.unittests.shipped_configs import load_shipped
 
 class TestAtomRecipeGlm52Fp8(unittest.TestCase):
     def test_native_perf_omits_mtp(self):
-        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single.json")
+        variant = load_shipped("mi3xx_atom_glm-5.2_fp8_single_perf.json")
         self.assertEqual(variant.atom.driver, "atom")
         self.assertEqual(variant.model_id, "zai-org/GLM-5.2-FP8")
         self.assertEqual(variant.server_params.tp, 8)
