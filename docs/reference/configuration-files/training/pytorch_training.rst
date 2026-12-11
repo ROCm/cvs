@@ -19,6 +19,53 @@ with a matching ``_threshold.json``. Every shipped threshold gates
 ``checkpoint_state_match`` (at least 1). The rest start as ``"kind": "info"``
 (record-only) until repeated measured runs set real gates.
 
+Shipped smoke configs
+=====================
+
+The shipped smoke configs cover these scorecard workloads. Every one runs 10
+steps with evaluation and the checkpoint round trip.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 42 50
+
+   * - Id
+     - Workload
+     - Recipe
+   * - W1
+     - DeepSeek-V2-Lite (MoE), BF16
+     - SL4096, MBS10, GBS80
+   * - W2
+     - Llama-3.1-8B, BF16
+     - SL8192, MBS4, GBS128; single and two-node configs
+   * - W3
+     - Llama-3.1-8B, FP8
+     - SL8192, MBS4, GBS128
+   * - W6
+     - Llama-3.3-70B, FP8
+     - SL8192, MBS1, GBS16
+   * - W7
+     - Llama-3.3-70B, BF16
+     - SL8192, MBS3, GBS96
+   * - W8/W9
+     - Llama-3.1-405B, BF16 / FP8
+     - SL8192, MBS1, GA1; distributed only, five MI325X nodes
+   * - W10
+     - Mixtral-8x22B (MoE), BF16
+     - SL4096, MBS1; distributed only, two nodes
+   * - W11
+     - Qwen2.5-72B, BF16
+     - SL2048, MBS16, GBS256
+   * - W12
+     - Qwen3-30B-A3B (MoE), BF16
+     - SL4096, MBS8, GBS512
+   * - W13/W14
+     - GPT-OSS-20B (MoE), BF16 / FP8
+     - SL4096, MBS8, GBS640
+
+W4 and W5 (Llama-3.1-8B MXFP8 and MXFP4) need MI355X. W8 and W9 use about 254
+and 261 GB of each GPU's 256 GiB, so they do not fit with a larger micro batch.
+
 Top-level fields
 ================
 
@@ -49,7 +96,13 @@ Training block
   ``allow_long_run`` and ``max_duration_seconds``.
 - ``phase`` and ``run_mode``: ``smoke``/``smoke``, ``performance``/``perf``,
   ``accuracy``/``train_5k`` or ``finetune``, and ``soak``/``soak``.
-  Accuracy modes need ``eval_enabled`` and ``warmup_steps: 0``.
+  Accuracy modes need ``eval_enabled`` and ``warmup_steps: 0``. ``smoke`` is
+  shipped and runs 10 steps with evaluation and the checkpoint round trip;
+  ``perf`` measures 30 steps after warmup with evaluation off; ``train_5k``
+  trains 5,000 steps from random weights and reports eval loss, perplexity,
+  and the loss at steps 100, 500, 1,000, and 5,000; ``finetune`` runs a short
+  run from pretrained weights with optional ``benchmarks``; ``soak`` runs to
+  ``max_duration_seconds``.
 - ``gpus_per_node``, ``warmup_steps``, ``steps``, ``seed``.
 - ``eval_enabled``, ``eval_every_steps`` (0 evaluates once, after training),
   ``eval_batches``: each evaluation forward reads one held-out window per
@@ -65,7 +118,10 @@ Training block
   is relaunched up to ``startup_retries`` times.
 - ``peak_tflops_per_gpu``: dense peak per sweep precision, for MFU.
 - ``checkpoint``: ``directory`` (container path on node-local disk), ``keep``
-  (default ``false`` deletes it after each sweep), and ``resume_steps``.
+  (default ``false`` deletes it after each sweep, including on failure), and
+  ``resume_steps``. The sweep saves model and optimizer state, trains
+  ``resume_steps`` more steps, reloads, and replays them; the checkpoint needs
+  12 bytes per parameter on every node's local disk.
 - ``data``: ``source`` (WikiText parquet directory), ``text_column``,
   ``train_split``, ``eval_split`` (default ``test``), ``cache_dir``, and
   ``append_eos``. Tokens are cached once per tokenizer under ``cache_dir``.
@@ -75,7 +131,11 @@ Training block
   at or below the target and still trains every step.
 - ``scaling_baseline``: ``tokens_per_sec_total`` and ``num_nodes`` of a
   measured reference run, plus an optional ``eval_loss`` for scale parity.
-  A sweep's own ``scaling_baseline`` overrides this one.
+  A sweep's own ``scaling_baseline`` overrides this one. Scaling efficiency is
+  omitted while ``tokens_per_sec_total`` is 0. Scale parity compares eval loss
+  only when ``eval_batches`` times the total GPU count is the same in both
+  runs, so a four-node run compared with a one-node run that used
+  ``eval_batches: 4`` sets it to 1.
 - ``codecarbon``: energy tracking through amd-smi; ``required`` fails the run
   when no energy is reported. The tracker runs in a separate process started
   by rank 0, because its amd-smi polling thread crashed rank 0 when it ran
@@ -116,15 +176,25 @@ Sweep fields
   ``micro_batch_size x world_size / tensor_parallel``.
 - ``tensor_parallel``: ranks per tensor-parallel group (default 1, none). It
   must divide ``training.gpus_per_node``, so a group never spans nodes.
-  Dense models only, in ``BF16`` or ``FP8``.
+  Dense models only, in ``BF16`` or ``FP8``: the run stops while building the
+  model for an MoE model, and when a head count or the MLP width does not
+  divide by ``tensor_parallel``.
 - ``activation_checkpointing_every``: recompute every Nth decoder layer
   (1 = all, 0 = none).
-- ``master_weights``: ``fp32`` (default) or ``bf16``.
+- ``master_weights``: ``fp32`` (default) or ``bf16``. Qwen2.5-72B on one node
+  sets ``bf16``, because fp32 parameters, gradients, and Adam state need 144 GB
+  per GPU on 8 GPUs and leave no room for MBS16 activations.
 - ``attn_implementation``: ``flash_attention_2`` (default), ``flex_attention``,
-  ``sdpa``, or ``eager``.
-- ``compile``: ``torch.compile`` each decoder layer (default ``true``).
+  ``sdpa``, or ``eager``. GPT-OSS must use ``flex_attention``: the
+  ``flash_attention_2`` path in transformers 4.57 drops its attention sinks
+  without an error.
+- ``compile``: ``torch.compile`` each decoder layer (default ``true``). The MoE
+  expert block stays eager, because its loop over experts has data-dependent
+  token counts.
 - ``loss_chunk_tokens``: compute the loss over this many tokens at a time
-  (0 = all at once).
+  (0 = all at once). Set it for large vocabularies such as Qwen (152k) and
+  GPT-OSS (201k), whose fp32 logits otherwise need tens of GB at the recipe
+  micro batch.
 - ``data_mode``: ``tokens`` (default) or ``synthetic``.
 - ``training_flops_per_token``: overrides the FLOPs per token derived from
   the model config.
