@@ -24,6 +24,8 @@ subtrees:
 
 - caption: How to
   entries:
+  - file: how-to/find-suites-and-configs
+    title: Find suites and configs
   - file: how-to/configure/cluster-config
     title: Configure the cluster file
   - file: how-to/configure/test-suite-config/index

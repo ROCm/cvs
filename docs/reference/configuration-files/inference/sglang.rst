@@ -132,8 +132,10 @@ threshold file through top-level ``threshold_json`` (a filename beside the confi
 
 A threshold file shared by several configs holds a cell for every run each of them can select (see
 :ref:`sglang-thresholds`). The distributed configs' ``PP=2`` cells, and the ``TP=16`` cells in
-``mi325_sglang_qwen35_397b_threshold.json``, copy the single-node bars. They are placeholders while
-the shipped configs keep ``enforce_thresholds`` false; measure them before turning enforcement on.
+``mi325_sglang_qwen35_397b_threshold.json``, copy the single-node bars. The ``TP=8`` cells in the
+DeepSeek-V4-Flash-Base ``*_tp8_threshold.json`` files are starting values. All of these are
+placeholders while the shipped configs keep ``enforce_thresholds`` false; measure them before turning
+enforcement on.
 
 File structure
 ==============
