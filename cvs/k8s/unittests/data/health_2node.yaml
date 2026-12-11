@@ -117,6 +117,23 @@ spec:
           mountPath: /cvs/workspace
         - name: scratch
           mountPath: /var/lib/cvs
+        - name: host-sys
+          mountPath: /sys
+          readOnly: true
+        - name: host-dev-kfd
+          mountPath: /dev/kfd
+          readOnly: true
+        - name: host-dev-dri
+          mountPath: /dev/dri
+          readOnly: true
+        - name: host-etc-os-release
+          mountPath: /etc/os-release
+          readOnly: true
+        - name: host-opt-rocm
+          mountPath: /opt/rocm
+          readOnly: true
+        securityContext:
+          privileged: true
         readinessProbe:
           httpGet:
             path: /readyz
@@ -139,6 +156,23 @@ spec:
           path: /export/shared
       - name: scratch
         emptyDir: {}
+      - name: host-sys
+        hostPath:
+          path: /sys
+      - name: host-dev-kfd
+        hostPath:
+          path: /dev/kfd
+      - name: host-dev-dri
+        hostPath:
+          path: /dev/dri
+      - name: host-etc-os-release
+        hostPath:
+          path: /etc/os-release
+      - name: host-opt-rocm
+        hostPath:
+          path: /opt/rocm
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       nodeSelector:
         example.com/role: gpu
       tolerations:

@@ -4,10 +4,10 @@ import unittest
 
 import yaml
 
-from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, ClusterFacts
+from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, NODE_LABELS, PRIVILEGED, ClusterFacts
 from cvs.k8s.manifest import CONFIG_MAP_MAX_BYTES, ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
-from cvs.k8s.spec import EnvScript, RunSpec
+from cvs.k8s.spec import HOST_PATHS, EnvScript, RunSpec
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "data", "health_2node.yaml")
 RUN_ID = "7f3a0b1c"
@@ -164,6 +164,33 @@ class TestPod(unittest.TestCase):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
         for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
             self.assertNotIn(key, pod)
+
+
+class TestHostProfile(unittest.TestCase):
+    def test_privileged_on_host_network_with_host_paths(self):
+        pod = _pod(_build())
+        cvs = pod["containers"][0]
+        self.assertEqual(cvs["securityContext"], {"privileged": True})
+        self.assertEqual((pod["hostNetwork"], pod["dnsPolicy"]), (True, "ClusterFirstWithHostNet"))
+        mounts = {m["mountPath"]: m for m in cvs["volumeMounts"] if m["name"].startswith("host-")}
+        self.assertEqual(sorted(mounts), sorted(HOST_PATHS))
+        self.assertTrue(all(m["readOnly"] for m in mounts.values()))
+        self.assertIn({"name": "host-etc-os-release", "hostPath": {"path": "/etc/os-release"}}, pod["volumes"])
+
+    def test_host_paths_subset_and_none(self):
+        pod = _pod(_build(_spec(host_paths="/opt/rocm,/sys")))
+        self.assertEqual(
+            [v["name"] for v in pod["volumes"] if v["name"].startswith("host-")], ["host-sys", "host-opt-rocm"]
+        )
+        pod = _pod(_build(_spec(host_paths="none")))
+        self.assertFalse([v for v in pod["volumes"] if "hostPath" in v and v["name"] != "workspace"])
+        self.assertTrue(pod["hostNetwork"])
+
+    def test_refused_where_privilege_is_not_admitted(self):
+        facts = ClusterFacts()
+        facts.set(PRIVILEGED, False, "--no-privileged")
+        with self.assertRaisesRegex(ManifestError, "pod-security.kubernetes.io/enforce=privileged .*--no-privileged"):
+            _build(facts=facts)
 
 
 class TestLayouts(unittest.TestCase):
