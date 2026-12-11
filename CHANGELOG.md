@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `rccl_acceptance` suite runs the AMD Instinct System Acceptance guide's multi-node RCCL test: the guide's collectives on every cluster node, in cycles, for the guide's duration. It needs a config with `"profile": "acceptance"` (`rccl/rccl_acceptance_config.json`), which fixes the guide's values and fails on a config that changes them. `ib_perf_bw_test` takes the same profile in `ibperf/ibperf_acceptance_config.json`, running the guide's five OFED tests over its three paths with its bars, for the guide's time per test.
 - Preflight `connectivity_check.ifoe.aifm_mode` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
 
+- `cvs run atom` ships a native ATOM stem for DeepSeek-V4-Flash-Base TP8 on one mi3xx node (`mi3xx_atom_deepseek-v4-flash_single`). Thresholds are bring-up values and stay unenforced.
+
 ### Changed
 
 - `cvs run` stops when the suite is unsupported on the GPU or scheduler it runs on, or needs `CVS_BETA=1` or `CVS_PREVIEW=1`. Set `CVS_SUITE_GATE=OFF` to run anyway.
