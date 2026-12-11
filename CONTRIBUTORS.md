@@ -4,7 +4,7 @@ Welcome to the CVS (ROCm Cluster Validation Suite) project! This guide will help
 
 ## Prerequisites
 
-- Python 3.9 or later
+- Python 3.10 or later
 - Git
 
 **Debian/Ubuntu Systems:** On Debian and Ubuntu distributions, install the `venv` module:

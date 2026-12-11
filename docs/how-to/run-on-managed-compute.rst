@@ -50,6 +50,13 @@ Requirements
 - Install CVS and place the configuration, threshold, and environment files at
   the same paths on every node.
 - Allow network connections in both directions between rank 0 and every worker.
+  Each rank's agent listens on a random high port chosen at startup, so allow
+  the ephemeral port range between job nodes, not a single fixed port.
+- Pick a suite that supports your scheduler: ``cvs list -l scheduler=slurm``
+  or ``cvs list -l scheduler=spur`` lists them. ``cvs run`` stops before a
+  suite that is unsupported on the scheduler or GPU, or that needs
+  ``CVS_BETA=1`` or ``CVS_PREVIEW=1`` when it is not set; see
+  :ref:`cli-suite-support-status`.
 - Request the node and GPU count required by the suite.
 - If the login node cannot create a virtual environment, update the checkout
   there and run ``make install`` inside a GPU-node job step.
@@ -155,6 +162,31 @@ each node.
         --config_file /shared/<user>/cvs/host_config.json \
         --workspace /shared/<user>/cvs'
 
+.. _managed-skip-nodes:
+
+Skip failed nodes
+=================
+
+CVS runs on every node in the job step, and ``--cluster_file`` cannot remove
+one. To run the following suites without nodes that failed, pass
+``-x <nodes>`` (``--exclude``) to ``srun``; SPUR's ``srun`` accepts the same
+option. Set ``-N`` to the number of nodes you still want:
+
+.. code:: bash
+
+  srun -A <account> -p <partition> -N 3 -x <failed-node> \
+    --ntasks-per-node 1 --exclusive -t <time-limit> --mpi=none \
+    bash -lc 'source <cvs-checkout>/.cvs_venv/bin/activate &&
+      cvs run <suite> \
+        --config_file <shared-config.json> \
+        --workspace <shared-workspace>'
+
+To exclude several nodes, separate them with commas. If you pass
+``--cluster_file``, also delete the excluded nodes from its ``node_dict``;
+otherwise the run stops because the cluster file lists a node outside the job.
+If the suite config sets a node count, lower it to the number of remaining
+nodes.
+
 .. _scheduler-run-layout:
 
 Results
@@ -205,7 +237,7 @@ other listed errors are printed as ``Error:`` messages by ``cvs run``.
    * - ``TimeoutError: rank-0 rendezvous did not appear``
      - Workspace is not shared or rank 0 failed.
      - Check shared storage and rank 0's output.
-   * - ``ValueError: Unknown scheduler type '<value>' in CVS_SCHEDULER, expected one of: ['spur', 'slurm', 'bare_metal']``
+   * - ``ValueError: Unknown scheduler type '<value>' in CVS_SCHEDULER``
      - Invalid ``CVS_SCHEDULER`` value.
      - Use ``spur``, ``slurm`` or ``bare_metal``.
 

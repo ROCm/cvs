@@ -7,7 +7,7 @@ Choose a Cluster Validation Suite (CVS) config template for your workload
 *************************************************************************
 
 For the complete field-by-field schema for each test suite's config file, see :doc:`/reference/configuration-files/index`.
-Use ``cvs config copy <path> --output <dest>`` to copy a template, or ``cvs config list <path>`` to browse templates in a directory.
+Use ``cvs config copy <path> --output <dest>`` to copy a template, or ``cvs config list <path>`` to browse templates in a directory. To list the configs for one suite or model, run ``cvs config list -l suite=<suite>`` or ``cvs config list -l model=<model>``; see :doc:`/how-to/find-suites-and-configs`.
 
 Platform, health, RCCL, and other diagnostic/network configs use fixed filenames (see :ref:`burn-in` and :ref:`network`). :ref:`training` and :ref:`inference` workloads use the naming patterns in their respective sections.
 

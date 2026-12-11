@@ -44,15 +44,7 @@ CVS ships templates under |cvs-input-config-file|_. Use ``cvs config`` to discov
 
 The ``copy`` command creates output directories as needed and preserves directory structure when using ``--all``.
 
-``-l`` — list or copy only the configs for a suite, GPU or model. ``copy -l`` also copies the threshold file each config names:
-
-.. code:: bash
-
-  cvs config list -l suite=rccl_perf
-  cvs config list -l platform=mi325x,model=deepseek-r1-0528
-  cvs config copy -l suite=rccl_perf --output ~/cvs_workspace/
-
-Configs for suites that are beta or preview on a GPU are listed only with ``CVS_BETA=1`` or ``CVS_PREVIEW=1``. For every option and output column, see :doc:`/reference/cli/cvs-run`. For what beta means and how to turn it on, see :doc:`/how-to/use-beta-features`.
+To list or copy only the configs for a suite, GPU or model, with their threshold files, see :doc:`/how-to/find-suites-and-configs`.
 
 Many ``<changeme>`` fields are facts about your nodes, such as NIC names, RDMA devices and firmware versions. To read them from a node instead of looking each one up, see :doc:`/how-to/configure/test-suite-config/detect-cluster-facts` (beta).
 

@@ -8,6 +8,7 @@ ROCm Cluster Validation Suite (CVS) documentation
 
 CVS is a collection of test suites that validate AMD ROCm clusters end to end, from single-node burn-in health tests to cluster-wide distributed training and inference.
 CVS runs over SSH from a head node, or on managed compute with no SSH between nodes for orchestrator-based suites. Slurm and SPUR are supported; see :doc:`Run on managed compute <how-to/run-on-managed-compute>`.
+Rack-scale systems are supported as a beta feature; see :doc:`Use beta features <how-to/use-beta-features>`.
 
 The component public repository is located at `https://github.com/ROCm/cvs <https://github.com/ROCm/cvs>`_.
 
@@ -23,6 +24,7 @@ The component public repository is located at `https://github.com/ROCm/cvs <http
 
   .. grid-item-card:: How to
 
+    * :doc:`Find suites and configs <how-to/find-suites-and-configs>`
     * :doc:`Configure the cluster file <how-to/configure/cluster-config>`
     * :doc:`Configure test configuration files <how-to/configure/test-suite-config/index>`
     * :doc:`Run test suites <how-to/test-suites/index>`

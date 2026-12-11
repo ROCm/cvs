@@ -24,7 +24,7 @@ Run the following command to see all available test suites:
 
   cvs list
 
-You can also run ``cvs run`` with no arguments to see the same catalog.
+You can also run ``cvs run`` with no arguments to see the same catalog. To list only the suites that run on your GPU and scheduler, see :doc:`/how-to/find-suites-and-configs`.
 
 Run a suite
 ===================
@@ -87,6 +87,23 @@ workspace. CVS generates the cluster file from the allocated node list; see
       cvs run host_configs_cvs test_check_os_release test_check_kernel_version \
         --config_file /shared/<user>/cvs/host_config.json \
         --workspace /shared/<user>/cvs'
+
+.. _skip-failed-nodes:
+
+Skip nodes that failed a suite
+==============================
+
+When a suite finds problems on some nodes, run the following suites without
+them. CVS has no option to skip nodes; leave them out of the node list instead:
+
+- **SSH mode**: copy the cluster file, delete the failed nodes from
+  ``node_dict``, and pass the copy as ``--cluster_file``. Keep the original for
+  when the nodes are repaired.
+- **Slurm or SPUR**: CVS runs on every node in the job step, so exclude the
+  failed nodes when you launch it. See :ref:`managed-skip-nodes`.
+
+If the suite config sets a node count, such as ``nnodes``, ``num_nodes`` or
+``no_of_nodes``, lower it to the number of remaining nodes.
 
 Common ``cvs run`` options
 ==========================
