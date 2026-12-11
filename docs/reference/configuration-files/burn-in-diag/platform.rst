@@ -193,7 +193,11 @@ Where to read each value
 
 Every ``<changeme>`` in ``host_config.json`` is a value you read from a node you trust to be set up correctly (a golden node). The values depend on the GPU family, the OS image and the firmware bundle (BKC) installed on your nodes, so none of them can ship as a default. The defaults and ``_example_*`` entries above come from one node and are only examples. Running ``cvs run host_configs_cvs`` with a placeholder left stops before any test and lists every field that still holds one, so one pass over the file is enough.
 
-Run the commands in the second column on the golden node and copy the value. CVS searches the expected value, ignoring case and as a regular expression, in the output of the command in the third column, so a ``.`` in a version matches any character.
+Read the expected values on the golden node using the second column. CVS checks them on each node as follows:
+
+- ``os_version``, ``kernel_version``, ``rocm_version``, ``bios_version`` and ``online_memory`` are case-insensitive regular expressions; an unescaped ``.`` matches any character.
+- GPU and backend NIC counts and ``nic_link_speed`` are compared as integers. For PCIe speed and width, enter the numbers as printed in ``LnkSta``: for ``Speed 32GT/s, Width x16``, use ``"32"`` and ``"16"``.
+- Each ``fw_dict`` value must match the reported firmware version exactly, including case and leading zeros. For example, ``"00.36.*"`` does not match ``"00.36.02.5F"``.
 
 .. list-table::
    :widths: 2 4 4 3
@@ -201,7 +205,7 @@ Run the commands in the second column on the golden node and copy the value. CVS
 
    * - Field
      - Read it on the node with
-     - CVS searches it in the output of
+     - What CVS checks
      - Example (8-GPU MI325X node)
    * - ``os_version``
      - ``grep PRETTY_NAME /etc/os-release``. Copy the text inside the quotes
