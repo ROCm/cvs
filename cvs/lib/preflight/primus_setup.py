@@ -57,11 +57,25 @@ def _setup_lock_path(primus_dir: str) -> str:
     return os.path.join(parent, ".cvs_primus_setup.lock")
 
 
+def _setup_fail_marker_path(primus_dir: str) -> str:
+    """Failure marker written by the leader when setup exits non-zero."""
+    parent = os.path.dirname(primus_dir.rstrip("/")) or "."
+    return os.path.join(parent, ".cvs_primus_setup.failed")
+
+
 def _with_setup_lock(primus_dir: str, body: str) -> str:
-    """Serialize clone/venv on shared storage (NFS home) via flock."""
+    """Serialize clone/venv on shared storage (NFS home) via flock.
+
+    Writes a failure marker when the body exits non-zero so follower nodes
+    can stop polling immediately instead of waiting for the full timeout.
+    """
     parent_q = shlex.quote(os.path.dirname(primus_dir.rstrip("/")) or ".")
     lock_q = shlex.quote(_setup_lock_path(primus_dir))
-    return f"mkdir -p {parent_q} && ( flock -w 900 9 || exit 1; {body} ) 9>{lock_q}"
+    fail_q = shlex.quote(_setup_fail_marker_path(primus_dir))
+    return (
+        f"mkdir -p {parent_q} && rm -f {fail_q} && "
+        f"( flock -w 900 9 || exit 1; ( {body} ); rc=$?; [ $rc -ne 0 ] && touch {fail_q}; exit $rc ) 9>{lock_q}"
+    )
 
 
 def _git_sync_existing_repo(primus_q: str, branch_q: str, recurse_submodules: bool) -> str:
@@ -204,9 +218,11 @@ def build_wait_for_shared_primus_command(
         torch_ready = f"{_torch_hip_match_shell(python_q, expected_mm)} 2>/dev/null"
     else:
         torch_ready = f". {activate_q} && python -c \"import torch\" 2>/dev/null"
+    fail_q = shlex.quote(_setup_fail_marker_path(primus_dir))
     # Flat shell (no nested bash -c) so SSH quoting stays intact across nodes.
     return (
         f"i=0; while [ $i -lt {attempts} ]; do "
+        f"test -f {fail_q} && echo 'fatal: leader setup failed' && exit 1; "
         f"test -f {primus_q}/runner/primus-cli && test -f {activate_q} && "
         f"{torch_ready} && "
         f"echo {_SETUP_OK_MARKER} && exit 0; "
@@ -221,6 +237,7 @@ def build_primus_venv_install_command(
     venv_activate: str,
     pip_install_mode: str = "minimal",
     torch_pip_index_url: str = _DEFAULT_TORCH_INDEX,
+    python_interpreter: str = "python3",
 ) -> str:
     """Shell snippet: create venv and install deps for node_smoke."""
     primus_q = shlex.quote(primus_dir)
@@ -229,7 +246,10 @@ def build_primus_venv_install_command(
     venv_parent_q = shlex.quote(os.path.dirname(_venv_root_from_activate(venv_activate)) or ".")
     index_q = shlex.quote(torch_pip_index_url)
 
-    create_venv = f"if [ ! -f {activate_q} ]; then mkdir -p {venv_parent_q} && python3 -m venv {venv_root_q}; fi"
+    interpreter_q = shlex.quote(python_interpreter or "python3")
+    create_venv = (
+        f"if [ ! -f {activate_q} ]; then mkdir -p {venv_parent_q} && {interpreter_q} -m venv {venv_root_q}; fi"
+    )
 
     mode = (pip_install_mode or "minimal").strip().lower()
     if mode == "skip":
@@ -272,6 +292,8 @@ def parse_setup_output(output: str) -> Dict[str, Any]:
         return {"status": "FAIL", "errors": ["shell error during Primus setup"]}
     if "fatal: timed out waiting for shared Primus install" in text:
         return {"status": "FAIL", "errors": ["timed out waiting for shared Primus install"]}
+    if "fatal: leader setup failed" in text:
+        return {"status": "FAIL", "errors": ["leader node setup failed; follower aborted"]}
     # The marker is printed only after the setup command succeeds. Pip can still
     # emit "ERROR:" for a non-fatal dependency-conflict warning on stdout.
     if _SETUP_OK_MARKER in text:
@@ -360,6 +382,7 @@ class PrimusSetup(PreflightCheck):
         self.torch_pip_index_url = self._resolve_setting("torch_pip_index_url", _DEFAULT_TORCH_INDEX)
         self.setup_timeout = int(self._resolve_setting("setup_timeout", 600))
         self.shared_install = _config_flag_enabled(self._resolve_setting("shared_install", True), default=True)
+        self.python_interpreter = self._resolve_setting("python", "python3")
 
     def _validate(self) -> Optional[str]:
         section = self.config_section
@@ -401,6 +424,7 @@ class PrimusSetup(PreflightCheck):
             venv_activate=self.venv_activate,
             pip_install_mode=self.pip_install_mode,
             torch_pip_index_url=self.torch_pip_index_url,
+            python_interpreter=self.python_interpreter,
         )
         setup_body = _finish_setup_command(f"{clone_cmd} && {venv_cmd}")
         per_node_setup = _with_setup_lock(self.primus_dir, setup_body)
