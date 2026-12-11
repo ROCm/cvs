@@ -900,5 +900,33 @@ class TestHeliosCaptureEndToEnd(unittest.TestCase):
                 linux_utils.get_ucx_net_devices(self.phdl)
 
 
+class TestRdmaDeviceDrivers(unittest.TestCase):
+    def test_parse_maps_each_device_to_its_driver(self):
+        out = 'ionic_0 ionic\nionic_1 ionic\nbnxt_re0 bnxt_en\n\nmlx5_0 mlx5_core\n'
+        self.assertEqual(
+            linux_utils.parse_rdma_device_drivers(out),
+            {'ionic_0': 'ionic', 'ionic_1': 'ionic', 'bnxt_re0': 'bnxt_en', 'mlx5_0': 'mlx5_core'},
+        )
+
+    def test_parse_keeps_a_device_whose_driver_link_is_missing(self):
+        self.assertEqual(linux_utils.parse_rdma_device_drivers('rxe0 \nsiw0 .\n'), {'rxe0': '', 'siw0': ''})
+
+    def test_parse_empty_output(self):
+        self.assertEqual(linux_utils.parse_rdma_device_drivers(''), {})
+
+    def test_dict_reads_every_node_with_one_exec(self):
+        phdl = MagicMock()
+        phdl.exec.return_value = {'n1': 'ionic_0 ionic\n', 'n2': 'bnxt_re0 bnxt_en\n'}
+        self.assertEqual(
+            linux_utils.get_rdma_device_driver_dict(phdl),
+            {'n1': {'ionic_0': 'ionic'}, 'n2': {'bnxt_re0': 'bnxt_en'}},
+        )
+        phdl.exec.assert_called_once_with(linux_utils.RDMA_DEVICE_DRIVER_CMD)
+
+    def test_command_lists_infiniband_devices_and_skips_an_empty_glob(self):
+        self.assertIn('/sys/class/infiniband/*', linux_utils.RDMA_DEVICE_DRIVER_CMD)
+        self.assertIn('|| continue', linux_utils.RDMA_DEVICE_DRIVER_CMD)
+
+
 if __name__ == '__main__':
     unittest.main()
