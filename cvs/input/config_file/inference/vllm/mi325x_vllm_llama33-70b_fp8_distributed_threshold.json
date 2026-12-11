@@ -1,6 +1,7 @@
 {
   "_comment": "Uncalibrated zero placeholders for the packaged 32-metric assertion subset. The paired config keeps enforce_thresholds false, so all finite metrics record without gating. Add or remove registered metrics as needed, and replace every retained placeholder with a measured value before enabling enforcement.",
   "_comment_accuracy": "The optional accuracy block holds one lm_eval section per task id and is exempt from vLLM sweep metric validation: \"accuracy\": {\"lm_eval\": {\"<task-id>\": {\"<lm-eval-metric>\": {\"kind\": \"min\", \"value\": 0}}}}.",
+  "_comment_metrics": "Each metric has a kind and a value: min is a floor, max is a ceiling, and info records without gating. A metric's kind must be its own direction or info. Units: _ms metrics are milliseconds, _mb metrics MB, _pct metrics percent, model_load_s seconds, output_throughput and total_token_throughput tokens per second, success_rate a fraction of requests and failed a request count.",
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=16": {
     "failed": {
       "kind": "max",
