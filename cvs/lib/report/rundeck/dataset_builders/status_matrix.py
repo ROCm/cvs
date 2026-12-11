@@ -97,9 +97,11 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from cvs.lib.report.formatting import upper_first
 from cvs.lib.report.render.heatmap_hover import normalize_hover
 from cvs.lib.report.render.panel_shell import artifact_link_records
 from cvs.lib.report.rundeck.dataset_builders.registry import register_dataset_builder
+from cvs.lib.report.types import DEFAULT_GROUP_LABEL
 
 _STATUSES = ("pass", "fail", "na")
 _DIRECTIONS = ("higher", "lower")
@@ -313,6 +315,12 @@ def _empty_counts():
 
 def _bump(bucket, status):
     bucket[status] = bucket.get(status, 0) + 1
+
+
+def _group_label(profile):
+    '''Word a profile uses for a column of the matrix. Health decks call it a group.'''
+    label = str(profile.get("group_label") or "").strip()
+    return label or DEFAULT_GROUP_LABEL
 
 
 def _ranked(counts, label_key):
@@ -564,6 +572,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
                 "heatmaps": heatmaps,
             }
 
+    label = _group_label(profile)
     overall = "fail" if n_fail else ("pass" if n_pass else "na")
 
     # ANC was the first status-matrix suite. Other suites set version_label so
@@ -573,10 +582,10 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
         ("Cluster", str(meta.get("cluster") or "—"), False),
         (version_label, str(meta.get("version") or "—"), False),
         ("Suite", str(meta.get("suite") or "—"), False),
-        ("Groups", str(len(group_names)), False),
+        (f"{upper_first(label)}s", str(len(group_names)), False),
         ("Nodes", str(len(node_labels)), False),
-        ("Passed", f"{n_pass} node×group", False),
-        ("Failed", f"{n_fail} node×group", False),
+        ("Passed", f"{n_pass} node×{label}", False),
+        ("Failed", f"{n_fail} node×{label}", False),
     ]
 
     # n/a means the group did not run on that node, so it is not a pass or a fail.
@@ -587,6 +596,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
         "tables": _tables(results),
         "nodes": node_labels,
         "groups": group_names,
+        "group_label": label,
         "grid": grid,
         "overall_status": overall,
         "run_card_display": run_card_display,
@@ -596,6 +606,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
             "pass_rate": pass_rate,
             "evaluated": evaluated,
             "total": n_pass + n_fail + n_na,
+            "group_label": label,
             "counts": {"pass": n_pass, "fail": n_fail, "na": n_na},
             "failures_by_node": _ranked(by_node, "node"),
             "failures_by_group": _ranked(by_group, "group"),

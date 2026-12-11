@@ -163,6 +163,62 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("hbm_lvl3", html)
         self.assertIn("overview-table", html)
 
+    def test_overview_uses_the_profile_label_for_a_column(self):
+        overview = {
+            "group_label": "check",
+            "pass_rate": 0.67,
+            "counts": {"pass": 4, "fail": 2, "na": 0},
+            "failures_by_node": [{"node": "n1", "fail": 1, "pass": 2, "na": 0}],
+            "failures_by_group": [{"group": "version_drift", "fail": 2, "pass": 0, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("node × check", html)
+        self.assertNotIn("node × group", html)
+        self.assertIn("<th>Check</th>", html)
+        self.assertNotIn("<th>Group</th>", html)
+        self.assertIn("version_drift", html)
+
+    def test_overview_keeps_the_label_capitalisation_in_the_table_title(self):
+        overview = {
+            "group_label": "GPU test",
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "g1", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("<th>GPU test</th>", html)
+        self.assertNotIn("Gpu test", html)
+
+    def test_overview_escapes_the_label_in_every_place_it_is_printed(self):
+        overview = {
+            "group_label": "<b>x</b>",
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "g1", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertNotIn("<b>x</b>", html)
+        self.assertIn("node × &lt;b&gt;x&lt;/b&gt;", html)
+        self.assertIn("<th>&lt;b&gt;x&lt;/b&gt;</th>", html)
+
+    def test_overview_defaults_to_group_without_a_label(self):
+        overview = {
+            "pass_rate": 0.5,
+            "counts": {"pass": 1, "fail": 1, "na": 0},
+            "failures_by_node": [],
+            "failures_by_group": [{"group": "hbm_lvl3", "fail": 1, "pass": 1, "na": 0}],
+        }
+        html = self.renderer.render_status_overview({}, {}, overview)
+        self.assertIn("node × group", html)
+        self.assertIn("<th>Group</th>", html)
+
+    def test_matrix_hint_uses_the_profile_label(self):
+        data = {**_dataset(), "group_label": "check"}
+        html = self.renderer.render_status_matrix({}, {}, data)
+        self.assertIn("node × check", html)
+
     def test_status_overview_empty(self):
         passed = 0
         html = self.renderer.render_status_overview({}, {}, {"counts": {"pass": passed, "fail": 0, "na": 0}})

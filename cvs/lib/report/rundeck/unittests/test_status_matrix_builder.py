@@ -87,6 +87,39 @@ class TestStatusMatrixBuilder(unittest.TestCase):
         # n2 has no gpu_content_check entry -> na in the grid.
         self.assertEqual(out["grid"]["n2"]["gpu_content_check"]["status"], "na")
 
+    def test_group_label_renames_the_column_word_without_changing_counts(self):
+        default = build_status_matrix_datasets(_sources(_RESULTS), {})
+        relabeled = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": "check"})
+        self.assertEqual(default["group_label"], "group")
+        self.assertEqual(relabeled["group_label"], "check")
+        self.assertEqual(relabeled["counts"], default["counts"])
+        self.assertEqual(relabeled["overview"]["group_label"], "check")
+        self.assertEqual(len(relabeled["overview"]["failures_by_group"]), 3)
+        default_card = {row[0]: row[1] for row in default["run_card_display"]}
+        card = {row[0]: row[1] for row in relabeled["run_card_display"]}
+        self.assertEqual(default_card["Groups"], "3")
+        self.assertEqual(default_card["Passed"], "3 node×group")
+        self.assertEqual(card["Checks"], "3")
+        self.assertNotIn("Groups", card)
+        self.assertEqual(card["Passed"], "3 node×check")
+        self.assertEqual(card["Failed"], "1 node×check")
+
+    def test_group_label_keeps_its_own_capitalisation(self):
+        out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": "GPU test"})
+        card = {row[0]: row[1] for row in out["run_card_display"]}
+        self.assertEqual(out["group_label"], "GPU test")
+        self.assertEqual(card["GPU tests"], "3")
+
+    def test_non_string_group_label_falls_back_to_group(self):
+        for value in (None, 0, ""):
+            with self.subTest(value=value):
+                out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": value})
+                self.assertEqual(out["group_label"], "group")
+
+    def test_blank_group_label_falls_back_to_group(self):
+        out = build_status_matrix_datasets(_sources(_RESULTS), {"group_label": "  "})
+        self.assertEqual(out["group_label"], "group")
+
     def test_counts_and_run_card(self):
         out = build_status_matrix_datasets(_sources(_RESULTS), {})
         self.assertEqual(out["counts"], {"pass": 3, "fail": 1, "na": 2})

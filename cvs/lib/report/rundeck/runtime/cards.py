@@ -11,7 +11,7 @@ import html
 import math
 from typing import Any
 
-from cvs.lib.report.formatting import fmt_num, link_or_text_html
+from cvs.lib.report.formatting import fmt_num, link_or_text_html, upper_first
 from cvs.lib.report.inference_payload import sweep_has_multi_shape_comparison
 from cvs.lib.report.render.cell_card import CellCardConfig, CellCardRenderer
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
@@ -26,13 +26,16 @@ from cvs.lib.report.render.panel_shell import (
 from cvs.lib.report.rundeck.context import is_empty, resolve_bind
 from cvs.lib.report.rundeck.runtime.sweep_charts import SweepChartRenderer
 from cvs.lib.report.rundeck.runtime.theme import render_launch_panel_html
-from cvs.lib.report.types import DEFAULT_SESSION_LIFECYCLE_LABELS
+from cvs.lib.report.types import DEFAULT_GROUP_LABEL, DEFAULT_SESSION_LIFECYCLE_LABELS
 
 SESSION_FALLBACK = DEFAULT_SESSION_LIFECYCLE_LABELS
 
-_DEFAULT_STATUS_HINT_HTML = (
-    "Click a cell's <strong>items</strong> to expand that node × group's item breakdown and artifact links."
-)
+
+def _default_status_hint_html(label):
+    return (
+        f"Click a cell's <strong>items</strong> to expand that node × {html.escape(label)}'s "
+        "item breakdown and artifact links."
+    )
 
 
 def _suppressed_when_empty(card, data):
@@ -450,7 +453,11 @@ class DeckCardRenderer:
             body_rows.append(f"<tr>{''.join(cells)}</tr>")
         table_id = _table_dom_id(_card, "rd-matrix")
         hint = str(_card.get("hint") or "").strip() if isinstance(_card, dict) else ""
-        hint_html = html.escape(hint) if hint else _DEFAULT_STATUS_HINT_HTML
+        hint_html = (
+            html.escape(hint)
+            if hint
+            else _default_status_hint_html(str(dataset.get("group_label") or DEFAULT_GROUP_LABEL))
+        )
         return (
             f"{paged_table_html(table_id, 'status-matrix', header_html, body_rows)}"
             f"<p class='muted sm-hint'>{hint_html}</p>"
@@ -527,6 +534,8 @@ class DeckCardRenderer:
             for key, count in (("pass", passed), ("fail", failed), ("na", na_count))
             if count
         )
+        label = str(overview.get("group_label") or DEFAULT_GROUP_LABEL)
+        unit = html.escape(f"node × {label}")
         rate_tone = "summary-stat-fail" if failed else ("summary-stat-pass" if passed else "")
         summary = (
             "<div class='summary-grid ov-stats'>"
@@ -536,19 +545,20 @@ class DeckCardRenderer:
             f"<div class='summary-meta'>{passed} passed · {failed} failed · {na_count} n/a</div>"
             "</div>"
             f"<div class='summary-card'><h3>Passed</h3><div class='summary-stat summary-stat-pass'>{passed}</div>"
-            "<div class='summary-meta'>node × group</div></div>"
+            f"<div class='summary-meta'>{unit}</div></div>"
             f"<div class='summary-card'><h3>Failed</h3><div class='summary-stat summary-stat-fail'>{failed}</div>"
-            "<div class='summary-meta'>node × group</div></div>"
+            f"<div class='summary-meta'>{unit}</div></div>"
             f"<div class='summary-card'><h3>Not evaluated</h3><div class='summary-stat summary-stat-na'>{na_count}</div>"
-            "<div class='summary-meta'>node × group</div></div>"
+            f"<div class='summary-meta'>{unit}</div></div>"
             "</div>"
         )
-        tables = (
-            "<div class='overview-split'>"
-            f"<div>{DeckCardRenderer._failure_table('Node', overview.get('failures_by_node') or [], 'node', _table_dom_id(_card, 'rd-by-node'))}</div>"
-            f"<div>{DeckCardRenderer._failure_table('Group', overview.get('failures_by_group') or [], 'group', _table_dom_id(_card, 'rd-by-group'))}</div>"
-            "</div>"
+        node_table = DeckCardRenderer._failure_table(
+            "Node", overview.get("failures_by_node") or [], "node", _table_dom_id(_card, "rd-by-node")
         )
+        group_table = DeckCardRenderer._failure_table(
+            upper_first(label), overview.get("failures_by_group") or [], "group", _table_dom_id(_card, "rd-by-group")
+        )
+        tables = f"<div class='overview-split'><div>{node_table}</div><div>{group_table}</div></div>"
         return summary + tables
 
     @staticmethod

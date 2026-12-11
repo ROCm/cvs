@@ -8,6 +8,7 @@
   "subtitle": "Platform version drift, version matrix, and expected values · checks across the cluster",
   "footer": "CVS version compatibility · render-only · per-node verdict from drift, the version matrix, and expected values (pass / fail)",
   "link_name": "Version Compatibility Run Deck",
+  "group_label": "check",
   "sources": {
     "results": "version_res_dict"
   },
