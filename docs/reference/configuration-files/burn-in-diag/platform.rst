@@ -186,6 +186,82 @@ The following parameters are available in the platform configuration file. Set e
      - ``""`` (report-only)
      - Expected ``ifoe`` kernel module version from ``modinfo ifoe``. Applies to MI4XX IFoE compute trays; other nodes report NA. Leave blank to record the detected version; set a value to require an exact match
 
+.. _platform-host-config-sources:
+
+Where to read each value
+========================
+
+Every ``<changeme>`` in ``host_config.json`` is a value you read from a node you trust to be set up correctly (a golden node). The values depend on the GPU family, the OS image and the firmware bundle (BKC) installed on your nodes, so none of them can ship as a default. The defaults and ``_example_*`` entries above come from one node and are only examples. Running ``cvs run host_configs_cvs`` with a placeholder left stops before any test and lists every field that still holds one, so one pass over the file is enough.
+
+Run the commands in the second column on the golden node and copy the value. CVS searches the expected value, ignoring case and as a regular expression, in the output of the command in the third column, so a ``.`` in a version matches any character.
+
+.. list-table::
+   :widths: 2 4 4 3
+   :header-rows: 1
+
+   * - Field
+     - Read it on the node with
+     - CVS searches it in the output of
+     - Example (8-GPU MI325X node)
+   * - ``os_version``
+     - ``grep PRETTY_NAME /etc/os-release``. Copy the text inside the quotes
+     - ``cat /etc/os-release``
+     - ``Ubuntu 22.04.5 LTS``
+   * - ``kernel_version``
+     - ``uname -r``
+     - ``uname -a``
+     - ``6.8.0-124-generic``
+   * - ``rocm_version``
+     - ``amd-smi version``. Copy the ``ROCm version`` value
+     - ``amd-smi version``
+     - ``7.14.1``
+   * - ``bios_version``
+     - ``cat /sys/class/dmi/id/bios_version``
+     - The same file
+     - ``2.0a``
+   * - ``online_memory``
+     - ``lsmem``. Copy the ``Total online memory`` value
+     - ``lsmem``, after ``Total online memory:``
+     - ``3T``
+   * - ``gpu_count``
+     - ``lspci | grep -c accelerators``
+     - ``lspci | grep accelerators``
+     - ``8``
+   * - ``gpu_pcie_speed``, ``gpu_pcie_width``
+     - ``sudo lspci -vv -s <GPU bus id> | grep "LnkSta:"``, with the bus id from ``amd-smi list``. Speed is the number before ``GT/s`` and width the number after ``x``
+     - The ``LnkSta`` line of every GPU
+     - ``32``, ``16``
+   * - ``nic_pcie_speed``, ``nic_pcie_width``
+     - The same ``lspci`` command for a backend NIC's bus id (``rdma link`` names each RDMA device and its netdev; ``ls -l /sys/class/net/<netdev>/device`` gives the bus id). Delete both keys where the NIC is not PCIe-attached, as on UALink platforms such as MI450
+     - The ``LnkSta`` line of every backend NIC
+     - ``32``, ``16``
+   * - ``backend_nic_count``
+     - The number of backend (scale-out) NICs on a node, not counting the management NIC
+     - Counted on every node
+     - ``8``
+   * - ``nic_link_interfaces``
+     - The netdev names of the backend NICs: the ``netdev`` column of ``rdma link``, leaving out the interface that carries the default route (``ip route show default``). Set ``[]`` to auto-detect
+     - ``/sys/class/net/<netdev>/speed`` of each listed netdev
+     - Site specific, for example ``["tw-eth0", ..., "tw-eth7"]``
+   * - ``fw_dict``
+     - ``amd-smi firmware``. Copy each ``FW_VERSION`` next to its ``FW_ID``. Every GPU of the node must report the same value
+     - ``amd-smi firmware``
+     - See below
+
+The ``fw_dict`` values of an 8-GPU MI325X node with ``PLDM_BUNDLE`` ``01.26.01.03``:
+
+.. code:: json
+
+  "fw_dict":
+  {
+      "CP_MEC1": "194", "CP_MEC2": "194", "RLC": "70", "SDMA0": "27", "SDMA1": "27",
+      "VCN": "09.11.80.2A", "RLC_RESTORE_LIST_GPM_MEM": "4", "RLC_RESTORE_LIST_SRM_MEM": "4",
+      "RLC_RESTORE_LIST_CNTL": "4", "PSP_SOSDRV": "00.36.02.5F", "TA_RAS": "1B.36.02.1B",
+      "TA_XGMI": "20.00.00.14", "PM": "07.85.22.02", "PLDM_BUNDLE": "01.26.01.03"
+  }
+
+``nic_link_speed`` ships as ``400000`` and ``pci_realloc`` as ``off``; both are requirements and are not read from a node. ``ifoe_fw_version`` and ``ifoe_kmod_version`` apply to MI4XX IFoE compute trays only; leave them blank elsewhere.
+
 .. _platform-host-readiness-config:
 
 Host readiness parameters
