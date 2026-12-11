@@ -6,6 +6,8 @@ RDMA QoS control-plane validation for AINIC, Thor2 (Broadcom), and Mellanox NICs
 NIC type is auto-detected from loaded kernel modules.
 '''
 
+import re
+
 from cvs.lib import globals
 from cvs.lib.utils_lib import get_passwordless_sudo_status
 
@@ -51,12 +53,10 @@ def _parse_nicctl_qos(output):
     return parsed
 
 
-def check_ainic_rdma_qos(phandle, ainic_config):
+def check_ainic_rdma_qos(phandle, ainic_config, vendors):
     pfc_config = ainic_config.get('pfc', {})
     qos_config = ainic_config.get('qos', {})
     dcqcn_config = ainic_config.get('dcqcn', {})
-
-    lsmod_dict = phandle.exec('lsmod', print_console=False)
 
     port_dict = phandle.exec('sudo nicctl show port 2>/dev/null || echo', print_console=False)
     qos_dict = phandle.exec('sudo nicctl show qos 2>/dev/null || echo', print_console=False)
@@ -73,8 +73,8 @@ def check_ainic_rdma_qos(phandle, ainic_config):
     dcqcn_dict = phandle.exec(dcqcn_cmd, print_console=False)
 
     result = {}
-    for node, lsmod_output in lsmod_dict.items():
-        if 'ionic_rdma' not in (lsmod_output or ''):
+    for node, vendor in vendors.items():
+        if vendor != 'ainic':
             result[node] = {'status': 'SKIPPED', 'vendor': 'ainic', 'errors': [], 'sections': {}}
             continue
 
@@ -114,7 +114,7 @@ def check_ainic_rdma_qos(phandle, ainic_config):
         expected_bitmap = pfc_config.get('pfc_priority_bitmap')
         if expected_bitmap is not None:
             qos_pfc_text = qos_dict.get(node, '') or ''
-            match = str(expected_bitmap).lower() in qos_pfc_text.lower()
+            match = bool(re.search(r'\b' + re.escape(str(expected_bitmap)) + r'\b', qos_pfc_text, re.I))
             log.debug(
                 '%s ainic pfc.pfc_priority_bitmap: expected %r -> %s',
                 node,
@@ -166,7 +166,7 @@ def check_ainic_rdma_qos(phandle, ainic_config):
         for entry in expected_dscp_mappings:
             dscp = str(entry.get('dscp', ''))
             priority = str(entry.get('priority', ''))
-            match = dscp in dscp_text and priority in dscp_text
+            match = any(dscp in line and priority in line for line in dscp_text.splitlines())
             log.debug(
                 '%s ainic qos.dscp_to_priority dscp=%s priority=%s -> %s',
                 node,
@@ -197,7 +197,7 @@ def check_ainic_rdma_qos(phandle, ainic_config):
                             expected = dcqcn_config[field]
                             if expected is None:
                                 continue
-                            match = dval == str(expected)
+                            match = dval.lower() == str(expected).lower()
                             log.debug(
                                 '%s ainic %s dcqcn.%s: expected %r got %r -> %s',
                                 node,
@@ -331,7 +331,7 @@ def _extract_nic_section(output, idx):
 def check_thor2_rdma_qos(phandle, thor2_config):
     qos_config = thor2_config.get('qos', {})
     nvm_config = thor2_config.get('nvm', {})
-    configured_indices = thor2_config.get('nic_indices', [])
+    configured_indices = [int(i) for i in thor2_config.get('nic_indices', [])]
 
     # Step 1: discover which NIC indices to check on each node
     indices_by_node = _get_thor2_indices(phandle, configured_indices)
@@ -367,7 +367,22 @@ def check_thor2_rdma_qos(phandle, thor2_config):
     if not nodes_to_check:
         return result
 
-    # Homogeneous cluster: all nodes have the same NIC indices
+    # Verify all nodes returned the same NIC indices (homogeneous cluster assumption)
+    unique_index_sets = {tuple(indices_by_node[n]) for n in nodes_to_check}
+    if len(unique_index_sets) > 1:
+        err = f'heterogeneous NIC indices across nodes: {dict((n, indices_by_node[n]) for n in nodes_to_check)}'
+        log.error('Thor2 RDMA QoS: %s', err)
+        for node in nodes_to_check:
+            result[node] = {
+                'status': 'FAIL',
+                'vendor': 'thor2',
+                'errors': [err],
+                'sections': {
+                    f'thor2_{s}': {'status': 'FAIL', 'errors': [err]} for s in ('ets', 'dscp', 'pri2cos', 'nvm')
+                },
+            }
+        return result
+
     indices_str = ' '.join(str(i) for i in indices_by_node[nodes_to_check[0]])
 
     # Steps 2-5: separate SSH call per check type
@@ -570,7 +585,7 @@ def check_rdma_qos(phandle, rdma_qos_config):
     has_thor2 = any(v == 'thor2' for v in vendors.values())
     has_mellanox = any(v == 'mellanox' for v in vendors.values())
 
-    ainic_results = check_ainic_rdma_qos(phandle, ainic_config) if has_ainic and ainic_enabled else {}
+    ainic_results = check_ainic_rdma_qos(phandle, ainic_config, vendors) if has_ainic and ainic_enabled else {}
     thor2_results = check_thor2_rdma_qos(phandle, thor2_config) if has_thor2 and thor2_enabled else {}
     mellanox_results = check_mellanox_rdma_qos(phandle, mellanox_config) if has_mellanox else {}
 

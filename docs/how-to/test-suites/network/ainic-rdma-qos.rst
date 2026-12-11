@@ -70,7 +70,7 @@ Config field reference
 pfc block
 ---------
 
-Validated via ``nicctl show port`` and ``nicctl show qos pfc``.
+Validated via ``nicctl show port`` and ``nicctl show qos``.
 
 pause_type
 ~~~~~~~~~~

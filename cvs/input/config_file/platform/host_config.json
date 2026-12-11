@@ -228,7 +228,7 @@
                    {"dscp": 48, "priority": 6}
                ],
                "_comment_dscp_to_priority": "Expected DSCP-to-priority mappings from: nicctl show qos dscp-to-priority. dscp 26 -> priority 3 (RDMA traffic), dscp 48 -> priority 7 (CNP packets).",
-               "_comment_scheduling": "Per-priority scheduling. priorities, dwrr, and rate_limit lists must be the same length. rate_limit 0 means unlimited.",
+               "_comment_scheduling": "Per-priority scheduling settings. Not currently validated by CVS. Included for documentation purposes only.",
                "scheduling":
                {
                    "priorities": [0, 3, 6],
