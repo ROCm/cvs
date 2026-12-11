@@ -12,6 +12,7 @@ import os
 import signal
 import stat
 import threading
+from collections import namedtuple
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,27 +105,40 @@ class AgentInfo:
     port: int
 
 
+AgentFailure = namedtuple("AgentFailure", ["hostname", "port", "reason"])
+
+
 class AgentRegistry:
     '''In-memory record of registered agents, keyed by rank. Lives on rank 0 only.'''
 
     def __init__(self, world_size: int) -> None:
         self._agents: dict[int, AgentInfo] = {}
+        self._failures = {}
         self._lock = asyncio.Lock()
         self._world_size: int = world_size
-        self._all_registered = asyncio.Event()
+        self._settled = asyncio.Event()
 
-    async def register(self, rank: int, hostname: str, port: int) -> None:
+    async def register(self, rank, hostname, port, status=messages.RegisterStatus.OK, reason=None):
         async with self._lock:
+            if status == messages.RegisterStatus.FAILED:
+                self._failures[rank] = AgentFailure(hostname, port, reason)
+                self._settled.set()
+                return
             # last write wins: a re-registering rank (e.g. restarted with a new port) replaces its old entry
             self._agents[rank] = AgentInfo(hostname, port)
             if len(self._agents) == self._world_size:
-                self._all_registered.set()
+                self._settled.set()
 
     def snapshot(self) -> dict[int, AgentInfo]:
         return dict(self._agents)
 
+    def failures(self):
+        '''Ranks whose agent reported that it could not start, as AgentFailure.'''
+        return dict(self._failures)
+
     async def wait_until_ready(self, timeout: float | None = None) -> dict[int, AgentInfo]:
-        await asyncio.wait_for(self._all_registered.wait(), timeout=timeout)
+        '''Wait until every rank registers or one reports a failure; return the registered agents.'''
+        await asyncio.wait_for(self._settled.wait(), timeout=timeout)
         return self.snapshot()
 
 
@@ -383,7 +397,9 @@ def create_app(
         '''Record that a worker rank has started and is reachable at hostname:port'''
         if http_request.app.state.world_rank != 0:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="only rank 0 accepts registrations")
-        await http_request.app.state.registry.register(request.rank, request.hostname, request.port)
+        await http_request.app.state.registry.register(
+            request.rank, request.hostname, request.port, status=request.status, reason=request.reason
+        )
         return messages.RegisterResponse(ok=True)
 
     @app.get(messages.HEALTH_PATH, dependencies=authenticated)
