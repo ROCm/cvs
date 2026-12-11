@@ -414,6 +414,8 @@ def configured_collectives(config):
 _MPIRUN_HOSTFILE_PREFIX = 'rccl_hosts_file_'
 LAUNCH_OUTPUT_TAIL_LINES = 20
 LAUNCH_OUTPUT_TAIL_CHARS = 4000
+# RDMA device or driver name prefixes (AMD Pensando AINIC) whose UD transport aborts every UCX rank.
+UCX_UNSAFE_NIC_PREFIXES = ('ionic',)
 
 
 def _result_payload(result):
@@ -480,10 +482,10 @@ class OpenMPI:
         path = os.path.normpath(str(mpi_dir or '/usr/local'))
         return os.path.dirname(path) if os.path.basename(path) == 'bin' else path
 
-    def prepare(self, orch, head_node):
+    def prepare(self, orch, head_node, hosts=None):
         if self.prepared:
             return self
-        self.pml, self.ucx_env = self._determine_pml_config(orch, head_node)
+        self.pml, self.ucx_env = self._determine_pml_config(orch, head_node, hosts)
         self.prepared = True
         return self
 
@@ -508,7 +510,25 @@ class OpenMPI:
             log.warning(f"ldd check failed: {e}; assuming UCX is not available")
             return False
 
-    def _determine_pml_config(self, orch, head_node):
+    def _ucx_unsafe_nics(self, orch, hosts):
+        """Return {node: [rdma_dev, ...]} for RDMA devices that cannot run UCX's UD transport (AMD AINIC, ionic)."""
+        try:
+            drivers = linux_utils.get_rdma_device_driver_dict(orch, hosts=hosts)
+        except Exception as exc:
+            log.warning(f'RDMA device driver probe failed: {exc}; not checking NICs for UCX compatibility')
+            return {}
+        unsafe = {}
+        for node, devices in drivers.items():
+            names = sorted(
+                dev
+                for dev, driver in devices.items()
+                if dev.lower().startswith(UCX_UNSAFE_NIC_PREFIXES) or driver.lower().startswith(UCX_UNSAFE_NIC_PREFIXES)
+            )
+            if names:
+                unsafe[node] = names
+        return unsafe
+
+    def _determine_pml_config(self, orch, head_node, hosts):
         """Choose PML from mpi_params.mpi_pml, falling back to ob1 if UCX is unusable."""
         mpi_pml = str(self.mpi_params.get('mpi_pml', 'auto')).lower()
         ucx_tls = self.mpi_params.get('ucx_tls', 'rc,self,sm,tcp') or 'rc,self,sm,tcp'
@@ -526,6 +546,21 @@ class OpenMPI:
             log.warning('UCX not detected — falling back to pml ob1')
             log.info('PML: ob1  UCX params: ')
             return 'ob1', {}
+
+        ucx_unsafe = self._ucx_unsafe_nics(orch, hosts)
+        if ucx_unsafe:
+            found = '; '.join(f'{node}: {", ".join(devs)}' for node, devs in ucx_unsafe.items())
+            if mpi_pml == 'auto':
+                log.warning(
+                    f'UCX is in the OpenMPI build but these RDMA devices cannot use its UD transport ({found}); '
+                    'using pml ob1. Set mpi_pml to ucx to force UCX.'
+                )
+                log.info('PML: ob1  UCX params: ')
+                return 'ob1', {}
+            log.warning(
+                f'mpi_pml is ucx and these RDMA devices cannot use its UD transport ({found}); '
+                'the ranks can abort with "ud_ep.c: Fatal: UD endpoint unhandled timeout". Set mpi_pml to ob1 or auto.'
+            )
 
         log.info('UCX detected in libmpi.so — using pml ucx')
         net_dev_list = self.mpi_params.get('net_dev_list', '')
@@ -930,7 +965,7 @@ class RcclJob:
         log.info(f'Starting RCCL Test ..........................................{self.test_name}')
         log.info(f'%% VPC Node IPs {self.vpc_node_list}')
 
-        self.openmpi.prepare(self.orch, self.head_node)
+        self.openmpi.prepare(self.orch, self.head_node, hosts=self.cluster_node_list)
         self.launcher.prepare()
 
         binary_path = f'{self.rccl_tests_dir}/{self.test_name}'
