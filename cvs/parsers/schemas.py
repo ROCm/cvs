@@ -1433,6 +1433,16 @@ RuntimeArgs = create_model(
     ulimit=(Optional[List[str]], None),
     user=(Optional[Union[str, int]], None),
     shm_size=(Optional[Union[str, int]], None),
+    entrypoint=(
+        Optional[str],
+        Field(
+            None,
+            description=(
+                "docker run --entrypoint for the keep-alive container (Docker runtime only). Unset keeps the image's "
+                "entrypoint; '' clears it so sleep infinity is PID 1; any other value is a wrapper run first"
+            ),
+        ),
+    ),
     registry=(Optional[Dict[str, str]], None),
 )
 

@@ -73,7 +73,7 @@ The same cluster file applies to the other health suites on :doc:`/how-to/test-s
 What happens during an ``rvs_cvs`` run with ``orchestrator: container``:
 
 - The shared fixture reads the cluster file and builds a container orchestrator.
-- With ``lifetime: per_run``, CVS removes any container with the same name on each host and starts the image with the merged ``runtime.args``. The container's command is ``sleep infinity``. Workload commands are ``docker exec`` into it.
+- With ``lifetime: per_run``, CVS removes any container with the same name on each host and starts the image with the merged ``runtime.args``. The container's command is ``sleep infinity`` under the image's own entrypoint. An image whose entrypoint is the server itself (the official vLLM images run ``vllm serve``) would exit at once; for it set ``runtime.args.entrypoint`` to ``""`` (clears the entrypoint so ``sleep infinity`` is PID 1). Any other value names a wrapper script that runs first and gets ``sleep infinity``. Workload commands are ``docker exec`` into it.
 - With ``lifetime: persistent``, CVS attaches to a container already running on every host, or starts one if none is running.
 - With ``lifetime: no_launch``, CVS checks that a container with the resolved name is already running on every host and reuses it.
 - On more than one node, that fixture also starts sshd on port 2224. A single node skips sshd. ``rvs`` itself is ``docker exec``, not an SSH connection to port 2224.

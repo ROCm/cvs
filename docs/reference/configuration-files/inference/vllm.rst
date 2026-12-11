@@ -432,6 +432,8 @@ Runtime arguments
      - ``--user``.
    * - ``shm_size``
      - ``--shm-size``.
+   * - ``entrypoint``
+     - ``--entrypoint`` for the long-running container. Unset keeps the image's entrypoint. The official ``vllm/vllm-openai-rocm`` images set ``ENTRYPOINT ["vllm", "serve"]``, so for them set ``"entrypoint": ""``; any other value is a wrapper script that runs first.
    * - ``registry``
      - Registry login before a pull. See `Registry authentication`_.
 
@@ -440,6 +442,8 @@ The assembled command is:
 .. code:: bash
 
   docker run -d --name <name> <args> <image> sleep infinity
+
+With ``runtime.args.entrypoint`` set to ``""`` the line carries ``--entrypoint '' <image> sleep infinity``; with a wrapper, ``--entrypoint <wrapper> <image> sleep infinity``.
 
 The container is a long-lived sidecar; every workload command runs through ``docker exec`` inside it. InfiniBand devices are additionally passed through by per-host shell expansion at launch time, so each node mounts the devices it actually has.
 

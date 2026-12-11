@@ -210,7 +210,7 @@ The following table describes each key in the ``container`` block.
      - Image tag. Setup fails when this is missing. If any host does not already have ``image``, CVS runs ``docker pull`` on every host (after ``image_tar`` or a registry login when you set those).
    * - ``name``
      - ``<launch user>_<sanitized image>``
-     - Optional. Omit it and CVS builds the name from the user running ``cvs`` plus the image, with every character outside ``[A-Za-z0-9_]`` replaced by ``_``. Set it when two runs share a host, and when ``lifetime`` is ``persistent``.
+     - Optional. Omit it and CVS builds the name from the user running ``cvs`` plus the image. Whether set or built, the name is made docker-valid: characters outside ``[A-Za-z0-9_.-]`` become ``_``, and a ``cvs_`` prefix is added when the name is shorter than two characters or does not start with a letter or digit; CVS logs the change. Set it when two runs share a host, and when ``lifetime`` is ``persistent``.
    * - ``env``
      - ``GPUS=8``, ``MULTINODE=true``, plus your keys
      - Environment inside the container (``docker -e``). Your keys override those two defaults. This is not cluster ``env_vars``. ``runtime.args.env`` is applied after this map, so the same name there wins.
@@ -287,6 +287,9 @@ The following table lists the supported ``runtime.args`` keys and their defaults
    * - ``shm_size``
      - (unset)
      - ``--shm-size``.
+   * - ``entrypoint``
+     - (unset)
+     - ``--entrypoint`` for the long-running container. Unset keeps the image's own entrypoint; ``""`` clears it so ``sleep infinity`` is PID 1 (needed for images whose entrypoint is a server, such as the official vLLM images); any other value is a wrapper script that runs first and gets ``sleep infinity``.
    * - ``user``
      - (unset)
      - ``--user`` inside the container.

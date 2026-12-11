@@ -10,6 +10,24 @@ import shlex
 from cvs.lib.env_lib import redact_secrets
 
 
+def container_start_command(sudo_prefix, container_name, args_str, image, entrypoint=None):
+    """docker run line for the long-running container.
+
+    runtime.args.entrypoint unset keeps the image's own entrypoint with
+    ``sleep infinity`` as the command, as before. Images whose entrypoint is the
+    server itself (the official vLLM images run ``vllm serve``) would turn that
+    command into server arguments and exit at once; for them the config sets
+    ``entrypoint`` to ``""`` (docker's way to clear it so ``sleep infinity`` is
+    PID 1). Any other value is a wrapper that must run first and gets
+    ``sleep infinity``.
+    """
+    if entrypoint is None:
+        tail = f"{shlex.quote(image)} sleep infinity"
+    else:
+        tail = f"--entrypoint {shlex.quote(entrypoint)} {shlex.quote(image)} sleep infinity"
+    return f"{sudo_prefix}docker run -d --name {shlex.quote(container_name)} {args_str} {tail}"
+
+
 class DockerRuntime:
     """Docker container runtime implementation."""
 
@@ -192,9 +210,8 @@ class DockerRuntime:
                 self.last_setup_error = {'image': image, 'failed_hosts': failed_pull, 'reason': 'image pull failed'}
                 return False
 
-        cmd = (
-            f"{self.orchestrator.sudo_prefix()}docker run -d --name {shlex.quote(container_name)} "
-            f"{all_args_str} {shlex.quote(image)} sleep infinity"
+        cmd = container_start_command(
+            self.orchestrator.sudo_prefix(), container_name, all_args_str, image, runtime_args_config.get('entrypoint')
         )
 
         self.log.info(f"Starting long-running containers on {len(self.orchestrator.hosts)} nodes: {container_name}")
