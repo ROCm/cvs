@@ -9,12 +9,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 
 from unittest.mock import patch
 
+from cvs.lib.host_configs_rundeck import eval_rdma_qos
 from cvs.lib.rdma_qos_lib import (
+    check_ainic_rdma_qos,
     check_mellanox_rdma_qos,
     check_rdma_qos,
     check_thor2_rdma_qos,
     detect_rdma_vendor,
     _extract_nic_section,
+    _validate_thor2_nic,
 )
 
 _NIC_IDX = '3'
@@ -203,15 +206,16 @@ class TestCheckThor2RdmaQos(unittest.TestCase):
 
 
 class TestCheckRdmaQosSudoFastFail(unittest.TestCase):
-    def test_fails_all_nodes_when_any_node_lacks_sudo(self):
+    def test_only_node_without_sudo_fails(self):
         orch = MagicMock()
+        orch.exec.return_value = {'node1': 'some_other_module\n', 'node2': 'some_other_module\n'}
         rdma_qos_config = {'ainic': {'enabled': False}, 'thor2': {'enabled': False}, 'mellanox': {'enabled': False}}
         with patch('cvs.lib.rdma_qos_lib.get_passwordless_sudo_status') as mock_sudo:
             mock_sudo.return_value = {'node1': True, 'node2': False}
             result = check_rdma_qos(orch, rdma_qos_config)
-        self.assertEqual(result['node1']['status'], 'FAIL')
         self.assertEqual(result['node2']['status'], 'FAIL')
-        self.assertIn('passwordless sudo', result['node1']['errors'][0])
+        self.assertIn('passwordless sudo', result['node2']['errors'][0])
+        self.assertNotEqual(result['node1']['status'], 'FAIL')
 
     def test_proceeds_when_all_nodes_have_sudo(self):
         orch = MagicMock()
@@ -221,6 +225,127 @@ class TestCheckRdmaQosSudoFastFail(unittest.TestCase):
             mock_sudo.return_value = {'node1': True}
             result = check_rdma_qos(orch, rdma_qos_config)
         self.assertEqual(result['node1']['status'], 'SKIPPED')
+
+
+class TestMissingOutputFails(unittest.TestCase):
+    '''Fix 1: absent output lines must produce errors, not silent pass.'''
+
+    def test_thor2_empty_ets_fails_configured_fields(self):
+        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        _validate_thor2_nic('3', [], [], [], [], _THOR2_CONFIG['qos'], _THOR2_CONFIG['nvm'], section_errors)
+        self.assertTrue(any('not found' in e for e in section_errors['ets']))
+
+    def test_thor2_empty_nvm_fails_configured_fields(self):
+        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        _validate_thor2_nic(
+            '3',
+            _ETS_OUTPUT.splitlines(),
+            _DSCP2PRIO_OUTPUT.splitlines(),
+            _PRI2COS_OUTPUT.splitlines(),
+            [],
+            _THOR2_CONFIG['qos'],
+            _THOR2_CONFIG['nvm'],
+            section_errors,
+        )
+        self.assertTrue(any('not found' in e for e in section_errors['nvm']))
+
+    def test_ainic_empty_port_output_fails_configured_pfc_fields(self):
+        orch = MagicMock()
+        orch.exec.side_effect = [
+            {'node1': ''},  # port: empty
+            {'node1': ''},  # qos: empty
+            {'node1': ''},  # dscp-to-priority: empty
+            {'node1': ''},  # dcqcn: empty
+        ]
+        vendors = {'node1': 'ainic'}
+        ainic_config = {
+            'pfc': {'pause_type': 'pfc', 'rx_pause': 'enabled', 'tx_pause': 'enabled'},
+            'qos': {},
+            'dcqcn': {},
+        }
+        result = check_ainic_rdma_qos(orch, ainic_config, vendors)
+        self.assertEqual(result['node1']['status'], 'FAIL')
+        self.assertTrue(any('not found' in e for e in result['node1']['errors']))
+
+
+class TestCheckAinicRdmaQos(unittest.TestCase):
+    def _make_phandle(self, port='', qos='', dscp='', dcqcn=''):
+        orch = MagicMock()
+        orch.exec.side_effect = [
+            {'node1': port},
+            {'node1': qos},
+            {'node1': dscp},
+            {'node1': dcqcn},
+        ]
+        return orch
+
+    def test_non_ainic_vendor_skipped(self):
+        orch = self._make_phandle()
+        result = check_ainic_rdma_qos(orch, {}, {'node1': 'thor2'})
+        self.assertEqual(result['node1']['status'], 'SKIPPED')
+
+    def test_ainic_all_ports_checked_second_port_mismatch_fails(self):
+        port_output = (
+            'pause_type: pfc\nrx_pause: enabled\ntx_pause: enabled\n'
+            'pause_type: pfc\nrx_pause: enabled\ntx_pause: disabled\n'
+        )
+        orch = self._make_phandle(port=port_output)
+        config = {'pfc': {'pause_type': 'pfc', 'rx_pause': 'enabled', 'tx_pause': 'enabled'}, 'qos': {}, 'dcqcn': {}}
+        result = check_ainic_rdma_qos(orch, config, {'node1': 'ainic'})
+        self.assertEqual(result['node1']['status'], 'FAIL')
+        self.assertTrue(any('tx_pause' in e for e in result['node1']['errors']))
+
+
+class TestEvalRdmaQos(unittest.TestCase):
+    def test_ainic_pass_produces_only_ainic_sections(self):
+        result = {
+            'node1': {
+                'status': 'PASS',
+                'vendor': 'ainic',
+                'errors': [],
+                'sections': {
+                    'ainic_pfc': {'status': 'PASS', 'errors': []},
+                    'ainic_qos': {'status': 'PASS', 'errors': []},
+                    'ainic_dscp': {'status': 'PASS', 'errors': []},
+                    'ainic_dcqcn': {'status': 'PASS', 'errors': []},
+                },
+            }
+        }
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['ainic_pfc'])
+        self.assertNotIn('node1', sections_records['thor2_ets'])
+        self.assertEqual(messages, [])
+
+    def test_thor2_nvm_fail_produces_fail_record(self):
+        result = {
+            'node1': {
+                'status': 'FAIL',
+                'vendor': 'thor2',
+                'errors': ['nvm err'],
+                'sections': {
+                    'thor2_ets': {'status': 'PASS', 'errors': []},
+                    'thor2_dscp': {'status': 'PASS', 'errors': []},
+                    'thor2_pri2cos': {'status': 'PASS', 'errors': []},
+                    'thor2_nvm': {'status': 'FAIL', 'errors': ['nvm err']},
+                },
+            }
+        }
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertEqual(sections_records['thor2_nvm']['node1']['status'], 'fail')
+        self.assertTrue(len(messages) > 0)
+
+
+class TestCheckRdmaQosSudoPerNode(unittest.TestCase):
+    def test_only_node_without_sudo_fails(self):
+        orch = MagicMock()
+        orch.exec.return_value = {'node1': 'some_other_module\n', 'node2': 'some_other_module\n'}
+        rdma_qos_config = {'ainic': {'enabled': False}, 'thor2': {'enabled': False}, 'mellanox': {'enabled': False}}
+        with patch('cvs.lib.rdma_qos_lib.get_passwordless_sudo_status') as mock_sudo:
+            mock_sudo.return_value = {'node1': True, 'node2': False}
+            result = check_rdma_qos(orch, rdma_qos_config)
+        self.assertEqual(result['node2']['status'], 'FAIL')
+        self.assertIn('passwordless sudo', result['node2']['errors'][0])
+        self.assertNotEqual(result['node1']['status'], 'FAIL')
 
 
 if __name__ == '__main__':

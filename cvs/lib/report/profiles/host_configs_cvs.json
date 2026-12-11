@@ -36,7 +36,8 @@
       "host_os_tuning",
       "host_persistent_env",
       "host_inventory",
-      "host_platform_extras"
+      "host_platform_extras",
+      "rdma_qos"
     ]
   }
 }

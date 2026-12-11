@@ -83,8 +83,9 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
         dscp_errors = []
         dcqcn_errors = []
 
-        # Validate port-level PFC settings: nicctl show port
-        matched_pfc_fields = set()
+        # Validate port-level PFC settings: nicctl show port (all ports)
+        found_pfc_fields = set()
+        pfc_error_set = set()
         for line in (port_dict.get(node, '') or '').splitlines():
             line = line.strip()
             if not line or ':' not in line:
@@ -93,8 +94,8 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
             key = key.strip().lower().replace(' ', '_').replace('-', '_')
             value = value.strip()
             for field in ('pause_type', 'rx_pause', 'tx_pause'):
-                if key == field and field not in matched_pfc_fields:
-                    matched_pfc_fields.add(field)
+                if key == field:
+                    found_pfc_fields.add(field)
                     expected = pfc_config.get(field)
                     if expected is None:
                         continue
@@ -108,7 +109,11 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
                         'PASS' if match else 'FAIL',
                     )
                     if not match:
-                        pfc_errors.append(f'pfc.{field}: expected {expected}, got {value}')
+                        pfc_error_set.add(f'pfc.{field}: expected {expected}, got {value}')
+        for field in ('pause_type', 'rx_pause', 'tx_pause'):
+            if field not in found_pfc_fields and pfc_config.get(field) is not None:
+                pfc_error_set.add(f'pfc.{field}: not found in nicctl show port output')
+        pfc_errors = sorted(pfc_error_set)
 
         # Validate PFC priority bitmap: present in nicctl show qos output
         expected_bitmap = pfc_config.get('pfc_priority_bitmap')
@@ -124,8 +129,19 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
             if not match:
                 pfc_errors.append(f'pfc.pfc_priority_bitmap: expected {expected_bitmap!r} not found in qos output')
 
-        # Validate QoS settings: nicctl show qos
-        matched_qos_fields = set()
+        # Validate QoS settings: nicctl show qos (all ports)
+        _qos_fields = (
+            'cts_dscp',
+            'cts_prio',
+            'data_dscp',
+            'data_prio',
+            'default_prio',
+            'cnp_dscp',
+            'cnp_prio',
+            'classification_type',
+        )
+        found_qos_fields = set()
+        qos_error_set = set()
         for line in (qos_dict.get(node, '') or '').splitlines():
             line = line.strip()
             if not line or ':' not in line:
@@ -133,18 +149,9 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
             key, _, value = line.partition(':')
             key = key.strip().lower().replace(' ', '_').replace('-', '_')
             value = value.strip()
-            for field in (
-                'cts_dscp',
-                'cts_prio',
-                'data_dscp',
-                'data_prio',
-                'default_prio',
-                'cnp_dscp',
-                'cnp_prio',
-                'classification_type',
-            ):
-                if key == field and field not in matched_qos_fields:
-                    matched_qos_fields.add(field)
+            for field in _qos_fields:
+                if key == field:
+                    found_qos_fields.add(field)
                     expected = qos_config.get(field)
                     if expected is None:
                         continue
@@ -158,7 +165,11 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
                         'PASS' if match else 'FAIL',
                     )
                     if not match:
-                        qos_errors.append(f'qos.{field}: expected {expected}, got {value}')
+                        qos_error_set.add(f'qos.{field}: expected {expected}, got {value}')
+        for field in _qos_fields:
+            if field not in found_qos_fields and qos_config.get(field) is not None:
+                qos_error_set.add(f'qos.{field}: not found in nicctl show qos output')
+        qos_errors = sorted(qos_error_set)
 
         # Validate DSCP-to-priority mappings: nicctl show qos dscp-to-priority
         expected_dscp_mappings = qos_config.get('dscp_to_priority', [])
@@ -166,7 +177,11 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
         for entry in expected_dscp_mappings:
             dscp = str(entry.get('dscp', ''))
             priority = str(entry.get('priority', ''))
-            match = any(dscp in line and priority in line for line in dscp_text.splitlines())
+            match = any(
+                re.search(r'\b' + re.escape(dscp) + r'\b', line)
+                and re.search(r'\b' + re.escape(priority) + r'\b', line)
+                for line in dscp_text.splitlines()
+            )
             log.debug(
                 '%s ainic qos.dscp_to_priority dscp=%s priority=%s -> %s',
                 node,
@@ -180,12 +195,15 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
         # Validate DCQCN settings: nicctl show dcqcn
         current_device = None
         device_lines = []
+        found_any_dcqcn_device = False
         for line in (dcqcn_dict.get(node, '') or '').splitlines():
             line = line.strip()
             if line.startswith('DCQCN_BEGIN:'):
                 current_device = line[len('DCQCN_BEGIN:') :]
                 device_lines = []
+                found_any_dcqcn_device = True
             elif line.startswith('DCQCN_END:') and current_device:
+                found_dcqcn_fields = set()
                 for dline in device_lines:
                     if ':' not in dline:
                         continue
@@ -194,6 +212,7 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
                     dval = dval.strip()
                     for field in dcqcn_config:
                         if dkey == field:
+                            found_dcqcn_fields.add(field)
                             expected = dcqcn_config[field]
                             if expected is None:
                                 continue
@@ -209,10 +228,15 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
                             )
                             if not match:
                                 dcqcn_errors.append(f'{current_device} dcqcn.{field}: expected {expected}, got {dval}')
+                for field, val in dcqcn_config.items():
+                    if val is not None and field not in found_dcqcn_fields:
+                        dcqcn_errors.append(f'{current_device} dcqcn.{field}: not found in nicctl show dcqcn output')
                 current_device = None
                 device_lines = []
             elif current_device:
                 device_lines.append(line)
+        if not found_any_dcqcn_device and any(v is not None for v in dcqcn_config.values()):
+            dcqcn_errors.append('dcqcn: no RDMA device found in nicctl show dcqcn output')
 
         all_errors = pfc_errors + qos_errors + dscp_errors + dcqcn_errors
         status = 'FAIL' if all_errors else 'PASS'
@@ -242,7 +266,7 @@ def _get_thor2_indices(phandle, configured_indices):
         f'CONFIGURED="{configured_str}"; '
         'if [ -n "$CONFIGURED" ]; then echo "$CONFIGURED"; exit 0; fi; '
         'RDMA_PCIS=""; '
-        'for dev in $(ibv_devices 2>/dev/null | awk \'NR>1{print $1}\'); do '
+        'for dev in $(ibv_devices 2>/dev/null | awk \'NR>1 && $1 !~ /^-+$/{print $1}\'); do '
         '  pci=$(basename $(readlink /sys/class/infiniband/$dev/device 2>/dev/null) 2>/dev/null); '
         '  [ -n "$pci" ] && RDMA_PCIS="$RDMA_PCIS $pci"; '
         'done; '
@@ -258,7 +282,8 @@ def _get_thor2_indices(phandle, configured_indices):
         elif val in ('NOT_THOR2', 'NONE', ''):
             result[node] = val or 'NONE'
         else:
-            result[node] = val.split()
+            tokens = [tok for tok in val.split() if tok.isdigit()]
+            result[node] = tokens if tokens else 'NONE'
     return result
 
 
@@ -444,6 +469,8 @@ def _validate_thor2_nic(
                         f'NIC {nic_idx} qos.{config_key}: expected {expected!r}, got {actual!r}'
                     )
                 break
+        else:
+            section_errors['ets'].append(f'NIC {nic_idx} qos.{config_key}: not found in --ets --show output')
 
     pfc_expected = qos_config.get('pfc_enabled')
     if pfc_expected is not None:
@@ -463,6 +490,8 @@ def _validate_thor2_nic(
                         f'NIC {nic_idx} qos.pfc_enabled: expected {pfc_expected!r}, got {actual!r}'
                     )
                 break
+        else:
+            section_errors['ets'].append(f'NIC {nic_idx} qos.pfc_enabled: not found in --ets --show output')
 
     expected_tlv = qos_config.get('app_tlv', [])
     if expected_tlv:
@@ -553,6 +582,8 @@ def _validate_thor2_nic(
                         f'NIC {nic_idx} nvm.{nvm_field}: expected {expected!r}, got {actual!r}'
                     )
                 break
+        else:
+            section_errors['nvm'].append(f'NIC {nic_idx} nvm.{nvm_field}: not found in nvm output')
 
 
 def check_mellanox_rdma_qos(phandle, mellanox_config):
@@ -565,13 +596,18 @@ def check_mellanox_rdma_qos(phandle, mellanox_config):
 
 def check_rdma_qos(phandle, rdma_qos_config):
     sudo_status = get_passwordless_sudo_status(phandle)
-    nodes_without_sudo = [n for n, ok in sudo_status.items() if not ok]
-    if nodes_without_sudo:
-        log.warning('RDMA QoS check requires passwordless sudo; not available on: %s', nodes_without_sudo)
-        return {
-            node: {'status': 'FAIL', 'vendor': 'unknown', 'errors': ['passwordless sudo required for niccli/nicctl']}
-            for node in sudo_status
+    no_sudo_results = {
+        node: {
+            'status': 'FAIL',
+            'vendor': 'unknown',
+            'errors': ['passwordless sudo required for niccli/nicctl'],
+            'sections': {},
         }
+        for node, ok in sudo_status.items()
+        if not ok
+    }
+    if no_sudo_results:
+        log.warning('RDMA QoS check: passwordless sudo not available on: %s', list(no_sudo_results))
 
     vendors = detect_rdma_vendor(phandle)
     ainic_config = rdma_qos_config.get('ainic', {})
@@ -584,6 +620,11 @@ def check_rdma_qos(phandle, rdma_qos_config):
     has_ainic = any(v == 'ainic' for v in vendors.values())
     has_thor2 = any(v == 'thor2' for v in vendors.values())
     has_mellanox = any(v == 'mellanox' for v in vendors.values())
+
+    if ainic_enabled and not has_ainic:
+        log.warning('ainic block is enabled in config but no node has ionic_rdma loaded')
+    if thor2_enabled and not has_thor2:
+        log.warning('thor2 block is enabled in config but no node has bnxt_re loaded')
 
     ainic_results = check_ainic_rdma_qos(phandle, ainic_config, vendors) if has_ainic and ainic_enabled else {}
     thor2_results = check_thor2_rdma_qos(phandle, thor2_config) if has_thor2 and thor2_enabled else {}
@@ -598,5 +639,7 @@ def check_rdma_qos(phandle, rdma_qos_config):
         elif vendor == 'mellanox' and node in mellanox_results:
             result[node] = mellanox_results[node]
         else:
-            result[node] = {'status': 'SKIPPED', 'vendor': vendor, 'errors': []}
+            result[node] = {'status': 'SKIPPED', 'vendor': vendor, 'errors': [], 'sections': {}}
+
+    result.update(no_sudo_results)
     return result

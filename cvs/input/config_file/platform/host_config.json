@@ -227,7 +227,7 @@
                    {"dscp": 26, "priority": 3},
                    {"dscp": 48, "priority": 6}
                ],
-               "_comment_dscp_to_priority": "Expected DSCP-to-priority mappings from: nicctl show qos dscp-to-priority. dscp 26 -> priority 3 (RDMA traffic), dscp 48 -> priority 7 (CNP packets).",
+               "_comment_dscp_to_priority": "Expected DSCP-to-priority mappings from: nicctl show qos dscp-to-priority. dscp 26 -> priority 3 (RDMA traffic), dscp 48 -> priority 6 (CNP packets).",
                "_comment_scheduling": "Per-priority scheduling settings. Not currently validated by CVS. Included for documentation purposes only.",
                "scheduling":
                {
@@ -268,7 +268,7 @@
                "tsa_map": "0:ets 1:ets 2:strict",
                "_comment_tsa_map": "Space-separated tc:algorithm pairs. ets = weighted fair queuing, strict = strict priority (always drains before lower TCs). Validated against TSA_MAP line from: niccli -i <idx> qos --ets --show",
                "pfc_enabled": "3",
-               "_comment_pfc_enabled": "Decimal bitmask of PFC-enabled priorities. 3 = binary 00000011 = priorities 0 and 1 enabled. Validated against PFC enabled line from: niccli -i <idx> qos --ets --show",
+               "_comment_pfc_enabled": "PFC enabled value as reported by niccli. Verify this value against your hardware using: niccli -i <idx> qos --ets --show. Validated against PFC enabled line in --ets --show output.",
                "_comment_app_tlv": "Expected APP TLV entries. Use dscp for Selector 5 entries, udp_or_dccp for Selector 3 entries.",
                "app_tlv":
                [
