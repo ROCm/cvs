@@ -7,6 +7,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import json
 import re
+import shlex
 
 import pytest
 
@@ -29,6 +30,11 @@ _TB_NUMA_ABORT_HINT = (
     "transferbench.num_cpu_devices or transferbench.env.NUM_CPU_DEVICES to the "
     "populated CPU NUMA count (Helios-R / Venice: 2)."
 )
+_TB_PROCESS_NAME = 'TransferBench'
+_TB_STOP_GRACE_SECONDS = 10
+_TB_STOP_EXEC_BUFFER = 30
+_TB_STRAY_MARKER = 'CVS_TB_STRAY:'
+_TB_KILLED_MARKER = 'CVS_TB_KILLED'
 
 # Default a2asweep orch budget: 24 combos × ~50s + 300s buffer (AIMVT-450 / F-12).
 _A2ASWEEP_DEFAULT_COMBOS = 24
@@ -93,6 +99,50 @@ def resolve_runtime_tb_env(orch, config_dict):
     return extra
 
 
+def build_transferbench_stop_command(sudo_prefix='', grace_seconds=_TB_STOP_GRACE_SECONDS):
+    """Give TransferBench time to release GPUs before forcing it to stop.
+
+    Exact-name matching avoids the sudo/bash wrappers and pkill itself. The
+    script always exits successfully so cleanup cannot change a test verdict.
+    """
+    if isinstance(grace_seconds, bool) or not isinstance(grace_seconds, int) or grace_seconds < 0:
+        raise ValueError('grace_seconds must be a non-negative integer')
+    inner = (
+        f'pids=$(pgrep -x {_TB_PROCESS_NAME} | tr "\\n" " "); '
+        '[ -z "${pids// /}" ] && exit 0; '
+        f'echo "{_TB_STRAY_MARKER} $pids"; '
+        f'pkill -TERM -x {_TB_PROCESS_NAME}; '
+        f'for _ in $(seq {grace_seconds}); do '
+        f'pgrep -x {_TB_PROCESS_NAME} >/dev/null || exit 0; sleep 1; done; '
+        f'pgrep -x {_TB_PROCESS_NAME} >/dev/null || exit 0; '
+        f'pkill -KILL -x {_TB_PROCESS_NAME}; echo "{_TB_KILLED_MARKER}"; exit 0'
+    )
+    return f'{sudo_prefix}bash -c {shlex.quote(inner)}'
+
+
+def stop_transferbench(orch, grace_seconds=_TB_STOP_GRACE_SECONDS):
+    """Stop TransferBench on orch hosts, returning nodes terminated or killed.
+
+    Cleanup is best effort: an exec failure is logged and returns an empty dict.
+    """
+    try:
+        cmd = build_transferbench_stop_command(payload_sudo_prefix(orch), grace_seconds)
+        out_dict = orch.exec(cmd, timeout=grace_seconds + _TB_STOP_EXEC_BUFFER, print_console=False)
+        stopped = {}
+        for node, output in (out_dict or {}).items():
+            text = output if isinstance(output, str) else (output or {}).get('output', '')
+            if _TB_KILLED_MARKER in text:
+                stopped[node] = 'killed'
+            elif _TB_STRAY_MARKER in text:
+                stopped[node] = 'terminated'
+    except Exception as exc:
+        log.warning('TransferBench: could not stop leftover processes: %s', exc)
+        return {}
+    if stopped:
+        log.warning('TransferBench was still running and has been stopped on: %s', stopped)
+    return stopped
+
+
 def run_transferbench(orch, config_dict, preset, timeout, extra_env=None, lifecycle=None, stage=None, detailed=False):
     """Resolve ROCm/env and execute one TransferBench preset on all orch hosts."""
     path = config_dict['path']
@@ -102,9 +152,13 @@ def run_transferbench(orch, config_dict, preset, timeout, extra_env=None, lifecy
         env.update(extra_env)
     cmd = build_transferbench_command(path, rocm_path, preset, env, sudo_prefix=payload_sudo_prefix(orch))
     log.info('TransferBench command: %s', cmd)
-    with timed_stage(lifecycle, stage or preset):
-        # The sharded SSH handle can only print string results, so detailed callers log the output themselves.
-        return orch.exec(cmd, timeout=timeout, detailed=detailed, print_console=not detailed)
+    try:
+        with timed_stage(lifecycle, stage or preset):
+            # The sharded SSH handle can only print string results, so detailed callers log the output themselves.
+            return orch.exec(cmd, timeout=timeout, detailed=detailed, print_console=not detailed)
+    finally:
+        # orch.exec's timeout only stops reading; remote TransferBench keeps the GPUs until killed.
+        stop_transferbench(orch)
 
 
 def _tb_output_excerpt(out, tail=6000):
@@ -164,6 +218,12 @@ def transferbench_res_dict():
     at module teardown.
     """
     return {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def stopped_stray_transferbench(orch):
+    """Stop TransferBench left running by an earlier aborted run before the first preset starts."""
+    stop_transferbench(orch)
 
 
 def a2a_per_link_values(rtotal_values):
