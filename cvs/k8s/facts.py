@@ -8,6 +8,8 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 from collections import namedtuple
 
 GPUS_PER_NODE = "gpus_per_node"
+LIMIT_RANGE = "limit_range"
+QUOTA_REMAINING = "quota_remaining"
 
 DEFAULT_SOURCE = "default"
 
@@ -15,6 +17,8 @@ Fact = namedtuple("Fact", ["value", "source"])
 
 _DEFAULTS = {
     GPUS_PER_NODE: 8,
+    LIMIT_RANGE: None,
+    QUOTA_REMAINING: None,
 }
 
 
@@ -38,5 +42,9 @@ class ClusterFacts:
         return self._facts[name].source
 
     def describe(self):
-        """One 'name: value (source)' line per fact, sorted by name."""
-        return [f"{name}: {fact.value} ({fact.source})" for name, fact in sorted(self._facts.items())]
+        """One 'name: value (source)' line per fact that has a value, sorted by name."""
+        return [
+            f"{name}: {fact.value} ({fact.source})"
+            for name, fact in sorted(self._facts.items())
+            if fact.value is not None
+        ]
