@@ -32,6 +32,8 @@ subtrees:
     - entries:
       - file: how-to/configure/test-suite-config/pick-config-file
         title: Choose a config template
+      - file: how-to/configure/test-suite-config/detect-cluster-facts
+        title: Detect node facts for configs (beta)
   - file: how-to/test-suites/index
     title: Run test suites
     subtrees:
@@ -90,6 +92,8 @@ subtrees:
     title: Run cluster commands
   - file: how-to/copy-to-cluster
     title: Copy files to cluster nodes
+  - file: how-to/use-beta-features
+    title: Use beta features
   - file: how-to/monitor/index
     title: Monitor cluster health
     subtrees:

@@ -42,7 +42,7 @@ CVS provides the following top-level commands.
 
 Run ``cvs generate`` with no arguments to list available generators.
 
-Subcommands: ``cluster_json``, ``heatmap``.
+Subcommands: ``cluster_json``, ``heatmap``. With ``CVS_BETA=1``, also the beta generators ``detected_config_json`` and ``suite_config_json``; see :doc:`/how-to/use-beta-features`.
 
 ``cluster_json``
 ----------------
@@ -115,6 +115,92 @@ Optional options:
      - Omit the data table from the HTML report.
 
 See :doc:`/how-to/test-suites/network/rccl`.
+
+.. _cli-generate-detected-config-json:
+
+``detected_config_json`` (beta)
+-------------------------------
+
+.. note::
+
+   Beta command: shown and run only with ``CVS_BETA=1``. See :doc:`/how-to/use-beta-features`.
+
+Read the host and hardware facts that config placeholders need from one node into ``detected_config_inputs.json``.
+
+Required options:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Option
+     - Description
+   * - ``--template [PATH]``
+     - Detection template. An existing file is followed and never rewritten; at a path with no file, a new template is written there. ``--template`` alone means ``./detected_config_template.json``.
+
+Optional:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Option
+     - Description
+   * - ``--config_file PATH``
+     - Build the new template from this config only. Without it, every shipped config is scanned. Ignored when the template exists.
+   * - ``--cluster_file PATH``
+     - The nodes and SSH settings. Without it, only the template is written.
+   * - ``--golden_node NODE``
+     - The node to read, as named in ``node_dict`` (default: the first node, recorded as unverified).
+   * - ``-o PATH``, ``--output PATH``
+     - Output file (default: ``./detected_config_inputs.json``).
+   * - ``--local``
+     - Read the node this runs on instead of one over SSH, for a job step with one task per node. Needs an existing ``--template``; takes no ``--cluster_file`` or ``--golden_node``.
+   * - ``--output_dir DIR``
+     - With ``--local``, write ``DIR/<node>.json`` instead of ``--output``.
+   * - ``-v``, ``--verbose``
+     - Log each command sent to the node.
+
+See :doc:`/how-to/configure/test-suite-config/detect-cluster-facts`.
+
+.. _cli-generate-suite-config-json:
+
+``suite_config_json`` (beta)
+----------------------------
+
+.. note::
+
+   Beta command: shown and run only with ``CVS_BETA=1``. See :doc:`/how-to/use-beta-features`.
+
+Fill one suite config's placeholders from detected facts and an override file.
+
+Required options:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Option
+     - Description
+   * - ``--base_json PATH``
+     - The config to fill, for example a copy of a shipped config.
+   * - ``--detected_config PATH`` and/or ``--override_config PATH``
+     - The output of ``detected_config_json``, your values, or both. Facts fill placeholders only; overrides are applied first and may replace a value that is already set.
+
+Optional:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Option
+     - Description
+   * - ``-o PATH``, ``--output PATH``
+     - Where to write the result (default: rewrite ``--base_json``, which CVS refuses for the shipped configs). A threshold file the config names is copied beside it as ``<output name>_threshold.json``.
+
+Exit status: ``0`` written with nothing left to fill, ``2`` written with fields left (each is listed), ``1`` nothing written.
+
+See :doc:`/how-to/configure/test-suite-config/detect-cluster-facts`.
 
 ``cvs config``
 ==============

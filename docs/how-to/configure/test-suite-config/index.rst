@@ -52,7 +52,9 @@ The ``copy`` command creates output directories as needed and preserves director
   cvs config list -l platform=mi325x,model=deepseek-r1-0528
   cvs config copy -l suite=rccl_perf --output ~/cvs_workspace/
 
-Configs for suites that are beta or preview on a GPU are listed only with ``CVS_BETA=1`` or ``CVS_PREVIEW=1``. For every option and output column, see :doc:`/reference/cli/cvs-run`.
+Configs for suites that are beta or preview on a GPU are listed only with ``CVS_BETA=1`` or ``CVS_PREVIEW=1``. For every option and output column, see :doc:`/reference/cli/cvs-run`. For what beta means and how to turn it on, see :doc:`/how-to/use-beta-features`.
+
+Many ``<changeme>`` fields are facts about your nodes, such as NIC names, RDMA devices and firmware versions. To read them from a node instead of looking each one up, see :doc:`/how-to/configure/test-suite-config/detect-cluster-facts` (beta).
 
 For cluster file templates (``--cluster_file``), use the same ``cvs config copy`` command — see :doc:`/how-to/configure/cluster-config`.
 
