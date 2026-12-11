@@ -328,7 +328,7 @@ Multinode prerequisites
 Beyond the validation rules, a multinode run needs:
 
 - ``server_params.master_port`` — default ``29501``; CVS derives the head address from the cluster.
-- ``container.env.NCCL_IB_HCA`` — comma-separated RDMA device names as ``ibv_devinfo -l`` lists them, not network interface names, present on every node. The packaged multi-host files ship ``rdma0`` through ``rdma7`` as an example; replace it with your cluster's own names.
+- ``container.env.NCCL_IB_HCA`` — comma-separated RDMA device names as ``ibv_devinfo -l`` lists them, not network interface names, present on every node. The packaged multi-host files ship ``<changeme>``; for example, ``rdma0`` through ``rdma7``.
 - ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME`` and ``TP_SOCKET_IFNAME`` — the network interface (``ip -br addr``) that NCCL bootstraps over and PyTorch's Gloo and TensorPipe use. The other nodes must reach its address, and it has the same name on every node. Set all three together.
 - ``container.env.NCCL_IB_GID_INDEX`` — the index for the intended RoCE/IB fabric. Use ``show_gids`` inside the container and choose an entry available on every selected HCA and node. If that command is unavailable, inspect ``ibv_devinfo -v`` and ``/sys/class/infiniband/<hca>/ports/<port>/gid_attrs/``.
 

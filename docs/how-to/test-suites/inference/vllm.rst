@@ -157,9 +157,9 @@ and NIC lines, and also replace:
   bootstraps over and Gloo and TensorPipe use, with the same name on every node.
 - ``container.env.NCCL_IB_GID_INDEX`` (``<changeme>``): the GID table row every
   selected NIC uses; on RoCE, the ``RoCE v2`` row.
-- ``container.env.NCCL_IB_HCA``, which ships ``rdma0`` through ``rdma7`` as
-  an example. Replace it with your nodes' RDMA device names from
-  ``ibv_devinfo -l``; a wrong name fails HCA preflight.
+- ``container.env.NCCL_IB_HCA`` (``<changeme>``): your nodes' RDMA device
+  names from ``ibv_devinfo -l``, for example ``rdma0`` through ``rdma7``. A
+  wrong name fails HCA preflight.
 
 The **disaggregated** file has the same placeholders as the distributed file.
 
