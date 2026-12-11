@@ -71,7 +71,7 @@ the runtime-detected values drive the decision.
 All support data lives in two shipped files in this folder, keyed
 `framework → model`:
 
-- `training_support_matrix.json` — training frameworks (jaxmaxtext, megatron, torchtitan, pytorch_vision)
+- `training_support_matrix.json` — training frameworks (jaxmaxtext, megatron, torchtitan, pytorch_vision, pytorch_training)
 - `inference_support_matrix.json` — inference frameworks (vllm, sglang, atom, xdit)
 
 Top-level shape:
@@ -228,6 +228,13 @@ Everything lives in one module, `support_matrix_lib.py`:
   (`model_repo` is excluded — it is a filesystem path.)
 - `load_matrix(category)`, `find_model_entry(matrix, framework, model)` (lenient,
   separator/path-insensitive), `normalize_arch(token)`, `parse_version(text)`.
+- `norm_model(name)`: the normalized form `find_model_entry` compares, also used by
+  `cvs config list -l model=`. `find_model_key(matrix, framework, model)` returns
+  the matching model key instead of its entry.
+- `model_names(matrix, framework, variant_config)`: `(label, names)` for the model a
+  config serves. `label` is the matrix model key, else the lower-cased basename of
+  `served_model_name()`; `names` holds every normalized spelling the matrix knows.
+  `cvs config list` uses it for the MODEL column and the `model=` selector.
 
 ## Files in this folder
 

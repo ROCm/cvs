@@ -1,4 +1,6 @@
+import json
 import os
+import posixpath
 import shutil
 
 from cvs.extension import ExtensionConfig
@@ -18,6 +20,36 @@ def shown_root_names():
 
 def is_config_file(filename):
     return filename.endswith(CONFIG_EXTENSIONS)
+
+
+def is_threshold_file(config):
+    return config.endswith("threshold.json")
+
+
+def read_config(root, config):
+    """The JSON object in ``config`` under ``root``, or {} when it is not one."""
+    try:
+        with open(os.path.join(root, config)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def named_threshold(root, config):
+    """The ``threshold_json`` value of ``config`` under ``root``, or "" when it names none."""
+    value = read_config(root, config).get("threshold_json")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def threshold_path(root, config):
+    """Root-relative path of the shipped threshold file ``config`` names, or "" when there is none."""
+    # A placeholder may follow the default file name: "mi325x_x_threshold.json <changeme>".
+    words = named_threshold(root, config).split()
+    if not words:
+        return ""
+    path = posixpath.normpath(posixpath.join(posixpath.dirname(config), words[0]))
+    return path if os.path.isfile(os.path.join(root, path)) else ""
 
 
 def find_config_roots():
@@ -128,7 +160,11 @@ def group_dirs_by_first_segment(dir_paths):
     return dict(sorted(groups.items()))
 
 
-def copy_all_configs(roots, output_dir, force=False):
+def copy_all_configs(roots, output_dir, force=False, select=None):
+    """Copy every config under ``roots`` to ``output_dir/<root name>/``.
+
+    ``select(root, configs)``, when given, returns the configs of ``root`` to copy.
+    """
     if not output_dir:
         print("Error: --output required when using --all")
         return False
@@ -143,6 +179,8 @@ def copy_all_configs(roots, output_dir, force=False):
     for root in roots:
         label = root_name(root)
         configs = list_config_files(root, "")
+        if select:
+            configs = select(root, configs)
         for config in configs:
             src = os.path.join(root, config)
             dest = os.path.join(output_dir, label, config)

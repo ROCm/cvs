@@ -12,7 +12,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
-  background: linear-gradient(160deg, #0a0c12 0%, #12151f 40%, #0f1117 100%);
+  background: var(--bg);
   color: var(--text); padding: 1.25rem; line-height: 1.45; }
 .wrap { max-width: 1200px; margin: 0 auto; }
 a { color: var(--accent2); }
@@ -35,9 +35,9 @@ h1 { margin: 0 0 0.25rem; font-size: 1.6rem; font-weight: 600; letter-spacing: -
 .toolbar label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.72rem; color: var(--muted); min-width: 0; }
 .toolbar label .filter-label { line-height: 1.2; white-space: nowrap; }
 .toolbar label.filter-search { grid-column: span 2; }
-.toolbar select, .toolbar input[type="search"] { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.toolbar select, .toolbar input[type="search"] { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.5rem; width: 100%; min-width: 0; font-size: 0.85rem; }
-.toolbar button { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.toolbar button { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.35rem 0.65rem; font-size: 0.85rem; cursor: pointer; white-space: nowrap; }
 .toolbar button:hover { border-color: var(--accent); }
 .toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end;
@@ -99,12 +99,12 @@ th { color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-
 .empty { color: var(--muted); font-size: 0.85rem; }
 .rd-pager { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem;
   margin-top: 0.75rem; font-size: 0.8rem; color: var(--muted); }
-.rd-pager button { background: #12151f; color: var(--text); border: 1px solid var(--border);
+.rd-pager button { background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 0.3rem 0.7rem; cursor: pointer; }
 .rd-pager button:hover { border-color: var(--accent); }
 footer.page-foot { text-align: center; margin-top: 2rem; }
 .to-top { display: block; width: max-content; margin: 0.85rem auto 0; padding: 0.3rem 0.75rem;
-  border: 1px solid var(--border); border-radius: 6px; background: #12151f; color: var(--accent2);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--accent2);
   text-decoration: none; font-size: 0.8rem; }
 .to-top:hover { border-color: var(--accent); }
 @media (max-width: 720px) {
@@ -445,8 +445,8 @@ function populateFilters(matrix) {
 }
 
 function axisStyle(title) {
-  return {ticks: {color: "#9aa3b5"}, grid: {color: "rgba(255,255,255,0.05)"},
-    title: {display: !!title, text: title || "", color: "#9aa3b5"}};
+  return {ticks: {color: cvsTheme.color('--f-text-3')}, grid: {color: cvsTheme.color('--f-border')},
+    title: {display: !!title, text: title || "", color: cvsTheme.color('--f-text-3')}};
 }
 
 function sharedPrefix(names) {
@@ -499,7 +499,7 @@ const thresholdLine = {
     const text = "threshold " + fmtNum(opts.value);
     ctx.font = "600 11px Segoe UI, system-ui, sans-serif";
     const width = ctx.measureText(text).width + 8;
-    ctx.fillStyle = "rgba(15,17,23,0.85)";
+    ctx.fillStyle = cvsTheme.color('--f-canvas');
     ctx.fillRect(area.left + 4, y - 17, width, 15);
     ctx.fillStyle = "#ff6b35";
     ctx.textAlign = "left";
@@ -613,7 +613,7 @@ function renderMetricCharts(matrix) {
         responsive: true, maintainAspectRatio: false,
         plugins: {
           thresholdLine: {value: panel.threshold},
-          legend: {display: rollup, labels: {color: "#e8eaef", boxWidth: 12}},
+          legend: {display: rollup, labels: {color: cvsTheme.color('--f-text'), boxWidth: 12}},
           tooltip: {callbacks: {label: ctx => {
             const status = ctx.dataset.statuses ? ctx.dataset.statuses[ctx.dataIndex] : "";
             return ctx.dataset.label + ": " + fmtNum(ctx.parsed.y) + (panel.unit ? " " + panel.unit : "") + (status ? " (" + status + ")" : "");
@@ -667,7 +667,7 @@ function renderSeries(matrix) {
       data: {labels: labels, datasets: datasets},
       options: {
         responsive: true, maintainAspectRatio: false,
-        plugins: {legend: {labels: {color: "#e8eaef", boxWidth: 12}},
+        plugins: {legend: {labels: {color: cvsTheme.color('--f-text'), boxWidth: 12}},
           tooltip: {callbacks: {label: ctx => ctx.dataset.label + ": " + fmtNum(ctx.parsed.y) + (entry.unit ? " " + entry.unit : "")}}},
         scales: {x: axisStyle(entry.xLabel), y: axisStyle(entry.unit)}
       }
@@ -849,6 +849,7 @@ function exportCsv() {
 }
 
 let reportMatrix = {};
+window.addEventListener("cvs-theme-change", () => { if (Object.keys(reportMatrix).length) renderHealth(reportMatrix); });
 loadReportData().then(data => {
   reportMatrix = statusMatrix(data);
   const link = $("run-deck-link");

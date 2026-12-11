@@ -313,6 +313,31 @@ class FindEntryTests(unittest.TestCase):
         self.assertIsNotNone(sm.find_model_entry(self.matrix, "jaxmaxtext", "/root/models/Llama-3.1-8B"))
 
 
+class ModelNamesTests(unittest.TestCase):
+    MATRIX = {
+        "frameworks": {"vllm": {"models": {"llama-3.3-70b-fp8": {"aliases": ["amd/Llama-3.3-70B-FP8", "llama33-70b"]}}}}
+    }
+
+    def test_find_model_key(self):
+        self.assertEqual(sm.find_model_key(self.MATRIX, "VLLM", "/models/Llama-3.3-70B-FP8"), "llama-3.3-70b-fp8")
+        self.assertIsNone(sm.find_model_key(self.MATRIX, "vllm", "other"))
+        self.assertIsNone(sm.find_model_key(self.MATRIX, None, "llama33-70b"))
+        self.assertIsNone(sm.find_model_key({}, "vllm", "llama33-70b"))
+
+    def test_listed_model_takes_the_key_and_every_alias(self):
+        label, names = sm.model_names(self.MATRIX, "vllm", {"model": {"id": "amd/Llama-3.3-70B-FP8"}})
+        self.assertEqual(label, "llama-3.3-70b-fp8")
+        self.assertEqual(names, {"llama3370bfp8", "llama3370b"})
+
+    def test_unlisted_model_takes_its_lower_cased_basename(self):
+        label, names = sm.model_names(self.MATRIX, "vllm", {"model_name": "<changeme> /root/models/DeepSeek-R1"})
+        self.assertEqual((label, names), ("deepseek-r1", {"deepseekr1"}))
+        self.assertEqual(sm.model_names({}, None, {"model_id": "Org/Name"}), ("name", {"name"}))
+
+    def test_config_without_a_model(self):
+        self.assertEqual(sm.model_names(self.MATRIX, "vllm", {"rccl": {}}), ("", set()))
+
+
 class LoadMatrixValidationTests(unittest.TestCase):
     def test_real_files_load(self):
         self.assertIn("jaxmaxtext", sm.load_matrix("training")["frameworks"])

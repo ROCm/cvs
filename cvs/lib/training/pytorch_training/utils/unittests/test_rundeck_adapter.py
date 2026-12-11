@@ -1,6 +1,9 @@
 import unittest
 from types import SimpleNamespace
 
+from cvs.lib.report.profile import load_json_profile
+from cvs.lib.report.rundeck.config_adapter import resolve_report_config
+from cvs.lib.report.training_cells import build_training_cells
 from cvs.lib.training.pytorch_training.utils.rundeck_adapter import (
     flat_train_res_from_training,
     training_cell_dimensions,
@@ -61,6 +64,14 @@ class TestFlatTrainRes(unittest.TestCase):
         self.assertEqual(combo["final_loss"], ["7.1"])
         self.assertNotIn("peak_memory_used_gb", combo)
         self.assertEqual(combo["_loss_curve"], [[1, 9.0], [3, 8.0]])
+
+    def test_cells_use_the_llm_dimensions(self):
+        config = resolve_report_config(load_json_profile("pytorch_training_single"))
+        cells = build_training_cells(config, _variant(), flat_train_res_from_training(_results()), {})
+        self.assertEqual(len(cells), 1)
+        self.assertEqual(cells[0]["model"], "llama-3.1-8b")
+        self.assertEqual(cells[0]["gbs"], "128")
+        self.assertIn("training.tokens_per_sec_per_gpu", cells[0]["actuals"])
 
 
 if __name__ == "__main__":

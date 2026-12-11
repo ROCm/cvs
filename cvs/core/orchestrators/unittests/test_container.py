@@ -183,6 +183,10 @@ class TestContainerOrchestrator(unittest.TestCase):
         orch, _ = self._make()
         self.assertEqual(orch.ssh_port, 2224)
 
+    def test_init_does_not_pass_host_key_path_to_container_sshd(self):
+        orch, _ = self._make()
+        self.assertIsNone(orch.ssh_identity_file)
+
     def test_init_requires_container_config(self):
         # ContainerOrchestrator raises if 'container' config is empty.
         cfg = OrchestratorConfig(

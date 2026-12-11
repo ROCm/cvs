@@ -7,7 +7,8 @@ from unittest import mock
 from cvs.lib.inference.sglang import sglang_single_lib
 from cvs.lib.inference.sglang.sglang_common import SGLANG_CLI_LATEST
 from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
-from cvs.lib.inference.sglang.unittests._fixtures import CELL, perf_cell, sglang_config
+from cvs.lib.inference.sglang.sglang_parsing import reported_metrics
+from cvs.lib.inference.sglang.unittests._fixtures import BENCH_LOG, CELL, perf_cell, sglang_config
 
 _RESULTS = {'n0': {'benchmark_duration': '10', 'total_input_tokens': '1000', 'total_generated_tokens': '1000'}}
 _SERVER = {'engine_args': {'attention_backend': 'aiter', 'mem_fraction_static': 0.6, 'log_level': 'debug'}}
@@ -78,6 +79,14 @@ class TestCommands(unittest.TestCase):
         ) as verify:
             self.im.verify_inference_results_subtests(mock.Mock(), 'bench_serv', {})
         self.assertIs(verify.call_args.kwargs['enforce_thresholds'], False)
+
+
+class TestParsedMetrics(unittest.TestCase):
+    def test_parsed_metrics_are_the_ones_sglang_reports_in_this_mode(self):
+        im = SglangSingle(sglang_config('single'), orch=mock.Mock(hosts=['n0', 'n1']))
+        im._bench_num_prompts = 100
+        parsed = im.get_inference_results_dict({'n0': BENCH_LOG})['n0']
+        self.assertEqual(set(parsed) | {'mfu'}, reported_metrics('single'))
 
 
 if __name__ == '__main__':

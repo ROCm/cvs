@@ -19,7 +19,7 @@
     "tier_metric_specs": "cvs.lib.training.pytorch_vision.utils.metrics:tier_metric_specs",
     "metric_units": "cvs.lib.training.pytorch_vision.utils.metrics:METRIC_UNITS",
     "cell_dimensions": "cvs.lib.training.pytorch_vision.utils.rundeck_adapter:vision_cell_dimensions",
-    "run_card_display": "cvs.lib.report.profiles.hooks.pytorch_vision_run_card:pytorch_vision_run_card_display"
+    "run_card_display": "cvs.lib.report.profiles.hooks.pytorch_run_card:pytorch_vision_run_card_display"
   },
   "sweep": {
     "metric_prefix": "training.",

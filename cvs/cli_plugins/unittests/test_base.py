@@ -6,6 +6,8 @@ from unittest import mock
 from cvs.cli_plugins.base import (
     CliStatusMixin,
     SubcommandPlugin,
+    check_selector_value,
+    parse_selector,
     visible_plugins,
     warn_if_not_supported,
 )
@@ -89,6 +91,46 @@ class TestWarnIfNotSupported(unittest.TestCase):
             with self.subTest(status=status), mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 warn_if_not_supported(_Plugin("demo", status), "cvs generate")
                 self.assertEqual(stderr.getvalue(), expected)
+
+
+class TestParseSelector(unittest.TestCase):
+    def test_terms(self):
+        self.assertEqual(
+            parse_selector("platform=MI355X, scheduler = k8s", ("platform", "scheduler")),
+            {"platform": "mi355x", "scheduler": "k8s"},
+        )
+
+    def test_refused(self):
+        cases = (
+            ("platform", "expected key=value, got 'platform'"),
+            ("platform=", "expected key=value"),
+            ("platform=a,", "expected key=value, got ''"),
+            ("gpu=a", "unknown key 'gpu'; keys: platform, scheduler"),
+            ("platform=a,platform=b", "platform given twice"),
+        )
+        for text, message in cases:
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                parse_selector(text, ("platform", "scheduler"))
+
+
+class TestCheckSelectorValue(unittest.TestCase):
+    def test_known_value_passes(self):
+        self.assertIsNone(check_selector_value("platform", "mi300x", ["mi300x", "mi355x"]))
+
+    def test_unknown_value_names_the_closest_and_the_known_values(self):
+        with self.assertRaises(ValueError) as caught:
+            check_selector_value("platform", "mi355", ["mi300x", "mi355x"])
+        self.assertEqual(str(caught.exception), "unknown platform 'mi355'; did you mean mi355x? (known: mi300x,mi355x)")
+        with self.assertRaises(ValueError) as caught:
+            check_selector_value("platform", "zzz", ["mi300x"])
+        self.assertEqual(str(caught.exception), "unknown platform 'zzz' (known: mi300x)")
+
+    def test_a_long_known_list_is_cut_and_points_to_show_selectors(self):
+        known = [f"suite_{i:02}" for i in range(30)]
+        with self.assertRaisesRegex(
+            ValueError, r"suite_00,.*\.\.\. \(\+\d+ more\); --show-selectors lists them all\)$"
+        ):
+            check_selector_value("suite", "nope", known)
 
 
 if __name__ == "__main__":

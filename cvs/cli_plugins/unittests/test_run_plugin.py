@@ -15,6 +15,36 @@ from cvs.cli_plugins.run_plugin import RunPlugin, resolve_test_function_name, re
 from cvs.unittests.support import TMP
 
 
+def setUpModule():
+    # The suite gate probes a real GPU; TestSuiteGate below covers its wiring.
+    for target, value in (("check_run", None), ("RunPlugin.load_suite_metadata", None)):
+        patcher = patch(f"cvs.cli_plugins.run_plugin.{target}", return_value=value)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
+class TestSuiteGate(unittest.TestCase):
+    def _args(self):
+        return argparse.Namespace(test="rccl_perf", cluster_file="/c.json", config_file="/t.json", workspace=None)
+
+    def test_a_refused_suite_exits_before_pytest(self):
+        plugin = RunPlugin()
+        with (
+            patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=False),
+            patch.object(plugin, "_validate_json_config"),
+            patch.object(plugin, "_resolve_test_file", return_value="/x/rccl_perf.py"),
+            patch("cvs.cli_plugins.run_plugin.check_run", return_value="rccl_perf is unsupported on mi45xx") as gate,
+            patch.object(plugin, "_run_pytest") as run_pytest,
+            patch("builtins.print") as printed,
+            self.assertRaises(SystemExit) as caught,
+        ):
+            plugin.run(self._args())
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(gate.call_args.args[1:3], ("rccl_perf", "/c.json"))
+        printed.assert_called_with("Error: rccl_perf is unsupported on mi45xx")
+        run_pytest.assert_not_called()
+
+
 class TestRunPlugin(unittest.TestCase):
     def setUp(self):
         self.plugin = RunPlugin()

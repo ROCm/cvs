@@ -1,0 +1,15 @@
+# Platform and scheduler statuses of the suites in this folder. A name left out
+# takes cvs/tests/_metadata_defaults.yaml; promote or demote a suite here, not in
+# the root defaults, which apply to every suite.
+# Which sample configs each suite in this folder takes; patterns use fnmatch.
+# Without platforms, a config's GPUs come from its file-name prefix.
+schema_version: 1
+suites:
+  host_configs_cvs:
+    platforms: {}
+    schedulers: {}
+  version_compatibility_check:
+    platforms: {}
+    schedulers: {}
+    configs:
+      "version_matrix/*.json":
