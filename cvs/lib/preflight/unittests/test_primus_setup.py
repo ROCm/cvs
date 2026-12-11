@@ -7,6 +7,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
@@ -23,7 +24,10 @@ from cvs.lib.preflight.primus_setup import (
     _create_venv_shell,
     _numpy_install_shell,
     _resolve_setting_from_sections,
+    _NUMPY_READY_MARKER,
+    _SETUP_OK_MARKER,
     _setup_fail_marker_path,
+    _VENV_PYTHON_UNUSABLE_MARKER,
     _torch_hip_check_script,
     _torch_hip_match_shell,
     _torch_reinstall_shell,
@@ -437,6 +441,23 @@ class TestCreateVenvShell(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self._venv_version(), "3.9")
 
+    def test_unusable_venv_python_emits_warning_marker(self):
+        self._make_existing_venv("3.9")
+        proc = self._run(os.path.join(self.tmp, "missing-python"))
+        self.assertIn(_VENV_PYTHON_UNUSABLE_MARKER, proc.stdout)
+
+    def test_usable_venv_python_emits_no_warning_marker(self):
+        self._make_existing_venv("3.9")
+        newer = os.path.join(self.tmp, "python3.12")
+        _write_fake_python(newer, "3.12")
+        proc = self._run(newer)
+        self.assertNotIn(_VENV_PYTHON_UNUSABLE_MARKER, proc.stdout)
+
+    def test_without_venv_python_emits_no_warning_marker(self):
+        self._make_existing_venv("3.12")
+        proc = self._run("")
+        self.assertNotIn(_VENV_PYTHON_UNUSABLE_MARKER, proc.stdout)
+
     def test_without_venv_python_existing_venv_is_kept(self):
         self._make_existing_venv("3.12")
         marker = os.path.join(self.venv_root, "keep")
@@ -449,6 +470,84 @@ class TestCreateVenvShell(unittest.TestCase):
         cmd = _create_venv_shell(venv_activate=self.activate, venv_python="")
         self.assertIn("python3 -m venv", cmd)
         self.assertNotIn("rm -rf", cmd)
+
+
+class TestFollowerWaitNumpyMarker(unittest.TestCase):
+    def _run_wait(self, require_numpy):
+        with tempfile.TemporaryDirectory() as tmp:
+            primus_dir = os.path.join(tmp, "Primus")
+            os.makedirs(os.path.join(primus_dir, "runner"))
+            open(os.path.join(primus_dir, "runner", "primus-cli"), "w", encoding="utf-8").close()
+            venv_bin = os.path.join(tmp, "venv", "bin")
+            os.makedirs(venv_bin)
+            activate = os.path.join(venv_bin, "activate")
+            open(activate, "w", encoding="utf-8").close()
+            python_path = os.path.join(venv_bin, "python")
+            with open(python_path, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/bash\nexit 0\n")
+            os.chmod(python_path, os.stat(python_path).st_mode | stat.S_IEXEC)
+            cmd = build_wait_for_shared_primus_command(
+                primus_dir=primus_dir,
+                venv_activate=activate,
+                poll_interval=1,
+                max_wait=2,
+                torch_pip_index_url="https://download.pytorch.org/whl/rocm7.2",
+                require_numpy=require_numpy,
+            )
+            return run_trusted(["bash", "-c", cmd], capture_output=True, text=True, check=False)
+
+    def test_numpy_detection_is_reported_before_ok_marker(self):
+        proc = self._run_wait(require_numpy=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(_NUMPY_READY_MARKER, proc.stdout)
+        self.assertLess(proc.stdout.index(_NUMPY_READY_MARKER), proc.stdout.index(_SETUP_OK_MARKER))
+
+    def test_no_numpy_report_when_numpy_not_required(self):
+        proc = self._run_wait(require_numpy=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn(_NUMPY_READY_MARKER, proc.stdout)
+        self.assertIn(_SETUP_OK_MARKER, proc.stdout)
+
+
+class TestRunLogsSetupNotes(unittest.TestCase):
+    def _run_setup(self, outputs):
+        cfg = {
+            "node_smoke_tier1": {
+                "primus_dir": "/home/user/Primus",
+                "venv_activate": "/home/user/envs/preflight/.venv/bin/activate",
+                "venv_python": "/opt/py/bin/python3.12",
+            }
+        }
+        orch = mock.MagicMock()
+        orch.all.reachable_hosts = list(outputs)
+        orch.all.exec_cmd_list.return_value = outputs
+        with mock.patch("cvs.lib.preflight.base.log") as log:
+            result = PrimusSetup(orch, list(outputs), cfg).run()
+        return result, log
+
+    def test_unusable_venv_python_is_warned_on_passing_node(self):
+        result, log = self._run_setup({"node1": f"{_VENV_PYTHON_UNUSABLE_MARKER}\n{_SETUP_OK_MARKER}\n"})
+        self.assertEqual(result["status"], "PASS")
+        log.warning.assert_called_once()
+        message = log.warning.call_args.args[0]
+        self.assertIn("node1", message)
+        self.assertIn("/opt/py/bin/python3.12", message)
+
+    def test_no_warning_when_venv_python_is_usable(self):
+        _, log = self._run_setup({"node1": f"{_SETUP_OK_MARKER}\n"})
+        log.warning.assert_not_called()
+
+    def test_numpy_detection_is_logged_for_follower(self):
+        result, log = self._run_setup(
+            {
+                "node1": f"{_SETUP_OK_MARKER}\n",
+                "node2": f"{_NUMPY_READY_MARKER}\n{_SETUP_OK_MARKER}\n",
+            }
+        )
+        self.assertEqual(result["status"], "PASS")
+        numpy_logs = [c.args[0] for c in log.info.call_args_list if "numpy detected" in c.args[0]]
+        self.assertEqual(len(numpy_logs), 1)
+        self.assertIn("node2", numpy_logs[0])
 
 
 class TestNumpyInstallShell(unittest.TestCase):

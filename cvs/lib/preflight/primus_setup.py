@@ -35,6 +35,8 @@ _ROCM_INDEX_RE = re.compile(r"rocm(\d+)\.(\d+)", re.IGNORECASE)
 # Primus preflight-direct docs: node_smoke needs torch (ROCm build); preflight also needs numpy.
 _DEFAULT_TORCH_INDEX = "https://download.pytorch.org/whl/rocm7.2"
 _SETUP_OK_MARKER = "CVS_PRIMUS_SETUP_OK"
+_VENV_PYTHON_UNUSABLE_MARKER = "CVS_PRIMUS_VENV_PYTHON_UNUSABLE"
+_NUMPY_READY_MARKER = "CVS_PRIMUS_NUMPY_READY"
 
 
 def _venv_root_from_activate(venv_activate: str) -> str:
@@ -237,9 +239,11 @@ def build_wait_for_shared_primus_command(
         torch_ready = f"{_torch_hip_match_shell(python_q, expected_mm)} 2>/dev/null"
     else:
         torch_ready = f". {activate_q} && python -c \"import torch\" 2>/dev/null"
+    numpy_detected = ""
     if require_numpy:
         # numpy is installed after torch, so torch alone does not mean the leader is done.
         torch_ready = f"{torch_ready} && {_numpy_import_shell(python_q)} 2>/dev/null"
+        numpy_detected = f"echo {_NUMPY_READY_MARKER} && "
     fail_q = shlex.quote(_setup_fail_marker_path(primus_dir))
     # Flat shell (no nested bash -c) so SSH quoting stays intact across nodes.
     return (
@@ -247,7 +251,7 @@ def build_wait_for_shared_primus_command(
         f"test -f {fail_q} && echo 'fatal: leader setup failed' && exit 1; "
         f"test -f {primus_q}/runner/primus-cli && test -f {activate_q} && "
         f"{torch_ready} && "
-        f"echo {_SETUP_OK_MARKER} && exit 0; "
+        f"{numpy_detected}echo {_SETUP_OK_MARKER} && exit 0; "
         f"i=$((i+1)); sleep {poll_interval}; done; "
         f"echo \"fatal: timed out waiting for shared Primus install\"; exit 1"
     )
@@ -273,10 +277,13 @@ def _create_venv_shell(*, venv_activate, venv_python, python_interpreter="python
 
     version_q = shlex.quote("import sys; print('%d.%d' % sys.version_info[:2])")
     venv_py_q = _venv_python_quoted(venv_activate)
-    # An unusable venv_python leaves the venv untouched so the create step reports it.
+    # An unusable venv_python leaves the venv untouched. The create step only fails
+    # when the venv is missing, so the marker is what lets PrimusSetup.run() warn
+    # when an existing venv is kept.
     rebuild = (
         f"base_ver=$({base_q} -c {version_q} 2>/dev/null); "
         f"venv_ver=$({venv_py_q} -c {version_q} 2>/dev/null); "
+        f"if [ -z \"$base_ver\" ]; then echo {_VENV_PYTHON_UNUSABLE_MARKER}; fi; "
         f"if [ -f {activate_q} ] && [ -n \"$base_ver\" ] && [ \"$base_ver\" != \"$venv_ver\" ]; then "
         f"rm -rf {venv_root_q}; fi"
     )
@@ -460,6 +467,16 @@ class PrimusSetup(PreflightCheck):
             return "no reachable nodes for Primus auto_setup"
         return None
 
+    def _log_setup_notes(self, host, output):
+        text = output or ""
+        if _VENV_PYTHON_UNUSABLE_MARKER in text:
+            self.log_warning(
+                f"Node {host}: venv_python '{self.venv_python}' could not be run, so the venv was not "
+                f"rebuilt to match it; set venv_python to a working interpreter"
+            )
+        if _NUMPY_READY_MARKER in text:
+            self.log_info(f"Node {host}: numpy detected in the shared venv; follower wait complete")
+
     def run(self) -> Dict[str, Any]:
         err = self._validate()
         if err:
@@ -533,6 +550,7 @@ class PrimusSetup(PreflightCheck):
             if host not in hosts_set:
                 continue
             parsed = parse_setup_output(output)
+            self._log_setup_notes(host, output)
             node_results[host] = {
                 "status": parsed["status"],
                 "errors": parsed["errors"],
