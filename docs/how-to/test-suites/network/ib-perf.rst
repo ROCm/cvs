@@ -217,7 +217,7 @@ Search the pytest log for ``FAIL -``. The test then ends with ``Following FAILUR
    * - ``GPU Buffer allocation failed or Connection not setup``
      - The perftest log has no ``bytes of GPU buffer`` line. Check the GID index, port, and that the server started.
    * - ``Client did not complete for msg size``
-     - No result row for that size. On bandwidth runs, ``no result within 80s`` means perftest was still running after the exit wait, and ``perftest exited without a result`` means it ended early. The waits are listed under ``duration`` in :doc:`/reference/configuration-files/network/ib`. Check that instance's ``/tmp/ib_perf_<n>_logs`` on that node.
+     - No result row for that size. On bandwidth runs, ``no result within 80s`` means perftest was still running after the exit wait, and ``perftest exited without a result`` means it ended early. With the default ``sweep_mode`` ``list``, bandwidth waits ``duration`` plus 60 seconds for perftest to exit, then up to 80 seconds for a result line; latency waits up to 60 seconds for exit and 20 seconds for a result line. Check that instance's ``/tmp/ib_perf_<n>_logs`` on that node.
    * - ``Actual BW ... Gbps less than the expected BW``
      - A GPU instance was under ``expected_results`` for that test, size, and QP count. Units are Gbps.
    * - ``Actual latency ... us greater than the expected latency``

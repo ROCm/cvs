@@ -1,5 +1,6 @@
 {
   "_comment": "SGLang distributed DeepSeek-R1-0528 workload, TP=8 and PP=2 across two nodes.",
+  "_comment_gpu": "Thresholds here are for MI30X GPUs (MI300X or MI325X); the run card shows the detected GPU.",
   "hf_id": "deepseek-ai/DeepSeek-R1-0528",
   "enforce_thresholds": false,
   "threshold_json": "mi325_sglang_deepseek_r1_0528_threshold.json",
@@ -14,6 +15,15 @@
     "name": "sglang_container",
     "_image_example": "rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261120",
     "image": "<changeme>",
+    "_comment_NCCL_IB_HCA": "RDMA devices NCCL uses between nodes (ibv_devinfo -l); each must exist on every node.",
+    "_comment_NCCL_SOCKET_IFNAME": "Interface NCCL uses for bootstrap traffic; must be reachable from every node.",
+    "_comment_GLOO_SOCKET_IFNAME": "Interface Gloo uses; must be reachable from every node.",
+    "_comment_NCCL_IB_GID_INDEX": "RoCE GID index NCCL uses on the RDMA devices; show_gids lists RoCE v2 entries.",
+    "_comment_NCCL_DEBUG": "NCCL log verbosity: ERROR, WARN or INFO.",
+    "_comment_SGLANG_USE_AITER": "Turns the ROCm AITER kernels on.",
+    "_comment_AMDGCN_USE_BUFFER_OPS": "Makes Triton kernels use AMD buffer load and store instructions.",
+    "_comment_ROCM_QUICK_REDUCE_QUANTIZATION": "Quantization of the quick tensor-parallel all-reduce.",
+    "_comment_GPU_ARCHS": "GPU architecture that kernels build for.",
     "env": {
       "NCCL_IB_HCA": "<changeme>",
       "NCCL_SOCKET_IFNAME": "<changeme>",
@@ -55,11 +65,19 @@
   },
   "server_params": {
     "model": "/root/models/DeepSeek-R1-0528",
+    "_comment_tp": "Tensor-parallel size: the GPUs that share each layer.",
     "tp": 8,
+    "_comment_pp": "Pipeline-parallel size: the stages the layers are split into.",
     "pp": 2,
+    "_comment_port": "HTTP port the client sends requests to.",
     "port": 8000,
+    "_comment_master_port": "Distributed-init port on the head node.",
     "master_port": 40001,
+    "_comment_nnodes": "Hosts the server spans.",
     "nnodes": 2,
+    "_comment_attention_backend": "Attention kernels sglang.launch_server uses.",
+    "_comment_mem_fraction_static": "Fraction of GPU memory for weights and KV cache.",
+    "_comment_log_level": "Server log level.",
     "engine_args": {
       "attention_backend": "aiter",
       "mem_fraction_static": 0.7,
@@ -67,7 +85,9 @@
     }
   },
   "benchmark_params": {
+    "_comment_num_prompts": "Requests sent per cell.",
     "num_prompts": 25,
+    "_comment_random_range_ratio": "Shortest prompt as a fraction of ISL and OSL; 1.0 keeps exact lengths.",
     "random_range_ratio": 0.5
   },
   "timeouts": {
@@ -117,7 +137,9 @@
     }
   },
   "sglang": {
-    "model_num_params": 671000000000,
+    "_comment_model_num_params": "Parameter count the mfu metric uses.",
+    "model_num_params": 37000000000,
+    "_comment_peak_gpu_tflops": "Peak GPU TFLOPS the mfu metric divides by.",
     "peak_gpu_tflops": 2615
   }
 }

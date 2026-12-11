@@ -8,7 +8,7 @@
     "log_dir": "/home/{user-id}/LOG_DIR",
     "scripts_dir": "/home/{user-id}/SCRIPTS",
     "data_cache_dir": "/home/{user-id}/cache",
-    "rocm_dir": ""
+    "rocm_dir": "<changeme>"
   },
   "verify_network_errors": "True",
   "container": {

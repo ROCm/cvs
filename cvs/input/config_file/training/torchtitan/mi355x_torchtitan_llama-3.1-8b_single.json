@@ -8,7 +8,7 @@
     "log_dir": "/home/{user-id}/LOGS/torchtitan",
     "scripts_dir": "/home/{user-id}/SCRIPTS/torchtitan",
     "data_cache_dir": "/home/{user-id}/cache",
-    "rocm_dir": ""
+    "rocm_dir": "<changeme>"
   },
   "container": {
     "lifetime": "per_run",

@@ -7,10 +7,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from cvs.core.acceptance import runner
+from cvs.core.acceptance.job import JobTarget
 from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY
 from cvs.core.acceptance.generate import config_location
 from cvs.core.acceptance.unittests.fixtures import SUITES, AcceptanceCase, base_manifest, junit_xml
 from cvs.core.acceptance.unittests.test_generate import in_process_generator
+from cvs.core.schedulers.slurm_job import Job, JobError
 
 
 def answered_manifest():
@@ -67,6 +69,7 @@ class RunnerCase(AcceptanceCase):
             workspace=None,
             config_gen_dir=None,
             golden_node=None,
+            job_id=None,
             redetect=False,
             skip_install=False,
             fail_fast=False,
@@ -358,6 +361,145 @@ class TestRun(RunnerCase):
             code, _, err = self.run_accept(dry_run=False)
         self.assertEqual(code, runner.EXIT_INTERRUPTED)
         self.assertIn('Interrupted before any suite ran.', err)
+
+
+class TestFactsFolderOverSsh(RunnerCase):
+    def test_facts_stays_a_valid_config_gen_dir_over_ssh(self):
+        code, _, err = self.run_accept(config_gen_dir='facts')
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+
+
+class TestJobMode(RunnerCase):
+    """cvs accept --job_id end to end, with Slurm and every child cvs replaced by stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        data = answered_manifest()
+        data['guide_requirements']['R-1']['min_run_time'] = '2 h'
+        self.manifest = self.write_json('manifest.json', data)
+        self.job = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8, time_left=7200)
+        self.launches = []
+        self.node_checks = []
+        self.fact_scheduler = 'slurm'
+        patchers = (
+            mock.patch.object(runner, 'open_job', side_effect=self.open_job),
+            mock.patch.object(JobTarget, 'check_nodes', side_effect=lambda self_, path: None, autospec=True),
+            mock.patch('cvs.core.schedulers.slurm_job.read_job', side_effect=lambda job_id: self.job),
+            mock.patch('cvs.core.acceptance.execute.run_cvs', side_effect=self.fake_step),
+            mock.patch('cvs.core.acceptance.facts.run_cvs', side_effect=self.fake_step),
+        )
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def open_job(self, job_id, cluster, golden_node):
+        self.opened = (job_id, cluster, golden_node)
+        return JobTarget(self.job, token='t1')
+
+    def fake_step(self, *args, env=None, prefix=None, on_interrupt=None):
+        self.launches.append((args, prefix, env))
+        if args[:2] == ('generate', 'detected_config_json'):
+            template = args[args.index('--template') + 1]
+            if '--local' not in args:
+                with open(template, 'w', encoding='utf-8') as handle:
+                    json.dump({'rocm_version': '<detect>'}, handle)
+                return 0
+            folder = args[args.index('--output_dir') + 1]
+            os.makedirs(folder, exist_ok=True)
+            for node in self.job.nodes:
+                prov = {'source_node': node, 'source': 'local', 'verified': False, 'scheduler': self.fact_scheduler}
+                prov.update(job_id='4813', node_list_sha256=self.job.node_list_sha256())
+                with open(os.path.join(folder, f'{node}.json'), 'w', encoding='utf-8') as handle:
+                    json.dump({'_provenance': prov, 'rocm_version': '6.4'}, handle)
+            return 0
+        if args[0] == 'run':
+            junit = next(a for a in args if a.startswith('--junitxml=')).split('=', 1)[1]
+            with open(junit, 'w', encoding='utf-8') as handle:
+                handle.write(junit_xml([('test_a', 'passed', None)]))
+            return 0
+        return self.fake_cvs(*args, env=env)
+
+    def test_a_cluster_file_is_staged_for_the_steps_and_collection_names_every_node(self):
+        code, _, err = self.run_accept(job_id='4813', dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        collect = next(call for call in self.cvs_calls if '--collect-only' in call)
+        self.assertTrue(collect[collect.index('--cluster_file') + 1].endswith('job_cluster.json'))
+        args = next(launch[0] for launch in self.launches if launch[0][0] == 'run')
+        staged = args[args.index('--cluster_file') + 1]
+        self.assertEqual(os.path.basename(staged), runner.STAGED_CLUSTER_FILE)
+        with open(staged, 'rb') as copy, open(self.cluster, 'rb') as original:
+            self.assertEqual(copy.read(), original.read())
+
+    def test_facts_is_reserved_only_in_a_job(self):
+        code, _, err = self.run_accept(cluster_file=None, job_id='4813', config_gen_dir='facts')
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn('is a name cvs accept uses in the attempt folder', err)
+
+    def test_on_spur_inside_the_allocation(self):
+        self.fact_scheduler = 'spur'
+        spur = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8, time_left=None, kind='SPUR')
+        with mock.patch.object(runner, 'open_job', return_value=JobTarget(spur, scheduler='spur')):
+            code, out, err = self.run_accept(cluster_file=None, job_id='4813', dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        self.assertIn('time left not known on SPUR', out)
+        runs = [launch for launch in self.launches if launch[0][0] == 'run']
+        self.assertTrue(all(prefix[:2] == ['spur', 'run'] for _, prefix, _ in runs))
+        summary_path = os.path.join(
+            self.dir, DEFAULT_WORKSPACE, self.attempts()[-1], 'acceptance_compliance_summary.json'
+        )
+        with open(summary_path, encoding='utf-8') as handle:
+            summary = json.load(handle)
+        self.assertEqual(summary['evidence']['test_environment']['cluster']['scheduler'], 'spur')
+        self.assertIsNone(summary['suite_runs'][0]['step'])
+
+    def test_neither_a_cluster_file_nor_a_job(self):
+        code, _, err = self.run_accept(cluster_file=None)
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn('give --cluster_file to run over SSH, or --job_id to run as steps of a Slurm job', err)
+
+    def test_a_failing_job_check_stops_before_anything(self):
+        with mock.patch.object(runner, 'open_job', side_effect=JobError('job 4813 is PENDING, not RUNNING')):
+            code, _, err = self.run_accept(cluster_file=None, job_id='4813')
+        self.assertEqual(code, runner.EXIT_STOPPED)
+        self.assertIn('ERROR: job 4813 is PENDING, not RUNNING', err)
+        self.assertEqual(self.attempts(), [])
+
+    def test_dry_run_checks_the_job_and_reads_the_facts_as_a_step(self):
+        self.job.time_left = 600
+        code, out, err = self.run_accept(cluster_file=None, job_id='4813')
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        self.assertEqual(self.opened, ('4813', {}, None))
+        self.assertIn('Slurm job 4813: 2 nodes (g38, g39), 8 GPUs per node', out)
+        self.assertIn(
+            "Job 4813: 0h 10m left; the guide's minimum run times of the planned suites add up to 2h 00m", out
+        )
+        self.assertIn('WARNING: job 4813 may end before the plan does', err)
+        JobTarget.check_nodes.assert_called_once()
+        facts_step = next(launch for launch in self.launches if '--local' in launch[0])
+        self.assertEqual(facts_step[1][:2], ['srun', '--jobid=4813'])
+        self.assertIn('--job-name=cvs-accept:t1:facts', facts_step[1])
+        collect = next(call for call in self.cvs_calls if '--collect-only' in call)
+        self.assertTrue(
+            collect[collect.index('--cluster_file') + 1].endswith(os.path.join('collect', 'job_cluster.json'))
+        )
+
+    def test_the_run_starts_every_suite_as_a_step(self):
+        code, _, err = self.run_accept(cluster_file=None, job_id='4813', dry_run=False)
+        self.assertEqual(code, runner.EXIT_PASSED, err)
+        runs = [launch for launch in self.launches if launch[0][0] == 'run']
+        self.assertTrue(runs)
+        for args, prefix, _ in runs:
+            self.assertNotIn('--cluster_file', args)
+            self.assertEqual(prefix[:2], ['srun', '--jobid=4813'])
+        summary_path = os.path.join(
+            self.dir, DEFAULT_WORKSPACE, self.attempts()[-1], 'acceptance_compliance_summary.json'
+        )
+        with open(summary_path, encoding='utf-8') as handle:
+            summary = json.load(handle)
+        cluster = summary['evidence']['test_environment']['cluster']
+        self.assertEqual((cluster['scheduler'], cluster['job_id'], cluster['nodes']), ('slurm', '4813', ['g38', 'g39']))
+        self.assertEqual(summary['suite_runs'][0]['step'], 'cvs-accept:t1:suite_a')
+        self.assertEqual(summary['detected_config_provenance']['scheduler'], 'slurm')
 
 
 if __name__ == '__main__':

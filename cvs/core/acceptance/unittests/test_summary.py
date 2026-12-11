@@ -240,6 +240,7 @@ class TestBuildSummary(SummaryCase):
         self.assertEqual(runs[1]['requirements'], ['R-1', 'R-2'])
         self.assertEqual((runs[1]['name'], runs[1]['tests']), ('suite_a', ['test_a', 'test_b']))
         self.assertIsNone(runs[1]['selected'])
+        self.assertIsNone(runs[1]['step'])
         self.assertIsNone(runs[0]['tests'])
         self.assertEqual(
             summary['generated_configs'][0]['globals_skipped'], [{'key': 'rocm_dir', 'field': 'x.rocm_dir'}]

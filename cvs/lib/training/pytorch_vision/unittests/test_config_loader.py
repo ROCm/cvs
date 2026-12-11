@@ -5,11 +5,7 @@ import unittest
 import warnings
 from pathlib import Path
 
-from cvs.lib.training.pytorch_vision.utils.config_loader import (
-    load_vision_variant,
-    resolve_node_thresholds,
-    validate_sweep_selector,
-)
+from cvs.lib.training.pytorch_vision.utils.config_loader import load_vision_variant
 from cvs.lib.training.pytorch_vision.utils.metrics import GATED_METRICS, unproducible_metrics
 
 
@@ -860,59 +856,8 @@ class TestVisionConfigLoader(unittest.TestCase):
             self._load(config=config)
 
 
-class TestSweepSelector(unittest.TestCase):
-    def test_rejects_duplicates(self):
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            validate_sweep_selector(["w1", "w1"], ["w1"])
-
-    def test_accepts_selected_subset(self):
-        validate_sweep_selector(["w1", "w2"], ["w1"])
-
-
-class TestNodeThresholds(unittest.TestCase):
+class TestNodeThresholdsInLoader(unittest.TestCase):
     SPEC = {"kind": "min", "by_nodes": {"2": {"value": 4000}, "4": {"value": 3500}}}
-
-    def _resolve(self, spec, num_nodes):
-        cell = resolve_node_thresholds({"cell": {"training.images_per_sec_per_gpu": spec}}, num_nodes)["cell"]
-        return cell["training.images_per_sec_per_gpu"]
-
-    def test_picks_the_entry_for_the_node_count(self):
-        self.assertEqual(self._resolve(self.SPEC, 2), {"kind": "min", "value": 4000})
-        self.assertEqual(self._resolve(self.SPEC, 4), {"kind": "min", "value": 3500})
-
-    def test_uncalibrated_node_count_is_record_only(self):
-        self.assertEqual(self._resolve(self.SPEC, 5), {"kind": "info"})
-
-    def test_uncalibrated_node_count_keeps_a_top_level_value(self):
-        self.assertEqual(self._resolve({**self.SPEC, "value": 3000}, 5), {"kind": "min", "value": 3000})
-
-    def test_plain_specs_pass_through(self):
-        self.assertEqual(self._resolve({"kind": "max", "value": 1}, 4), {"kind": "max", "value": 1})
-
-    def test_rejects_malformed_by_nodes(self):
-        with self.assertRaisesRegex(ValueError, "by_nodes"):
-            self._resolve({"kind": "min", "by_nodes": {"two": {"value": 1}}}, 2)
-        with self.assertRaisesRegex(ValueError, "by_nodes"):
-            self._resolve({"kind": "min", "by_nodes": {"2": 4000}}, 2)
-
-    def test_rejects_a_negative_tolerance_in_a_node_override(self):
-        with self.assertRaisesRegex(ValueError, "tolerance_pct must not be negative"):
-            self._resolve({"kind": "within", "by_nodes": {"2": {"value": 100, "tolerance_pct": -1}}}, 2)
-
-    def test_rejects_node_counts_that_lookup_would_never_match(self):
-        for key in ("02", "0", "-2", "2.0", " 2", "\u0662"):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "canonical node counts"):
-                self._resolve({"kind": "min", "by_nodes": {key: {"value": 300}}}, 2)
-
-    def test_a_configured_node_count_always_keeps_its_gate(self):
-        resolved = self._resolve({"kind": "min", "by_nodes": {"2": {"value": 300}}}, 2)
-        self.assertEqual(resolved["kind"], "min")
-        self.assertEqual(resolved["value"], 300)
-
-    def test_listed_topology_with_a_typo_is_an_error_not_record_only(self):
-        spec = {"kind": "min", "by_nodes": {"2": {"vaule": 4000}}}
-        with self.assertRaisesRegex(ValueError, r"by_nodes\[2\].*unknown field"):
-            self._resolve(spec, 2)
 
     def test_listed_topology_without_a_value_fails_validation(self):
         tmp = tempfile.TemporaryDirectory()
@@ -929,29 +874,6 @@ class TestNodeThresholds(unittest.TestCase):
         cluster["node_dict"]["10.0.0.3"] = {}
         variant = load_vision_variant(root / "w1_config.json", cluster)
         self.assertEqual(variant.thresholds["cell-w1"]["training.images_per_sec"], {"kind": "info"})
-
-    def test_typo_in_an_unselected_topology_is_still_rejected(self):
-        spec = {"kind": "min", "by_nodes": {"2": {"value": 1}, "4": {"vaule": 1}}}
-        with self.assertRaisesRegex(ValueError, r"by_nodes\[4\]"):
-            self._resolve(spec, 2)
-
-    def test_a_misspelled_top_level_field_is_rejected_on_every_topology(self):
-        spec = {"kind": "min", "vaule": 300, "by_nodes": {"2": {"value": 400}}}
-        for nodes in (1, 2, 5):
-            with self.subTest(nodes=nodes), self.assertRaisesRegex(ValueError, "unknown field"):
-                self._resolve(spec, nodes)
-
-    def test_a_bad_top_level_type_is_rejected_before_the_record_only_fallback(self):
-        for spec in (
-            {"kind": "minimum", "by_nodes": {"2": {"value": 400}}},
-            {"kind": "min", "value": "fast", "by_nodes": {"2": {"value": 400}}},
-        ):
-            with self.subTest(spec=spec), self.assertRaises(ValueError):
-                self._resolve(spec, 1)
-
-    def test_a_valid_uncalibrated_topology_stays_record_only(self):
-        # No top-level value is required: it may legitimately come from by_nodes.
-        self.assertEqual(self._resolve({"kind": "min", "by_nodes": {"2": {"value": 400}}}, 1), {"kind": "info"})
 
     def test_loader_resolves_for_the_cluster_size(self):
         tmp = tempfile.TemporaryDirectory()

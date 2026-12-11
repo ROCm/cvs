@@ -20,10 +20,12 @@ from cvs.lib.preflight.primus_setup import (
     parse_setup_output,
     rocm_major_minor_from_index_url,
     _resolve_setting_from_sections,
+    _setup_fail_marker_path,
     _torch_hip_check_script,
     _torch_hip_match_shell,
     _torch_reinstall_shell,
     _venv_root_from_activate,
+    _with_setup_lock,
 )
 from cvs.lib.preflight.node_smoke import (
     LEGACY_NODE_SMOKE_SECTION,
@@ -53,6 +55,27 @@ class TestPrimusSetupConfigResolution(unittest.TestCase):
         setup = PrimusSetup(None, ["node1"], cfg)
         self.assertEqual(setup.primus_dir, "/legacy/Primus")
         self.assertEqual(setup.venv_activate, "/legacy/.venv/bin/activate")
+
+    def test_primus_setup_loads_python_setting(self):
+        cfg = {
+            "node_smoke_tier1": {
+                "primus_dir": "/home/user/Primus",
+                "venv_activate": "/home/user/.venv/bin/activate",
+                "python": "python3.11",
+            }
+        }
+        setup = PrimusSetup(None, ["node1"], cfg)
+        self.assertEqual(setup.python_interpreter, "python3.11")
+
+    def test_primus_setup_python_defaults_to_python3(self):
+        cfg = {
+            "node_smoke_tier1": {
+                "primus_dir": "/home/user/Primus",
+                "venv_activate": "/home/user/.venv/bin/activate",
+            }
+        }
+        setup = PrimusSetup(None, ["node1"], cfg)
+        self.assertEqual(setup.python_interpreter, "python3")
 
     def test_tier1_wins_over_legacy_when_both_present(self):
         cfg = {
@@ -119,6 +142,32 @@ class TestPrimusSetupCommands(unittest.TestCase):
         self.assertIn("while [ $i -lt 12 ]", cmd)
         self.assertIn("CVS_PRIMUS_SETUP_OK", cmd)
         self.assertNotIn("bash -c", cmd)
+
+    def test_wait_command_checks_fail_marker(self):
+        cmd = build_wait_for_shared_primus_command(
+            primus_dir="/home/user/Primus",
+            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+            max_wait=60,
+        )
+        self.assertIn(".cvs_primus_setup.failed", cmd)
+        self.assertIn("fatal: leader setup failed", cmd)
+        run_trusted(["bash", "-n", "-c", cmd], check=True)
+
+    def test_follower_exits_immediately_on_fail_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primus_dir = os.path.join(tmp, "Primus")
+            activate = os.path.join(tmp, ".venv", "bin", "activate")
+            fail_marker = _setup_fail_marker_path(primus_dir)
+            open(fail_marker, "w").close()
+            cmd = build_wait_for_shared_primus_command(
+                primus_dir=primus_dir,
+                venv_activate=activate,
+                poll_interval=1,
+                max_wait=30,
+            )
+            result = run_trusted(["bash", "-c", cmd], capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fatal: leader setup failed", result.stdout + result.stderr)
 
     def test_venv_minimal_installs_torch_not_editable(self):
         activate = "/home/user/envs/preflight/.venv/bin/activate"
@@ -199,6 +248,16 @@ class TestPrimusSetupCommands(unittest.TestCase):
         self.assertNotIn("bash -c", cmd)
         run_trusted(["bash", "-n", "-c", cmd], check=True)
 
+    def test_venv_install_uses_custom_interpreter(self):
+        cmd = build_primus_venv_install_command(
+            primus_dir="/home/user/Primus",
+            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+            python_interpreter="python3.11",
+        )
+        self.assertIn("python3.11", cmd)
+        self.assertIn("-m venv", cmd)
+        self.assertNotIn("python3 -m venv", cmd)
+
     def test_pathspec_error_is_git_not_pip(self):
         parsed = parse_setup_output(
             "error: pathspec 'dev/preflight-direct-test' did not match any file(s) known to git\n"
@@ -213,6 +272,33 @@ class TestPrimusSetupCommands(unittest.TestCase):
         )
         self.assertEqual(parsed["status"], "FAIL")
         self.assertIn("pip", parsed["errors"][0])
+
+
+class TestLeaderFailureMarker(unittest.TestCase):
+    def test_leader_writes_fail_marker_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primus_dir = os.path.join(tmp, "Primus")
+            fail_marker = _setup_fail_marker_path(primus_dir)
+            cmd = _with_setup_lock(primus_dir, "exit 1")
+            run_trusted(["bash", "-c", cmd], capture_output=True, text=True, check=False)
+            self.assertTrue(os.path.exists(fail_marker))
+
+    def test_leader_does_not_write_fail_marker_on_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primus_dir = os.path.join(tmp, "Primus")
+            fail_marker = _setup_fail_marker_path(primus_dir)
+            cmd = _with_setup_lock(primus_dir, f"mkdir -p {shlex.quote(primus_dir)}")
+            run_trusted(["bash", "-c", cmd], check=True)
+            self.assertFalse(os.path.exists(fail_marker))
+
+    def test_leader_cleans_stale_fail_marker_before_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primus_dir = os.path.join(tmp, "Primus")
+            fail_marker = _setup_fail_marker_path(primus_dir)
+            open(fail_marker, "w").close()
+            cmd = _with_setup_lock(primus_dir, f"mkdir -p {shlex.quote(primus_dir)}")
+            run_trusted(["bash", "-c", cmd], check=True)
+            self.assertFalse(os.path.exists(fail_marker))
 
 
 class TestTorchHipCheckScript(unittest.TestCase):
@@ -332,6 +418,11 @@ class TestParseSetupOutput(unittest.TestCase):
         parsed = parse_setup_output("")
         self.assertEqual(parsed["status"], "FAIL")
         self.assertIn("empty setup output", parsed["errors"][0])
+
+    def test_leader_failed_message_parsed_correctly(self):
+        parsed = parse_setup_output("fatal: leader setup failed\n")
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertIn("leader", parsed["errors"][0])
 
 
 if __name__ == "__main__":

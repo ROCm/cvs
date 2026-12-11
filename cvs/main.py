@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 import argparse
-import sys
-import os
 import importlib
-import pkgutil
 import importlib.metadata as metadata
+import os
+import pkgutil
+import sys
+import traceback
 from cvs.cli_plugins.base import SubcommandPlugin, visible_plugins, warn_if_not_supported
 from cvs.extension import ExtensionConfig
 
@@ -85,7 +86,8 @@ def discover_plugins():
                     except Exception:
                         continue
             except Exception as e:
-                print(f"Warning: Failed to load plugin {name}: {e}")
+                print(f"Error: failed to load plugin '{name}': {e}\n{traceback.format_exc()}", file=sys.stderr)
+                sys.exit(1)
 
     # Sort plugins by order first, then by name
     return sorted(plugins, key=lambda p: (p.get_order(), p.get_name()))

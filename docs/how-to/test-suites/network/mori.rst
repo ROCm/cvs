@@ -15,7 +15,7 @@ Prerequisites
 
 - A cluster file that lists at least two nodes for this run. The ``no_of_nodes`` field in the MORI config is not read. The single-node tests run on every node in the cluster file. The I/O tests run on two: ``master_addr`` and the node after it in the cluster file.
 - For the shipped ``orchestrator`` value ``container``: Docker on the hosts, a GPU image with ROCm (including ``hipcc``) and torch, and ``/dev/dri`` plus ``/dev/kfd``. This value overrides the cluster file for this suite. Set ``orchestrator`` to ``baremetal`` to run on the host instead.
-- Passwordless sudo on the hosts if you want the dmesg scan. The scan reads host ``dmesg`` on every node even when the benchmarks run in a container. ``test_verify_dmesg`` skips only when ``orch.sudo_prefix()`` is empty (which uses the head node's ``sudo -n true`` result).
+- Passwordless sudo on the hosts if you want the dmesg scan. The scan reads host ``dmesg`` on every node even when the benchmarks run in a container. The scan skips when the head node has no passwordless sudo.
 - ``prettytable`` where ``benchmark.py`` runs. In a container, ``test_install_container_packages`` runs ``pip3 install prettytable``. On bare metal, ``install_mori`` installs it into ``<mori_dir>/site``. If you skip ``install_mori`` on bare metal, the host needs ``prettytable``.
 
 Set up config
@@ -30,8 +30,8 @@ Set up config
 2. Edit ``~/cvs_workspace/mori/mi35x_mori_config.json`` and replace every ``<changeme>`` before you run:
 
    - ``container.image`` — the GPU image the build and benchmarks run in
-   - ``env.NCCL_SOCKET_IFNAME`` and ``env.GLOO_SOCKET_IFNAME`` — interface name exported into the benchmark
-   - ``env.MORI_RDMA_DEVICES`` — comma-separated RDMA device names, checked against ``ibv_devinfo``
+   - ``env.GLOO_SOCKET_IFNAME`` and ``env.NCCL_SOCKET_IFNAME`` — the network interface PyTorch distributed uses between the two I/O hosts. Pick one whose address the other I/O host can reach (``ip -br addr``), with the same name on both hosts.
+   - ``env.MORI_RDMA_DEVICES`` — comma-separated RDMA device names, checked against ``ibv_devinfo`` on every node. List them with ``ibv_devinfo -l``; they are verbs device names, not network interface names.
    - ``master_addr`` — a host from the cluster file. That host is torchrun node rank 0 and the I/O initiator
 
    ``mori_dir`` is where ``install_mori`` builds MoRI, ``/home/{user-id}/INSTALL/mori`` in the shipped file. To run a MoRI tree you built yourself, set ``mori_dir`` to it and skip ``install_mori``. ``git_ref`` picks the tag, branch, or commit to build.

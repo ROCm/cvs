@@ -4,6 +4,8 @@ import unittest
 from unittest import mock
 
 from cvs.core.acceptance import evidence as ev
+from cvs.core.acceptance.job import JobTarget
+from cvs.core.schedulers.slurm_job import Job
 
 
 class FakeManifest:
@@ -81,6 +83,21 @@ class TestEnvironment(unittest.TestCase):
             with self.subTest(error=type(error).__name__), mock.patch.object(ev.getpass, 'getuser', side_effect=error):
                 self.assertEqual(ev._user(), str(os.getuid()))
 
+    def test_cluster_of_a_slurm_job(self):
+        job = Job('4813', 'RUNNING', 'me', ['g38', 'g39'], gpus_per_node=8)
+        cluster = ev.describe_cluster(None, {}, JobTarget(job))
+        self.assertEqual(
+            cluster,
+            {
+                'scheduler': 'slurm',
+                'job_id': '4813',
+                'nodes': ['g38', 'g39'],
+                'gpus_per_node': 8,
+                'node_list_sha256': job.node_list_sha256(),
+                'file_sha256': None,
+            },
+        )
+
     def test_describe_environment(self):
         with (
             mock.patch.object(ev, 'cvs_source', return_value=None),
@@ -98,6 +115,8 @@ class TestEnvironment(unittest.TestCase):
         self.assertEqual(env['command'], 'cvs accept --manifest m.json')
         self.assertEqual((env['started_at'], env['finished_at'], env['duration_s']), ('a', 'b', 7))
         self.assertEqual(env['cluster']['nodes'], ['n1', 'n2'])
+        self.assertEqual(env['cluster']['scheduler'], 'ssh')
+        self.assertEqual(env['cluster']['file_sha256'], ev.sha256_file(self.cluster_file))
         self.assertEqual(env['manifest_sha256'], 'abc')
         self.assertEqual(env['facts_sha256'], ev.sha256_file(self.cluster_file))
         self.assertEqual(env['reference_node']['gpu_name'], 'MI325X')
