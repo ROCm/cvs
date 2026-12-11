@@ -91,8 +91,8 @@ Then add the model you want to the same filter to get its config file:
 .. code-block:: console
 
    $ cvs config list -l suite=megatron_distributed,platform=mi325x,model=llama-3.1-405b
-   CONFIG                                                            MODEL           THRESHOLD   SUITES                PLATFORMS
-   training/megatron/mi3xx_megatron_llama-3.1-405b_distributed.json  llama-3.1-405b  <changeme>  megatron_distributed  mi300x,mi325x,mi350x,mi355x
+   CONFIG                                                            MODEL           THRESHOLD                                                             SUITES                PLATFORMS
+   training/megatron/mi3xx_megatron_llama-3.1-405b_distributed.json  llama-3.1-405b  mi325x_megatron_llama-3.1-405b_distributed_threshold.json <changeme>  megatron_distributed  mi300x,mi325x,mi350x,mi355x
 
 The ``platform`` row lists every GPU the matching configs serve, not only the one you
 filtered on. ``cvs list --show-selectors`` works the same way for suites. Without ``-l``,
