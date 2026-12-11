@@ -79,6 +79,15 @@ def scrape_vllm_metrics(orch, base_url: str, port_no: str, timeout_s: "float | N
     return text
 
 
+def served_model_name_for(model, engine_args):
+    """Model id the server exposes: the first --served-model-name when set, else the model path."""
+    value = (engine_args or {}).get("served_model_name")
+    if isinstance(value, (list, tuple)):
+        value = next((item for item in value if str(item or "").strip()), "")
+    name = str(value or "").strip()
+    return name or model
+
+
 class VllmJob:
     """Unified vLLM benchmark job for single-node and multinode distributed runs.
 
@@ -204,6 +213,7 @@ class VllmJob:
         self.model_id = p.model
         self.log_dir = variant.paths.log_dir
         self.serve_args = dict(p.engine_args)
+        self.served_model_name = served_model_name_for(p.model, self.serve_args)
         self.max_model_len = p.max_model_length
         # An explicit null sends no --max-model-len, so vLLM uses the model's own length.
         self.derive_max_model_len = "max_model_length" not in p.model_fields_set
@@ -594,7 +604,7 @@ class VllmJob:
         failed check (mirrors parse_results: hard-fail rather than a
         silently-green empty result).
         """
-        probe_src = OpenAIProbe.probe_script(int(self.port_no), self.model_id)
+        probe_src = OpenAIProbe.probe_script(int(self.port_no), self.served_model_name)
         b64 = base64.b64encode(probe_src.encode("utf-8")).decode("ascii")
         probe_path = f"{self.out_dir}/openai_probe.py"
         cmd = (
@@ -676,6 +686,10 @@ class VllmJob:
             "--result-filename",
             "results",
         ]
+        if self.served_model_name != self.model_id:
+            # --model is where the client loads its tokenizer, so the path stays there;
+            # the alias is the name the requests carry.
+            args += ["--served-model-name", self.served_model_name]
         if self.ignore_eos:
             args.append("--ignore-eos")
         if self.trust_remote_code:
