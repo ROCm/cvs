@@ -764,8 +764,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         response = {"node0": {"exit_code": 7, "output": "torchrun failed"}}
         readings = [{"gpu.used_vram": 16, "gpu.max_used_vram": 2}]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
             self.assertRaisesRegex(RuntimeError, "torchrun failed"),
         ):
             PyTorchVisionJob(FakeOrchestrator(response), _variant(), "w1").run_benchmark()
@@ -775,8 +775,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         readings = [{"gpu.used_vram": 16, "gpu.max_used_vram": 2}]
         job = PyTorchVisionJob(orch, _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
         ):
             job.run_benchmark()
         self.assertIn("| sudo -n tee /dev/kmsg", orch.commands[0][0])
@@ -791,8 +791,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
                 variant = _variant()
                 variant.training.distributed = distributed
                 with (
-                    patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller") as start,
-                    patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=readings),
+                    patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller") as start,
+                    patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=readings),
                     patch.object(PyTorchVisionJob, "_launch", return_value={"node0": {"exit_code": 0, "output": ""}}),
                 ):
                     PyTorchVisionJob(FakeOrchestrator(), variant, "w1").run_benchmark()
@@ -806,8 +806,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         job = PyTorchVisionJob(orch, variant, "w1")
         launches = [{"node0": {"exit_code": 0, "output": text}} for text in ("segfault", "PYTORCH_VISION_WARMUP_OK")]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "_keep_failed_start"),
@@ -843,8 +843,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         measured = [{"gpu.used_vram": 16, "gpu.max_used_vram": 4}]
         calls, start, stop, launches = self._two_attempts(job, [failed_start, measured])
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller", side_effect=start),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", side_effect=stop),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller", side_effect=start),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", side_effect=stop),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "_keep_failed_start"),
         ):
@@ -881,8 +881,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
             return real_open(self_, attempt)
 
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller", side_effect=start),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", side_effect=stop),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller", side_effect=start),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", side_effect=stop),
             patch.object(job, "_launch", side_effect=launches),
             patch.object(job, "stop_training_processes"),
             patch.object(PyTorchVisionJob, "_open_dmesg_window", open_window),
@@ -899,9 +899,9 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def _run_with_raising_collector(self, launch):
         job = PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
             patch(
-                "cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller",
+                "cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller",
                 side_effect=ValueError("bad sample"),
             ),
             patch.object(job, "_launch", **launch),
@@ -937,8 +937,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
         job = PyTorchVisionJob(orch, _variant(), "w1")
         launch = {"node0": {"exit_code": 0, "output": "PYTORCH_VISION_WARMUP_OK"}}
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", return_value=launch),
         ):
@@ -949,8 +949,8 @@ class TestPyTorchVisionJob(unittest.TestCase):
     def _run_with_telemetry_failure(self, launch):
         job = PyTorchVisionJob(FakeOrchestrator(), _variant(), "w1")
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller", return_value=[]),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller", return_value=[]),
             patch.object(job, "_launch", **launch),
         ):
             job.run_benchmark()
@@ -1061,8 +1061,8 @@ class TestWorkloadIsolation(unittest.TestCase):
         job = PyTorchVisionJob(FakeOrchestrator(), variant, "w1")
         launches = [{"node0": {"exit_code": 0, "output": text}} for text in outputs]
         with (
-            patch("cvs.lib.training.pytorch_vision.job.start_gpu_poller"),
-            patch("cvs.lib.training.pytorch_vision.job.stop_and_collect_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.start_gpu_poller"),
+            patch("cvs.lib.training.pytorch_common.launch.stop_and_collect_gpu_poller"),
             patch.object(job, "_set_monitor_metrics"),
             patch.object(job, "_launch", side_effect=launches) as launch,
             patch.object(job, "_keep_failed_start") as keep,
