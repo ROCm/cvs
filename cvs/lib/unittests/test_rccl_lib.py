@@ -59,7 +59,7 @@ def _download_writes_suffixed_path(content, host='head'):
 
 
 class _FakeOrch:
-    def __init__(self, ssh_port=22):
+    def __init__(self, ssh_port=22, ssh_identity_file=None):
         self.exec = MagicMock()
         self.exec_on_host = MagicMock()
         self.exec_on_head = MagicMock()
@@ -68,6 +68,7 @@ class _FakeOrch:
         self.all = MagicMock()
         self.head = MagicMock()
         self.ssh_port = ssh_port
+        self.ssh_identity_file = ssh_identity_file
 
 
 def _exec_ok(nodes):
@@ -1780,8 +1781,8 @@ class TestRcclLib(unittest.TestCase):
         openmpi.prepared = True
         return openmpi
 
-    def _mpirun_orch(self, ssh_port=22, path=HOSTFILE):
-        orch = _FakeOrch(ssh_port=ssh_port)
+    def _mpirun_orch(self, ssh_port=22, path=HOSTFILE, ssh_identity_file=None):
+        orch = _FakeOrch(ssh_port=ssh_port, ssh_identity_file=ssh_identity_file)
         orch.exec_on_head.return_value = {'head': {'output': f'{path}\n', 'exit_code': 0}}
         return orch
 
@@ -2672,6 +2673,14 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('v1 slots=8\nv2 slots=8', orch.exec_on_head.call_args.args[0])
         orch.head.exec.assert_not_called()
         orch.all.exec.assert_not_called()
+
+    def test_mpirun_passes_cluster_file_key_on_port_22(self):
+        orch = self._mpirun_orch(ssh_identity_file='/home/u/.ssh/id_cvs')
+        args = shlex.split(self._mpirun(orch).command('all_reduce_perf'))
+        self.assertEqual(
+            args[args.index('plm_rsh_args') + 1],
+            '-i /home/u/.ssh/id_cvs -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null',
+        )
 
     def test_openmpi_discovers_ucx_in_orchestrator_environment(self):
         orch = _FakeOrch()

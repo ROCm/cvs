@@ -5,7 +5,22 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import shlex
 from abc import ABC, abstractmethod
+
+
+def mpi_rsh_args(ssh_port, identity_file=None):
+    """Return the ssh options for mpirun's ``--mca plm_rsh_args``.
+
+    ``-i`` is added whenever an identity file is given, including on port 22:
+    mpirun starts its ranks with a plain ssh that, unlike CVS's own SSH, has
+    no idea which key the cluster file names.
+    """
+    args = []
+    if identity_file:
+        args.append(f'-i {shlex.quote(str(identity_file))}')
+    args.extend([f'-p {ssh_port}', '-o StrictHostKeyChecking=no', '-o UserKnownHostsFile=/dev/null'])
+    return ' '.join(args)
 
 
 class Orchestrator(ABC):
