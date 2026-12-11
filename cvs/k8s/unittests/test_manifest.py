@@ -5,9 +5,9 @@ import unittest
 import yaml
 
 from cvs.k8s.facts import GPUS_PER_NODE, LIMIT_RANGE, ClusterFacts
-from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
+from cvs.k8s.manifest import CONFIG_MAP_MAX_BYTES, ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
-from cvs.k8s.spec import RunSpec
+from cvs.k8s.spec import EnvScript, RunSpec
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "data", "health_2node.yaml")
 RUN_ID = "7f3a0b1c"
@@ -132,6 +132,33 @@ class TestPod(unittest.TestCase):
             with self.subTest(workspace=text):
                 volumes = {v["name"]: v for v in _pod(_build(_spec(workspace=text)))["volumes"]}
                 self.assertEqual(volumes["workspace"], dict(name="workspace", **source))
+
+    def test_data_volume_subpath_and_readonly(self):
+        spec = _spec(workspace="pvc=shared,subpath=team/cvs", data="pvc=models,readonly")
+        pod = _pod(_build(spec))
+        mounts = {m["name"]: m for m in pod["containers"][0]["volumeMounts"]}
+        self.assertEqual(
+            mounts["workspace"], {"name": "workspace", "mountPath": "/cvs/workspace", "subPath": "team/cvs"}
+        )
+        self.assertEqual(mounts["data"], {"name": "data", "mountPath": "/cvs/data", "readOnly": True})
+        self.assertIn({"name": "data", "persistentVolumeClaim": {"claimName": "models"}}, pod["volumes"])
+
+    def test_env_script_in_config_map_and_mounted(self):
+        spec = _spec()
+        spec.env_scripts = [EnvScript("ainic_env.sh", "export A=1\n")]
+        objects = _build(spec)
+        self.assertEqual(objects[0]["data"]["env-ainic_env.sh"], "export A=1\n")
+        config = {v["name"]: v for v in _pod(objects)["volumes"]}["config"]["configMap"]
+        self.assertEqual(
+            config["items"],
+            [{"key": "config.json", "path": "config.json"}, {"key": "env-ainic_env.sh", "path": "env/ainic_env.sh"}],
+        )
+
+    def test_config_map_size_limit(self):
+        spec = _spec()
+        spec.env_scripts = [EnvScript("big.sh", "x" * CONFIG_MAP_MAX_BYTES)]
+        with self.assertRaisesRegex(ManifestError, "at most"):
+            _build(spec)
 
     def test_optional_fields_left_out(self):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
