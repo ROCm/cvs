@@ -28,14 +28,7 @@ Set up config
 
      cvs config copy platform/host_config.json --output ~/cvs_workspace/platform/host_config.json
 
-2. Edit the file and replace the values with your cluster's actual versions — leave no ``<changeme>`` placeholders:
-
-   - ``os_version``
-   - ``kernel_version``
-   - ``rocm_version``
-   - ``bios_version``
-   - ``nic_link_interfaces``
-   - ``backend_nic_count``
+2. Replace every ``<changeme>`` in the copy, including the firmware versions in ``host.fw_dict``. See :ref:`platform-host-config-sources` for the command and expected format for each field.
 
 3. Review ``host.kernel_params``. It has no ``<changeme>`` values. Its ``required`` list is the AMD host readiness list, so a node missing one of them fails; its ``optional`` list only warns. Remove a token your platform does not need, or turn the check off. ``host.pci_realloc`` ships as ``off`` and must match the ``pci=realloc=`` token. ``host.os_tuning`` and ``host.env`` also have no ``<changeme>`` values. ``host.inventory`` ships with no SKU profiles, so the first run only records each node's hardware; copy the values from ``host_inventory.json`` in the run directory into ``sku_profiles`` and list the node names in ``nodes``. See :ref:`platform-host-readiness`.
 
