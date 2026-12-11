@@ -78,3 +78,97 @@ def found(root, data, json_rel="x_html/x_run_deck.json", source=None, bundle=Fal
         return FoundDeck(root, source or root / "x_2026-11-10T193205.zip", json_rel, raw, data)
     source = source or root / "run" / json_rel
     return FoundDeck(root, source, json_rel, raw, data, run_root=source.parent.parent)
+
+
+ACCEPTANCE_BUNDLE = "suites/rvs_cvs/cvs_runs/local-1/rvs_cvs_2026-12-08T195501.zip"
+
+
+def acceptance_summary(**fields):
+    '''A summary shaped like the one ``cvs accept`` writes, with one failed and one disabled requirement.'''
+    data = {
+        "schema_version": 1,
+        "preview": True,
+        "manifest": {"file": "/lab/manifest.json", "copy": "acceptance_manifest.json", "sha256": "abc"},
+        "guide": {"title": "Guide", "guide_version": "G@1", "approved_by": "<amd-pending: approver>"},
+        "label": "Customer Acceptance",
+        "gate": False,
+        "display_verdict": "Customer Acceptance - FAILED (1 of 2 requirements failed)",
+        "interrupted": False,
+        "readiness": {
+            "requirements_in_guide": 3,
+            "requirements_enabled": 2,
+            "requirements_passed": 1,
+            "requirements_failed": 1,
+            "requirements_skipped": 0,
+            "requirements_not_run": 0,
+            "requirements_disabled": 1,
+            "readiness_pct": 50.0,
+            "guide_coverage_pct": 33.3,
+            "display": "1/2 enabled requirements passed",
+        },
+        "failed_requirements": ["R-02"],
+        "results": {
+            "R-01": {
+                "category": "Health",
+                "title": "OS release",
+                "kind": "Required",
+                "pass_criterion": "Ubuntu",
+                "min_run_time": "5 min",
+                "test_suite_name": "rvs_cvs",
+                "status": "passed",
+                "verdict": {"passed": 2, "failed": 0, "error": 0, "skipped": 0},
+                "test_results": {"test_a": "passed", "test_b": "passed"},
+                "failure_messages": {},
+                "skip_reasons": {},
+                "run_time_s": 12.5,
+                "bundle": ACCEPTANCE_BUNDLE,
+            },
+            "R-02": {
+                "category": "Health",
+                "title": "Memory",
+                "test_suite_name": "rvs_cvs",
+                "status": "failed",
+                "verdict": {"passed": 0, "failed": 1, "error": 0, "skipped": 1},
+                "test_results": {"test_mem": "failed", "test_skip": "skipped"},
+                "failure_messages": {"test_mem": "3T not matching 1T"},
+                "skip_reasons": {"test_skip": "a prior stage failed"},
+                "bundle": ACCEPTANCE_BUNDLE,
+            },
+            "R-03": {
+                "category": "Health",
+                "title": "ROCm version",
+                "test_suite_name": "rvs_cvs",
+                "status": "disabled",
+                "reason": "Needs a new test",
+                "verdict": None,
+                "bundle": None,
+            },
+        },
+        "suite_coverage": {
+            "rvs_cvs__rvs": {
+                "suite": "rvs_cvs",
+                "suite_status": "failed",
+                "tests": {"passed": 2, "failed": 1, "error": 0, "skipped": 1},
+                "bundle": ACCEPTANCE_BUNDLE,
+                "requirements": {"R-01": "passed", "R-02": "failed", "R-03": "disabled"},
+            }
+        },
+        "deviations": {
+            "skipped_tests": [{"REQ_ID": "R-02", "suite": "rvs_cvs", "test": "test_skip", "reason": "why"}],
+            "amd_pending": [{"where": "bkc.release", "value": "<amd-pending>"}],
+            "swapped_configs": [{"suite": "rvs_cvs", "canonical": "a.json", "supplied": "b.json"}],
+            "bar_changing_overrides": [],
+        },
+        "evidence": {
+            "test_environment": {
+                "cvs_version": ["cvs: 0.4.0"],
+                "started_at": "2026-12-08T19:55:04",
+                "finished_at": "2026-12-08T19:57:14",
+                "duration_s": 130,
+                "cluster": {"nodes": ["10.0.0.1", "10.0.0.2"]},
+            }
+        },
+        "detected_config_provenance": {"source": "golden_node", "verified": True},
+    }
+    data.update(fields)
+    return data

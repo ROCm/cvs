@@ -3,9 +3,11 @@ Copyright 2026 Advanced Micro Devices, Inc.
 All rights reserved.
 '''
 
+import argparse
 import logging
 import sys
 
+from cvs.core.feature.status import switch_enabled
 from cvs.lib.report.consolidate import ConsolidationError, consolidate
 
 from .base import SubcommandPlugin
@@ -31,6 +33,15 @@ class ConsolidateReportPlugin(SubcommandPlugin):
             help="Directory for the report zip. Default: the --log-dir directory, "
             "or the current directory when several are given.",
         )
+        # The flag is always accepted because `cvs accept` passes it; its help waits for the preview switch.
+        parser.add_argument(
+            "--acceptance_summary",
+            metavar="FILE",
+            help="Path of the acceptance_compliance_summary.json written by `cvs accept`. Adds its acceptance "
+            "compliance section to the top of the report."
+            if switch_enabled("CVS_PREVIEW")
+            else argparse.SUPPRESS,
+        )
         parser.set_defaults(_plugin=self)
         return parser
 
@@ -45,7 +56,7 @@ Consolidated Report Commands:
         # A CLI run has no log handler yet; without one, INFO progress lines would be dropped.
         logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
         try:
-            consolidate(args.log_dir, output_dir=args.output)
+            consolidate(args.log_dir, output_dir=args.output, acceptance_summary=args.acceptance_summary)
         except ConsolidationError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)

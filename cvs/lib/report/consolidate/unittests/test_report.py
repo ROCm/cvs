@@ -17,7 +17,13 @@ from cvs.lib.report.consolidate.report import (
     resolve_log_dirs,
     variant_id,
 )
-from cvs.lib.report.consolidate.unittests.deck_fixtures import deck, found, status_matrix, write_run
+from cvs.lib.report.consolidate.unittests.deck_fixtures import (
+    acceptance_summary,
+    deck,
+    found,
+    status_matrix,
+    write_run,
+)
 from cvs.lib.report.profiles.hooks.rccl_session import variant_from_config
 from cvs.lib.report.rundeck.generate_rundeck import generate_rundeck
 from cvs.lib.report.rundeck.unittests.test_rccl_payload import _graph
@@ -293,6 +299,80 @@ class TestPublishedDecks(ReportCase):
         for key in ("reportUrl", "viewerUrl"):
             with self.subTest(page=key):
                 self.assertIn(b'<a id="cvs-consolidated-report-link" class="cvs-back"', files[rvs[key]])
+
+
+class TestAcceptanceSummary(ReportCase):
+    BUNDLE_NAME = "rvs_cvs_2026-12-08T195501.zip"
+
+    def write_attempt(self, manifest=True, **fields):
+        '''An attempt folder holding one run bundle and the summary that names it.'''
+        attempt = self.root / "accept-1"
+        write_run(
+            attempt / "suites", "rvs_cvs", deck("rvs_cvs"), run_id="local-1", folder=False, bundle="2026-12-08T195501"
+        )
+        data = acceptance_summary(**fields)
+        summary_path = attempt / "acceptance_compliance_summary.json"
+        summary_path.write_text(json.dumps(data), encoding="utf-8")
+        if manifest:
+            (attempt / "acceptance_manifest.json").write_text("{}", encoding="utf-8")
+        return attempt, summary_path
+
+    def page_data(self, files):
+        page = files["index.html"].decode("utf-8")
+        payload = page.split('<script type="application/json" id="report-data">', 1)[1].split("</script>", 1)[0]
+        return page, json.loads(payload)
+
+    def test_the_section_and_the_summary_files_are_in_the_report(self):
+        attempt, summary_path = self.write_attempt()
+        result = self.consolidate(str(attempt), acceptance_summary=str(summary_path))
+        _, files = self.read_zip(result.zip_path)
+        page, data = self.page_data(files)
+        self.assertIn(".acc-verdict", page)
+        section = data["acceptance"]
+        self.assertEqual(section["verdict"], "Customer Acceptance - FAILED (1 of 2 requirements failed)")
+        self.assertEqual(section["links"]["summaryUrl"], "acceptance/acceptance_compliance_summary.json")
+        self.assertIn("acceptance/acceptance_compliance_summary.json", files)
+        self.assertIn("acceptance/acceptance_manifest.json", files)
+        self.assertNotIn("acceptance", json.loads(files["summary.json"]))
+
+    def test_a_requirement_links_to_the_suite_page_built_from_its_bundle(self):
+        attempt, summary_path = self.write_attempt()
+        result = self.consolidate(str(attempt), acceptance_summary=str(summary_path))
+        _, files = self.read_zip(result.zip_path)
+        _, data = self.page_data(files)
+        urls = {req["id"]: req["suiteUrl"] for req in data["acceptance"]["requirements"]}
+        self.assertEqual(urls, dict.fromkeys(("R-01", "R-02", "R-03"), "suites/rvs_cvs.html"))
+        self.assertIn("suites/rvs_cvs.html", files)
+
+    def test_without_the_flag_the_report_has_no_acceptance_section(self):
+        attempt, _ = self.write_attempt()
+        result = self.consolidate(str(attempt))
+        _, files = self.read_zip(result.zip_path)
+        page, data = self.page_data(files)
+        self.assertNotIn("acceptance", data)
+        self.assertNotIn(".acc-verdict", page)
+        self.assertFalse([name for name in files if name.startswith("acceptance/")])
+
+    def test_a_rerun_over_the_same_folder_reports_the_same_suites(self):
+        attempt, summary_path = self.write_attempt()
+        first = self.consolidate(str(attempt), acceptance_summary=str(summary_path))
+        second = self.consolidate(str(attempt), acceptance_summary=str(summary_path))
+        self.assertEqual([s["id"] for s in first.summary["suites"]], [s["id"] for s in second.summary["suites"]])
+        self.assertEqual((len(first.found), len(second.found)), (1, 1))
+
+    def test_a_missing_manifest_copy_warns_and_the_report_is_still_written(self):
+        attempt, summary_path = self.write_attempt(manifest=False)
+        result = self.consolidate(str(attempt), acceptance_summary=str(summary_path))
+        self.assertEqual([w["code"] for w in result.summary["warnings"]], ["acceptance_file_missing"])
+        _, files = self.read_zip(result.zip_path)
+        self.assertNotIn("acceptance/acceptance_manifest.json", files)
+
+    def test_an_unreadable_summary_stops_before_anything_is_written(self):
+        attempt, summary_path = self.write_attempt()
+        summary_path.write_text("{", encoding="utf-8")
+        with self.assertRaisesRegex(ConsolidationError, "not valid JSON"):
+            consolidate(str(attempt), output_dir=str(self.out), acceptance_summary=str(summary_path))
+        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":
