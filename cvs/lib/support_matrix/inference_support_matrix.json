@@ -110,6 +110,15 @@
           "required_rocm_max_version": "",
           "unsupported_params": {}
         },
+        "qwen3.5-397b-a17b": {
+          "aliases": [
+            "Qwen/Qwen3.5-397B-A17B"
+          ],
+          "unsupported_gpu_arch": [],
+          "required_rocm_min_version": "",
+          "required_rocm_max_version": "",
+          "unsupported_params": {}
+        },
         "qwen3.5-397b-a17b-fp8": {
           "aliases": [
             "Qwen/Qwen3.5-397B-A17B-FP8"
@@ -176,6 +185,15 @@
         "deepseek-r1-0528": {
           "aliases": [
             "deepseek-ai/DeepSeek-R1-0528"
+          ],
+          "unsupported_gpu_arch": [],
+          "required_rocm_min_version": "",
+          "required_rocm_max_version": "",
+          "unsupported_params": {}
+        },
+        "deepseek-r1-0528-mxfp4": {
+          "aliases": [
+            "amd/DeepSeek-R1-0528-MXFP4"
           ],
           "unsupported_gpu_arch": [],
           "required_rocm_min_version": "",
@@ -319,6 +337,15 @@
           "required_rocm_max_version": "",
           "unsupported_params": {}
         },
+        "kimi-k2.7-code": {
+          "aliases": [
+            "moonshotai/Kimi-K2.7-Code"
+          ],
+          "unsupported_gpu_arch": [],
+          "required_rocm_min_version": "",
+          "required_rocm_max_version": "",
+          "unsupported_params": {}
+        },
         "kimi-k2.7-code-mxfp4": {
           "aliases": [
             "amd/Kimi-K2.7-Code-MXFP4"
@@ -386,8 +413,9 @@
     },
     "xdit": {
       "models": {
-        "wan2.1-t2v-14b-720b": {
+        "wan2.1-t2v-14b": {
           "aliases": [
+            "Wan-AI/Wan2.1-T2V-14B-Diffusers",
             "Wan-AI/Wan2.1-T2V-14B-720P-Diffusers",
             "Wan-AI/Wan2.1-T2V-14B-720P-Diffusers-FP8"
           ],
