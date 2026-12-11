@@ -49,10 +49,17 @@
   "server_params": {
     "_comment": "Shared server fields; every other vllm serve option goes in engine_args, in snake_case.",
     "model": "<changeme>",
+    "_comment_tp": "Tensor-parallel size: the GPUs that share each layer.",
     "tp": 8,
+    "_comment_pp": "Pipeline-parallel size: the stages the layers are split into.",
     "pp": 1,
+    "_comment_port": "HTTP port the client sends requests to.",
     "port": 8888,
+    "_comment_master_port": "Torch distributed port on the head node.",
     "master_port": 29501,
+    "_comment_tokenizer_mode": "Tokenizer implementation.",
+    "_comment_config_format": "Model config format.",
+    "_comment_load_format": "Checkpoint format to load.",
     "engine_args": {
       "tokenizer_mode": "mistral",
       "config_format": "mistral",
@@ -61,12 +68,19 @@
   },
   "benchmark_params": {
     "_comment": "Default vllm bench serve settings; client_args holds other client options in snake_case, and per-cell values in sweeps override these defaults.",
+    "_comment_num_prompts": "Requests sent per cell.",
     "num_prompts": 320,
+    "_comment_random_range_ratio": "0.0 keeps every prompt at exactly ISL input and OSL output tokens.",
     "random_range_ratio": 0.0,
+    "_comment_seed": "Fixes the random prompts so cells are repeatable.",
     "seed": 0,
+    "_comment_request_rate": "inf sends every request at once, bounded by the cell's concurrency.",
     "request_rate": "inf",
+    "_comment_burstiness": "1.0 gives Poisson arrivals when request_rate is finite.",
     "burstiness": 1.0,
+    "_comment_random_prefix_len": "Shared prefix tokens added to each prompt.",
     "random_prefix_len": 0,
+    "_comment_tokenizer_mode": "Client tokenizer implementation.",
     "tokenizer_mode": "mistral"
   },
   "timeouts": {
