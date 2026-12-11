@@ -25,7 +25,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=8": {
@@ -51,7 +51,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=16": {
@@ -77,7 +77,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=32": {
@@ -103,7 +103,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=64": {
@@ -129,7 +129,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=128": {
@@ -155,7 +155,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=1,CONC=256": {
@@ -181,7 +181,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.02
+      "value": 0.001103
     }
   },
   "ISL=8192,OSL=1024,TP=8,PP=1,CONC=64": {
@@ -207,7 +207,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.05
+      "value": 0.002757
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=4": {
@@ -233,7 +233,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=8": {
@@ -259,7 +259,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.007
+      "value": 0.000386
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=16": {
@@ -285,7 +285,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=32": {
@@ -311,7 +311,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=64": {
@@ -337,7 +337,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=128": {
@@ -363,7 +363,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.01
+      "value": 0.0005514
     }
   },
   "ISL=1024,OSL=1024,TP=8,PP=2,CONC=256": {
@@ -389,7 +389,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.02
+      "value": 0.001103
     }
   },
   "ISL=8192,OSL=1024,TP=8,PP=2,CONC=64": {
@@ -415,7 +415,7 @@
     },
     "mfu": {
       "kind": "min",
-      "value": 0.05
+      "value": 0.002757
     }
   },
   "accuracy": {

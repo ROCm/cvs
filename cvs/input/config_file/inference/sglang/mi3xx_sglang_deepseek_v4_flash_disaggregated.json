@@ -17,8 +17,7 @@
     "image": "<changeme>",
     "_comment_NCCL_IB_HCA": "RDMA devices NCCL uses between nodes (ibv_devinfo -l); each must exist on every node.",
     "_comment_NCCL_SOCKET_IFNAME": "Interface NCCL uses for bootstrap traffic; must be reachable from every node.",
-    "_comment_GLOO_SOCKET_IFNAME": "Interface Gloo uses; must be reachable from every node.",
-    "_comment_GLOO_TCP_IFNAME": "The multinode env scripts set this from GLOO_SOCKET_IFNAME.",
+    "_comment_GLOO_SOCKET_IFNAME": "Interface Gloo uses; must be reachable from every node. Also exported as GLOO_TCP_IFNAME.",
     "_comment_NCCL_IB_GID_INDEX": "RoCE GID index NCCL uses on the RDMA devices; show_gids lists RoCE v2 entries.",
     "_comment_NCCL_DEBUG": "NCCL log verbosity: ERROR, WARN or INFO.",
     "_comment_SGLANG_USE_AITER": "Turns the ROCm AITER kernels on.",
@@ -30,7 +29,6 @@
       "NCCL_IB_HCA": "<changeme>",
       "NCCL_SOCKET_IFNAME": "<changeme>",
       "GLOO_SOCKET_IFNAME": "<changeme>",
-      "GLOO_TCP_IFNAME": "<changeme>",
       "NCCL_IB_GID_INDEX": "3",
       "NCCL_DEBUG": "ERROR",
       "SGLANG_USE_AITER": "1",
@@ -42,8 +40,7 @@
     "_env_example": {
       "NCCL_IB_HCA": "rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7",
       "NCCL_SOCKET_IFNAME": "eno0",
-      "GLOO_SOCKET_IFNAME": "eno0",
-      "GLOO_TCP_IFNAME": "eno0"
+      "GLOO_SOCKET_IFNAME": "eno0"
     },
     "runtime": {
       "name": "docker",

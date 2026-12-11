@@ -115,7 +115,7 @@
   },
   "sglang": {
     "_comment_model_num_params": "Parameter count the mfu metric uses.",
-    "model_num_params": 671000000000,
+    "model_num_params": 37000000000,
     "_comment_peak_gpu_tflops": "Peak GPU TFLOPS the mfu metric divides by.",
     "peak_gpu_tflops": 2615
   }
