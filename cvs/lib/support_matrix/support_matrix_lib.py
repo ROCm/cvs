@@ -169,6 +169,18 @@ def find_model_entry(matrix, framework, model):
     return _framework_models(matrix, framework)[key] if key else None
 
 
+def _model_strings(obj):
+    '''Every string under a served_model_name() key in ``obj``, at any depth, in document order.'''
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in _MODEL_KEYS and isinstance(value, str) and value.strip():
+                yield value.strip()
+            yield from _model_strings(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from _model_strings(value)
+
+
 def model_names(matrix, framework, variant_config):
     '''(label, names) of the model a variant config serves.
 
@@ -176,16 +188,30 @@ def model_names(matrix, framework, variant_config):
     ``framework``, else the lower-cased basename of served_model_name(); "" when the config
     names no model. ``names`` holds the normalized served name, model key and
     aliases, so a selector matches any spelling the matrix knows.
+
+    When the served name is not in the matrix, the other model fields are tried, since
+    some suites gate on one of them: jaxmaxtext on ``maxtext_config.model_name`` rather
+    than ``hf_model_id``, and pytorch_vision on each sweep's ``model``.
+    A config whose sweeps train several matrix models is labelled with all of them.
     '''
     served = served_model_name(variant_config)
     if not served:
         return "", set()
-    names = {norm_model(served)}
     key = find_model_key(matrix, framework, served)
-    if not key:
-        return served.rsplit("/", 1)[-1].lower(), names
-    aliases = _framework_models(matrix, framework)[key].get("aliases") or []
-    return key, names | {norm_model(name) for name in [key, *aliases]}
+    keys = (
+        [key]
+        if key
+        else list(
+            dict.fromkeys(filter(None, (find_model_key(matrix, framework, s) for s in _model_strings(variant_config))))
+        )
+    )
+    if not keys:
+        return served.rsplit("/", 1)[-1].lower(), {norm_model(served)}
+    names = {norm_model(served)} if key else set()
+    models = _framework_models(matrix, framework)
+    for k in keys:
+        names |= {norm_model(name) for name in [k, *(models[k].get("aliases") or [])]}
+    return ",".join(keys), names
 
 
 def norm_model(name):
