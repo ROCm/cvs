@@ -74,7 +74,13 @@ class OsTuningCheck(HostReadinessCheck):
             if driver in ('', 'none'):
                 found['details']['note'] = 'No cpuidle driver; idle states not checked'
             else:
-                found['errors'].append(f'cpuidle driver {driver} is loaded but its state files cannot be read')
+                # An error in both modes: the node cannot be verified, and on bare-metal GPU nodes a loaded
+                # driver without readable states is a real fault. A VM or cloud guest that hides the state
+                # files opts out with disable_idle_states_from: null.
+                found['errors'].append(
+                    f'cpuidle driver {driver} is loaded but its state files cannot be read; '
+                    'set disable_idle_states_from to null to skip the idle-state check'
+                )
             return
         for index in sorted(states):
             if index < self.disable_idle_states_from:

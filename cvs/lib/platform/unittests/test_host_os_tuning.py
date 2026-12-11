@@ -108,7 +108,13 @@ class TestIdleStates(unittest.TestCase):
 
     def test_driver_without_readable_states_is_an_error(self):
         found = _evaluate(_probe(driver='intel_idle'))
-        self.assertEqual(found['errors'], ['cpuidle driver intel_idle is loaded but its state files cannot be read'])
+        self.assertEqual(
+            found['errors'],
+            [
+                'cpuidle driver intel_idle is loaded but its state files cannot be read; '
+                'set disable_idle_states_from to null to skip the idle-state check'
+            ],
+        )
 
     def test_null_skips_the_idle_state_check(self):
         found = _evaluate(_probe(enabled=[2, 3]), disable_idle_states_from=None)

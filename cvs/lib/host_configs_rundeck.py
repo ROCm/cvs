@@ -43,9 +43,12 @@ DMESG_DRIVER = 'dmesg_driver'
 DMESG_RESET = 'dmesg_reset'
 IFOE_FW = 'ifoe_fw'
 IFOE_KMOD = 'ifoe_kmod'
+GPU_IDLE_STATE = 'gpu_idle_state'
 HOST_KERNEL_PARAMS = 'host_kernel_params'
 HOST_OS_TUNING = 'host_os_tuning'
 HOST_PERSISTENT_ENV = 'host_persistent_env'
+HOST_INVENTORY = 'host_inventory'
+HOST_PLATFORM_EXTRAS = 'host_platform_extras'
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -65,9 +68,12 @@ CHECK_IDS = (
     DMESG_RESET,
     IFOE_FW,
     IFOE_KMOD,
+    GPU_IDLE_STATE,
     HOST_KERNEL_PARAMS,
     HOST_OS_TUNING,
     HOST_PERSISTENT_ENV,
+    HOST_INVENTORY,
+    HOST_PLATFORM_EXTRAS,
 )
 
 _OS_ACTUAL_RE = re.compile(r'VERSION="(([0-9.\-_A-Z]+)\s+)', re.I)
@@ -231,17 +237,18 @@ def _more(count):
     return f' (+{count - 1} more)' if count > 1 else ''
 
 
-def eval_host_readiness(check_id, results):
+def eval_host_readiness(check_id, results, note=''):
     '''Return node records for one host readiness check from ``{node: {status, errors, warnings, details}}``.
 
-    A failed node lists one item per error. A warning keeps the pass status and is the cell's line.
+    A failed node lists one item per error. A warning keeps the pass status and is the cell's line;
+    ``note`` is the cell's line for a pass without a warning.
     '''
     records = {}
     for node, result in results.items():
         errors = result.get('errors') or []
         warnings = result.get('warnings') or []
         if result.get('status') == 'PASS':
-            summary = f'warning: {warnings[0]}{_more(len(warnings))}' if warnings else ''
+            summary = f'warning: {warnings[0]}{_more(len(warnings))}' if warnings else note
             records[str(node)] = build_node_record('pass', [], summary)
         else:
             items = [_fail_item(check_id, error) for error in errors]

@@ -139,13 +139,13 @@ Write ``install_perf_package``, ``install_system_packages``, and ``verify_bw`` a
      - GID index passed as perftest ``-x``, checked on every selected NIC before launch. ``auto``, ``""``, or omitting the key selects the lowest index common to every NIC: ``gid_type`` with an IPv4-mapped address on RoCE, or the lowest populated index (normally 0) on InfiniBand. The shipped file uses ``auto``. To pin an index, set it as a string such as ``"1"``; on RoCE, use the RoCE v2 entry whose address is the NIC's IPv4 (``::ffff:a.b.c.d``) in ``show_gids`` or ``ibv_devinfo -v`` output. A pinned index that is missing, all-zero, or not ``gid_type`` on any NIC fails the test before launch.
    * - ``gid_type``
      - ``RoCE v2``
-     - Expected sysfs GID type. ``any`` skips the type check. InfiniBand link layers are not type-checked. An all-zero GID still fails on every link layer.
+     - Expected sysfs GID type: ``RoCE v2`` (default) or ``IB/RoCE v1``. ``any`` skips the type check. InfiniBand link layers are not type-checked. An all-zero GID still fails on every link layer.
    * - ``port_no``
      - The perf tests error
-     - First TCP port. Each GPU on a node uses the next port.
+     - First TCP port. The *n*-th GPU instance on a node (counting from 0) listens on ``port_no`` + *n*, so every client must reach its server on ``port_no`` through ``port_no`` + GPU count − 1.
    * - ``duration``
      - The bandwidth test errors
-     - Seconds for perftest ``-D`` on bandwidth only. Latency ignores it. After launch, bandwidth waits this value plus 60 seconds for the processes to exit, then reads the logs. If exit is not confirmed, it polls up to 80 seconds for a result line. Latency waits up to 60 seconds for exit and up to 20 seconds for a result line. The shipped file uses ``10``. A larger value runs each bandwidth case for that many seconds, plus the 60 second exit wait.
+     - Seconds each bandwidth run lasts (perftest ``-D``) when ``sweep_mode`` is ``list``. Latency and ``all`` mode ignore it. The exit and result waits are listed under *Client did not complete* in the how-to troubleshooting table.
    * - ``verify_bw``
      - Off (only a value containing ``true`` turns it on)
      - Apply ``expected_results`` to bandwidth and to latency.
@@ -193,6 +193,8 @@ GPUs per node
 =============
 
 The number of GPU instances follows GPU discovery. Both nodes of a pair must report the same GPU cards, and all active pairs must use the same card list. A mismatched pair fails and is excluded while eligible pairs continue.
+
+IB Perf has no NIC setting. Each GPU uses the nearest active backend RDMA NIC that has a network interface, chosen as described below. The candidates are the ``rdma link`` devices in state ``ACTIVE`` that list a ``netdev``; run ``rdma link`` on a node to see each RDMA device name and its interface. The GID index comes from ``gid_index`` above.
 
 When GPU and backend-NIC PCI domains overlap, each GPU is paired only with an active NIC in its own domain (nearest bus, then nearest device). A GPU with no eligible NIC is left unmapped. The bandwidth or latency test then fails before perftest with ``No active backend RDMA NIC in the PCI domain of <card>``. If a domain has more GPUs than NICs, a NIC can be shared. That is logged (``shares NIC``) and the test still launches.
 

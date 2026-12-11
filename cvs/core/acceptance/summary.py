@@ -157,6 +157,7 @@ def _suite_runs(execution, attempt):
                 'status': record.status,
                 'reason': record.reason,
                 'exit_code': record.exit_code,
+                'step': record.step,
                 'started_at': record.started_at,
                 'finished_at': record.finished_at,
                 'config': _relative(attempt, run.config.output) if run.config else None,

@@ -12,6 +12,7 @@ because no result would be valid; such a stop exits 2.
 
 import json
 import os
+import shutil
 import sys
 from datetime import datetime
 
@@ -20,8 +21,9 @@ from cvs.core.acceptance.attempt import DEFAULT_WORKSPACE, MANIFEST_COPY, SUMMAR
 from cvs.core.acceptance.evidence import collect_evidence
 from cvs.core.acceptance.collect import CollectError, check_selections
 from cvs.core.acceptance.execute import execute_plan
-from cvs.core.acceptance.facts import FactsError, prepare_facts
+from cvs.core.acceptance.facts import FACTS_DIR, FactsError, prepare_facts
 from cvs.core.acceptance.generate import GenerateError, format_unresolved, generate_configs, unresolved_fields
+from cvs.core.acceptance.job import JobError, open_job, time_note
 from cvs.core.acceptance.labeling import label_plan
 from cvs.core.acceptance.manifest import ManifestError, is_inside_attempt, load_manifest
 from cvs.core.acceptance.outcome import REQ_DISABLED, judge
@@ -36,6 +38,7 @@ EXIT_STOPPED = 2
 EXIT_INTERRUPTED = 130
 # Names cvs accept itself writes at the top of an attempt folder; generated configs must not land on them.
 RESERVED_NAMES = (MANIFEST_COPY, SUMMARY_NAME, 'junit', 'suites', 'collect', REPORT_DIR)
+STAGED_CLUSTER_FILE = 'cluster_file.json'
 
 
 class AcceptError(Exception):
@@ -47,6 +50,8 @@ def say(text=''):
 
 
 def load_cluster_file(path):
+    if path is None:
+        return {}
     """The cluster file as a dict; it must exist and hold a JSON object."""
     try:
         with open(path, encoding='utf-8') as handle:
@@ -64,23 +69,26 @@ def prepare(args):
     """Step 1: validate the inputs, build the plan and create the attempt folder."""
     if is_managed_compute():
         raise AcceptError(
-            'cvs accept is running inside a scheduler job step. It starts every suite itself '
-            'over SSH; run it on the runner node, outside srun or spur run'
+            'cvs accept is running inside a scheduler job step. It starts every suite itself, '
+            'over SSH or as a step of --job_id; run it on the runner node, outside srun or spur run'
         )
+    if not args.cluster_file and not args.job_id:
+        raise AcceptError('give --cluster_file to run over SSH, or --job_id to run as steps of a Slurm job')
     cluster = load_cluster_file(args.cluster_file)
+    target = open_job(args.job_id, cluster, args.golden_node) if args.job_id else None
     manifest = load_manifest(args.manifest)
     plan = build_plan(manifest, args.skip_install)
     gen_dir = args.config_gen_dir or manifest.config_gen_dir
     if not is_inside_attempt(gen_dir):
         raise AcceptError(f'--config_gen_dir {gen_dir!r} must be a relative path inside the attempt folder')
     first = os.path.normpath(gen_dir).replace('\\', '/').split('/')[0]
-    if first in RESERVED_NAMES or first == '.':
+    if first in RESERVED_NAMES or first == '.' or (target and first == FACTS_DIR):
         raise AcceptError(f'config_gen_dir {gen_dir!r} is a name cvs accept uses in the attempt folder; pick another')
 
     attempt = Attempt.create(args.workspace or DEFAULT_WORKSPACE, dry_run=args.dry_run)
     attempt.use_config_gen_dir(gen_dir)
     attempt.save_manifest(manifest)
-    return cluster, manifest, plan, attempt
+    return cluster, manifest, plan, attempt, target
 
 
 def report(attempt, execution):
@@ -117,16 +125,29 @@ def run_acceptance(args):
     say(PREVIEW_NOTICE)
     started = datetime.now().astimezone()
     try:
-        cluster, manifest, plan, attempt = prepare(args)
+        cluster, manifest, plan, attempt, target = prepare(args)
         say(f'Manifest: {os.path.abspath(manifest.path)} ({manifest.guide_version})')
         say(f'Attempt folder: {attempt.path}')
+        if target:
+            say(target.describe())
         say(plan.describe())
         labeling = label_plan(plan)
         say(f'Label: {labeling.describe()}')
         with_report = report_available()
         if not with_report:
             say('Note: this CVS has no cvs consolidate-report, so no consolidated report will be built.')
-        facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect)
+        if target:
+            note, short = time_note(target, plan)
+            say(note)
+            if short:
+                print(
+                    f'WARNING: job {target.job_id} may end before the plan does; suites not started by then are '
+                    'not run',
+                    file=sys.stderr,
+                    flush=True,
+                )
+            target.check_nodes(attempt.path)
+        facts = prepare_facts(attempt, args.cluster_file, args.golden_node, args.redetect, target=target)
         say(f'Facts for this attempt: {facts.path}')
         generated = generate_configs(plan, attempt, facts)
         fields = unresolved_fields(generated)
@@ -134,11 +155,19 @@ def run_acceptance(args):
             print(f'ERROR: {format_unresolved(fields, generated, attempt)}', file=sys.stderr, flush=True)
             return EXIT_STOPPED
         say(f'Generated {len(generated)} config(s) in {attempt.config_gen_dir}; nothing is left to answer.')
-        check_selections(plan, attempt, args.cluster_file)
+        run_cluster = args.cluster_file
+        if target:
+            # Collection names every node of the job; the suite steps read the operator's file on the nodes.
+            check_selections(plan, attempt, target.write_cluster_file(os.path.join(attempt.path, 'collect')))
+            if args.cluster_file:
+                run_cluster = os.path.join(attempt.path, STAGED_CLUSTER_FILE)
+                shutil.copyfile(args.cluster_file, run_cluster)
+        else:
+            check_selections(plan, attempt, args.cluster_file)
         if args.dry_run:
             say('Dry run: nothing has been installed or run.')
             return EXIT_PASSED
-    except (ManifestError, AcceptError, FactsError, GenerateError, CollectError, OSError) as exc:
+    except (ManifestError, AcceptError, JobError, FactsError, GenerateError, CollectError, OSError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
         print('No suite has run.', file=sys.stderr, flush=True)
         return EXIT_STOPPED
@@ -146,7 +175,7 @@ def run_acceptance(args):
         print('Interrupted before any suite ran.', file=sys.stderr, flush=True)
         return EXIT_INTERRUPTED
 
-    execution = execute_plan(plan, attempt, args.cluster_file, args.fail_fast)
+    execution = execute_plan(plan, attempt, run_cluster, args.fail_fast, target=target)
     judgement = judge(plan, execution)
     say()
     say(execution.describe())
@@ -171,6 +200,7 @@ def run_acceptance(args):
         started.isoformat(timespec='seconds'),
         finished.isoformat(timespec='seconds'),
         round((finished - started).total_seconds()),
+        target,
     )
     summary = build_summary(plan, attempt, facts, generated, execution, judgement, labeling, evidence)
     try:

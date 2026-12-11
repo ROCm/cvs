@@ -6,7 +6,10 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from _pytest.outcomes import Failed, Skipped
@@ -315,6 +318,14 @@ _ENV_PROBE = (
 )
 
 
+_EXTRAS_PROBE = (
+    'BAR=card1:200:200\nATOMIC=0000:23:00.0|AtomicOpsCtl: ReqEn+\nLIMITS_USER=a\nLIMITS_GROUPS=a\n'
+    'LIMITS_LINE=/etc/security/limits.conf:* - memlock unlimited\n'
+    'LIMITS_LINE=/etc/security/limits.conf:* - nofile 2000000\n'
+    'RDMA_MOD=ib_core:1\nRDMA_MOD=ib_uverbs:1\nRDMA_MOD=rdma_ucm:1\nRDMA_MOD=rdma_cm:1\nRDMA_DEVICES=2\nCWSR=0\n'
+)
+
+
 def _readiness_config(section, **settings):
     return {section: settings}
 
@@ -329,7 +340,14 @@ class TestHostReadinessTests(unittest.TestCase):
         return host_res_dict, lambda: test(orch, config, host_res_dict, {}, None)
 
     def test_every_documented_test_exists_with_the_suite_signature(self):
-        for name in ('test_host_kernel_params', 'test_host_os_tuning', 'test_host_persistent_env'):
+        for name in (
+            'test_gpu_idle_state',
+            'test_host_kernel_params',
+            'test_host_os_tuning',
+            'test_host_persistent_env',
+            'test_host_inventory',
+            'test_host_platform_extras',
+        ):
             self.assertEqual(
                 getattr(suite, name).__code__.co_varnames[:5],
                 ('orch', 'config_dict', 'host_res_dict', 'cluster_dict', 'lifecycle'),
@@ -503,10 +521,17 @@ class TestHostReadinessTests(unittest.TestCase):
         )
         self.assertEqual(host_res_dict['_meta']['cluster'], 'helios')
 
-    def test_os_tuning_and_env_run_from_their_own_sections(self):
+    def test_every_other_check_runs_from_its_own_section(self):
+        idle = (
+            'SAMPLE_BEGIN=1\n{"gpu_data": [{"gpu": 0, "usage": {"gfx_activity": {"value": 0}, "umc_activity": {"value": 0}}, '
+            '"mem_usage": {"total_vram": {"value": 100}, "used_vram": {"value": 0}}, "temperature": {"hotspot": {"value": 30}}}]}\n'
+            'SAMPLE_END=1\nPROCESS_BEGIN=\n[]\nPROCESS_END=\n'
+        )
         cases = (
+            (suite.test_gpu_idle_state, 'idle_state', idle, 'gpu_idle_state'),
             (suite.test_host_os_tuning, 'os_tuning', _OS_PROBE, 'host_os_tuning'),
             (suite.test_host_persistent_env, 'env', _ENV_PROBE, 'host_persistent_env'),
+            (suite.test_host_platform_extras, 'platform_extras', _EXTRAS_PROBE, 'host_platform_extras'),
         )
         for test, section, output, group in cases:
             host_res_dict = {}
@@ -556,6 +581,152 @@ class TestHostReadinessTests(unittest.TestCase):
         record = host_res_dict['groups']['host_os_tuning']['nodes']['n1']
         self.assertEqual(record['status'], 'pass')
         self.assertIn('CPU idle state 2 is enabled', record['items_summary'])
+
+    def test_a_refused_sudo_fails_platform_extras_and_names_lspci(self):
+        denied = _EXTRAS_PROBE.replace(
+            'ATOMIC=0000:23:00.0|AtomicOpsCtl: ReqEn+\n', 'CVS_CMD_DENIED sudo -n lspci -vvv -s 23:00.0: password\n'
+        )
+        host_res_dict = {}
+        with self.assertRaises(Failed):
+            suite.test_host_platform_extras(
+                _orch({'n1': denied}), _readiness_config('platform_extras'), host_res_dict, {}, None
+            )
+        summary = host_res_dict['groups']['host_platform_extras']['nodes']['n1']['items_summary']
+        self.assertIn('sudo -n lspci was refused', summary)
+        suite.test_host_platform_extras(
+            _orch({'n1': denied}), _readiness_config('platform_extras', atomic_ops=False), {}, {}, None
+        )
+
+
+class TestProfileScopedDrift(unittest.TestCase):
+    def setUp(self):
+        globals.error_list = []
+
+    def _outputs(self):
+        extra = _TUNED_CMDLINE + ' nosmt'
+        return {
+            'n1': _kernel_probe() + 'PRODUCT_NAME=Helios 8x\n',
+            'n2': _kernel_probe() + 'PRODUCT_NAME=Helios 8x\n',
+            'n3': _kernel_probe(extra) + 'PRODUCT_NAME=Helios 4x\n',
+        }
+
+    def _run(self, config):
+        host_res_dict = {}
+        suite.test_host_kernel_params(_orch(self._outputs()), config, host_res_dict, {}, None)
+        return host_res_dict['groups']['host_kernel_params']['nodes']
+
+    def test_without_profiles_every_node_is_one_drift_group(self):
+        nodes = self._run(_readiness_config('kernel_params'))
+        self.assertIn('nosmt', nodes['n3']['items_summary'])
+
+    def test_with_profiles_a_node_is_compared_only_with_its_own_profile(self):
+        config = {
+            'kernel_params': {},
+            'inventory': {
+                'enabled': False,
+                'sku_profiles': [
+                    {'name': 'eight', 'dmi_product_name': 'Helios 8x'},
+                    {'name': 'four', 'dmi_product_name': 'Helios 4x'},
+                ],
+            },
+        }
+        nodes = self._run(config)
+        self.assertEqual({node: record['status'] for node, record in nodes.items()}, dict.fromkeys(nodes, 'pass'))
+        self.assertEqual([record['items_summary'] for record in nodes.values()], [''] * 3)
+
+    def test_a_malformed_inventory_section_does_not_stop_the_drift_check(self):
+        config = {'kernel_params': {}, 'inventory': {'sku_profiles': [{'nodes': ['n1']}]}}
+        self.assertIn('nosmt', self._run(config)['n3']['items_summary'])
+
+
+def _inventory_probe():
+    return (
+        'PRODUCT_NAME=Helios 8x\nLSCPU=Socket(s): 2\nLSCPU=Core(s) per socket: 64\nMEM_TOTAL_KB=1048576\n'
+        'BLK=NAME="nvme0n1" SIZE="3840000000000" TRAN="nvme" TYPE="disk" MODEL="m"\n'
+    )
+
+
+class TestHostInventoryTest(unittest.TestCase):
+    def setUp(self):
+        globals.error_list = []
+
+    def test_inventory_json_is_written_and_named_on_the_deck_cell(self):
+        orch = _orch({'n1': _inventory_probe()})
+        host_res_dict = {}
+        with tempfile.TemporaryDirectory() as root:
+            export = os.path.join(root, 'host_inventory_20260101_000000')
+            config = _readiness_config(
+                'inventory', default_profile='gpu', sku_profiles=[{'name': 'gpu', 'cpu_sockets': 2}]
+            )
+            with patch.object(suite, '_inventory_export_dir', return_value=export):
+                suite.test_host_inventory(orch, config, host_res_dict, {}, None)
+            self.assertTrue(os.path.exists(os.path.join(export, 'n1.json')))
+            self.assertTrue(os.path.exists(os.path.join(export, 'host_inventory.json')))
+            record = host_res_dict['groups']['host_inventory']['nodes']['n1']
+            self.assertEqual((record['status'], record['items_summary']), ('pass', export))
+
+    def test_export_json_false_writes_nothing_and_does_not_look_up_the_run_directory(self):
+        host_res_dict = {}
+        config = _readiness_config('inventory', export_json=False)
+        with patch.object(suite, '_inventory_export_dir') as export_dir:
+            suite.test_host_inventory(_orch({'n1': _inventory_probe()}), config, host_res_dict, {}, None)
+        export_dir.assert_not_called()
+        record = host_res_dict['groups']['host_inventory']['nodes']['n1']
+        self.assertEqual(record['items_summary'], 'warning: No SKU profiles configured; inventory recorded only')
+
+    def test_no_profiles_is_a_warning_on_the_cell(self):
+        host_res_dict = {}
+        with patch.object(suite, '_inventory_export_dir', return_value=None):
+            suite.test_host_inventory(
+                _orch({'n1': _inventory_probe()}), _readiness_config('inventory'), host_res_dict, {}, None
+            )
+        record = host_res_dict['groups']['host_inventory']['nodes']['n1']
+        self.assertEqual(record['status'], 'pass')
+        self.assertEqual(record['items_summary'], 'warning: No SKU profiles configured; inventory recorded only')
+
+    def test_profile_mismatch_fails_the_node(self):
+        config = _readiness_config('inventory', default_profile='gpu', sku_profiles=[{'name': 'gpu', 'cpu_sockets': 1}])
+        host_res_dict = {}
+        with patch.object(suite, '_inventory_export_dir', return_value=None):
+            with self.assertRaises(Failed) as ctx:
+                suite.test_host_inventory(_orch({'n1': _inventory_probe()}), config, host_res_dict, {}, None)
+        self.assertIn('Check failed on 1 node(s): n1', str(ctx.exception))
+        self.assertEqual(
+            host_res_dict['groups']['host_inventory']['nodes']['n1']['items_summary'],
+            'CPU sockets is 2, expected 1 (profile gpu)',
+        )
+
+    def test_backend_nics_come_from_the_host_config(self):
+        probe = _inventory_probe() + 'NIC=eno1|up|25000|bnxt|0|0|1\nNIC=eno2|up|25000|bnxt|0|0|1\n'
+        config = {
+            'nic_link_interfaces': ['eno1'],
+            'inventory': {'default_profile': 'gpu', 'sku_profiles': [{'name': 'gpu', 'frontend_nic_count': 1}]},
+        }
+        host_res_dict = {}
+        with patch.object(suite, '_inventory_export_dir', return_value=None):
+            suite.test_host_inventory(_orch({'n1': probe}), config, host_res_dict, {}, None)
+        self.assertEqual(host_res_dict['groups']['host_inventory']['nodes']['n1']['status'], 'pass')
+        del config['nic_link_interfaces']
+        with patch.object(suite, '_inventory_export_dir', return_value=None):
+            with self.assertRaises(Failed):
+                suite.test_host_inventory(_orch({'n1': probe}), config, {}, {}, None)
+
+    def test_profile_config_error_names_the_problem(self):
+        config = _readiness_config('inventory', sku_profiles=[{'name': 'a'}, {'name': 'a'}])
+        with self.assertRaises(Failed) as ctx:
+            suite.test_host_inventory(_orch({'n1': ''}), config, {}, {}, None)
+        self.assertIn('sku_profiles has duplicate profile name(s): a', str(ctx.exception))
+
+    def test_export_directory_is_inside_the_run_directory(self):
+        layout = MagicMock()
+        layout.run_dir = Path('/ws/cvs_runs/job-1')
+        with patch('cvs.core.run_layout.RunLayout.get', return_value=layout):
+            directory = suite._inventory_export_dir()
+        self.assertRegex(directory, r'^/ws/cvs_runs/job-1/host_inventory_\d{8}_\d{6}$')
+
+    def test_unresolvable_run_layout_means_no_export_and_no_failure(self):
+        with patch('cvs.core.run_layout.RunLayout.get', side_effect=RuntimeError('no workspace')):
+            self.assertIsNone(suite._inventory_export_dir())
 
 
 if __name__ == '__main__':

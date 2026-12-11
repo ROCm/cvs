@@ -53,6 +53,19 @@ When `--template` names a file that exists, CVS follows it as is and never rewri
 
 To write only the template, without reading any node, leave out `--cluster_file`.
 
+## Read the facts on the node itself (`--local`)
+
+On a cluster reachable only through Slurm or SPUR, there is no SSH path to the nodes. `--local` reads the facts on the node the command runs on instead, so it can run as a job step with one task per node. Write the template first, then run the step:
+
+```bash
+cvs generate detected_config_json --template /shared/acc/detected_config_template.json
+srun --jobid <job-id> --overlap --ntasks-per-node 1 --mpi=none \
+  /shared/cvs/.cvs_venv/bin/cvs generate detected_config_json --local \
+  --template /shared/acc/detected_config_template.json --output_dir /shared/acc/facts
+```
+
+On SPUR, start the step with `spur run` from inside the allocation instead. Every node writes `<output_dir>/<node>.json`, named as the scheduler names the node. `--local` needs an existing template and takes no `--cluster_file` or `--golden_node`. Its `_provenance` says `"source": "local"`; in a job step it also records the scheduler, the job ID and a SHA-256 of the job's node list, and the facts the cluster file gives in SSH mode (`MASTER_ADDR`, `master_addr`) come from the job's first node.
+
 ## Read the output
 
 | Entry | Meaning |
@@ -117,4 +130,6 @@ The exit status is `0` when nothing is left to fill. It is `2` when the config w
 | `--cluster_file PATH` | The nodes and SSH settings. Without it, only the template is written. |
 | `--golden_node NODE` | The node to read, as named in `node_dict`. |
 | `-o`, `--output PATH` | Output file. Default `./detected_config_inputs.json`. |
+| `--local` | Read the node this runs on instead of one over SSH; needs an existing `--template`. |
+| `--output_dir DIR` | With `--local`, write `DIR/<node>.json` instead of `-o`. |
 | `--verbose` | Log each command sent to the node. |

@@ -9,14 +9,20 @@ validated section.
 '''
 
 from cvs.lib import host_configs_rundeck
+from cvs.lib.platform.gpu_idle_state import GpuIdleStateCheck
 from cvs.lib.platform.host_env import PersistentEnvCheck
+from cvs.lib.platform.host_inventory import HostInventoryCheck
 from cvs.lib.platform.host_kernel_params import KernelParamsCheck
 from cvs.lib.platform.host_os_tuning import OsTuningCheck
+from cvs.lib.platform.host_platform_extras import PlatformExtrasCheck
 
 HOST_READINESS_CHECKS = {
+    host_configs_rundeck.GPU_IDLE_STATE: ('idle_state', GpuIdleStateCheck),
     host_configs_rundeck.HOST_KERNEL_PARAMS: ('kernel_params', KernelParamsCheck),
     host_configs_rundeck.HOST_OS_TUNING: ('os_tuning', OsTuningCheck),
     host_configs_rundeck.HOST_PERSISTENT_ENV: ('env', PersistentEnvCheck),
+    host_configs_rundeck.HOST_INVENTORY: ('inventory', HostInventoryCheck),
+    host_configs_rundeck.HOST_PLATFORM_EXTRAS: ('platform_extras', PlatformExtrasCheck),
 }
 
 

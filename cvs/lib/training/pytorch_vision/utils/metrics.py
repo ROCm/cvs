@@ -2,6 +2,7 @@
 
 import math
 
+from cvs.lib.training.pytorch_common.metrics import namespaced_metrics, record_metrics, tier_specs
 
 ARTIFACT_METRICS = (
     ("images_per_sec", "images/s"),
@@ -94,7 +95,6 @@ RESUME_STEP_METRICS = {"checkpoint_loss_delta", "checkpoint_resume_optimizer_max
 METRICS = ARTIFACT_METRICS + OPTIONAL_ARTIFACT_METRICS + DERIVED_METRICS
 
 METRIC_UNITS = dict(METRICS)
-METRIC_PREFIX = "training."
 
 # Run Deck tiers. Anything in METRICS that is not listed here lands in "record".
 METRIC_TIERS = {
@@ -133,8 +133,7 @@ METRIC_TIERS = {
         "peak_memory_used_gb",
     ),
 }
-_TIERED = {short for names in METRIC_TIERS.values() for short in names}
-RECORD_METRICS = tuple(short for short, _unit in METRICS if short not in _TIERED)
+RECORD_METRICS = record_metrics(METRICS, METRIC_TIERS)
 
 
 def tier_metric_specs(thresholds_cell, tier):
@@ -143,15 +142,7 @@ def tier_metric_specs(thresholds_cell, tier):
     ``kind: info`` specs are record-only and are left out so they cannot force
     a tier to ``na``. Metrics with no spec in this cell are omitted too.
     """
-    names = RECORD_METRICS if tier == "record" else METRIC_TIERS.get(tier, ())
-    specs = {}
-    for short in names:
-        full = METRIC_PREFIX + short
-        spec = (thresholds_cell or {}).get(full)
-        if spec is None or (isinstance(spec, dict) and spec.get("kind") == "info"):
-            continue
-        specs[full] = spec
-    return specs
+    return tier_specs(thresholds_cell, tier, METRIC_TIERS, RECORD_METRICS)
 
 
 GATED_METRICS = {
@@ -200,49 +191,6 @@ def series_relative_delta_pct(reference, candidate):
     return sum(deltas) / len(deltas) * 100.0
 
 
-def compute_scaling_efficiency(
-    images_per_sec_total,
-    num_nodes,
-    baseline_images_per_sec_total,
-    baseline_num_nodes=1,
-):
-    """Scaling efficiency % for a training run.
-
-    efficiency % = throughput_N / ((N / ref_N) * throughput_ref) * 100
-
-    where throughput_N is this run's total images/sec on ``num_nodes`` nodes and
-    throughput_ref is the reference (typically single-node) total images/sec
-    measured on ``baseline_num_nodes`` nodes. 100% means perfectly linear
-    scaling; lower means communication or straggler overhead is eating into the
-    added nodes.
-
-    Mirrors the JAX MaxText definition so scaling numbers are comparable across
-    the two training suites.
-
-    Returns None (record-only) when any input is missing or non-positive, so an
-    uncalibrated baseline never produces a misleading number or a crash.
-    """
-    if not images_per_sec_total or not baseline_images_per_sec_total:
-        return None
-    if not num_nodes or not baseline_num_nodes:
-        return None
-    ideal = (num_nodes / baseline_num_nodes) * baseline_images_per_sec_total
-    if ideal <= 0:
-        return None
-    return images_per_sec_total / ideal * 100.0
-
-
-def throughput_overhead_pct(baseline_images_per_sec, candidate_images_per_sec):
-    """Return candidate time-per-image overhead from two throughput measurements."""
-    baseline = float(baseline_images_per_sec)
-    candidate = float(candidate_images_per_sec)
-    if not math.isfinite(baseline) or baseline <= 0:
-        raise ValueError(f"baseline throughput must be finite and positive, got {baseline_images_per_sec!r}")
-    if not math.isfinite(candidate) or candidate <= 0:
-        raise ValueError(f"candidate throughput must be finite and positive, got {candidate_images_per_sec!r}")
-    return (baseline / candidate - 1.0) * 100.0
-
-
 def loss_decreased(losses, minimum_points=2):
     """Return whether the least-squares loss slope is finite and negative."""
     if len(losses) < minimum_points:
@@ -255,34 +203,6 @@ def loss_decreased(losses, minimum_points=2):
     numerator = sum((index - x_mean) * (value - y_mean) for index, value in enumerate(values))
     denominator = sum((index - x_mean) ** 2 for index in range(len(values)))
     return denominator > 0 and numerator / denominator < 0
-
-
-def codecarbon_tracking_active(payload, expected_gpus):
-    """Validate explicit CodeCarbon/AMDSMI activation evidence."""
-    return (
-        payload.get("version") == "3.2.4"
-        and payload.get("tracker") == "amdsmi"
-        and int(payload.get("gpu_count") or 0) >= expected_gpus
-        and payload.get("active") is True
-    )
-
-
-def parse_codecarbon_metrics(payload, expected_gpus):
-    """Parse CodeCarbon output without treating unavailable tracking as zero usage."""
-    if not codecarbon_tracking_active(payload, expected_gpus):
-        reason = payload.get("reason") or "AMDSMI tracking is not active"
-        raise ValueError(f"CodeCarbon metrics unavailable: {reason}")
-    emissions = float(payload["emissions_kg_co2eq"])
-    if not math.isfinite(emissions) or emissions < 0:
-        raise ValueError(f"invalid CodeCarbon emissions value: {emissions!r}")
-    metrics = {"training.codecarbon_tracking_active": 1.0}
-    energy_kwh = payload.get("energy_kwh")
-    if energy_kwh is not None:
-        energy_kwh = float(energy_kwh)
-        if not math.isfinite(energy_kwh) or energy_kwh <= 0:
-            raise ValueError(f"invalid CodeCarbon energy value: {energy_kwh!r}")
-        metrics["training.energy_kwh"] = energy_kwh
-    return metrics
 
 
 # Steps whose training loss a train_5k run must report.
@@ -359,52 +279,11 @@ def required_metrics_for_run(run_mode, data_mode, *, harness, task, codecarbon_r
 
 def to_training_metrics(raw):
     """Validate a rank-zero artifact and return namespaced numeric metrics."""
-    metrics = raw.get("metrics")
-    if not isinstance(metrics, dict):
-        raise ValueError("vision result artifact is missing a metrics object")
-
-    out = {}
-    missing = []
-    for name, unit in ARTIFACT_METRICS:
-        value = metrics.get(name)
-        if value is None:
-            missing.append(name)
-            continue
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"vision metric {name!r} is not numeric: {value!r}") from exc
-        if not math.isfinite(numeric):
-            raise ValueError(f"vision metric {name!r} is not finite: {value!r}")
-        _check_boolean(name, unit, numeric)
-        out[f"training.{name}"] = numeric
-
-    if missing:
-        raise ValueError(f"vision result artifact is missing metrics: {missing}")
-    for name, unit in OPTIONAL_ARTIFACT_METRICS:
-        # Energy and CodeCarbon evidence come only from a validated tracker payload
-        # (parse_codecarbon_metrics). A flat value here, even with tracking inactive,
-        # must not reach an energy gate.
-        if name in TRACKER_OWNED_METRICS:
-            continue
-        value = metrics.get(name)
-        if value is None:
-            continue
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            raise ValueError(f"vision metric {name!r} is not finite: {value!r}")
-        _check_boolean(name, unit, numeric)
-        out[f"training.{name}"] = numeric
-    # A null value is skipped above, so these look at what was actually parsed;
-    # a metric that is absent or null is reported by the required-metric check.
+    out = namespaced_metrics(raw, ARTIFACT_METRICS, OPTIONAL_ARTIFACT_METRICS, TRACKER_OWNED_METRICS, "vision")
+    # A null value is skipped, so these look at what was actually parsed; a metric
+    # that is absent or null is reported by the required-metric check.
     if "training.eval_completed" in out and out["training.eval_completed"] != 1.0:
         raise ValueError("vision evaluation did not complete")
     if "training.eval_sample_count" in out and out["training.eval_sample_count"] <= 0:
         raise ValueError("vision evaluation sample count must be positive")
     return out
-
-
-def _check_boolean(name, unit, numeric):
-    """A boolean verdict is 0 or 1; a gate on it would accept any other number."""
-    if unit == "bool" and numeric not in (0.0, 1.0):
-        raise ValueError(f"vision metric {name!r} is a boolean verdict and must be 0 or 1: {numeric!r}")
