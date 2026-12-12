@@ -31,6 +31,7 @@
       "dmesg_reset",
       "ifoe_fw",
       "ifoe_kmod",
+      "rdma_qos",
       "gpu_idle_state",
       "host_kernel_params",
       "host_os_tuning",

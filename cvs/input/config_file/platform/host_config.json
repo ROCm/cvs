@@ -193,6 +193,111 @@
            "_comment_rocm_lib_deps": "When enabled, runs ldd on the libraries under rocm_path/lib and fails the node on an unresolved dependency.",
            "rocm_path": "/opt/rocm"
        }
+    },
+
+        "_comment_rdma_qos": "RDMA QoS control-plane validation. NIC vendor is auto-detected from loaded kernel modules (ionic_rdma=AINIC, bnxt_re=Thor2, mlx5_core=Mellanox). Enable only the block matching your hardware.",
+    "rdma_qos":
+    {
+       "enabled": false,
+       "_comment_ainic": "AINIC QoS settings validated via nicctl. Applies when ionic_rdma kernel module is loaded.",
+       "ainic":
+       {
+           "enabled": false,
+           "_comment_pfc": "Per-port PFC settings validated via: nicctl show port",
+           "pfc":
+           {
+               "pause_type": "pfc",
+               "rx_pause": "enabled",
+               "tx_pause": "enabled",
+               "pfc_priority_bitmap": "0x8",
+               "_comment_pfc_priority_bitmap": "Expected PFC priority bitmap from: nicctl show qos. 0x8 = bit 3 set = priority 3 no-drop. null skips this check."
+           },
+           "_comment_qos": "QoS DSCP/priority mapping and scheduling settings validated via: nicctl show qos",
+           "qos":
+           {
+               "classification_type": "dscp",
+               "dscp_to_priority": [
+                   {"dscp": 26, "priority": 3},
+                   {"dscp": 48, "priority": 6}
+               ],
+               "_comment_dscp_to_priority": "Expected DSCP-to-priority mappings from: nicctl show qos dscp-to-priority. dscp 26 -> priority 3 (RDMA traffic), dscp 48 -> priority 6 (CNP packets).",
+               "_comment_scheduling": "Per-priority scheduling settings. Not currently validated by CVS. Included for documentation purposes only.",
+               "scheduling":
+               {
+                   "priorities": [0, 3, 6],
+                   "dwrr": [99, 1, 0],
+                   "rate_limit": [0, 0, 10]
+               }
+           },
+           "_comment_dcqcn": "DCQCN parameters validated via: nicctl show dcqcn -r <device> -i 1",
+           "dcqcn":
+           {
+               "token_bucket_size": 800000,
+               "rate_increase_in_ai_phase": 160,
+               "alpha_update_interval": 1,
+               "alpha_update_g_value": 512,
+               "initial_alpha_value": 64,
+               "rate_increase_byte_count": 431068,
+               "rate_increase_in_hai_phase": 300,
+               "min_time_between_cnps": 1,
+               "rate_increase_threshold": 1,
+               "rate_increase_interval": 1,
+               "dscp_value_used_for_cnp": 48
+           }
+       },
+       "_comment_thor2": "Broadcom Thor2 NIC settings validated via niccli. Applies when bnxt_re kernel module is loaded.",
+       "thor2":
+       {
+           "enabled": false,
+           "_comment_nic_indices": "Backend NIC indices for niccli -i <idx>. Leave empty to auto-detect via ibv_devices cross-reference with niccli --list.",
+           "nic_indices": [],
+           "_comment_qos": "ETS/PFC/APP settings validated via: niccli -i <idx> qos --ets --show",
+           "qos":
+           {
+               "prio_map": "0:0 1:0 2:0 3:1 4:0 5:0 6:0 7:2",
+               "_comment_prio_map": "Space-separated priority:tc pairs (priorities 0-7). Example: 3:1 means priority 3 maps to TC 1 (RoCE data traffic). 7:2 means priority 7 maps to TC 2 (CNP, strict). Validated against PRIO_MAP line from: niccli -i <idx> qos --ets --show",
+               "tc_bandwidth": "50% 50% 0%",
+               "_comment_tc_bandwidth": "Percentage bandwidth allocated to each traffic class (TC0 TC1 TC2 ...). TC1 carries RoCE data, TC2 carries CNP (strict, so its share is 0%). Validated against TC Bandwidth line from: niccli -i <idx> qos --ets --show",
+               "tsa_map": "0:ets 1:ets 2:strict",
+               "_comment_tsa_map": "Space-separated tc:algorithm pairs. ets = weighted fair queuing, strict = strict priority (always drains before lower TCs). Validated against TSA_MAP line from: niccli -i <idx> qos --ets --show",
+               "pfc_enabled": "3",
+               "_comment_pfc_enabled": "PFC enabled value as reported by niccli. Verify this value against your hardware using: niccli -i <idx> qos --ets --show. Validated against PFC enabled line in --ets --show output.",
+               "_comment_app_tlv": "Expected APP TLV entries. Use dscp for Selector 5 entries, udp_or_dccp for Selector 3 entries.",
+               "app_tlv":
+               [
+                   {"priority": 7, "sel": 5, "dscp": 48},
+                   {"priority": 3, "sel": 5, "dscp": 26},
+                   {"priority": 3, "sel": 3, "udp_or_dccp": 4791}
+               ],
+               "tc_rate_limit": "100% 100% 100% 0% 0% 0% 0% 0%",
+               "_comment_tc_rate_limit": "Expected TC Rate Limit line from qos --ets --show output.",
+               "dscp_roce": "priority:3 dscp:26",
+               "_comment_dscp_roce": "Expected DSCP-to-priority entry for RoCE data traffic. Validated via: niccli -i <idx> qos --dscp2prio",
+               "dscp_cnp": "priority:7 dscp:48",
+               "_comment_dscp_cnp": "Expected DSCP-to-priority entry for CNP traffic. Validated via: niccli -i <idx> qos --dscp2prio",
+               "pri3_tc1": "3         1",
+               "_comment_pri3_tc1": "Expected priority 3 to TC 1 mapping. Validated via: niccli -i <idx> qos --listmap --pri2cos",
+               "pri7_tc2": "7         2",
+               "_comment_pri7_tc2": "Expected priority 7 to TC 2 mapping. Validated via: niccli -i <idx> qos --listmap --pri2cos",
+               "bidi_optimization": "RoCE Bi-Di Optimization : Enabled",
+               "_comment_bidi_optimization": "Expected RoCE Bi-Di Optimization status. Validated via: niccli -i <idx> qos --listmap --pri2cos"
+           },
+           "_comment_nvm": "NVM option settings validated via: niccli -i <idx> nvm --getoption <option>",
+           "nvm":
+           {
+               "support_rdma": "True",
+               "performance_profile": "RoCE",
+               "pcie_relaxed_ordering": "Enabled",
+               "enable_sriov": null,
+               "_comment_enable_sriov": "Set to Enabled or Disabled to validate SR-IOV setting. null skips this check."
+           }
+       },
+       "_comment_mellanox": "Placeholder for future Mellanox RDMA QoS support.",
+       "mellanox":
+       {
+           "enabled": false
+       }
     }
+
 
 }
