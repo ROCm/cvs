@@ -133,11 +133,22 @@ The rules above set the style and safety bar every reviewer already checks. Thes
 - **Lib code lives where it's consumed.** When a PR adds a new module under `cvs/lib/<suite>/`, grep `cvs/tests/` for who actually imports it. Code placed under one suite's directory but only ever imported by a different suite should move, or the directory name stops meaning anything.
 - **Completeness, not just the diff.** If a PR fixes a bug pattern — a crash, a wrong default, an inconsistent error path — or replaces an old pattern across several files, grep the repo for other call sites with the same pattern or the old call sites that remain. A fix or migration that only covers the files the author happened to touch leaves the same bug live elsewhere, or a silently-changed behavior (for example, swallowing an error and returning a default instead of raising/failing loudly, where the old code failed loudly) at a call site nobody checked.
 - **Shared behavior lives in one place — in code, not only docs.** The documentation rule above ("Put shared behavior in one place") applies to code too: two near-identical implementations of the same check, filter, or transform should become one shared one, not two call sites that can silently drift apart over time.
-- **Trace new branches, don't just confirm tests exist.** For new conditional logic, check whether each branch — including edge cases like an unexpected type, an empty collection, or a `None`/`null` value — has a test, not just that the function has *some* coverage.
+- **Trace new branches, don't just confirm tests exist.** For new conditional logic, check whether each branch — including edge cases a real input can produce, such as an unexpected type, an empty collection, or a `None`/`null` value — has a test, not just that the function has *some* coverage. A branch no real input reaches should be removed, not tested.
 - **Backward compatibility: within-release vs. across-release.** A behavior change that breaks something before it has ever shipped is a free fix — update the thing it breaks. A change that breaks something already released needs a migration note, not a silent default flip.
 - **Hardware validation logs belong on the ticket, not just the PR description.** A summarized "all tests passed" line in a PR body isn't the same as attached run output on the tracking ticket. Check the Jira ticket itself for attachments before treating hardware validation as done.
 - **A `Fixed`/`Added`/`Changed` entry needs a real user-observable difference, not just a label.** Check the entry against the actual behavior change, not the PR's own framing — a changelog entry for a bug that was never user-visible, or for an internal fix with no behavior change, should be removed, not approved.
 - **Don't leave dead code behind when you're already touching it.** If a PR edits a function and that function turns out to have no callers, delete it there — don't extend or re-test code nobody calls.
+
+### Code Size
+
+Write the least code that delivers the feature.
+
+- **Handle only cases that exist**: shipped configs, real inputs, or the ticket. Before adding a branch, name the file or input that needs it; if you can't, leave it out.
+- **Extend or reshape existing code before adding code beside it.** One behavior lives in one function, shared by every caller.
+- **Agree the design before coding** when the user asks to discuss. Don't build an alternative to show it.
+- **One test per real behavior.** Don't add a test case no real input can produce.
+- **Docstrings are one line** unless the contract is not obvious from the name and arguments.
+- **Before finishing, reread the diff** and delete what no real case needs.
 
 ### Unit Testing Standards
 See [UNIT_TESTING_GUIDE.md](UNIT_TESTING_GUIDE.md) for comprehensive testing procedures.
