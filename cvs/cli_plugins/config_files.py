@@ -3,6 +3,7 @@ import os
 import posixpath
 import shutil
 
+from cvs.core.feature.suite_metadata import PLATFORM_PATTERN, expand
 from cvs.extension import ExtensionConfig
 
 from .base import cli_status_enabled
@@ -44,12 +45,62 @@ def named_threshold(root, config):
 
 def threshold_path(root, config):
     """Root-relative path of the shipped threshold file ``config`` names, or "" when there is none."""
-    # A placeholder may follow the default file name: "mi325x_x_threshold.json <changeme>".
-    words = named_threshold(root, config).split()
+    return shipped_path(root, config, named_threshold(root, config))
+
+
+def shipped_path(root, config, value):
+    """Root-relative path of the shipped file a threshold_json ``value`` of ``config`` names, or "" when there is none."""
+    # A placeholder may follow the file name: "mi325x_x_threshold.json <changeme>".
+    words = value.split()
     if not words:
         return ""
     path = posixpath.normpath(posixpath.join(posixpath.dirname(config), words[0]))
     return path if os.path.isfile(os.path.join(root, path)) else ""
+
+
+def platform_threshold(root, config, platform, platforms):
+    """The threshold file ``config`` would use on ``platform``, written as threshold_json is.
+
+    Siblings of the threshold file ``config`` names differ from it only in the GPU prefix,
+    as mi300x_x_threshold.json is to mi325x_x_threshold.json. The result is the sibling
+    for ``platform``; without one, the nearest platform's sibling followed by <changeme>,
+    since its values were measured on another GPU. The named value is returned unchanged
+    when the threshold file has no GPU prefix, since it then serves every platform, and
+    when ``config`` names no shipped threshold file.
+
+    Args:
+        platform: a name in ``platforms``, the known platform names.
+    """
+    named = named_threshold(root, config)
+    path = threshold_path(root, config)
+    if not path:
+        return named
+    folder, name = posixpath.split(path)
+    prefix, _, rest = name.partition("_")
+    if not rest or not PLATFORM_PATTERN.fullmatch(prefix):
+        return named
+    by_platform = {}
+    siblings = [entry.partition("_") for entry in os.listdir(os.path.join(root, folder))]
+    # A sibling for one GPU wins over a family one such as mi3xx_.
+    for sibling_prefix, _, sibling_rest in sorted(siblings, key=lambda parts: parts[0].count("x")):
+        if sibling_rest == rest and PLATFORM_PATTERN.fullmatch(sibling_prefix):
+            for covered in expand(sibling_prefix, platforms):
+                by_platform.setdefault(covered, f"{sibling_prefix}_{rest}")
+    if not by_platform:
+        return named
+    written_folder = posixpath.dirname(named.split()[0])
+    if platform in by_platform:
+        return posixpath.join(written_folder, by_platform[platform])
+    nearest = min(by_platform, key=lambda other: _platform_distance(platform, other))
+    return f"{posixpath.join(written_folder, by_platform[nearest])} <changeme>"
+
+
+def _platform_distance(platform, other):
+    """Sort key putting the platforms nearest ``platform`` first: same family, then closest number, then newer."""
+    code, other_code = PLATFORM_PATTERN.fullmatch(platform).group(1), PLATFORM_PATTERN.fullmatch(other).group(1)
+    shared = next((i for i, (a, b) in enumerate(zip(code, other_code)) if a != b), len(code))
+    number, other_number = int(code.replace("x", "0")), int(other_code.replace("x", "0"))
+    return -shared, abs(number - other_number), -other_number
 
 
 def find_config_roots():

@@ -254,6 +254,12 @@ Config Commands:
                 self._matrices[category] = {}
         return model_names(self._matrices[category], framework, config_files.read_config(root, config))
 
+    def _threshold(self, metadata, root, config, platform):
+        """The threshold value list shows and copy brings for ``config``: on ``platform``, see platform_threshold()."""
+        if platform:
+            return config_files.platform_threshold(root, config, platform, metadata.platforms)
+        return config_files.named_threshold(root, config)
+
     def _config_rows(self, path, selector):
         """(metadata, rows, platform): one row per sample config ``selector`` keeps; threshold files are left out."""
         roots, subpath, _ = self._scoped_roots(path)
@@ -268,7 +274,7 @@ Config Commands:
                     {
                         "config": config,
                         "model": self._model(root, config)[0] or None,
-                        "threshold": config_files.named_threshold(root, config) or None,
+                        "threshold": self._threshold(metadata, root, config, platform) or None,
                         "suites": suites,
                         "platforms": platforms,
                     }
@@ -369,12 +375,20 @@ Config Commands:
             sys.exit(2)
 
         if selector:
-            select = self._config_filter(selector)[1]
+            metadata, select, platform = self._config_filter(selector)
 
             def with_thresholds(root, configs):
                 kept = select(root, configs)
-                named = {config_files.threshold_path(root, config) for config in kept} - {""} - set(kept)
-                return kept + sorted(named)
+                # The named file too: an unedited copy still points at it.
+                thresholds = {
+                    config_files.shipped_path(root, config, value)
+                    for config in kept
+                    for value in (
+                        config_files.named_threshold(root, config),
+                        self._threshold(metadata, root, config, platform),
+                    )
+                }
+                return kept + sorted(thresholds - {""} - set(kept))
 
             config_files.copy_all_configs(
                 config_files.find_config_roots(), args.output, force=args.force, select=with_thresholds
