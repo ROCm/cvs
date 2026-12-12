@@ -587,6 +587,7 @@ def check_mellanox_rdma_qos(phandle, mellanox_config):
 
 def check_rdma_qos(phandle, rdma_qos_config):
     sudo_status = get_passwordless_sudo_status(phandle)
+    nodes_without_sudo = [node for node, ok in sudo_status.items() if not ok]
     no_sudo_results = {
         node: {
             'status': 'FAIL',
@@ -594,11 +595,10 @@ def check_rdma_qos(phandle, rdma_qos_config):
             'errors': ['passwordless sudo required for niccli/nicctl'],
             'sections': {},
         }
-        for node, ok in sudo_status.items()
-        if not ok
+        for node in nodes_without_sudo
     }
-    if no_sudo_results:
-        log.warning('RDMA QoS check: passwordless sudo not available on: %s', list(no_sudo_results))
+    if nodes_without_sudo:
+        log.warning('RDMA QoS check: passwordless sudo not available on %d node(s)', len(nodes_without_sudo))
 
     vendors = detect_rdma_vendor(phandle)
     ainic_config = rdma_qos_config.get('ainic', {})
