@@ -231,7 +231,7 @@ List template files grouped by parent directory. Optional ``path`` scopes to a s
    * - ``--show-selectors``
      - List each selector key with the values that occur in the listed configs. ``wide`` cuts long lists; ``json`` and ``yaml`` list every value.
 
-Without ``-l`` or ``-o``, the output is unchanged from 0.3.0. With ``-l`` alone, a table shows ``CONFIG`` and ``THRESHOLD`` plus a column for each filtered key; ``-o wide`` shows every column. With ``-l`` or ``-o``, only sample test configs are listed: no threshold files as rows and no cluster file templates. A suite hidden by its status (see :ref:`cli-suite-support-status`) contributes no configs; with ``-l suite=`` a note names the switch that shows them. An unknown value fails, naming the closest known one. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. ``--show-selectors`` lists the suites, platforms and models ``-l`` accepts.
+Without ``-l`` or ``-o``, the output is unchanged from 0.3.0. With ``-l`` alone, a table shows ``CONFIG`` and ``THRESHOLD`` plus a column for each filtered key; ``-o wide`` shows every column. With ``-l`` or ``-o``, only sample test configs are listed: no threshold files as rows and no cluster file templates. A suite hidden by its status (see :ref:`cli-suite-support-status`) contributes no configs; with ``-l suite=`` a note names the switch that shows them. An unknown value fails, naming the closest known one. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. ``--show-selectors`` lists the suites, platforms and models ``-l`` accepts. With ``platform=``, ``THRESHOLD`` shows that GPU's threshold file; when the config ships none for that GPU, it shows the nearest GPU's file followed by ``<changeme>``, since its values were measured on another GPU.
 
 .. code-block:: console
 
@@ -258,7 +258,7 @@ Copy bundled templates into your workspace.
    * - ``--force``
      - Overwrite existing destination files.
    * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
-     - Copy the sample configs ``cvs config list -l`` lists, with the threshold file each one names, preserving directory structure. Cannot be combined with ``path`` or ``--all``.
+     - Copy the sample configs ``cvs config list -l`` lists, with the threshold file each one names and, with ``platform=``, the one ``THRESHOLD`` shows, preserving directory structure. Cannot be combined with ``path`` or ``--all``.
 
 Positional ``path`` is optional: omit for bulk operations with ``--all`` or ``-l``; specify a template path for a single-file copy (for example ``platform/host_config.json``).
 
