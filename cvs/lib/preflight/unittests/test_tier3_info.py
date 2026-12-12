@@ -326,6 +326,7 @@ class TestResolveTier3Setting(unittest.TestCase):
                 "venv_activate": "/home/user/envs/preflight/.venv/bin/activate",
                 "torch_pip_index_url": "https://download.pytorch.org/whl/rocm7.2",
                 "pip_install_mode": "minimal",
+                "venv_python": "python3.12",
             },
         }
         setup = PrimusSetup(
@@ -337,6 +338,7 @@ class TestResolveTier3Setting(unittest.TestCase):
         )
         self.assertEqual(setup.torch_pip_index_url, "https://download.pytorch.org/whl/rocm7.2")
         self.assertEqual(setup.pip_install_mode, "minimal")
+        self.assertEqual(setup.venv_python, "python3.12")
 
     def test_connectivity_mode_does_not_inherit_node_smoke(self):
         cfg = {
