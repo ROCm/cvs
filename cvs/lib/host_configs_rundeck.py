@@ -49,6 +49,16 @@ HOST_OS_TUNING = 'host_os_tuning'
 HOST_PERSISTENT_ENV = 'host_persistent_env'
 HOST_INVENTORY = 'host_inventory'
 HOST_PLATFORM_EXTRAS = 'host_platform_extras'
+RDMA_QOS = 'rdma_qos'
+AINIC_PFC = 'ainic_pfc'
+AINIC_QOS = 'ainic_qos'
+AINIC_DSCP = 'ainic_dscp'
+AINIC_DCQCN = 'ainic_dcqcn'
+THOR2_ETS = 'thor2_ets'
+THOR2_DSCP = 'thor2_dscp'
+THOR2_PRI2COS = 'thor2_pri2cos'
+THOR2_NVM = 'thor2_nvm'
+RDMA_QOS_SECTIONS = (AINIC_PFC, AINIC_QOS, AINIC_DSCP, AINIC_DCQCN, THOR2_ETS, THOR2_DSCP, THOR2_PRI2COS, THOR2_NVM)
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -68,6 +78,7 @@ CHECK_IDS = (
     DMESG_RESET,
     IFOE_FW,
     IFOE_KMOD,
+    RDMA_QOS,
     GPU_IDLE_STATE,
     HOST_KERNEL_PARAMS,
     HOST_OS_TUNING,
@@ -980,3 +991,23 @@ def eval_dmesg_reset_events(events_by_node):
     '''Return (node_records, fail_messages) for reset/hang node-scraper events.'''
     _, _, records, messages = eval_dmesg_node_events(events_by_node)
     return records, messages
+
+
+def eval_rdma_qos(result):
+    '''Return ({section_id: {node: record}}, fail_messages) for RDMA QoS validation.'''
+    sections_records = {s: {} for s in RDMA_QOS_SECTIONS}
+    messages = []
+    for node, data in result.items():
+        node_sections = data.get('sections', {})
+        for section_id in RDMA_QOS_SECTIONS:
+            if section_id not in node_sections:
+                continue
+            sec = node_sections[section_id]
+            if sec['status'] == 'PASS':
+                sections_records[section_id][str(node)] = _pass_record(f'{section_id} matched')
+            else:
+                errs = sec['errors']
+                msg = f'{section_id} mismatch on {node}: {"; ".join(errs)}'
+                sections_records[section_id][str(node)] = _fail_record(section_id, msg, f'{len(errs)} mismatch(es)')
+                messages.append(msg)
+    return sections_records, messages

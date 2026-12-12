@@ -84,6 +84,14 @@ def config_dict(config_file, cluster_dict):
     # Resolve path placeholders like {user-id}, {home-mount-dir}, etc.
     config_dict = resolve_test_config_placeholders(config_dict, cluster_dict)
     log.info("%s", config_dict)
+
+    # Attach top-level sections (e.g. rdma_qos) so tests can access them
+    with open(config_file) as _f:
+        _full = json.load(_f)
+    for key, val in _full.items():
+        if not key.startswith('_') and key != 'host' and isinstance(val, dict):
+            config_dict[key] = omit_doc_config_keys(val)
+
     return config_dict
 
 
@@ -874,3 +882,22 @@ def test_host_platform_extras(orch, config_dict, host_res_dict, cluster_dict, li
     _run_host_readiness(
         host_configs_rundeck.HOST_PLATFORM_EXTRAS, orch, config_dict, host_res_dict, cluster_dict, lifecycle
     )
+
+
+def test_check_rdma_qos(orch, config_dict, host_res_dict, cluster_dict, lifecycle):
+    globals.error_list = []
+    rdma_qos_config = config_dict.get('rdma_qos', {})
+    if not rdma_qos_config.get('enabled', False):
+        log.info('rdma_qos check is not enabled, skipping')
+        return
+    log.info('Testcase check RDMA QoS control-plane settings')
+    from cvs.lib.rdma_qos_lib import check_rdma_qos
+
+    with timed_stage(lifecycle, host_configs_rundeck.RDMA_QOS):
+        result = check_rdma_qos(orch.all, rdma_qos_config)
+    sections_records, messages = host_configs_rundeck.eval_rdma_qos(result)
+    _fail_messages(messages)
+    for section_id, records in sections_records.items():
+        if records:
+            _capture_host_rundeck(host_res_dict, cluster_dict, section_id, records)
+    update_test_result()
