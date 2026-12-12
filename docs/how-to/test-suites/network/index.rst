@@ -27,6 +27,12 @@ InfiniBand performance, RCCL collectives, and MORI RDMA benchmarks validate clus
    * - MORI (RDMA)
      - :doc:`/how-to/test-suites/network/mori`
      - :doc:`/reference/configuration-files/network/mori`
+   * - Thor2 RDMA QoS
+     - :doc:`/how-to/test-suites/network/thor2-rdma-qos`
+     - :doc:`/reference/configuration-files/platform/host-config`
+   * - AINIC RDMA QoS
+     - :doc:`/how-to/test-suites/network/ainic-rdma-qos`
+     - :doc:`/reference/configuration-files/platform/host-config`
 
 See also :doc:`/how-to/test-suites/index` for common ``cvs run`` flags and workflow.
 
