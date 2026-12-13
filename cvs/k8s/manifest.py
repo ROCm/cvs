@@ -11,12 +11,13 @@ import re
 
 import yaml
 
-from cvs.k8s.facts import GPUS_PER_NODE
+from cvs.k8s.facts import GPUS_PER_NODE, NIC_RESOURCE, QUEUE
 from cvs.k8s.naming import RUN_LABEL
 
 CLI_VERSION_ANNOTATION = "cvs.amd.com/cli-version"
 CONFIG_KEY = "config.json"
 HOSTNAME_LABEL = "kubernetes.io/hostname"
+QUEUE_LABEL = "kueue.x-k8s.io/queue-name"
 CONFIG_DIR = "/etc/cvs"
 SCRATCH_DIR = "/var/lib/cvs"
 GPU_RESOURCE = "amd.com/gpu"
@@ -82,6 +83,8 @@ def _cvs_container(spec, names, facts):
     resources = {"requests": dict(CVS_REQUESTS)}
     if spec.suite.gpus:
         resources["limits"] = {GPU_RESOURCE: facts.value(GPUS_PER_NODE)}
+    if spec.suite.nics:
+        resources.setdefault("limits", {})[facts.value(NIC_RESOURCE)] = spec.nic_count
     container = {
         "name": "cvs",
         "image": spec.image,
@@ -182,12 +185,10 @@ def _job(spec, names, facts, cli_version):
         "metadata": {"labels": names.labels()},
         "spec": _pod_spec(spec, names, facts),
     }
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": _metadata(names.job, spec, names, cli_version),
-        "spec": job_spec,
-    }
+    metadata = _metadata(names.job, spec, names, cli_version)
+    if facts.value(QUEUE):
+        metadata["labels"][QUEUE_LABEL] = facts.value(QUEUE)
+    return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata, "spec": job_spec}
 
 
 def build_manifest(spec, facts, names, cli_version):
@@ -196,6 +197,11 @@ def build_manifest(spec, facts, names, cli_version):
         raise ManifestError(
             f"suite {spec.suite.name!r} requests no GPUs, so with --nodes its pods could land on any node; "
             "add --node-selector for the GPU nodes, or use --nodelist"
+        )
+    if spec.suite.nics and not facts.value(NIC_RESOURCE):
+        raise ManifestError(
+            f"suite {spec.suite.name!r} uses the backend NICs; pass --nic-resource with the NIC device plugin's "
+            "resource name, such as rdma/rdma_ionic or amd.com/nic"
         )
     config_map = {
         "apiVersion": "v1",

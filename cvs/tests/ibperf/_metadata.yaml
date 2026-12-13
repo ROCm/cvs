@@ -5,7 +5,7 @@ schema_version: 1
 suites:
   ib_perf_bw_test:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
     needs: {nics: true}
   install_ibperf_tools:
     platforms: {mi45xx: unsupported}

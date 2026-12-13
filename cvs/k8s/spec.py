@@ -185,6 +185,7 @@ class RunSpec:
         data=None,
         nodelist=None,
         host_paths=None,
+        nic_count=1,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -200,6 +201,9 @@ class RunSpec:
         if not isinstance(config, dict):
             raise SpecError("--config_file must hold a JSON object")
         self.nodelist = parse_nodelist(nodelist) if nodelist else None
+        if nic_count < 1:
+            raise SpecError(f"--nic-count {nic_count}: expected 1 or more")
+        self.nic_count = nic_count
         self.host_paths = HOST_PATHS if host_paths is None else parse_host_paths(host_paths)
         try:
             count = len(self.nodelist) if self.nodelist else int(nodes)

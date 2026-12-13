@@ -3,7 +3,7 @@ import unittest
 
 import yaml
 
-from cvs.k8s.facts import GPUS_PER_NODE, ClusterFacts
+from cvs.k8s.facts import GPUS_PER_NODE, NIC_RESOURCE, QUEUE, ClusterFacts
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.k8s.spec import RunSpec
@@ -12,6 +12,7 @@ from cvs.k8s.suites import Suite
 GOLDEN = os.path.join(os.path.dirname(__file__), "data", "health_2node.yaml")
 RUN_ID = "7f3a0b1c"
 RVS = Suite("rvs_cvs", True, False)
+IBPERF = Suite("ib_perf_bw_test", True, True)
 
 
 def _spec(**overrides):
@@ -97,6 +98,20 @@ class TestManifest(unittest.TestCase):
         pod = _pod(_build(_spec(host_paths="none")))
         self.assertFalse([v for v in pod["volumes"] if v["name"].startswith("host-")])
         self.assertTrue(pod["containers"][0]["securityContext"]["privileged"])
+
+    def test_nic_suite_requests_the_nic_resource_and_needs_one(self):
+        with self.assertRaisesRegex(ManifestError, "--nic-resource"):
+            _build(_spec(suite=IBPERF))
+        facts = ClusterFacts()
+        facts.set(NIC_RESOURCE, "amd.com/nic", "--nic-resource")
+        limits = _pod(_build(_spec(suite=IBPERF, nic_count=8), facts))["containers"][0]["resources"]["limits"]
+        self.assertEqual(limits["amd.com/nic"], 8)
+
+    def test_queue_labels_the_job(self):
+        facts = ClusterFacts()
+        facts.set(QUEUE, "gpu-queue", "--queue")
+        self.assertEqual(_build(facts=facts)[2]["metadata"]["labels"]["kueue.x-k8s.io/queue-name"], "gpu-queue")
+        self.assertNotIn("kueue.x-k8s.io/queue-name", _build()[2]["metadata"]["labels"])
 
     def test_optional_fields_left_out(self):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))

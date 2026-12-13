@@ -8,6 +8,8 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 from collections import namedtuple
 
 GPUS_PER_NODE = "gpus_per_node"
+NIC_RESOURCE = "nic_resource"
+QUEUE = "queue"
 
 DEFAULT_SOURCE = "default"
 
@@ -15,6 +17,8 @@ Fact = namedtuple("Fact", ["value", "source"])
 
 _DEFAULTS = {
     GPUS_PER_NODE: 8,
+    NIC_RESOURCE: None,
+    QUEUE: None,
 }
 
 
