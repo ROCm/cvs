@@ -11,6 +11,7 @@ import yaml
 
 from cvs.cli_plugins.k8s_job_plugin import K8sJobPlugin
 from cvs.core.feature.suite_metadata import SuiteMetadata
+from cvs.k8s.discovery import DiscoveryError
 
 
 class TestK8sJobStatus(unittest.TestCase):
@@ -33,6 +34,7 @@ class TestK8sJobGenerate(unittest.TestCase):
         version.start()
         self.addCleanup(version.stop)
         self.allowed = mock.patch.object(SuiteMetadata, "allowed", return_value=True).start()
+        self.discover = mock.patch("cvs.cli_plugins.k8s_job_plugin.discover", return_value=[]).start()
         self.addCleanup(mock.patch.stopall)
 
     def _write_config(self, config):
@@ -101,6 +103,17 @@ class TestK8sJobGenerate(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(SystemExit) as cm:
                 self._run(*extra)
             self.assertEqual(cm.exception.code, 2)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_discovery_warns_or_stops(self):
+        self.discover.return_value = ["only 1 nodes match --node-selector"]
+        _, err = self._run()
+        self.assertIn("Warning: only 1 nodes match", err)
+        os.remove(self.output)
+        self.discover.side_effect = DiscoveryError("cannot read nodes; pass --toleration instead")
+        with self.assertRaises(SystemExit) as cm:
+            self._run()
+        self.assertEqual(cm.exception.code, 2)
         self.assertFalse(os.path.exists(self.output))
 
     def test_suite_must_be_enabled_on_kubernetes(self):
