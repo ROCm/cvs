@@ -740,6 +740,10 @@ class ContainerOrchestrator(BaremetalOrchestrator):
             print_console=print_console,
         )
 
+    def _resolve_mpi_launch_node(self, config):
+        """Return the head node: the container backend launches mpirun inside the head node's container."""
+        return self.head_node
+
     def exec_on_head(self, cmd, timeout=None, detailed=False, print_console=True):
         """
         Execute command inside the container on the head node.

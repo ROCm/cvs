@@ -187,6 +187,17 @@ class TestContainerOrchestrator(unittest.TestCase):
         orch, _ = self._make()
         self.assertIsNone(orch.ssh_identity_file)
 
+    def test_mpirun_launches_from_the_head_container_even_when_head_node_dict_names_another_host(self):
+        cfg = _make_orch_config()
+        cfg.head_node_dict = {"mgmt_ip": "10.0.9.9"}
+        self.mock_rf.create.return_value = MagicMock(name="docker_runtime")
+        orch = ContainerOrchestrator(MagicMock(), cfg)
+        self.assertEqual(orch.mpi_launch_node, "10.0.0.1")
+        orch.container_id = "cvs_iter_test"
+        orch.exec_on_launch("mpirun x", timeout=500)
+        orch.runtime.exec_on_head.assert_called_once()
+        self.assertEqual(orch.runtime.exec_on_head.call_args.args[1], "mpirun x")
+
     def test_init_requires_container_config(self):
         # ContainerOrchestrator raises if 'container' config is empty.
         cfg = OrchestratorConfig(
