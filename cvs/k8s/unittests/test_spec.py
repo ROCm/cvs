@@ -10,6 +10,7 @@ from cvs.k8s.spec import (
     Volume,
     image_tag,
     parse_duration,
+    parse_host_paths,
     parse_node_selector,
     parse_nodelist,
     parse_port,
@@ -123,6 +124,14 @@ class TestSelectorsAndTolerations(unittest.TestCase):
         for value in ("a=b", "a=b:Never", ":NoSchedule", "=b:NoSchedule"):
             with self.subTest(value=value), self.assertRaises(SpecError):
                 parse_toleration(value)
+
+
+class TestHostPaths(unittest.TestCase):
+    def test_subset_in_shipped_order_or_none(self):
+        self.assertEqual(parse_host_paths("/opt/rocm,/sys/"), ("/sys", "/opt/rocm"))
+        self.assertEqual(parse_host_paths("none"), ())
+        with self.assertRaisesRegex(SpecError, "--host-paths"):
+            parse_host_paths("/sys,/etc/passwd")
 
 
 class TestImageTag(unittest.TestCase):

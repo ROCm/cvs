@@ -22,6 +22,7 @@ _DURATION_UNITS = (("d", 86400), ("h", 3600), ("m", 60), ("s", 1))
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 _WORKSPACE_KINDS = ("pvc", "nfs", "hostpath")
 _TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
+HOST_PATHS = ("/sys", "/dev/kfd", "/dev/dri", "/etc/os-release", "/opt/rocm")
 
 Volume = namedtuple("Volume", ["kind", "value", "export", "target", "subpath", "readonly"])
 
@@ -150,6 +151,16 @@ def image_tag(image):
     return last.rsplit(":", 1)[1] if ":" in last else None
 
 
+def parse_host_paths(text):
+    """Parse --host-paths: a comma-separated subset of HOST_PATHS, or 'none'."""
+    if str(text).strip() == "none":
+        return ()
+    paths = {posixpath.normpath(p.strip()) for p in str(text).split(",")}
+    if not paths <= set(HOST_PATHS):
+        raise SpecError(f"--host-paths {text!r}: expected 'none' or some of {','.join(HOST_PATHS)}")
+    return tuple(p for p in HOST_PATHS if p in paths)
+
+
 def parse_port(value, flag):
     try:
         port = int(value)
@@ -173,6 +184,7 @@ class RunSpec:
         workspace,
         data=None,
         nodelist=None,
+        host_paths=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -188,6 +200,7 @@ class RunSpec:
         if not isinstance(config, dict):
             raise SpecError("--config_file must hold a JSON object")
         self.nodelist = parse_nodelist(nodelist) if nodelist else None
+        self.host_paths = HOST_PATHS if host_paths is None else parse_host_paths(host_paths)
         try:
             count = len(self.nodelist) if self.nodelist else int(nodes)
         except (TypeError, ValueError):

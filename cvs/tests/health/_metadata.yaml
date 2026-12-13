@@ -5,13 +5,13 @@ schema_version: 1
 suites:
   agfhc_cvs:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
   csp_qual_agfhc:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
   rvs_cvs:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
   transferbench_cvs:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}

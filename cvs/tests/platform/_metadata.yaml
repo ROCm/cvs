@@ -7,7 +7,7 @@ schema_version: 1
 suites:
   host_configs_cvs:
     platforms: {}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
     needs: {gpus: false}
   version_compatibility_check:
     platforms: {}
