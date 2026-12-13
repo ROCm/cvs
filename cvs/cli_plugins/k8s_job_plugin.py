@@ -33,7 +33,6 @@ def _load_config(path):
             config = json.load(handle)
     except (OSError, ValueError) as exc:
         _fail(f"--config_file {path}: {exc}")
-    _resolve_placeholders_in_dict(config, {}, context_name=f"config file {path}")
     return config
 
 
@@ -65,7 +64,11 @@ class K8sJobPlugin(SubcommandPlugin):
         gen.add_argument(
             "--workspace",
             required=True,
-            help="Shared workspace: pvc=<claim>, nfs=<server>,export=<path> or hostpath=<path>",
+            help="Shared workspace: <type>=<value>[,export=<path>][,subpath=<dir>][,target=<path>], "
+            "type pvc, nfs or hostpath",
+        )
+        gen.add_argument(
+            "--data", help="Volume for the config's paths.shared_fs: same form as --workspace, plus readonly"
         )
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
@@ -106,6 +109,7 @@ Kubernetes Commands:
             image=args.image,
             namespace=args.namespace,
             workspace=args.workspace,
+            data=args.data,
             node_selector=k8s_spec.parse_node_selector(args.node_selector),
             tolerations=[k8s_spec.parse_toleration(t) for t in args.toleration],
             image_pull_secret=args.image_pull_secret,
@@ -114,6 +118,8 @@ Kubernetes Commands:
             node_wait=args.node_wait,
             switches=sorted(enabled_switches()),
         )
+        # After the shared_fs rewrite: generate fills in a shared_fs left as <changeme>.
+        _resolve_placeholders_in_dict(run_spec.config, {}, context_name=f"config file {args.config_file}")
         cli_version = _cli_version()
         names = RunNames(run_spec.suite.name, run_spec.nodes)
         facts = ClusterFacts()

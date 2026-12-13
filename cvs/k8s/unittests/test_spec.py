@@ -1,16 +1,20 @@
+import subprocess
 import unittest
+from unittest import mock
 
 from cvs.k8s.spec import (
+    DEFAULT_DATA_TARGET,
     DEFAULT_WORKSPACE_TARGET,
     RunSpec,
     SpecError,
-    Workspace,
+    Volume,
     image_tag,
     parse_duration,
     parse_node_selector,
     parse_port,
     parse_toleration,
-    parse_workspace,
+    parse_volume,
+    with_shared_fs,
 )
 
 
@@ -35,31 +39,59 @@ class TestDuration(unittest.TestCase):
                 parse_duration(value, "--ttl", allow_infinity=True)
 
 
-class TestWorkspace(unittest.TestCase):
-    def test_kinds(self):
+def _volume(text, readonly_ok=False):
+    return parse_volume(text, "--data" if readonly_ok else "--workspace", "/t", allow_readonly=readonly_ok)
+
+
+def _findmnt(stdout):
+    return mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, ""))
+
+
+class TestVolume(unittest.TestCase):
+    def test_kinds_and_options(self):
         cases = (
-            ("pvc=shared", ("pvc", "shared", None)),
-            ("nfs=nfs.example.com,export=/export/cvs", ("nfs", "nfs.example.com", "/export/cvs")),
-            ("hostpath=/shared/cvs", ("hostpath", "/shared/cvs", None)),
+            ("pvc=shared", Volume("pvc", "shared", None, "/t", None, False)),
+            ("nfs=srv,export=/export/cvs", Volume("nfs", "srv", "/export/cvs", "/t", None, False)),
+            (
+                "hostpath=/shared/cvs,subpath=run1,target=/cvs/ws",
+                Volume("hostpath", "/shared/cvs", None, "/cvs/ws", "run1", False),
+            ),
         )
-        for text, (kind, value, export) in cases:
+        for text, expected in cases:
             with self.subTest(text=text):
-                self.assertEqual(parse_workspace(text), Workspace(kind, value, export, DEFAULT_WORKSPACE_TARGET))
+                self.assertEqual(_volume(text), expected)
+        self.assertTrue(_volume("pvc=models,readonly", readonly_ok=True).readonly)
 
     def test_rejects(self):
         cases = (
             ("s3=bucket", "expected"),
-            ("pvc", "expected"),
             ("pvc=", "expected"),
+            ("pvc=shared,mode=rw", "expected"),
             ("pvc=shared,readonly", "expected"),
             ("pvc=shared,export=/x", "expected"),
-            ("nfs=nfs.example.com", "expected"),
+            ("pvc=shared,subpath=", "expected"),
+            ("nfs=srv", "nfs needs export="),
             ("hostpath=shared/cvs", "absolute"),
-            ("nfs=server,export=export/cvs", "absolute"),
         )
         for text, regex in cases:
             with self.subTest(text=text), self.assertRaisesRegex(SpecError, regex):
-                parse_workspace(text)
+                _volume(text)
+
+    def test_nfs_mount_path_resolves_with_findmnt(self):
+        with _findmnt('FSTYPE="nfs4" SOURCE="srv:/export" TARGET="/mnt/shared"\n'):
+            self.assertEqual(_volume("nfs=/mnt/shared/cvs")[:3], ("nfs", "srv", "/export/cvs"))
+        with (
+            _findmnt('FSTYPE="ext4" SOURCE="/dev/sda1" TARGET="/"\n'),
+            self.assertRaisesRegex(SpecError, "not an NFS mount"),
+        ):
+            _volume("nfs=/home/me")
+
+    def test_shared_fs_points_at_the_mount(self):
+        self.assertEqual(
+            with_shared_fs({"paths": {"shared_fs": "<changeme>", "x": 1}}, "/cvs/data"),
+            {"paths": {"shared_fs": "/cvs/data", "x": 1}},
+        )
+        self.assertEqual(with_shared_fs({"rvs": {}}, "/cvs/data"), {"rvs": {}})
 
 
 class TestSelectorsAndTolerations(unittest.TestCase):
@@ -129,6 +161,11 @@ class TestRunSpec(unittest.TestCase):
 
     def test_ttl_infinity(self):
         self.assertIsNone(self._spec(ttl="infinity").ttl_seconds)
+
+    def test_shared_fs_is_the_data_mount_else_the_workspace(self):
+        config = {"paths": {"shared_fs": "<changeme>"}}
+        self.assertEqual(self._spec(config=config).config["paths"]["shared_fs"], DEFAULT_WORKSPACE_TARGET)
+        self.assertEqual(self._spec(config=config, data="pvc=models").config["paths"]["shared_fs"], DEFAULT_DATA_TARGET)
 
     def test_namespace_is_required(self):
         with self.assertRaisesRegex(SpecError, "context's namespace"):

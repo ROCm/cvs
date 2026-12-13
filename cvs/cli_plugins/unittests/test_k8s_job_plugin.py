@@ -77,6 +77,12 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertFalse(os.path.exists(self.output))
 
+    def test_shared_fs_left_as_changeme_is_filled_in(self):
+        self._write_config({"rvs": {}, "paths": {"shared_fs": "<changeme>"}})
+        self._run("--data", "pvc=models")
+        config = json.loads(self._manifest()[0]["data"]["config.json"])
+        self.assertEqual(config["paths"]["shared_fs"], "/cvs/data")
+
     def test_errors_exit_2_with_message(self):
         cases = {
             ("--ttl", "soon"): "--ttl",
