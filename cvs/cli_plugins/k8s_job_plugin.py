@@ -10,6 +10,7 @@ from cvs.k8s import suites
 from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import NIC_RESOURCE, QUEUE, TOLERATIONS, ClusterFacts
 from cvs.k8s.apply import ApplyError, apply_run
+from cvs.k8s.collect import collect_results
 from cvs.k8s.kubectl import Kubectl, KubectlError
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
@@ -102,6 +103,10 @@ class K8sJobPlugin(SubcommandPlugin):
         apply.add_argument("manifest", help="Manifest written by cvs k8s-job generate")
         apply.add_argument("--kubeconfig", help="kubeconfig to use (default: $KUBECONFIG, ~/.kube/config)")
         apply.add_argument("--keep", action="store_true", help="Leave the run's objects in place when it ends")
+        collect = commands.add_parser("collect-results", help="Copy a run's results from the shared workspace here")
+        collect.add_argument("manifest", help="Manifest written by cvs k8s-job generate")
+        collect.add_argument("--kubeconfig", help="kubeconfig to use (default: $KUBECONFIG, ~/.kube/config)")
+        collect.add_argument("-d", "--directory", help="New directory for the results (default ./<run-id>)")
         parser.set_defaults(_plugin=self)
         return parser
 
@@ -110,7 +115,8 @@ class K8sJobPlugin(SubcommandPlugin):
 Kubernetes Commands:
   cvs k8s-job generate rvs_cvs --config_file rvs.json --nodes 2 --namespace cvs \\
       --workspace pvc=cvs-shared --image <registry>/cvs:<version> -o cvs-rvs.yaml
-  cvs k8s-job apply cvs-rvs.yaml"""
+  cvs k8s-job apply cvs-rvs.yaml
+  cvs k8s-job collect-results cvs-rvs.yaml -d rvs-results"""
 
     def run(self, args):
         if args.extra_pytest_args:
@@ -118,6 +124,8 @@ Kubernetes Commands:
         try:
             if args.k8s_command == "apply":
                 sys.exit(apply_run(Kubectl(args.kubeconfig), args.manifest, keep=args.keep))
+            if args.k8s_command == "collect-results":
+                sys.exit(collect_results(Kubectl(args.kubeconfig), args.manifest, args.directory))
             self.generate(args)
         except _ERRORS as exc:
             _fail(str(exc))
