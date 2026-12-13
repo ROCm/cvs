@@ -482,18 +482,18 @@ class OpenMPI:
         path = os.path.normpath(str(mpi_dir or '/usr/local'))
         return os.path.dirname(path) if os.path.basename(path) == 'bin' else path
 
-    def prepare(self, orch, head_node, hosts=None):
+    def prepare(self, orch, launch_node, hosts=None):
         if self.prepared:
             return self
-        self.pml, self.ucx_env = self._determine_pml_config(orch, head_node, hosts)
+        self.pml, self.ucx_env = self._determine_pml_config(orch, launch_node, hosts)
         self.prepared = True
         return self
 
-    def _ucx_available(self, orch, head_node):
+    def _ucx_available(self, orch, launch_node):
         check_ucx_cmd = f'{self.prefix}/bin/ompi_info | grep "pml: ucx" | wc -l'
         try:
-            ucx_check_out = orch.exec_on_head(check_ucx_cmd)
-            ucx_available = int(ucx_check_out[head_node].strip()) > 0
+            ucx_check_out = orch.exec_on_launch(check_ucx_cmd)
+            ucx_available = int(ucx_check_out[launch_node].strip()) > 0
             log.info("UCX available in OpenMPI build" if ucx_available else "UCX not available in OpenMPI build")
             return ucx_available
         except Exception as e:
@@ -502,8 +502,8 @@ class OpenMPI:
         libmpi_path = f'{self.prefix}/lib/libmpi.so'
         check_ldd_cmd = f'ldd {libmpi_path} | grep ucx | wc -l'
         try:
-            ldd_out = orch.exec_on_head(check_ldd_cmd)
-            ucx_available = int(ldd_out[head_node].strip()) > 0
+            ldd_out = orch.exec_on_launch(check_ldd_cmd)
+            ucx_available = int(ldd_out[launch_node].strip()) > 0
             log.info("UCX linked in libmpi.so" if ucx_available else "UCX not linked in libmpi.so")
             return ucx_available
         except Exception as e:
@@ -528,7 +528,7 @@ class OpenMPI:
                 unsafe[node] = names
         return unsafe
 
-    def _determine_pml_config(self, orch, head_node, hosts):
+    def _determine_pml_config(self, orch, launch_node, hosts):
         """Choose PML from mpi_params.mpi_pml, falling back to ob1 if UCX is unusable."""
         mpi_pml = str(self.mpi_params.get('mpi_pml', 'auto')).lower()
         ucx_tls = self.mpi_params.get('ucx_tls', 'rc,self,sm,tcp') or 'rc,self,sm,tcp'
@@ -542,7 +542,7 @@ class OpenMPI:
             return 'ob1', {}
 
         log.info(f'mpi_pml val in config is {mpi_pml}')
-        if not self._ucx_available(orch, head_node):
+        if not self._ucx_available(orch, launch_node):
             log.warning('UCX not detected — falling back to pml ob1')
             log.info('PML: ob1  UCX params: ')
             return 'ob1', {}
@@ -600,13 +600,13 @@ class OpenMPI:
 class MpiRun:
     """Launch rccl-tests through Open MPI's mpirun in the orchestrator environment."""
 
-    def __init__(self, openmpi, orch, cluster_nodes, vpc_nodes, global_ranks, head_node, extra_args=None):
+    def __init__(self, openmpi, orch, cluster_nodes, vpc_nodes, global_ranks, launch_node, extra_args=None):
         self.openmpi = openmpi
         self.orch = orch
         self.cluster_nodes = cluster_nodes
         self.vpc_nodes = vpc_nodes
         self.global_ranks = global_ranks
-        self.head_node = head_node
+        self.launch_node = launch_node
         self.extra_args = extra_args
         self._rendered_extra_args = []
         self.hosts_file_path = ''
@@ -618,16 +618,16 @@ class MpiRun:
         return {'nodes': nodes, 'ranks': self.global_ranks, 'ranksPerNode': self.global_ranks // nodes}
 
     def prepare(self):
-        """Create the mpirun hostfile on the head node once.
+        """Create the mpirun hostfile on the launch node once.
 
         mktemp creates the file exclusively with a random name and mode 0600, so
-        another user on a shared head node cannot pre-place or redirect it.
+        another user on a shared launch node cannot pre-place or redirect it.
         """
         self._rendered_extra_args = render_mpi_extra_args(self.extra_args)
         if self.hosts_file_cleanup_pending:
             self.cleanup()
             if self.hosts_file_path:
-                raise RuntimeError(f'Could not remove stale MPI hostfile on {self.head_node}: {self.hosts_file_path}')
+                raise RuntimeError(f'Could not remove stale MPI hostfile on {self.launch_node}: {self.hosts_file_path}')
         if self.hosts_file_path:
             return self
         slots = self.topology()['ranksPerNode']
@@ -636,15 +636,15 @@ class MpiRun:
             '(umask 077 && f=$(mktemp -p "${TMPDIR:-/tmp}" ' + _MPIRUN_HOSTFILE_PREFIX + 'XXXXXXXXXX)'
             f' && printf %s {shlex.quote(host_file)} > "$f" && printf %s "$f")'
         )
-        result = self.orch.exec_on_head(cmd, timeout=30, detailed=True)
-        output, exit_code = _result_payload((result or {}).get(self.head_node))
+        result = self.orch.exec_on_launch(cmd, timeout=30, detailed=True)
+        output, exit_code = _result_payload((result or {}).get(self.launch_node))
         path = output.strip()
         if (
             exit_code != 0
             or not posixpath.isabs(path)
             or not posixpath.basename(path).startswith(_MPIRUN_HOSTFILE_PREFIX)
         ):
-            raise RuntimeError(f'Could not create MPI hostfile on {self.head_node} (exit {exit_code}): {output}')
+            raise RuntimeError(f'Could not create MPI hostfile on {self.launch_node} (exit {exit_code}): {output}')
         self.hosts_file_path = path
         return self
 
@@ -654,16 +654,18 @@ class MpiRun:
             return
         self.hosts_file_cleanup_pending = True
         try:
-            result = self.orch.exec_on_head(f'rm -f -- {shlex.quote(self.hosts_file_path)}', timeout=30, detailed=True)
-            output, exit_code = _result_payload((result or {}).get(self.head_node))
+            result = self.orch.exec_on_launch(
+                f'rm -f -- {shlex.quote(self.hosts_file_path)}', timeout=30, detailed=True
+            )
+            output, exit_code = _result_payload((result or {}).get(self.launch_node))
         except Exception as exc:
-            log.warning('Could not remove MPI hostfile %s on %s: %r', self.hosts_file_path, self.head_node, exc)
+            log.warning('Could not remove MPI hostfile %s on %s: %r', self.hosts_file_path, self.launch_node, exc)
             return
         if exit_code != 0:
             log.warning(
                 'Could not remove MPI hostfile %s on %s (exit %s): %s',
                 self.hosts_file_path,
-                self.head_node,
+                self.launch_node,
                 exit_code,
                 output,
             )
@@ -882,6 +884,7 @@ class RcclJob:
         self.no_of_local_ranks = int(mpi_params.get('no_of_local_ranks', 8))
         self.no_of_global_ranks = self.no_of_nodes * self.no_of_local_ranks
         self.head_node = getattr(orch, 'head_node', None) or cluster_node_list[0]
+        self.launch_node = getattr(orch, 'mpi_launch_node', None) or self.head_node
         self.rccl_tests_dir = rccl_test_params.get('rccl_tests_dir', '/usr/local/rccl-tests/build')
         self.cvs_exec_timeout = int(cvs_params.get('cvs_exec_timeout', 2400))
         self.managed = is_managed_compute()
@@ -907,7 +910,7 @@ class RcclJob:
                 cluster_node_list,
                 vpc_node_list,
                 self.no_of_global_ranks,
-                self.head_node,
+                self.launch_node,
                 extra_args=mpi_params.get('mpi_extra_args'),
             )
         self.output_flag = ''
@@ -965,7 +968,7 @@ class RcclJob:
         log.info(f'Starting RCCL Test ..........................................{self.test_name}')
         log.info(f'%% VPC Node IPs {self.vpc_node_list}')
 
-        self.openmpi.prepare(self.orch, self.head_node, hosts=self.cluster_node_list)
+        self.openmpi.prepare(self.orch, self.launch_node, hosts=self.cluster_node_list)
         self.launcher.prepare()
 
         binary_path = f'{self.rccl_tests_dir}/{self.test_name}'
@@ -1152,15 +1155,15 @@ class RcclJob:
             log.info('%%%%%%%%%%%%%%%%')
             log.info("%s", cmd)
             log.info('%%%%%%%%%%%%%%%%')
-            out_dict = self.orch.exec_on_head(cmd, timeout=self.cvs_exec_timeout, detailed=True)
-            if not out_dict or self.head_node not in out_dict:
-                return self._fail(reason, f'RCCL launch produced no result from {self.head_node}: {cmd}')
-            output, exit_code = _result_payload(out_dict[self.head_node])
+            out_dict = self.orch.exec_on_launch(cmd, timeout=self.cvs_exec_timeout, detailed=True)
+            if not out_dict or self.launch_node not in out_dict:
+                return self._fail(reason, f'RCCL launch produced no result from {self.launch_node}: {cmd}')
+            output, exit_code = _result_payload(out_dict[self.launch_node])
             if exit_code != 0:
                 return self._fail(
                     reason,
                     self._launch_failure_message(
-                        f'RCCL launch failed with exit code {exit_code} on {self.head_node}', cmd, output
+                        f'RCCL launch failed with exit code {exit_code} on {self.launch_node}', cmd, output
                     ),
                 )
             RcclVerifier.scan_logs(output)
