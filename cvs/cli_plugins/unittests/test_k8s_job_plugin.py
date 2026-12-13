@@ -66,7 +66,7 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(pod["tolerations"][0]["key"], "amd.com/gpu")
         self.assertIn("Run ID: ", out)
         self.assertIn("gpus_per_node: 8 (default)", out)
-        self.assertIn(f"kubectl apply -f {self.output}", out)
+        self.assertIn(f"cvs k8s-job apply {self.output}", out)
         self.assertEqual(err, "")
 
     def test_nic_and_queue_flags_reach_the_manifest(self):
@@ -124,6 +124,18 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
         self.assertEqual(self.check_run.call_args[0][2][-1]["kind"], "Job")
         self.assertFalse(os.path.exists(self.output))
+
+    @mock.patch("cvs.cli_plugins.k8s_job_plugin.apply_run", return_value=3)
+    def test_apply_exits_with_the_leader_code(self, apply_run):
+        args = self.parser.parse_args(["k8s-job", "apply", "run.yaml", "--kubeconfig", "/tmp/kc", "--keep"])
+        args.extra_pytest_args = []
+        with self.assertRaises(SystemExit) as cm:
+            args._plugin.run(args)
+        self.assertEqual(cm.exception.code, 3)
+        kubectl, manifest = apply_run.call_args[0]
+        self.assertEqual(
+            (kubectl.kubeconfig, manifest, apply_run.call_args[1]), ("/tmp/kc", "run.yaml", {"keep": True})
+        )
 
     def test_suite_must_be_enabled_on_kubernetes(self):
         self.allowed.return_value = False
