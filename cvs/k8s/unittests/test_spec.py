@@ -11,6 +11,7 @@ from cvs.k8s.spec import (
     image_tag,
     parse_duration,
     parse_node_selector,
+    parse_nodelist,
     parse_port,
     parse_toleration,
     parse_volume,
@@ -95,6 +96,12 @@ class TestVolume(unittest.TestCase):
 
 
 class TestSelectorsAndTolerations(unittest.TestCase):
+    def test_nodelist(self):
+        self.assertEqual(parse_nodelist("n2, n1"), ["n2", "n1"])
+        for text, regex in (("n1,,n2", "separated by commas"), ("n1,n1", "listed twice")):
+            with self.subTest(text=text), self.assertRaisesRegex(SpecError, regex):
+                parse_nodelist(text)
+
     def test_node_selector(self):
         self.assertEqual(parse_node_selector(["a=b", "c="]), {"a": "b", "c": ""})
         self.assertEqual(parse_node_selector(None), {})
@@ -158,6 +165,9 @@ class TestRunSpec(unittest.TestCase):
         self.assertEqual(spec.node_selector, {})
         self.assertEqual(spec.tolerations, [])
         self.assertIsNone(spec.image_pull_secret)
+
+    def test_nodelist_sets_the_node_count(self):
+        self.assertEqual(self._spec(nodes=None, nodelist="n1,n2,n3").nodes, 3)
 
     def test_ttl_infinity(self):
         self.assertIsNone(self._spec(ttl="infinity").ttl_seconds)

@@ -4,7 +4,7 @@ import unittest
 import yaml
 
 from cvs.k8s.facts import GPUS_PER_NODE, ClusterFacts
-from cvs.k8s.manifest import build_manifest, dump_manifest
+from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.k8s.spec import RunSpec
 from cvs.k8s.suites import Suite
@@ -79,6 +79,19 @@ class TestManifest(unittest.TestCase):
         self.assertIn({"name": "data", "persistentVolumeClaim": {"claimName": "models"}}, pod["volumes"])
         mount = {"name": "data", "mountPath": "/cvs/data", "subPath": "llama", "readOnly": True}
         self.assertIn(mount, pod["containers"][0]["volumeMounts"])
+
+    def test_nodelist_pins_the_pods_to_the_listed_nodes(self):
+        affinity = _pod(_build(_spec(nodes=None, nodelist="n1,n2")))["affinity"]["nodeAffinity"]
+        term = affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"][0]
+        self.assertEqual(
+            term, {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["n1", "n2"]}]}
+        )
+
+    def test_suite_without_gpus_needs_a_node_selector_or_nodelist(self):
+        host_only = RVS._replace(name="host_configs_cvs", gpus=False)
+        with self.assertRaisesRegex(ManifestError, "add --node-selector"):
+            _build(_spec(suite=host_only, node_selector=None))
+        _build(_spec(suite=host_only, node_selector=None, nodes=None, nodelist="n1,n2"))
 
     def test_optional_fields_left_out(self):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
