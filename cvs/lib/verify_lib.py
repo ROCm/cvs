@@ -6,10 +6,15 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
 import datetime
+import functools
 import json
+import multiprocessing
+import os
 import re
 import shlex
+from concurrent.futures import ProcessPoolExecutor
 
+from cvs.lib.parallel.config import ParallelConfig
 from cvs.lib.utils_lib import *
 from cvs.lib.rocm_plib import *
 from cvs.lib import dmesg_noise
@@ -210,9 +215,9 @@ def _node_scraper_scan(output_dict, analysis_args=None, source_label='Dmesg'):
     output_dict = _drop_corrected_mces(output_dict, source_label)
     _log_degraded_gpu_lines(output_dict)
     err_dict = {}
-    for node in output_dict.keys():
+    events_by_node = parse_dmesg_nodes(output_dict, analysis_args)
+    for node, events in events_by_node.items():
         err_dict[node] = []
-        events = node_scraper_adapter.parse_dmesg(output_dict[node], node_name=node, analysis_args=analysis_args)
         for event in events:
             if not _node_scraper_event_fails_test(event):
                 priority = (event.get('priority') or '').strip().upper()
@@ -242,17 +247,24 @@ def _node_scraper_scan(output_dict, analysis_args=None, source_label='Dmesg'):
 
 
 def parse_dmesg_nodes(output_dict, analysis_args=None):
-    '''Parse per-node dmesg text with node-scraper. Does not call fail_test.'''
+    '''Parse per-node dmesg text with node-scraper, in worker processes above CVS_HOSTS_PER_SHARD nodes.
+
+    Does not call fail_test.
+    '''
     if analysis_args is None:
         analysis_args = {'error_regex': cvs_dmesg_error_regex()}
-    parsed = {}
-    for node, text in output_dict.items():
-        parsed[node] = node_scraper_adapter.parse_dmesg(
-            text or '',
-            node_name=str(node),
-            analysis_args=analysis_args,
-        )
-    return parsed
+    texts = [text or '' for text in output_dict.values()]
+    names = [str(node) for node in output_dict]
+    parse = functools.partial(node_scraper_adapter.parse_dmesg, analysis_args=analysis_args)
+    hosts_per_shard = ParallelConfig.from_env().hosts_per_shard
+    if 0 < hosts_per_shard < len(texts):
+        # The regex scan is CPU-bound under the GIL, so threads would not overlap it.
+        workers = min(len(texts), os.cpu_count() or 1)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn')) as pool:
+            results = list(pool.map(parse, texts, names))
+    else:
+        results = list(map(parse, texts, names))
+    return dict(zip(output_dict, results))
 
 
 def _collect_kernel_log(phdl, cmd):
@@ -957,13 +969,8 @@ def verify_driver_errors(phdl):
     output_dict = _collect_kernel_log(
         phdl, "sudo dmesg --time-format iso -x | grep -E -v 'ALLOWED|DENIED' --color=never"
     )
-    for node in output_dict.keys():
+    for node, events in parse_dmesg_nodes(output_dict, cvs_dmesg_analysis_args()).items():
         err_dict[node] = []
-        events = node_scraper_adapter.parse_dmesg(
-            output_dict[node],
-            node_name=node,
-            analysis_args=cvs_dmesg_analysis_args(),
-        )
         for event in events:
             text = node_scraper_adapter.event_match_text(event)
             if dmesg_noise.dmesg_line_is_benign(text):
