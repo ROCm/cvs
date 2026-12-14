@@ -380,7 +380,7 @@ class TestConfigSelector(unittest.TestCase):
                 "platforms": ["mi300x"],
             },
         )
-        self.assertEqual(rows["rccl/perf.json"]["threshold"], "mi355x_perf_threshold.json")
+        self.assertEqual(rows["rccl/perf.json"]["threshold"], "mi355x_perf_threshold.json <changeme>")
         self.assertEqual(rows["rccl/install.json"]["suites"], ["rccl_perf", "rccl_regression"])
         self.assertEqual(rows["rccl/install.json"]["platforms"], ["mi300x", "mi355x"])
         _, out, _ = self._run("list", None, path="health", output_format="yaml")
@@ -422,6 +422,29 @@ class TestConfigSelector(unittest.TestCase):
         )
         _, out, _ = self._run("list", None, path="rccl")
         self.assertIn("rccl/mi355x_perf_threshold.json", out)
+
+    def test_platform_shows_and_copies_its_own_threshold_and_no_platform_shows_the_named_one(self):
+        with open(os.path.join(self.config_root, "rccl", "mi300x_perf_threshold.json"), "w") as f:
+            f.write("{}")
+        for platform, expected in (
+            ("mi300x", "mi300x_perf_threshold.json"),
+            ("mi355x", "mi355x_perf_threshold.json"),
+        ):
+            with self.subTest(platform=platform):
+                _, out, _ = self._run("list", f"suite=rccl_perf,platform={platform}", output_format="json")
+                rows = {row["config"]: row for row in json.loads(out)["configs"]}
+                self.assertEqual(rows["rccl/perf.json"]["threshold"], expected)
+        _, out, _ = self._run("list", "suite=rccl_perf")
+        self.assertIn(
+            ["rccl/perf.json", "mi355x_perf_threshold.json", "rccl_perf"], [line.split() for line in out.splitlines()]
+        )
+        output = os.path.join(self.base, "out")
+        code, _, _ = self._run("copy", "suite=rccl_perf,platform=mi300x", output=output, all=False, force=False)
+        self.assertIsNone(code)
+        copied = {os.path.relpath(os.path.join(d, f), output) for d, _, fs in os.walk(output) for f in fs}
+        self.assertLessEqual(
+            {"config_file/rccl/mi300x_perf_threshold.json", "config_file/rccl/mi355x_perf_threshold.json"}, copied
+        )
 
     def test_copy_brings_the_threshold_file_a_config_names(self):
         output = os.path.join(self.base, "out")
