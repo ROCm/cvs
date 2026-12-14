@@ -175,6 +175,39 @@ class TestDockerRuntimeSetupContainers(unittest.TestCase):
         self.assertEqual(shlex.split(captured[0]).count("--user"), 1)
         self.assertIn("--user 0", captured[0])
 
+    def _run_tokens(self, runtime_args):
+        captured = []
+        rt = _make_runtime(captured)
+        rt.setup_containers(
+            container_config=_container_config(extra_runtime_args=runtime_args),
+            container_name="cvs_iter_test",
+        )
+        return shlex.split(captured[0])
+
+    def test_entrypoint_runtime_arg_is_opt_in(self):
+        tokens = self._run_tokens({})
+        self.assertNotIn("--entrypoint", tokens)
+        self.assertEqual(tokens[-3:], ["img:test", "sleep", "infinity"])
+
+    def test_empty_entrypoint_clears_image_entrypoint(self):
+        # An image whose ENTRYPOINT is a server swallows `sleep infinity` as its
+        # arguments; `--entrypoint ''` resets it, so "" must not be dropped as falsy.
+        tokens = self._run_tokens({"entrypoint": ""})
+        index = tokens.index("--entrypoint")
+        self.assertEqual(tokens[index + 1], "")
+        self.assertLess(index, tokens.index("img:test"))
+        self.assertEqual(tokens[-3:], ["img:test", "sleep", "infinity"])
+
+    def test_entrypoint_runtime_arg_sets_docker_flag(self):
+        tokens = self._run_tokens({"entrypoint": "/usr/bin/env"})
+        self.assertEqual(tokens.count("--entrypoint"), 1)
+        self.assertEqual(tokens[tokens.index("--entrypoint") + 1], "/usr/bin/env")
+
+    def test_entrypoint_with_shell_metacharacters_is_one_token(self):
+        tokens = self._run_tokens({"entrypoint": "/bin/x; touch /tmp/pwned"})
+        self.assertEqual(tokens[tokens.index("--entrypoint") + 1], "/bin/x; touch /tmp/pwned")
+        self.assertNotIn("touch", tokens)
+
     def test_env_runtime_args_render_every_entry(self):
         # runtime.args.env is a dict; iterating it directly yields keys only,
         # so this pins the `.items()` fix and covers more than one entry.

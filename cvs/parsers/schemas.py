@@ -1433,6 +1433,7 @@ RuntimeArgs = create_model(
     ulimit=(Optional[List[str]], None),
     user=(Optional[Union[str, int]], None),
     shm_size=(Optional[Union[str, int]], None),
+    entrypoint=(Optional[str], None),
     registry=(Optional[Dict[str, str]], None),
 )
 

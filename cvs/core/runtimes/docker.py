@@ -358,6 +358,11 @@ class DockerRuntime:
         if user is not None:
             args.extend(['--user', shlex.quote(str(user))])
 
+        # "" is meaningful: it clears an image ENTRYPOINT that would swallow `sleep infinity`.
+        entrypoint = runtime_args_config.get('entrypoint')
+        if entrypoint is not None:
+            args.extend(['--entrypoint', shlex.quote(entrypoint)])
+
         # IPC
         ipc = runtime_args_config.get('ipc')
         if ipc:

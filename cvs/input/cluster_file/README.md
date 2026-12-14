@@ -76,6 +76,7 @@ and `exclude_default_security_opts`.
 | `exclude_default_security_opts` | list | `[]` | Default `security_opt` entries to drop, for example `["apparmor=unconfined"]`. Entries you list in `security_opt` are not affected. |
 | `group_add` | list | `["video"]` (appended) | Supplementary groups inside the container. |
 | `ulimit` | list | `["memlock=-1"]` (appended) | Per-process resource limits. `memlock=-1` is required for RDMA. |
+| `entrypoint` | str | none | `--entrypoint`. Set `""` for an image whose `ENTRYPOINT` starts a server, so the container runs CVS's `sleep infinity` instead. |
 
 The two `exclude_default_*` keys only remove entries from CVS's defaults. A policy
 that rejects `--privileged` itself also needs `privileged: false`; excluding

@@ -290,6 +290,9 @@ The following table lists the supported ``runtime.args`` keys and their defaults
    * - ``user``
      - (unset)
      - ``--user`` inside the container.
+   * - ``entrypoint``
+     - (unset)
+     - ``--entrypoint``. Set ``""`` for an image whose ``ENTRYPOINT`` starts a server, so the container runs CVS's ``sleep infinity`` instead.
    * - ``registry``
      - (unset)
      - ``username``, ``password_file``, and optional ``server`` for ``docker login`` before a pull. Used when ``image_tar`` is unset.

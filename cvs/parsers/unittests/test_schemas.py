@@ -217,6 +217,16 @@ class TestInferenceVariantConfigBlocks(unittest.TestCase):
             problems(raw), ["container: runtime.args.env is not read; set these variables in container.env"]
         )
 
+    def test_container_entrypoint_reaches_the_runtime(self):
+        raw = inference_config()
+        args = InferenceVariantConfig.model_validate(raw).container.model_dump()["runtime"]["args"]
+        self.assertNotIn("entrypoint", args)
+        raw["container"]["runtime"]["args"]["entrypoint"] = ""
+        args = InferenceVariantConfig.model_validate(raw).container.model_dump()["runtime"]["args"]
+        self.assertEqual(args["entrypoint"], "")
+        raw["container"]["runtime"]["args"]["entrypoint"] = ["sleep"]
+        self.assertTrue(problems(raw)[0].startswith("container.runtime.args.entrypoint:"))
+
     def test_hf_token_rejected(self):
         for name in ("HF_TOKEN", "hugging_face_hub_token"):
             with self.subTest(name=name):
