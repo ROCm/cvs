@@ -209,14 +209,58 @@ def scan_sglang_error_logs(
 def launch_script_start_cmd(script_path, script_body, env_script, log_path):
     """Quoted ``bash -c`` that writes, chmods, sources env, and nohups a launch script."""
     log_dir = os.path.dirname(log_path) or '.'
+    pid_path = shlex.quote(server_pid_path(log_path))
     body = script_body if script_body.endswith('\n') else script_body + '\n'
     return "bash -c " + shlex.quote(
+        f"rm -f {pid_path}\n"
         f"cat > {shlex.quote(script_path)} <<'EOF'\n{body}EOF\n"
         f"chmod 755 {shlex.quote(script_path)}\n"
         f"mkdir -p {shlex.quote(log_dir)}\n"
         f"source {shlex.quote(env_script)}\n"
-        f"nohup bash {shlex.quote(script_path)} > {shlex.quote(log_path)} 2>&1 &"
+        f"nohup bash {shlex.quote(script_path)} > {shlex.quote(log_path)} 2>&1 &\n"
+        f"echo $! > {pid_path} || true"
     )
+
+
+def server_pid_path(log_path):
+    return f'{log_path}.pid'
+
+
+_SERVER_EXITED_MARKER = 'SGLANG_SERVER=dead'
+
+
+def server_exit_check_cmd(log_path):
+    """Probe whether the launch script started by ``launch_script_start_cmd`` is still running.
+
+    Prints ``SGLANG_SERVER=none|alive|dead``; on ``dead`` the last 30 log lines follow. The PID is the
+    ``bash`` wrapper, which lives as long as the server it runs. A zombie counts as dead: ``kill -0``
+    succeeds on one and the container's PID 1 (``sleep infinity``) never reaps it.
+    """
+    log, pid = shlex.quote(log_path), shlex.quote(server_pid_path(log_path))
+    probe = '\n'.join(
+        (
+            f'pid=$(cat {pid} 2>/dev/null)',
+            'case "$pid" in',
+            '  ""|*[!0-9]*) echo SGLANG_SERVER=none ;;',
+            '  *)',
+            '    if kill -0 "$pid" 2>/dev/null && ! grep -qs "^State:[[:space:]]*[ZX]" "/proc/$pid/status"; then',
+            '      echo SGLANG_SERVER=alive',
+            '    else',
+            f'      echo {_SERVER_EXITED_MARKER}',
+            f'      tail -n 30 {log} 2>/dev/null',
+            '    fi ;;',
+            'esac',
+        )
+    )
+    return 'bash -c ' + shlex.quote(probe)
+
+
+def dead_server_tail(text):
+    """The log tail printed by ``server_exit_check_cmd`` when the server exited, else None."""
+    text = text or ''
+    if _SERVER_EXITED_MARKER not in text:
+        return None
+    return text.split(_SERVER_EXITED_MARKER, 1)[1].strip()
 
 
 def stage_and_start_launch_script(exec_in_container, hosts, script_path, script_body, env_script, log_path):

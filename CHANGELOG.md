@@ -115,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SGLang accuracy checks score a `min` threshold as a strict floor, so a model that scores above its HellaSwag or GSM8K bar passes instead of failing for exceeding the old symmetric 5% tolerance band. Because `tolerance_frac` is no longer applied to `min` floors, scores below the floor that previously passed within the 5% band (for example, 0.67 against a 0.70 floor) now fail; adjust floors that relied on that margin. `enforce_thresholds` stays a performance-only switch.
 - `runtime.args.entrypoint` sets `docker run --entrypoint` for the long-running container. Unset keeps the image's own entrypoint as before; `""` clears it so `sleep infinity` is PID 1, which the official vLLM images need because their entrypoint is `vllm serve` and the keep-alive command became server arguments; any other value is a wrapper that runs first.
 - Container names taken from `{user-id}` or the login name are coerced into the characters docker accepts, so users whose login contains `+` or `@` can run container suites.
+- `sglang_single`, `sglang_distributed` and `sglang_disagg_pd` readiness polls fail within one poll interval when the server process has exited (bad flag, missing model, OOM), quoting the last 30 log lines; before, the poll waited up to 16 x 120 s for a ready line that could never appear. The launch command records the server PID next to its log (`<server.log>.pid`), as the vLLM suites do.
 
 ### Deprecated
 
