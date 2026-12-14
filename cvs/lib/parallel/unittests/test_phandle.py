@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch, MagicMock
 
-from pssh.exceptions import ConnectionError, Timeout
+from pssh.exceptions import ConnectionError, SFTPIOError, Timeout
 
 from cvs.lib.env_lib import build_env_prefix
 from cvs.lib.parallel.http_transport import HttpTransport
@@ -1248,6 +1248,109 @@ class TestParallelHandleFileTransfer(unittest.TestCase):
         g = MagicMock()
         g.get.side_effect = exc
         return g
+
+    # -------------------- upload_file_list --------------------
+
+    def _subset_client(self):
+        """Route client_for_hosts to a mock subset client; return (transport, subset, subset_client)."""
+        subset_client = MagicMock()
+        subset = MagicMock(client=subset_client)
+        transport = MagicMock(client=self.mock_client)
+        transport.client_for_hosts.return_value = subset
+        self.handle._transport = transport
+        return transport, subset, subset_client
+
+    @staticmethod
+    def _copy_args(*pairs):
+        return [{"local_file": local, "remote_file": remote} for local, remote in pairs]
+
+    def test_upload_file_list_subset_of_hosts_copies_through_a_subset_client(self):
+        # Only host2 gets a file: copy_file(copy_args=...) wants one entry per client host, so the
+        # copy goes through a client built for host2 alone, which is torn down afterwards.
+        transport, subset, subset_client = self._subset_client()
+        subset_client.copy_file.return_value = [self._ok_greenlet()]
+
+        result = self.handle.upload_file_list({"host2": (f"{TMP}/s2.sh", "/remote/s2.sh")})
+
+        self.mock_client.copy_file.assert_not_called()
+        transport.client_for_hosts.assert_called_once_with(["host2"])
+        subset_client.copy_file.assert_called_once_with(
+            "%(local_file)s", "%(remote_file)s", copy_args=self._copy_args((f"{TMP}/s2.sh", "/remote/s2.sh"))
+        )
+        subset_client.pool.join.assert_called_once()
+        subset.destroy.assert_called_once_with()
+        self.assertEqual(result, {"host2": "host2: SUCCESS"})
+
+    def test_upload_file_list_all_hosts_reports_per_host_failure(self):
+        transport, _subset, _subset_client = self._subset_client()
+        boom = OSError("sftp failed")
+        self.mock_client.copy_file.return_value = [self._ok_greenlet(), self._fail_greenlet(boom)]
+
+        result = self.handle.upload_file_list(
+            {"host1": (f"{TMP}/s1.sh", "/remote/s1.sh"), "host2": (f"{TMP}/s2.sh", "/remote/s2.sh")}
+        )
+
+        transport.client_for_hosts.assert_not_called()
+        self.mock_client.copy_file.assert_called_once_with(
+            "%(local_file)s",
+            "%(remote_file)s",
+            copy_args=self._copy_args((f"{TMP}/s1.sh", "/remote/s1.sh"), (f"{TMP}/s2.sh", "/remote/s2.sh")),
+        )
+        self.assertEqual(result["host1"], "host1: SUCCESS")
+        self.assertEqual(result["host2"], f"host2: FAILED - {boom}")
+
+    @patch("cvs.lib.parallel.phandle.time.sleep")
+    def test_upload_file_list_retries_once_after_remote_mkdir_race(self, mock_sleep):
+        # Shared-home race: host2's first copy loses the directory-creation race; the retry goes
+        # through a host2-only client and succeeds. host1 is copied once. The retry waits first.
+        transport, subset, subset_client = self._subset_client()
+        race = SFTPIOError("Error occured creating directory %s on host %s - %s", "/home/u/ws/20261201", "host2", "")
+        self.mock_client.copy_file.return_value = [self._ok_greenlet(), self._fail_greenlet(race)]
+        subset_client.copy_file.return_value = [self._ok_greenlet()]
+
+        result = self.handle.upload_file_list(
+            {"host1": (f"{TMP}/s1.sh", "/remote/s1.sh"), "host2": (f"{TMP}/s2.sh", "/remote/s2.sh")}
+        )
+
+        self.mock_client.copy_file.assert_called_once()
+        transport.client_for_hosts.assert_called_once_with(["host2"])
+        subset_client.copy_file.assert_called_once_with(
+            "%(local_file)s", "%(remote_file)s", copy_args=self._copy_args((f"{TMP}/s2.sh", "/remote/s2.sh"))
+        )
+        subset.destroy.assert_called_once_with()
+        mock_sleep.assert_called_once_with(ParallelHandle.UPLOAD_RETRY_DELAY_S)
+        self.assertEqual(result, {"host1": "host1: SUCCESS", "host2": "host2: SUCCESS"})
+
+    @patch("cvs.lib.parallel.phandle.time.sleep")
+    def test_upload_file_list_reports_failure_when_retry_fails_too(self, mock_sleep):
+        transport, subset, subset_client = self._subset_client()
+        race = SFTPIOError("Error occured creating directory %s on host %s - %s", "/remote", "host1", "")
+        subset_client.copy_file.side_effect = [[self._fail_greenlet(race)], [self._fail_greenlet(race)]]
+
+        result = self.handle.upload_file_list({"host1": (f"{TMP}/s1.sh", "/remote/s1.sh")})
+
+        self.assertEqual([c.args for c in transport.client_for_hosts.call_args_list], [(["host1"],), (["host1"],)])
+        self.assertEqual(subset.destroy.call_count, 2)
+        self.assertEqual(result, {"host1": f"host1: FAILED - {race}"})
+
+    def test_upload_file_list_does_not_retry_other_errors(self):
+        # Same text, but not parallel-ssh's SFTP error: not the directory-creation failure.
+        _transport, subset, subset_client = self._subset_client()
+        boom = OSError("Error occured creating directory /remote on host host1 - ")
+        subset_client.copy_file.return_value = [self._fail_greenlet(boom)]
+
+        result = self.handle.upload_file_list({"host1": (f"{TMP}/s1.sh", "/remote/s1.sh")})
+
+        subset_client.copy_file.assert_called_once()
+        subset.destroy.assert_called_once_with()
+        self.assertEqual(result, {"host1": f"host1: FAILED - {boom}"})
+
+    def test_upload_file_list_unknown_or_empty_map_uploads_nothing(self):
+        transport, _subset, _subset_client = self._subset_client()
+        self.assertEqual(self.handle.upload_file_list({}), {})
+        self.assertEqual(self.handle.upload_file_list({"other": (f"{TMP}/x", "/remote/x")}), {})
+        self.mock_client.copy_file.assert_not_called()
+        transport.client_for_hosts.assert_not_called()
 
     # -------------------- upload_file --------------------
 
