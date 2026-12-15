@@ -46,7 +46,7 @@ Added
 - RCCL ``mpi_params.mpi_extra_args`` (list of strings) adds extra arguments, such as ``--mca`` settings, to the ``mpirun`` command on bare-metal and container runs. It is ignored with a warning under Slurm and SPUR managed compute.
 - Container runs accept ``runtime.args.exclude_default_caps`` and ``runtime.args.exclude_default_security_opts``, which drop entries from the built-in ``cap_add`` and ``security_opt`` defaults for hosts whose container policy denies them (for example, ``SYS_ADMIN``). Entries you list in ``cap_add`` and ``security_opt`` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects ``--privileged`` also needs ``privileged: false``.
 - Every Run Deck's run card shows the GPU model and ROCm version of the nodes the suite ran on. Nodes that differ are listed with their node counts, and a value that cannot be read shows as unknown without affecting the result.
-- New topology_validation suite*checks whether your cluster is correctly cabled and configured before running workloads on it:
+- New ``topology_validation`` suite checks whether your cluster is correctly cabled and configured before running workloads on it:
 
   - Run with ``cvs run topology_validation`` (config ``topology/topology_config.json``).
   - Checks GPU-to-NIC pairing, backend-NIC cabling, cross-node RDMA (Remote Direct Memory Access) bandwidth, and switch proximity.
@@ -56,7 +56,7 @@ Added
 - ``install_mori`` builds MoRI from ``git_url`` at ``git_ref`` into ``mori_dir``, using the MORI config, before ``mori_benchmark_test`` runs. In container mode it requires ``container.lifetime`` ``persistent`` or ``no_launch``. The MORI run card shows the built commit.
 - Hardware support matrix gate: Training and inference suites now run a ``test_support_matrix_gate`` stage after the container launches. This catches unsupported configurations early instead of letting them fail mid-run.
 
-  - Applies to: jaxmaxtext, megatron, torchtitan, pytorch_vision, pytorch_training, vLLM, SGLang, ATOM, xDiT.
+  - Applies to: ``jaxmaxtext``, ``megatron``, ``torchtitan``, ``pytorch_vision``, ``pytorch_training``, vLLM, SGLang, ATOM, xDiT.
   - Stops the run when the framework or model is unsupported on the detected GPU architecture or ROCm version — for example, MXFP4 on MI300X or MI325X.
   - Support is declared in ``cvs/lib/support_matrix/{training,inference}_support_matrix.json``.
   - Set ``CVS_SUPPORT_MATRIX_GATE=OFF`` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked.
@@ -90,7 +90,7 @@ Added
   - The latest run of each suite sets that suite's verdict.
   - Run Deck JSON now includes ``suite_stem``, ``area``, and ``generated_at_utc``, which the report uses for suite identity, grouping, and rerun order.
 
-- ibperf acceptance guide paths: ibperf can now run the AMD Instinct Customer Acceptance Guide's three prescribed network paths:
+- IB Perf acceptance guide paths: IB Perf can now run the AMD Instinct Customer Acceptance Guide's three prescribed network paths:
 
   - Set ``ibperf.path_type_list`` to include ``gpu_switch_gpu``, ``nic_switch_nic``, and ``loopback``; each path is reported separately.
   - ``ibperf.path_bars`` gates ``ib_write_bw`` per path and network interface card (NIC) link speed on the peak across the sweep.
@@ -178,7 +178,7 @@ Changed
 - Run Deck status-matrix cells show the reason a node was skipped or excluded where they previously showed only a status chip. Cells marked not applicable keep the suite's own wording instead of a fixed message, and an item that is skipped, excluded, or warned shows the message attached to it; a passing item still shows none. This applies to every suite's deck.
 - ``cvs exec`` and ``cvs scp`` expand ``{user-id}`` in the cluster file like ``cvs run``, exit naming the field when a ``<changeme>`` remains, and exit with a clear message when ``priv_key_file`` does not exist. The ``cluster.json`` and ``cluster_container.json`` samples mark node and head-node addresses with ``<changeme>`` (was ``{xx.xx.xx.xx|hostname}``), so an unedited copy stops at startup.
 - The health sample config installs TransferBench ``v1.71.01`` (was ``v1.67.00``), which fixes timing and DMA measurement errors in the older release. TransferBench results might differ from earlier runs; configs that set ``transferbench.git_tag`` keep their version.
-- ibperf:
+- IB Perf:
 
   - The sample config sets ``gid_index`` to ``"auto"`` (was ``"3"``, which is empty on AINIC NICs). Configs copied from the CVS 0.3.0 sample keep ``"3"``; set ``"auto"`` or your NICs' index.
   - The sample config sweeps up to 8 MiB (``msg_size_list`` ends at 8388608), so a run takes longer, and no longer ships ``expected_results`` placeholders; set ``expected_results`` for the per-size thresholds you want. Its ``path_bars`` gate ``ib_write_bw`` only when ``verify_bw`` is on.
@@ -235,9 +235,9 @@ Fixed
   - The health TransferBench tests stop TransferBench on every node after each test, including when it times out, fails, or is interrupted, and before the first test. A timed-out or aborted run no longer leaves TransferBench holding the GPUs for later tests.
   - The health sample config's TransferBench schmoo ``32_cu_local_copy`` threshold is lowered so healthy MI300X nodes pass; configs copied from the old sample still fail and must lower ``32_cu_local_copy``.
 
-- ibperf, MORI, and other suites:
+- IB Perf, MORI, and other suites:
 
-  - ibperf: when a node pair is excluded, the remaining pairs no longer wait out the perftest timeouts or report extra failures for the excluded nodes. A node that runs a bandwidth test but returns no output now fails with ``Client did not complete`` instead of passing without a result.
+  - IB Perf: when a node pair is excluded, the remaining pairs no longer wait out the perftest timeouts or report extra failures for the excluded nodes. A node that runs a bandwidth test but returns no output now fails with ``Client did not complete`` instead of passing without a result.
   - MORI ``test_io_read`` and ``test_io_write`` run on two nodes, ``master_addr`` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MoRI an IP address for each node; a cluster file that lists nodes by hostname failed the I/O tests before.
   - ``csp_qual_agfhc``: a node whose ``results.json`` cannot be read (missing file, SSH error, or empty read) now fails with a message naming the node and what the read returned, instead of reporting nonzero failed tests. The Run Deck cell shows the same reason.
   - ``test_install_agfhc`` no longer fails a node when a companion tool directory is missing (``TXB_PATH``, ``MINIHPL_PATH``, ``MEMROCKER_PATH``, ``FIREXS_PATH``, or ``AFIDSAG_PATH``). Those paths are still exported when AGFHC is launched.
