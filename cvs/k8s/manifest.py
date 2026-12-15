@@ -82,24 +82,36 @@ def _cvs_container(spec, names, facts):
         "args": ["run", spec.suite.name, "--config_file", f"{CONFIG_DIR}/{CONFIG_KEY}"],
         "env": _env(spec, names),
         "resources": resources,
-        "volumeMounts": [
-            {"name": "config", "mountPath": CONFIG_DIR, "readOnly": True},
-            {"name": "workspace", "mountPath": spec.workspace.target},
-            {"name": "scratch", "mountPath": SCRATCH_DIR},
-        ],
+        "volumeMounts": _volume_mounts(spec),
     }
     container.update(_probes(spec))
     return container
 
 
-def _workspace_volume(workspace):
-    if workspace.kind == "pvc":
-        source = {"persistentVolumeClaim": {"claimName": workspace.value}}
-    elif workspace.kind == "nfs":
-        source = {"nfs": {"server": workspace.value, "path": workspace.export}}
+def _shared_volumes(spec):
+    return [("workspace", spec.workspace)] + ([("data", spec.data)] if spec.data else [])
+
+
+def _volume_mounts(spec):
+    mounts = [{"name": "config", "mountPath": CONFIG_DIR, "readOnly": True}]
+    for name, volume in _shared_volumes(spec):
+        mount = {"name": name, "mountPath": volume.target}
+        if volume.subpath:
+            mount["subPath"] = volume.subpath
+        if volume.readonly:
+            mount["readOnly"] = True
+        mounts.append(mount)
+    return mounts + [{"name": "scratch", "mountPath": SCRATCH_DIR}]
+
+
+def _shared_volume(name, volume):
+    if volume.kind == "pvc":
+        source = {"persistentVolumeClaim": {"claimName": volume.value}}
+    elif volume.kind == "nfs":
+        source = {"nfs": {"server": volume.value, "path": volume.export}}
     else:
-        source = {"hostPath": {"path": workspace.value, "type": "Directory"}}
-    return dict(name="workspace", **source)
+        source = {"hostPath": {"path": volume.value, "type": "Directory"}}
+    return dict(name=name, **source)
 
 
 def _pod_spec(spec, names, facts):
@@ -117,11 +129,9 @@ def _pod_spec(spec, names, facts):
             }
         },
         "containers": [_cvs_container(spec, names, facts)],
-        "volumes": [
-            {"name": "config", "configMap": {"name": names.config_map}},
-            _workspace_volume(spec.workspace),
-            {"name": "scratch", "emptyDir": {}},
-        ],
+        "volumes": [{"name": "config", "configMap": {"name": names.config_map}}]
+        + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
+        + [{"name": "scratch", "emptyDir": {}}],
     }
     if spec.node_selector:
         pod["nodeSelector"] = dict(spec.node_selector)

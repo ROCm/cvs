@@ -5,10 +5,14 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
+import posixpath
 import re
+import shlex
+import subprocess
 from collections import namedtuple
 
 DEFAULT_WORKSPACE_TARGET = "/cvs/workspace"
+DEFAULT_DATA_TARGET = "/cvs/data"
 DEFAULT_AGENT_PORT = 8470
 DEFAULT_NODE_WAIT = "30m"
 DEFAULT_TTL = "60s"
@@ -19,7 +23,7 @@ _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 _WORKSPACE_KINDS = ("pvc", "nfs", "hostpath")
 _TOLERATION_EFFECTS = ("NoSchedule", "PreferNoSchedule", "NoExecute")
 
-Workspace = namedtuple("Workspace", ["kind", "value", "export", "target"])
+Volume = namedtuple("Volume", ["kind", "value", "export", "target", "subpath", "readonly"])
 
 
 class SpecError(ValueError):
@@ -46,15 +50,61 @@ def parse_duration(text, flag, allow_infinity=False):
     return int(number) * dict(_DURATION_UNITS)[unit]
 
 
-def parse_workspace(text):
-    """Parse --workspace: pvc=<claim>, nfs=<server>,export=<path>, or hostpath=<path>."""
-    kind, _, value = str(text).partition("=")
-    value, _, export = value.partition(",export=")
-    if kind not in _WORKSPACE_KINDS or not value or "," in value or (kind == "nfs") != bool(export):
-        raise SpecError(f"--workspace {text!r}: expected pvc=<claim>, nfs=<server>,export=<path> or hostpath=<path>")
+def nfs_mount_source(path, flag):
+    """(server, export) of the NFS mount that holds ``path`` on the machine that runs generate, from findmnt."""
+    hint = f"{flag} nfs={path}: not an NFS mount on this machine; give nfs=<server>,export=<path>"
+    try:
+        result = subprocess.run(
+            ["findmnt", "-nP", "-o", "FSTYPE,SOURCE,TARGET", "-T", path], capture_output=True, text=True
+        )
+    except OSError:
+        raise SpecError(hint) from None
+    lines = result.stdout.splitlines()
+    fields = dict(item.partition("=")[::2] for item in shlex.split(lines[0])) if lines else {}
+    server, _, export = fields.get("SOURCE", "").partition(":/")
+    if not fields.get("FSTYPE", "").startswith("nfs") or not server:
+        raise SpecError(hint)
+    return server, posixpath.normpath(posixpath.join("/" + export, posixpath.relpath(path, fields["TARGET"])))
+
+
+def parse_volume(text, flag, target, allow_readonly=False):
+    """Parse <type>=<value>[,export=<path>][,subpath=<dir>][,target=<path>], plus readonly when allowed.
+
+    The type is pvc=<claim>, nfs=<server> with export=, nfs=<local NFS mount path>, or hostpath=<path>.
+    """
+    head, *items = str(text).split(",")
+    kind, _, value = head.partition("=")
+    options = dict(item.partition("=")[::2] for item in items)
+    allowed = {"export", "subpath", "target"} | ({"readonly"} if allow_readonly else set())
+    if (
+        kind not in _WORKSPACE_KINDS
+        or not value
+        or not set(options) <= allowed
+        or options.pop("readonly", "")
+        or not all(options.values())
+        or (kind != "nfs" and "export" in options)
+    ):
+        readonly = "[,readonly]" if allow_readonly else ""
+        raise SpecError(
+            f"{flag} {text!r}: expected <type>=<value>[,export=<path>][,subpath=<dir>][,target=<path>]{readonly}, "
+            "type pvc, nfs or hostpath"
+        )
+    export = options.get("export")
+    if kind == "nfs" and not export:
+        if not value.startswith("/"):
+            raise SpecError(f"{flag} {text!r}: nfs needs export=<path>, or the path of an NFS mount on this machine")
+        value, export = nfs_mount_source(value, flag)
     if kind != "pvc" and not (export or value).startswith("/"):
-        raise SpecError(f"--workspace {text!r}: the path must be absolute")
-    return Workspace(kind, value, export or None, DEFAULT_WORKSPACE_TARGET)
+        raise SpecError(f"{flag} {text!r}: the path must be absolute")
+    return Volume(kind, value, export, options.get("target", target), options.get("subpath"), "readonly" in items)
+
+
+def with_shared_fs(config, path):
+    """The config with paths.shared_fs set to ``path``, so {shared_fs} is the same mount in every pod."""
+    paths = config.get("paths")
+    if not isinstance(paths, dict) or "shared_fs" not in paths:
+        return config
+    return dict(config, paths=dict(paths, shared_fs=path))
 
 
 def parse_node_selector(items):
@@ -111,6 +161,7 @@ class RunSpec:
         image,
         namespace,
         workspace,
+        data=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -132,11 +183,12 @@ class RunSpec:
         if count < 1:
             raise SpecError(f"--nodes {count}: expected 1 or more")
         self.suite = suite
-        self.config = config
         self.nodes = count
         self.image = image
         self.namespace = namespace
-        self.workspace = parse_workspace(workspace)
+        self.workspace = parse_volume(workspace, "--workspace", DEFAULT_WORKSPACE_TARGET)
+        self.data = parse_volume(data, "--data", DEFAULT_DATA_TARGET, allow_readonly=True) if data else None
+        self.config = with_shared_fs(config, (self.data or self.workspace).target)
         self.node_selector = dict(node_selector or {})
         self.tolerations = list(tolerations or [])
         self.image_pull_secret = image_pull_secret
