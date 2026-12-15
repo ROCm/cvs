@@ -5,5 +5,5 @@ schema_version: 1
 suites:
   preflight_checks:
     platforms: {mi45xx: unsupported}
-    schedulers: {}
+    schedulers: {kubernetes: preview}
     needs: {nics: true}
