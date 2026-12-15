@@ -7,6 +7,7 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import json
 import math
+import re
 
 import yaml
 
@@ -87,10 +88,16 @@ def _cvs_container(spec, names, facts):
         "args": ["run", spec.suite.name, "--config_file", f"{CONFIG_DIR}/{CONFIG_KEY}"],
         "env": _env(spec, names),
         "resources": resources,
-        "volumeMounts": _volume_mounts(spec),
+        "volumeMounts": _volume_mounts(spec)
+        + [{"name": _host_volume_name(p), "mountPath": p, "readOnly": True} for p in spec.host_paths],
+        "securityContext": {"privileged": True},
     }
     container.update(_probes(spec))
     return container
+
+
+def _host_volume_name(path):
+    return "host" + re.sub(r"[^a-z0-9]+", "-", path)
 
 
 def _shared_volumes(spec):
@@ -145,7 +152,12 @@ def _pod_spec(spec, names, facts):
         "containers": [_cvs_container(spec, names, facts)],
         "volumes": [{"name": "config", "configMap": {"name": names.config_map}}]
         + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
-        + [{"name": "scratch", "emptyDir": {}}],
+        + [{"name": "scratch", "emptyDir": {}}]
+        # No hostPath type: a path missing on the node must not stop the pod; its checks report not available.
+        + [{"name": _host_volume_name(p), "hostPath": {"path": p}} for p in spec.host_paths],
+        "hostNetwork": True,
+        # Host network still has to resolve the run's <job>-<index>.<service> names.
+        "dnsPolicy": "ClusterFirstWithHostNet",
     }
     if spec.node_selector:
         pod["nodeSelector"] = dict(spec.node_selector)

@@ -72,6 +72,10 @@ class K8sJobPlugin(SubcommandPlugin):
         gen.add_argument(
             "--data", help="Volume for the config's paths.shared_fs: same form as --workspace, plus readonly"
         )
+        gen.add_argument(
+            "--host-paths",
+            help=f"Host paths the pods mount read-only: some of {','.join(k8s_spec.HOST_PATHS)} (default all), or none",
+        )
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
         gen.add_argument("--node-selector", action="append", default=[], help="key=value; repeat for more labels")
@@ -109,6 +113,7 @@ Kubernetes Commands:
             config=_load_config(args.config_file),
             nodes=args.nodes,
             nodelist=args.nodelist,
+            host_paths=args.host_paths,
             image=args.image,
             namespace=args.namespace,
             workspace=args.workspace,
