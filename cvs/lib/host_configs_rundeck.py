@@ -50,15 +50,14 @@ HOST_PERSISTENT_ENV = 'host_persistent_env'
 HOST_INVENTORY = 'host_inventory'
 HOST_PLATFORM_EXTRAS = 'host_platform_extras'
 RDMA_QOS = 'rdma_qos'
-AINIC_PFC = 'ainic_pfc'
-AINIC_QOS = 'ainic_qos'
-AINIC_DSCP = 'ainic_dscp'
-AINIC_DCQCN = 'ainic_dcqcn'
-THOR2_ETS = 'thor2_ets'
-THOR2_DSCP = 'thor2_dscp'
-THOR2_PRI2COS = 'thor2_pri2cos'
-THOR2_NVM = 'thor2_nvm'
-RDMA_QOS_SECTIONS = (AINIC_PFC, AINIC_QOS, AINIC_DSCP, AINIC_DCQCN, THOR2_ETS, THOR2_DSCP, THOR2_PRI2COS, THOR2_NVM)
+NIC_PFC = 'nic_pfc'
+NIC_QOS = 'nic_qos'
+NIC_DSCP = 'nic_dscp'
+NIC_DCQCN = 'nic_dcqcn'
+NIC_TRAFFIC_CLASS = 'nic_traffic_class'
+NIC_PRI2COS = 'nic_pri2cos'
+NIC_NVM = 'nic_nvm'
+RDMA_QOS_SECTIONS = (NIC_PFC, NIC_QOS, NIC_DCQCN, NIC_TRAFFIC_CLASS, NIC_DSCP, NIC_PRI2COS, NIC_NVM)
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -1004,7 +1003,8 @@ def eval_rdma_qos(result):
                 continue
             sec = node_sections[section_id]
             if sec['status'] == 'PASS':
-                sections_records[section_id][str(node)] = _pass_record(f'{section_id} matched')
+                summary = sec.get('summary') or section_id
+                sections_records[section_id][str(node)] = _pass_record(summary)
             else:
                 errs = sec['errors']
                 msg = f'{section_id} mismatch on {node}: {"; ".join(errs)}'

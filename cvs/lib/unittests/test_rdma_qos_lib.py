@@ -304,16 +304,16 @@ class TestEvalRdmaQos(unittest.TestCase):
                 'vendor': 'ainic',
                 'errors': [],
                 'sections': {
-                    'ainic_pfc': {'status': 'PASS', 'errors': []},
-                    'ainic_qos': {'status': 'PASS', 'errors': []},
-                    'ainic_dscp': {'status': 'PASS', 'errors': []},
-                    'ainic_dcqcn': {'status': 'PASS', 'errors': []},
+                    'nic_pfc': {'status': 'PASS', 'errors': []},
+                    'nic_qos': {'status': 'PASS', 'errors': []},
+                    'nic_dscp': {'status': 'PASS', 'errors': []},
+                    'nic_dcqcn': {'status': 'PASS', 'errors': []},
                 },
             }
         }
         sections_records, messages = eval_rdma_qos(result)
-        self.assertIn('node1', sections_records['ainic_pfc'])
-        self.assertNotIn('node1', sections_records['thor2_ets'])
+        self.assertIn('node1', sections_records['nic_pfc'])
+        self.assertNotIn('node1', sections_records['nic_traffic_class'])
         self.assertEqual(messages, [])
 
     def test_thor2_nvm_fail_produces_fail_record(self):
@@ -323,15 +323,15 @@ class TestEvalRdmaQos(unittest.TestCase):
                 'vendor': 'thor2',
                 'errors': ['nvm err'],
                 'sections': {
-                    'thor2_ets': {'status': 'PASS', 'errors': []},
-                    'thor2_dscp': {'status': 'PASS', 'errors': []},
-                    'thor2_pri2cos': {'status': 'PASS', 'errors': []},
-                    'thor2_nvm': {'status': 'FAIL', 'errors': ['nvm err']},
+                    'nic_traffic_class': {'status': 'PASS', 'errors': []},
+                    'nic_dscp': {'status': 'PASS', 'errors': []},
+                    'nic_pri2cos': {'status': 'PASS', 'errors': []},
+                    'nic_nvm': {'status': 'FAIL', 'errors': ['nvm err']},
                 },
             }
         }
         sections_records, messages = eval_rdma_qos(result)
-        self.assertEqual(sections_records['thor2_nvm']['node1']['status'], 'fail')
+        self.assertEqual(sections_records['nic_nvm']['node1']['status'], 'fail')
         self.assertTrue(len(messages) > 0)
 
 
