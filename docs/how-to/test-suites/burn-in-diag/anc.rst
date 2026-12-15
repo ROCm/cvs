@@ -46,7 +46,15 @@ Set up config
 
    See :doc:`/reference/cluster/cluster-file` for the field itself.
 
-For the complete field reference including release URL, install path, and log collection options, see :doc:`/reference/configuration-files/burn-in-diag/anc`.
+5. Optionally set ``anc.extra_args`` in ``anc_config.json`` to pass extra ``anc.py`` CLI options before ``-g <group>`` / ``-i <item>`` on every run (for example, to skip host system-setting changes on nodes where E-SMI is unavailable):
+
+   .. code:: json
+
+       "extra_args": ["--syssettings-skip"]
+
+   Each list entry is parsed with shell-word splitting (so both ``["--flag", "value"]`` and ``["--flag value"]`` work) and each word is shell-quoted before execution. Leave ``extra_args`` empty (default) to run ``anc.py`` with no extra options.
+
+For the complete field reference including release URL, install path, ``extra_args``, and log collection options, see :doc:`/reference/configuration-files/burn-in-diag/anc`.
 
 .. _anc-run-tests:
 
