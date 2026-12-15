@@ -73,7 +73,9 @@ _FINDINGS_RE = re.compile(
 # torch_pip_index_url must inherit: otherwise Tier 3 uses the rocm7.2 default and
 # replaces the wheel Tier 1 already installed. Operational knobs (connectivity_mode,
 # timeouts, dump_path, NCCL overrides, etc.) stay node_smoke_tier3-local.
-_TIER3_TIER1_FALLBACK_KEYS = frozenset({"primus_dir", "venv_activate", "pip_install_mode", "torch_pip_index_url"})
+_TIER3_TIER1_FALLBACK_KEYS = frozenset(
+    {"primus_dir", "venv_activate", "venv_python", "pip_install_mode", "torch_pip_index_url"}
+)
 
 
 def resolve_tier3_setting(cfg: dict, key: str, default=None):

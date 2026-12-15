@@ -2924,7 +2924,7 @@ class PreflightNodeSmokeConfig(BaseModel):
     )
     pip_install_mode: str = Field(
         default="minimal",
-        description="Venv deps: minimal (torch only), requirements, or skip",
+        description="Venv deps: minimal (torch and numpy), requirements, or skip",
     )
     torch_pip_index_url: str = Field(
         default="https://download.pytorch.org/whl/rocm7.2",
@@ -2953,6 +2953,14 @@ class PreflightNodeSmokeConfig(BaseModel):
     venv_activate: str = Field(
         default="/home/{user-id}/envs/preflight/.venv/bin/activate",
         description="Path to Python venv activate script on each node (required when connectivity_mode is 'run')",
+    )
+    venv_python: str = Field(
+        default="",
+        description=(
+            "Python interpreter on each node that creates the venv (name on PATH or absolute path, "
+            "e.g. python3.12). Empty uses python3 and keeps an existing venv. When set, a venv built by "
+            "a different Python major.minor is removed and recreated."
+        ),
     )
     gpus_per_node: int = Field(default=8, ge=1, description="GPUs per node for node_smoke")
     master_port: int = Field(default=1234, ge=1024, le=65535, description="Distributed master port for node_smoke")

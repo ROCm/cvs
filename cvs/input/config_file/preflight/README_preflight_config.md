@@ -443,7 +443,7 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
 - **`shared_install`** (default: `true`)
   - Leader node clones/installs on shared NFS home; other nodes wait (recommended for shared home)
 - **`pip_install_mode`** (default: `"minimal"`)
-  - `"minimal"` — ROCm PyTorch only; `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
+  - `"minimal"` — ROCm PyTorch and numpy; `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
 - **`torch_pip_index_url`** (default: `"https://download.pytorch.org/whl/rocm7.2"`)
   - PyTorch wheel index for minimal install; match your ROCm version
   - auto_setup reinstalls an importable torch whose HIP major.minor does not match `rocm<major>.<minor>` in this URL
@@ -455,6 +455,9 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
   - Required when `connectivity_mode` is `"run"`; `{user-id}` is resolved at runtime
 - **`venv_activate`** (default: `"/home/{user-id}/envs/preflight/.venv/bin/activate"`)
   - Required when `connectivity_mode` is `"run"`
+- **`venv_python`** (default: `""`)
+  - Interpreter on each node that creates the venv, such as `"python3.12"` or an absolute path. The ROCm torch wheels need Python 3.10 or newer, so set this when the node's `python3` is older; otherwise pip fails with `No matching distribution found for torch`.
+  - Empty uses `python3` and keeps an existing venv. When set, a venv built by a different Python major.minor is deleted and recreated. Node Smoke Tier 3 inherits it from Tier 1.
 - **`gpus_per_node`** (default: `8`)
 - **`master_port`** (default: `1234`)
 - **`dump_path`** (default: `""`)
