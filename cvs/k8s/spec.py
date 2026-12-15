@@ -107,6 +107,16 @@ def with_shared_fs(config, path):
     return dict(config, paths=dict(paths, shared_fs=path))
 
 
+def parse_nodelist(text):
+    """Parse --nodelist n1,n2,... into a list of distinct node names, in the given order."""
+    nodes = [n.strip() for n in str(text).split(",")]
+    if not all(nodes):
+        raise SpecError(f"--nodelist {text!r}: expected node names separated by commas")
+    if len(set(nodes)) != len(nodes):
+        raise SpecError(f"--nodelist {text!r}: a node is listed twice; the run places one pod per node")
+    return nodes
+
+
 def parse_node_selector(items):
     """Parse repeated --node-selector key=value flags into a dict."""
     selector = {}
@@ -162,6 +172,7 @@ class RunSpec:
         namespace,
         workspace,
         data=None,
+        nodelist=None,
         node_selector=None,
         tolerations=None,
         image_pull_secret=None,
@@ -176,8 +187,9 @@ class RunSpec:
             raise SpecError("--image is required")
         if not isinstance(config, dict):
             raise SpecError("--config_file must hold a JSON object")
+        self.nodelist = parse_nodelist(nodelist) if nodelist else None
         try:
-            count = int(nodes)
+            count = len(self.nodelist) if self.nodelist else int(nodes)
         except (TypeError, ValueError):
             raise SpecError(f"--nodes {nodes!r}: expected a whole number") from None
         if count < 1:
