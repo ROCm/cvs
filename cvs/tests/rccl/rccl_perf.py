@@ -7,7 +7,6 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 
 import re
 import os
-import time
 import json
 
 
@@ -81,22 +80,10 @@ def test_collect_networkinfo(orch):
     update_test_result()
 
 
-def test_disable_firewall(orch):
+def test_disable_firewall(orch, config_dict):
+    """Stop ufw on every node only when cvs_params.disable_firewall is "True"; otherwise warn if ufw is active."""
     globals.error_list = []
-    sudo_status = get_passwordless_sudo_status(orch.all)
-    no_sudo_nodes = [node for node, ok in sudo_status.items() if not ok]
-    if no_sudo_nodes:
-        log.warning(
-            "Skipping firewall disable check because passwordless sudo is unavailable on nodes: %s", no_sudo_nodes
-        )
-        update_test_result()
-        return
-    orch.all.exec('sudo service ufw stop')
-    time.sleep(2)
-    out_dict = orch.all.exec('sudo service ufw status')
-    for node in out_dict.keys():
-        if not re.search('inactive|dead|stopped|disabled|not be found|unrecognized service', out_dict[node], re.I):
-            fail_test(f'Service ufw not disabled properly on node {node}')
+    rccl_lib.disable_firewall(orch, config_dict)
     update_test_result()
 
 
