@@ -105,7 +105,7 @@ Follow these steps to set up the xDiT configuration.
    - Set ``paths.models_dir`` by removing ``<changeme>``. It is the host directory that holds
      the model weights and the scoring checkpoints from step 5, mounted at ``/hf_home``.
    - Set ``gpu_name`` by removing ``<changeme>`` (templates hint ``mi325`` or ``mi355``).
-   - On distributed templates, replace every ``<changeme>`` NCCL/socket field and confirm
+   - On distributed templates, replace every ``<changeme>`` NCCL and socket field and confirm
      the RDMA library bind mounts match the host.
    - Resolve ``{user-id}`` and ``{home}`` or leave them for CVS to expand.
    - Keep ``threshold_json`` as the sibling filename unless you point it at your own file.

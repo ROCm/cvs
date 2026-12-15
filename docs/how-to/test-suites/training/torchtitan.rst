@@ -51,7 +51,7 @@ Follow these steps to set up the TorchTitan configuration.
 
      cvs config copy training/torchtitan/mi355x_torchtitan_llama-3.1-8b_single.json --output ~/cvs_workspace/training/torchtitan/mi355x_torchtitan_llama-3.1-8b_single.json
 
-3. Replace every ``<changeme>`` with cluster-specific values (container image, HF token path, NCCL/RDMA fields on distributed configs).
+3. Replace every ``<changeme>`` with cluster-specific values (container image, HF token path, NCCL and RDMA fields on distributed configs).
 4. Edit the sibling ``*_threshold.json`` file if you gate on performance metrics.
 5. Set ``sweep.runs`` to the precision combos you want to execute.
 

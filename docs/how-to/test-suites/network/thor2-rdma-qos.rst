@@ -82,6 +82,8 @@ Then fill in the expected values as described below.
 Run
 ===
 
+Run the host configuration check using the following command.
+
 .. code:: bash
 
    cvs run host_configs --cluster_file <cluster.json> --config_file <host_config.json>

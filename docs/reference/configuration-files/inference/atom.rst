@@ -335,7 +335,7 @@ The job keeps the server across cells that share model, shape, and server argume
    * - ``client_args``
      - Every other client flag, in snake case, written like ``engine_args``. ``dataset_name`` (default ``random``) selects the dataset and is not written as a flag.
 
-The client always uses the ``vllm`` backend at ``http://0.0.0.0``, with ttft, tpot, itl and e2el percentiles at 95 and 99. No field sets these.
+The client always uses the ``vllm`` backend at ``http://0.0.0.0``, with ttft, tpot, itl, and e2el percentiles at 95 and 99. No field sets these.
 
 .. _atom-old-keys:
 

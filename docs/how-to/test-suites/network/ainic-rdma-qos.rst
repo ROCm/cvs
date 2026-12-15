@@ -22,9 +22,9 @@ RoCE (RDMA over Converged Ethernet) requires lossless Ethernet. The AMD AI NIC
 Pollara 400 supports three mechanisms for this:
 
 - **PFC (Priority Flow Control)** — a lossless Ethernet mechanism that prevents
-  packet drops for specific priority queues by signalling pause frames to the
+  packet drops for specific priority queues by signaling pause frames to the
   upstream switch.
-- **DSCP / PCP classification** — maps the DSCP value (or 802.1p PCP value) of
+- **DSCP and PCP classification** — maps the DSCP value (or 802.1p PCP value) of
   incoming packets to an internal priority queue. The correct classification
   ensures RoCE, CNP, and control traffic each land in the right queue.
 - **DCQCN (Data Center Quantized Congestion Notification)** — a rate-control
@@ -38,7 +38,7 @@ For AI backend scale-out networks, traffic separates into three categories:
 - **CNP (Congestion Notification Packets)** — congestion signals, priority 7, DSCP 48
 - **CTS (RCCL Credit-to-Send control traffic)** — RCCL control path, separate priority
 
-The network switch must be configured with matching DSCP/PCP markings and PFC
+The network switch must be configured with matching DSCP and PCP markings and PFC
 settings. CVS validates only the NIC side.
 
 Set up config
@@ -59,6 +59,8 @@ Then fill in the expected values as described below.
 
 Run
 ===
+
+Run the host configuration check using the following command.
 
 .. code:: bash
 
@@ -100,7 +102,7 @@ pfc_priority_bitmap
 
 **Command:** ``nicctl show qos pfc``
 
-A bitmask indicating which priorities have no-drop (lossless) behaviour
+A bitmask indicating which priorities have no-drop (lossless) behavior
 enabled. Bit N set means priority N is no-drop. For example, ``0x8`` = binary
 ``00001000`` = priority 3 no-drop (the RoCE data priority). The AMD AI NIC
 currently supports up to 2 no-drop classes.

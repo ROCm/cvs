@@ -28,7 +28,7 @@ CVS supports the following Linux distributions and ROCm versions.
      - Kernel
      - ROCm version (tested on)
      - Python version (tested on)
-     - BKC Firmware Version
+     - Best Known Configuration (BKC) Firmware Version
    * - Ubuntu 24.04.4
      - 6.8 [GA], 6.14 [HWE]
      - 10.1.0
@@ -44,6 +44,8 @@ CVS supports the following Linux distributions and ROCm versions.
 
 Install CVS
 ===========
+
+CVS runs on the head node. Choose the installation method that fits your environment.
 
 Choose an installation method
 -----------------------------
@@ -61,14 +63,18 @@ In both cases CVS orchestrates tests on remote cluster nodes over SSH. The insta
 Install in a Python virtual environment
 ---------------------------------------
 
+Check the prerequisites, then choose one of the following venv installation methods.
+
 Prerequisites
 ~~~~~~~~~~~~~
+
+Meet the following prerequisites before installing CVS.
 
 - Python 3.10 or later
 - Git
 
-Debian/Ubuntu Systems
-~~~~~~~~~~~~~~~~~~~~~~
+Debian and Ubuntu systems
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 On Debian and Ubuntu distributions, the ``venv`` module is not included in the base Python package. Install it before proceeding:
 
@@ -81,14 +87,14 @@ Choose a virtual environment install method
 
 Within a Python virtual environment, you can install CVS in either of these ways:
 
-#. **Makefile** — run ``make install`` from the repository root. CVS builds the package, creates ``.cvs_venv/``, and installs into it. This is the fastest path for most users. See `Install with Makefile`_.
+#. **Makefile** — run ``make install`` from the repository root. CVS builds the package, creates ``.cvs_venv/``, and installs into it. This is the most direct path for most users. See `Install with Makefile`_.
 
 #. **pip** — build a source distribution with ``python setup.py sdist``, create your own venv, and ``pip install`` the tarball. Use this when you need a custom venv name or location. See `Install with pip`_.
 
 Install with Makefile
 ~~~~~~~~~~~~~~~~~~~~~
 
-This is the quickest way to install CVS from source.
+This is a quick way to install CVS from source.
 
 1. Clone the repository and install using make:
 
@@ -164,6 +170,8 @@ launches on cluster nodes.
 Prerequisites
 ~~~~~~~~~~~~~
 
+Meet the following prerequisites before installing CVS in a Docker container.
+
 - Docker Engine on the system from which you run CVS.
 - Network access from that system to every cluster node over SSH.
 - A cluster file and test configuration file prepared as described below.
@@ -235,6 +243,8 @@ Run ``cvs`` with ``docker exec``:
 Run to completion
 ~~~~~~~~~~~~~~~~~
 
+Pass ``cvs`` subcommands directly as container arguments:
+
 .. code:: bash
 
   docker run --rm cvs:local --version
@@ -283,6 +293,8 @@ same username in both places.
 
 Next steps
 ==========
+
+After installing CVS, complete the following steps to configure your cluster and run tests.
 
 - :doc:`/how-to/configure/cluster-config` — configure the cluster file.
 - :doc:`/how-to/configure/test-suite-config/index` — copy and edit test suite configs.

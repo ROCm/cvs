@@ -17,6 +17,8 @@ Identify how CVS was installed
 Uninstall CVS
 =============
 
+Follow the instructions for the method you used to install CVS.
+
 If installed with ``make install``
 ----------------------------------
 

@@ -6,10 +6,10 @@
 JAX MaxText training configuration files for Cluster Validation Suite (CVS)
 ***************************************************************************
 
-The JAX MaxText suites (``jaxmaxtext_single`` / ``jaxmaxtext_distributed``) run
+The JAX MaxText suites (``jaxmaxtext_single`` or ``jaxmaxtext_distributed``) run
 `MaxText <https://github.com/AI-Hypercomputer/maxtext>`_ pre-training inside a
 container on one or more nodes and gate the run on performance and correctness
-metrics with a PASS/FAIL HTML report.
+metrics with a pass or fail HTML report.
 
 .. note::
 
@@ -79,35 +79,35 @@ MI350-class (CDNA4) GPUs.
      - Mode
      - Precisions
    * - ``mi3xx_jaxmaxtext_llama-3.1-8b_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_llama-3.1-70b_single.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - single
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_llama-3.1-70b_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_llama-3.3-70b_single.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - single
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_llama-3.3-70b_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_deepseek-v2-lite_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16
    * - ``mi3xx_jaxmaxtext_llama-3.1-405b_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16, FP8
    * - ``mi3xx_jaxmaxtext_deepseek-v4-284b_distributed.json``
-     - MI300X / MI325X
+     - MI300X or MI325X
      - distributed
      - BF16
    * - ``mi35x_jaxmaxtext_llama-3.1-70b_single.json``
@@ -427,17 +427,17 @@ set here (including ``steps``, ``enable_checkpointing``, and ``tokenizer_path``)
    * - ``attention``
      - ``cudnn_flash_te``
      - Attention kernel: ``dot_product`` / ``flash`` / ``cudnn_flash_te`` (use ``dot_product`` for models whose ``attention_type`` is compressed, e.g. DeepSeek V4).
-   * - ``dtype`` / ``weight_dtype``
+   * - ``dtype`` and ``weight_dtype``
      - ``bfloat16``
      - Compute dtype and master-weight dtype.
    * - ``quantization``
      - ``""``
-     - ``""`` = BF16; ``nanoo_fp8`` (MI300X/MI325X, CDNA3) for FP8.
+     - ``""`` = BF16; ``nanoo_fp8`` (MI300X or MI325X, CDNA3) for FP8.
    * - ``dataset_type``
      - ``synthetic``
      - ``synthetic`` = random token ids (no tokenizer or data download; good for throughput/functional runs). For a real loss curve use ``hf`` with a dataset (see the real-data note below); any non-synthetic value requires the tokenizer.
-   * - ``per_device_batch_size`` / ``max_target_length``
-     - ``3`` / ``8192``
+   * - ``per_device_batch_size`` and ``max_target_length``
+     - ``3`` and ``8192``
      - Per-GPU batch and sequence length (typically overridden per sweep).
    * - ``remat_policy``
      - ``full``
@@ -680,7 +680,7 @@ Threshold files
 
 Each config has a sibling ``<config-stem>_threshold.json`` referenced by
 ``threshold_json``. It maps each **sweep key** (cell key) to a dict of
-``{metric: spec}``, one spec per line. A metric is gated (PASS/FAIL) only when
+``{metric: spec}``, one spec per line. A metric is gated (pass or fail) only when
 ``enforce_thresholds: true`` **and** it has a numeric spec whose ``kind`` is not
 ``info``; otherwise it is recorded. The cell key must match the sweep key
 exactly, or the metric falls back to ``RECORD``. Metrics not produced by a run

@@ -16,7 +16,7 @@ Features
 This approach provides the following features.
 
 - Real-time GPU metrics: utilization, temperature, power, memory, PCIe, ECC, XGMI
-- Network: RDMA statistics, LLDP topology, NIC firmware and driver info
+- Network: RDMA statistics, Link Layer Discovery Protocol (LLDP) topology, NIC firmware and driver info
 - Logs: filtered ``dmesg``, journal errors, userspace failures, custom grep search
 - TCP reachability probes before SSH (fast skip of unreachable nodes)
 - Jump host support and web-based configuration (nodes, SSH keys, polling interval)
@@ -34,6 +34,8 @@ Docker Compose also starts a **Redis** sidecar for metric snapshots and events (
 
 Quick start (Docker)
 ====================
+
+Complete the following steps to deploy and open the dashboard.
 
 1. From your CVS checkout, go to |cvs-monitors-cluster-mon|_.
 
@@ -66,6 +68,8 @@ Quick start (Docker)
 
 Verify deployment
 =================
+
+Run the following commands to verify that the monitoring stack is running.
 
 .. code:: bash
 

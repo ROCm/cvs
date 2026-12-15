@@ -17,6 +17,8 @@ Identify how CVS was installed
 CVS upgrade paths
 =================
 
+Follow the instructions for the method you used to install CVS.
+
 If installed with ``make install``
 ----------------------------------
 

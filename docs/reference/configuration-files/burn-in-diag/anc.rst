@@ -10,7 +10,7 @@ AMD Node Check (ANC) suites install the ANC tool on every node, then run CPU or 
 
 Configuration file location: |cvs-input-config-file-anc-anc-config-json|_
 
-For the suite overview, install flavours, and artifact layout, see
+For the suite overview, install flavors, and artifact layout, see
 |cvs-tests-anc-readme|_
 in the repository.
 
@@ -102,7 +102,7 @@ Related resources
 
 - :doc:`/how-to/test-suites/burn-in-diag/anc` — ``cvs run`` examples and group lists
 - :doc:`/reference/cluster/cluster-file` — Cluster topology and SSH
-- |cvs-tests-anc-readme|_ — Install flavours, pass/fail criteria, and artifact layout
+- |cvs-tests-anc-readme|_ — Install flavours, pass or fail criteria, and artifact layout
 
 
 .. |cvs-lib-anc-lib-py| replace:: ``cvs/lib/anc_lib.py``

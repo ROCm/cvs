@@ -64,15 +64,15 @@ MI3XX
    * - Config
      - Model family
      - Mode
-   * - ``mi3xx_torchtitan_llama_single.json`` / ``mi3xx_torchtitan_llama_distributed.json``
+   * - ``mi3xx_torchtitan_llama_single.json`` or ``mi3xx_torchtitan_llama_distributed.json``
      - Llama
-     - single / distributed
-   * - ``mi3xx_torchtitan_deepseek_single.json`` / ``mi3xx_torchtitan_deepseek_distributed.json``
+     - single or distributed
+   * - ``mi3xx_torchtitan_deepseek_single.json`` or ``mi3xx_torchtitan_deepseek_distributed.json``
      - DeepSeek
-     - single / distributed
-   * - ``mi3xx_torchtitan_qwen3_single.json`` / ``mi3xx_torchtitan_qwen3_distributed.json``
+     - single or distributed
+   * - ``mi3xx_torchtitan_qwen3_single.json`` or ``mi3xx_torchtitan_qwen3_distributed.json``
      - Qwen3
-     - single / distributed
+     - single or distributed
 
 Cluster-specific edits
 ======================
@@ -91,7 +91,7 @@ Cluster-specific edits
      - ``hf_token_file``
      - Path to your Hugging Face token file, as seen inside the container. CVS does not read it on the machine running ``cvs run``.
    * - ``config``
-     - ``log_dir`` / ``scripts_dir`` / ``data_cache_dir``
+     - ``log_dir``, ``scripts_dir``, and ``data_cache_dir``
      - Replace ``{user-id}`` with your username.
    * - ``config``
      - ``rocm_dir``
@@ -107,7 +107,7 @@ Cluster-specific edits
      - Measured single-node total tok/s; ``0.0`` disables scaling efficiency (**distributed only**).
    * - Threshold JSON
      - per-metric bounds
-     - Calibrated PASS/FAIL limits for your hardware.
+     - Calibrated pass or fail limits for your hardware.
 
 Top-level fields
 ================
@@ -123,7 +123,7 @@ Top-level fields
      - ``1``
      - Config schema version. Must be ``1``.
    * - ``framework``
-     - ``torchtitan_single`` / ``torchtitan_distributed``
+     - ``torchtitan_single`` or ``torchtitan_distributed``
      - Selects the test suite. Must match ``cvs run <name>``.
    * - ``gpu_arch``
      - ``MI355X``
@@ -194,10 +194,10 @@ Top-level fields
      - ``"10"``
      - Training iterations per combo.
    * - ``nnodes``
-     - ``"1"`` / ``<changeme>``
+     - ``"1"`` or ``<changeme>``
      - Node count; must match the cluster file.
    * - ``master_address``
-     - ``127.0.0.1`` / ``<changeme>``
+     - ``127.0.0.1`` or ``<changeme>``
      - Head-node IP for distributed coordination.
    * - ``nic_type``
      - ``thor2``
@@ -231,9 +231,9 @@ Defaults applied to every sweep combo; individual combos override matching keys.
      - Sequence length in tokens.
    * - ``dataset``
      - Dataset name (for example ``c4``).
-   * - ``lr`` / ``warmup_steps``
+   * - ``lr`` and ``warmup_steps``
      - Learning rate and warmup steps.
-   * - ``tensor_parallel_degree`` / ``pipeline_parallel_degree`` / ``context_parallel_degree`` / ``expert_parallel_degree``
+   * - ``tensor_parallel_degree``, ``pipeline_parallel_degree``, ``context_parallel_degree``, and ``expert_parallel_degree``
      - Parallelism degrees (TP, PP, CP, EP for MoE).
    * - ``data_parallel_shard_degree``
      - Data parallel (FSDP) degree.
@@ -266,10 +266,10 @@ Optional blocks
 ===============
 
 ``loss_curve``
-  Sample loss every ``sample_every`` steps and check a decreasing trend at ``milestone_steps``. Set ``enforce: true`` to gate PASS/FAIL.
+  Sample loss every ``sample_every`` steps and check a decreasing trend at ``milestone_steps``. Set ``enforce: true`` to gate pass or fail.
 
 ``convergence``
-  Track steps and wall-clock time to reach ``target_value`` loss. Informational only; never gates PASS/FAIL.
+  Track steps and wall-clock time to reach ``target_value`` loss. Informational only; never gates pass or fail.
 
 ``checkpoint``
   When ``enforce: true``, run a two-phase save/resume test with step-counter and loss-continuity validation.
@@ -290,7 +290,7 @@ Each entry in ``sweep.combinations`` is one parametrized training run. ``sweep.r
      - Description
    * - ``name``
      - Human-readable label (used in reports).
-   * - ``global_batch_size`` / ``micro_batch_size``
+   * - ``global_batch_size`` and ``micro_batch_size``
      - Batch sizes for this combo.
    * - ``precision``
      - Precision override (``BF16``, ``FP8``, ``MXFP8``, ``MXFP4``, etc.).
@@ -298,7 +298,7 @@ Each entry in ``sweep.combinations`` is one parametrized training run. ``sweep.r
 Threshold files
 ===============
 
-Threshold files map each sweep combo to per-metric pass/fail limits. Cell keys use the format ``MBS=<mbs>,GBS=<gbs>,PRECISION=<precision>``.
+Threshold files map each sweep combo to per-metric pass or fail limits. Cell keys use the format ``MBS=<mbs>,GBS=<gbs>,PRECISION=<precision>``.
 
 .. list-table::
    :widths: 3 5

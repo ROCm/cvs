@@ -41,7 +41,7 @@ Set up config
 
    ANC runs under ``sudo``, which discards the exported values, so the ANC suites forward these names into the ANC process:
 
-   - ``PATH``, ``LD_LIBRARY_PATH`` and ``PYTHONPATH`` keep the value root already had and have only the entries you configured appended, so the sudoers ``secure_path`` stays in front and the rest of your login search path is not handed to a root process. Because of that, an entry written as a prepend (``/opt/tools/bin:$PATH``) still lands **after** root's entries here; it cannot override them. Every other name replaces its value, and a blank value is not forwarded.
+   - ``PATH``, ``LD_LIBRARY_PATH``, and ``PYTHONPATH`` keep the value root already had and have only the entries you configured appended, so the sudoers ``secure_path`` stays in front and the rest of your login search path is not handed to a root process. Because of that, an entry written as a prepend (``/opt/tools/bin:$PATH``) still lands **after** root's entries here; it cannot override them. Every other name replaces its value, and a blank value is not forwarded.
    - The run also invokes ``sudo printenv`` (to read root's own search path) and ``sudo env ... ./anc.py``, so a sudoers rule that permits only ``anc.py`` is not enough once ``env_vars`` is set. Permit ``env`` and ``printenv`` as well. If they are not permitted, CVS logs a warning and runs ANC without forwarding, exactly as it did before ``env_vars`` was set. If ``printenv`` is denied, CVS logs a warning and leaves ``PATH`` alone rather than narrowing root's, so the configured ``PATH`` entries do not take effect.
 
    See :doc:`/reference/cluster/cluster-file` for the field itself.

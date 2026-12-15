@@ -33,7 +33,7 @@ See :doc:`/how-to/test-suites/network/rccl` for ``cvs run`` examples, environmen
 
 .. note::
 
-  Update expected thresholds in ``results`` for your platform and cluster size before relying on pass/fail status.
+  Update expected thresholds in ``results`` for your platform and cluster size before relying on pass or fail status.
   Placeholders such as ``{user-id}`` in config paths are resolved by CVS at runtime.
 
 ``rccl_config.json``
@@ -274,7 +274,7 @@ The scale_up key's rank suffix follows the GPU count, e.g. ``all_reduce_perf-flo
 Single-node entries in ``rccl_config.json``
 -------------------------------------------
 
-The shipped ``rccl_config.json`` also has an 8-rank entry (``all_reduce_perf-float-8``) under the default ``scale_out`` fabric, which ``rccl_perf``, ``rccl_regression`` and the ``rccl_pairwise`` Phase 0 sanity run read: 362.90 GB/s for MI350X under ``results.thor`` and 303.70 GB/s for MI300X with a ConnectX NIC under ``results.connectx``. They are calibration values rather than guide bars. Each is 95% of the median in-place bus bandwidth at 8589934592 bytes measured on one healthy 8-GPU node (382 and 319.7 GB/s). Add or override the entry for other GPU and NIC combinations. A missing entry fails ``rccl_perf`` and ``rccl_regression`` when ``verify_bus_bw`` is on; Phase 0 logs a warning and is not gated on bus bandwidth.
+The shipped ``rccl_config.json`` also has an 8-rank entry (``all_reduce_perf-float-8``) under the default ``scale_out`` fabric, which ``rccl_perf``, ``rccl_regression`` and the ``rccl_pairwise`` Phase 0 confidence run read: 362.90 GB/s for MI350X under ``results.thor`` and 303.70 GB/s for MI300X with a ConnectX NIC under ``results.connectx``. They are calibration values rather than guide bars. Each is 95% of the median in-place bus bandwidth at 8589934592 bytes measured on one healthy 8-GPU node (382 and 319.7 GB/s). Add or override the entry for other GPU and NIC combinations. A missing entry fails ``rccl_perf`` and ``rccl_regression`` when ``verify_bus_bw`` is on; Phase 0 logs a warning and is not gated on bus bandwidth.
 
 No ``results.connectx`` entries are shipped for 2 or more nodes, because the MI300X multi-node bars depend on your fabric and are left for you to fill in: add ``all_reduce_perf-float-<total ranks>`` entries calibrated for your cluster. Until you do, ``rccl_perf`` and ``rccl_regression`` on a ConnectX platform use the generic flat examples, and ``rccl_pairwise``, which ignores the flat table, logs a warning naming the missing NIC/rank key and does not gate pairs on bus bandwidth. Phase 2 still applies ``pairwise_min_bw``.
 
@@ -447,9 +447,9 @@ Verified on a 2-node bnxt_re/Helios cluster (4 GPUs/node, 8 ranks total): with
 Validation and artifacts
 ========================
 
-After a run, CVS produces the following outputs that can be used for pass/fail assessment and further analysis.
+After a run, CVS produces the following outputs that can be used for pass or fail assessment and further analysis.
 
-- Test-level pass/fail is based on command execution plus enabled validations (``results``, bandwidth checks, dip checks).
+- Test-level pass or fail is based on command execution plus enabled validations (``results``, bandwidth checks, dip checks).
 - Performance reports are generated under ``/tmp/rccl_perf_report_*.html``.
 - Regression reports are generated under ``/tmp/rccl_perf_report_*.html`` with "RCCL Multi Node Performance Report" title.
 - Heatmaps are generated using ``cvs generate heatmap`` with customizable output paths.

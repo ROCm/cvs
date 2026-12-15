@@ -15,6 +15,8 @@ For the complete field reference — every parameter, its type, default value, t
 Prerequisites
 =============
 
+Before you create a cluster file, meet these prerequisites.
+
 - Passwordless SSH from the head node to every worker is required. See :doc:`/reference/cluster/passwordless-ssh` for more information.
 - For container-based suites, use ``cluster_container.json`` and see :doc:`/how-to/run-with-containers` for more information.
 

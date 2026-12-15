@@ -20,7 +20,9 @@ The suite runs in one of two ways:
 Prerequisites
 =============
 
-- A cluster file with at least two nodes. One node cannot form a server/client pair.
+Meet the following prerequisites before running IB Perf tests.
+
+- A cluster file with at least two nodes. One node cannot form a server-client pair.
 - SSH key access from the machine where you run ``cvs``, as in your cluster file.
 - A ROCm install on every node. Set ``rocm_dir`` in the config below, or ``""`` to auto-detect.
 - ``amd-smi`` on every node, on ``PATH`` or at ``/opt/rocm/bin``. GPU discovery uses it. ``install_system_packages`` never installs it, and the install suite fails on a node without it.
@@ -33,6 +35,8 @@ Prerequisites
 
 Set up config
 =============
+
+Follow these steps to set up the IB Perf configuration.
 
 1. Copy the IB performance configuration file:
 
@@ -50,7 +54,7 @@ Set up config
 
 3. No other shipped field contains ``<changeme>``. A remaining ``<changeme>`` exits at startup with ``Unresolved placeholder found in test config``.
 
-For the field reference, pairing, and pass/fail rules, see :doc:`/reference/configuration-files/network/ib`.
+For the field reference, pairing, and pass-or-fail rules, see :doc:`/reference/configuration-files/network/ib`.
 
 Topology
 ========
@@ -153,7 +157,7 @@ Follow :doc:`/how-to/run-on-managed-compute` to run IB Perf on managed compute. 
 Run in containers
 -----------------
 
-Follow :doc:`/how-to/run-with-containers` and set ``"orchestrator": "container"`` in the cluster file. The install and test suites start the container on every node in their first step, or attach to the one already running, and run the perftest build, perftest, and the GPU and NIC checks inside it. With ``persistent`` the container keeps running after the test suite; remove it yourself. The dmesg scan and AFM vPOD discovery stay on the host, so the dmesg scan needs passwordless sudo on the hosts, as on baremetal.
+Follow :doc:`/how-to/run-with-containers` and set ``"orchestrator": "container"`` in the cluster file. The install and test suites start the container on every node in their first step, or attach to the one already running, and run the perftest build, perftest, and the GPU and NIC checks inside it. With ``persistent`` the container keeps running after the test suite; remove it yourself. The dmesg scan and AFM vPOD discovery stay on the host, so the dmesg scan needs passwordless sudo on the hosts, as on bare metal.
 
 IB Perf needs these container settings:
 
@@ -189,7 +193,7 @@ Search the pytest log for ``FAIL -``. The test then ends with ``Following FAILUR
    * - ``At least 2 nodes are required to run this test``
      - The install suite saw fewer than two nodes in the cluster file.
    * - ``No ibperf node pairs could be formed``
-     - Pairing produced no server/client pair. Check ``pairing_mode`` and vPOD labels.
+     - Pairing produced no server-client pair. Check ``pairing_mode`` and vPOD labels.
    * - ``ibperf.vpod_source afm needs passwordless sudo for afmctl``
      - AFM mode could not run ``sudo -n afmctl``.
    * - ``perftest runtime dependencies missing on node``

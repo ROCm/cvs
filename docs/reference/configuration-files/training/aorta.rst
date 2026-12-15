@@ -42,7 +42,7 @@ paths or the shared loader's supported references.
    * - ``container.runtime.args``
      - Devices, volumes, network, IPC, privileges, capabilities, groups, security options and ulimits. The sample uses ``network: host`` and ``ipc: host``.
    * - ``container.lifetime``
-     - ``per_run`` launches/removes containers; ``persistent`` keeps them; ``no_launch`` attaches to containers already running.
+     - ``per_run`` launches and removes containers; ``persistent`` keeps them; ``no_launch`` attaches to containers already running.
    * - ``paths`` and ``model``
      - Shared schema fields. Aorta does not use ``models_dir`` or ``hf_token_file`` to download models; ``model.remote`` must be zero. ``hf_token_file`` ships as ``/home/{user-id}/.hf_token`` only because the schema requires it; Aorta never reads the file, so you can leave it as shipped.
    * - ``output_dir``

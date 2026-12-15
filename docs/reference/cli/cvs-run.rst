@@ -227,7 +227,7 @@ List template files grouped by parent directory. Optional ``path`` scopes to a s
    * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
      - List only the sample test configs that match every term. Keys: ``suite``, ``platform`` and ``model``. A config with no GPU prefix in its file name (``mi300x_``, ``mi35x_``, ``mi3xx_``) serves every platform. ``model`` matches the model name exactly, ignoring case, separators and any path or ``org/`` prefix, or any name the support matrix lists for it.
    * - ``-o``, ``--output-format FORMAT``
-     - ``wide``, ``json`` or ``yaml``: list each sample config with its model, threshold file, suites and platforms.
+     - ``wide``, ``json``, or ``yaml``: list each sample config with its model, threshold file, suites and platforms.
    * - ``--show-selectors``
      - List each selector key with the values that occur in the listed configs. ``wide`` cuts long lists; ``json`` and ``yaml`` list every value.
 
@@ -289,7 +289,7 @@ Conditionally required options:
    * - Option
      - Description
    * - ``--cluster_file PATH``
-     - Cluster JSON: nodes, SSH credentials, and the ``orchestrator`` key. Suites differ on whether they follow that key; see :doc:`/reference/cluster/cluster-file`. Required unless ``cvs run`` is launched as a Slurm/SPUR job step; then CVS writes ``<run_dir>/cluster_agents.json`` and an optional file supplies extra metadata. See :doc:`/how-to/run-on-managed-compute`.
+     - Cluster JSON: nodes, SSH credentials, and the ``orchestrator`` key. Suites differ on whether they follow that key; see :doc:`/reference/cluster/cluster-file`. Required unless ``cvs run`` is launched as a Slurm or SPUR job step; then CVS writes ``<run_dir>/cluster_agents.json`` and an optional file supplies extra metadata. See :doc:`/how-to/run-on-managed-compute`.
 
 Optional options:
 
@@ -387,13 +387,13 @@ Optional options:
    * - ``-l``, ``--selector KEY=VALUE[,KEY=VALUE]``
      - List only the suites that match every term. Keys: ``platform`` (for example ``mi355x``), ``scheduler`` (``bare_metal``, ``slurm``, ``spur``, ``kubernetes``; aliases ``baremetal`` and ``k8s``) and ``category`` (for example ``inference``, which also matches ``inference/vllm``).
    * - ``-o``, ``--output-format FORMAT``
-     - ``wide``, ``json`` or ``yaml``: show each suite's status per platform and scheduler. With a suite name, adds the suite's statuses to its test list.
+     - ``wide``, ``json``, or ``yaml``: show each suite's status per platform and scheduler. With a suite name, adds the suite's statuses to its test list.
    * - ``--show-selectors``
      - List each selector key with its values among the listed suites. ``wide`` cuts long lists; ``json`` and ``yaml`` list every value. Cannot be combined with a suite name.
 
 With no arguments, lists all suites (same catalog as ``cvs run`` with no arguments). With a suite name, lists test functions in that suite. Both outputs are unchanged from 0.3.0.
 
-With ``-l`` alone, a table shows ``PACKAGE``, ``CATEGORY`` and ``SUITE``, plus ``PLATFORMS`` or ``SCHEDULERS`` when that key is filtered. ``-o wide`` shows every column; a name without a suffix is supported, others carry their status, and ``all`` stands for every supported name. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. An unknown value fails, naming the closest known one.
+With ``-l`` alone, a table shows ``PACKAGE``, ``CATEGORY``, and ``SUITE``, plus ``PLATFORMS`` or ``SCHEDULERS`` when that key is filtered. ``-o wide`` shows every column; a name without a suffix is supported, others carry their status, and ``all`` stands for every supported name. ``-o json`` and ``-o yaml`` are for scripts: the same fields as ``wide``, with no value cut. An unknown value fails, naming the closest known one.
 
 .. code-block:: console
 

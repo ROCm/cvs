@@ -19,7 +19,7 @@ The stack is composed of the following components:
 - **Monitoring server**: Prometheus (30090), Grafana (30030), Loki (30100)
 - **GPU nodes**: AMD Device Metrics Exporter (5000), node_exporter (9100), RDMA exporter (9417), user-activity exporter (9420), Promtail
 - **Slurm head/login**: Slurm exporter (9418), node_exporter, Promtail
-- **Kubernetes control plane**: K8s CP exporter (9419), node_exporter, Promtail
+- **Kubernetes control plane**: Kubernetes CP exporter (9419), node_exporter, Promtail
 
 Prerequisites
 =============
@@ -36,6 +36,8 @@ The following prerequisites are required:
 
 Deploy the monitoring stack
 ===========================
+
+Complete the following steps to build and start the monitoring stack.
 
 1. Go to the stack directory in your CVS checkout:
 

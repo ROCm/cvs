@@ -6,7 +6,7 @@
 Run Cluster Validation Suite (CVS) inference and benchmarking test suites
 ***************************************************************************
 
-LLM serving, disaggregated prefill/decode, and diffusion workloads for cluster-scale inference validation.
+LLM serving, disaggregated prefill and decode, and diffusion workloads for cluster-scale inference validation.
 
 .. list-table::
    :header-rows: 1

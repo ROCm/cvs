@@ -322,7 +322,7 @@ above the highest before enabling a gate. Data-loader throughput is best left
 ``checkpoint_state_match`` requires a bit-exact save and restore. The loss and
 parameter deltas from repeating one step after the restore measure kernel
 nondeterminism instead, so the loss delta is bounded at 0.01 and the parameter
-deltas are recorded. Storage and fabric behaviour affect throughput, so
+deltas are recorded. Storage and fabric behavior affect throughput, so
 recalibrate on the target filesystem and fabric before relying on the shipped
 bounds elsewhere.
 

@@ -162,7 +162,7 @@ Node Smoke Tier 1 (``node_smoke_tier1``)
 - ``connectivity_mode`` — ``"run"`` or ``"skip"`` (default ``"run"``)
 - ``auto_setup`` — Clone Primus and create venv before running
 - ``primus_dir`` / ``venv_activate`` — Required when ``connectivity_mode`` is ``"run"``
-- ``tier2_perf`` — Node Smoke Tier 2 perf sanity checks (default ``true``)
+- ``tier2_perf`` — Node Smoke Tier 2 perf confidence checks (default ``true``)
 - ``nccl_socket_ifname`` / ``gloo_socket_ifname`` — Socket interface for RCCL and Gloo. Set ``nccl_socket_ifname`` or cluster file ``env_vars.NCCL_SOCKET_IFNAME`` on nodes with more than one IP interface; CVS warns in the log and the preflight report when neither is set and ``tier2_perf`` is on. An empty ``gloo_socket_ifname`` follows ``nccl_socket_ifname``.
 - ``gemm_tflops_min`` / ``hbm_gbs_min`` / ``rccl_gbs_min`` — Tier 2 thresholds
 

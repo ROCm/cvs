@@ -100,7 +100,7 @@ Templates are named ``<gpu>_sglang_<model>_<topology>.json``. ``<model>`` is
 Threshold files
 ---------------
 
-Performance cells and pass/fail limits are stored separately. Each workload points at its
+Performance cells and pass or fail limits are stored separately. Each workload points at its
 threshold file through top-level ``threshold_json`` (a filename beside the config).
 
 .. list-table::
@@ -356,7 +356,7 @@ backend in the SGLang images CVS has been tested against.
    * - ``engine_args.deepep_mode``
      - ``normal``, ``low_latency`` or ``auto``. Unset, CVS uses ``normal``.
 
-``engine_args`` may not set the flags CVS derives (``model_path``, ``tp_size``, ``pp_size``,
+``engine_args`` must not set the flags CVS derives (``model_path``, ``tp_size``, ``pp_size``,
 ``ep_size``, ``dp_size``, ``attn_dp_size``, ``enable_dp_attention`` and ``dist_init_addr``). Also required: ``pp`` of ``1`` and ``tp`` divisible by ``nnodes``.
 
 ``test_wide_ep_preflight`` runs before the server launch and fails the run when a node has fewer

@@ -55,6 +55,8 @@ For a suite-by-suite index of example config paths, see :doc:`/how-to/configure/
 Next steps
 ==========
 
+After setting up your config files, complete the following steps.
+
 - :doc:`/how-to/test-suites/index` — run a test suite. Each suite's page includes a **Set up config** section with the copy command and the fields you must edit.
 - :doc:`/reference/configuration-files/index` — full field-by-field schema for every test suite config file.
 

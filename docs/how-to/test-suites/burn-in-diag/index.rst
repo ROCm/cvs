@@ -41,12 +41,12 @@ Sample output snapshots from a health burn-in run.
 HTML test report
 ----------------
 
-.. image:: /images/health_pytest_summary.png
-   :alt: RVS pytest HTML report summary
-
 The pytest HTML report shows the environment block (CVS version, cluster file,
 config file), a link to the Run Deck, and a per-test result table with pass,
 fail, and skip verdicts for each RVS test and duration.
+
+.. image:: /images/health_pytest_summary.png
+   :alt: RVS pytest HTML report summary
 
 Run Deck report
 ---------------
