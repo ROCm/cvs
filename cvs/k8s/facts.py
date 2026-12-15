@@ -10,6 +10,8 @@ from collections import namedtuple
 GPUS_PER_NODE = "gpus_per_node"
 NIC_RESOURCE = "nic_resource"
 QUEUE = "queue"
+# Shown with its source only; the manifest takes the tolerations from RunSpec.
+TOLERATIONS = "tolerations"
 
 DEFAULT_SOURCE = "default"
 
@@ -19,6 +21,7 @@ _DEFAULTS = {
     GPUS_PER_NODE: 8,
     NIC_RESOURCE: None,
     QUEUE: None,
+    TOLERATIONS: None,
 }
 
 
@@ -41,6 +44,13 @@ class ClusterFacts:
     def source(self, name):
         return self._facts[name].source
 
+    def is_default(self, name):
+        return self._facts[name].source == DEFAULT_SOURCE
+
     def describe(self):
-        """One 'name: value (source)' line per fact, sorted by name."""
-        return [f"{name}: {fact.value} ({fact.source})" for name, fact in sorted(self._facts.items())]
+        """One 'name: value (source)' line per known fact, sorted by name."""
+        return [
+            f"{name}: {fact.value} ({fact.source})"
+            for name, fact in sorted(self._facts.items())
+            if fact.value is not None
+        ]

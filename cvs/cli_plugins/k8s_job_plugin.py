@@ -7,12 +7,14 @@ from .list_plugin import ListPlugin
 from cvs.core.feature.status import enabled_switches
 from cvs.k8s import spec as k8s_spec
 from cvs.k8s import suites
-from cvs.k8s.facts import NIC_RESOURCE, QUEUE, ClusterFacts
+from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.facts import NIC_RESOURCE, QUEUE, TOLERATIONS, ClusterFacts
+from cvs.k8s.kubectl import Kubectl
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.lib.utils_lib import _resolve_placeholders_in_dict
 
-_ERRORS = (k8s_spec.SpecError, suites.UnsupportedSuite, ManifestError)
+_ERRORS = (k8s_spec.SpecError, suites.UnsupportedSuite, ManifestError, DiscoveryError)
 
 
 def _cli_version():
@@ -81,6 +83,7 @@ class K8sJobPlugin(SubcommandPlugin):
             "--nic-count", type=int, default=1, help="Units of --nic-resource per pod (default 1, for a shared plugin)"
         )
         gen.add_argument("--queue", help="Kueue LocalQueue for the Job")
+        gen.add_argument("--kubeconfig", help="kubeconfig for the cluster reads (default: $KUBECONFIG, ~/.kube/config)")
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
         gen.add_argument("--node-selector", action="append", default=[], help="key=value; repeat for more labels")
@@ -141,6 +144,10 @@ Kubernetes Commands:
             facts.set(NIC_RESOURCE, args.nic_resource, "--nic-resource")
         if args.queue:
             facts.set(QUEUE, args.queue, "--queue")
+        if args.toleration:
+            facts.set(TOLERATIONS, ", ".join(args.toleration), "--toleration")
+        for warning in discover(Kubectl(args.kubeconfig), run_spec, facts):
+            print(f"Warning: {warning}", file=sys.stderr)
         objects = build_manifest(run_spec, facts, names, cli_version)
         tag = k8s_spec.image_tag(run_spec.image)
         if tag and tag != cli_version:
