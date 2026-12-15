@@ -8,7 +8,7 @@ Run AMD Node Check (ANC) CPU and GPU diagnostic tests
 
 AMD Node Check (ANC) runs CPU and GPU diagnostic groups on every node in the cluster (the CPU groups include the DIMM/UMC groups), plus individual ANC items. CVS installs ANC when needed, invokes each group as ``sudo ./anc.py -g <group>`` (and each individual item as ``sudo ./anc.py -i <item>``), and collects logs and HTML reports.
 
-ANC requires **root**. The runner must have passwordless SSH and passwordless ``sudo`` on every target node. Without passwordless ``sudo``, group runs and log collection fail.
+ANC requires root. The runner must have passwordless SSH and passwordless ``sudo`` on every target node. Without passwordless ``sudo``, group runs and log collection fail.
 
 .. _anc-set-up-config:
 
@@ -26,7 +26,7 @@ Set up config
    - ``anc_release_url`` — URL of the ANC release archive to download and install. Set it only when ANC must be installed (absent on a node, or below ``anc_version`` with a URL new enough to upgrade); leave blank when ANC is preinstalled.
    - ``anc_version`` — optional minimum ANC version. When set, a node below it is upgraded only if ``anc_release_url`` can satisfy it; otherwise the ``anc_installation`` suite fails, while the group/item suites proceed with the installed version.
 
-3. Optionally set ``ANC_INSTALL_PATH`` for relocatable **tar** installs; each suite also probes this path for an existing install. Deb and rpm packages ignore this key and always install under ``/opt/amdtools``.
+3. Optionally set ``ANC_INSTALL_PATH`` for relocatable ``tar`` installs; each suite also probes this path for an existing install. Deb and rpm packages ignore this key and always install under ``/opt/amdtools``.
 
 4. When ROCm is not installed at ``/opt/rocm``, set ``ROCM_PATH`` in the cluster file ``env_vars`` so ANC resolves its ROCm libraries and tools. If a spawned tool still reports it cannot open a ROCm library (for example ``librocblas.so.5: cannot open shared object file``), add that ROCm ``lib`` directory to ``LD_LIBRARY_PATH`` in ``env_vars`` as well.
 
@@ -41,7 +41,7 @@ Set up config
 
    ANC runs under ``sudo``, which discards the exported values, so the ANC suites forward these names into the ANC process:
 
-   - ``PATH``, ``LD_LIBRARY_PATH``, and ``PYTHONPATH`` keep the value root already had and have only the entries you configured appended, so the sudoers ``secure_path`` stays in front and the rest of your login search path is not handed to a root process. Because of that, an entry written as a prepend (``/opt/tools/bin:$PATH``) still lands **after** root's entries here; it cannot override them. Every other name replaces its value, and a blank value is not forwarded.
+   - ``PATH``, ``LD_LIBRARY_PATH``, and ``PYTHONPATH`` keep the value root already had and have only the entries you configured appended, so the sudoers ``secure_path`` stays in front and the rest of your login search path is not handed to a root process. Because of that, an entry written as a prepend (``/opt/tools/bin:$PATH``) still lands after root's entries here; it cannot override them. Every other name replaces its value, and a blank value is not forwarded.
    - The run also invokes ``sudo printenv`` (to read root's own search path) and ``sudo env ... ./anc.py``, so a sudoers rule that permits only ``anc.py`` is not enough once ``env_vars`` is set. Permit ``env`` and ``printenv`` as well. If they are not permitted, CVS logs a warning and runs ANC without forwarding, exactly as it did before ``env_vars`` was set. If ``printenv`` is denied, CVS logs a warning and leaves ``PATH`` alone rather than narrowing root's, so the configured ``PATH`` entries do not take effect.
 
    See :doc:`/reference/cluster/cluster-file` for the field itself.
@@ -186,11 +186,11 @@ See :doc:`/how-to/run-on-managed-compute` for guidance on running ANC on managed
 Pass and fail
 =============
 
-A node passes only when ANC started (a ``Log directory`` line is present), ``console.log`` was collected, and the **final** return-code line in ``console.log`` is ``ANC_SUCCESS [0]``. Failures on multiple nodes are aggregated into a single test failure.
+A node passes only when ANC started (a ``Log directory`` line is present), ``console.log`` was collected, and the final return-code line in ``console.log`` is ``ANC_SUCCESS [0]``. Failures on multiple nodes are aggregated into a single test failure.
 
 Logs land under ``<run_dir>/anc_logs/<ip>_<hostname>/<test_name>/<timestamp>/``.
 ``cvs run`` also writes the pytest HTML report and text log described in :ref:`pytest-html-report-and-bundle`.
 
 
 .. |cvs-lib-anc-lib-py| replace:: ``cvs/lib/anc_lib.py``
-.. _cvs-lib-anc-lib-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/anc_lib.py
+.. _cvs-lib-anc-lib-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/anc_lib.py

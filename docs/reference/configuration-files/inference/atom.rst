@@ -547,7 +547,7 @@ Related resources
 
 
 .. |cvs-input-config-file-inference-atom| replace:: ``cvs/input/config_file/inference/atom/``
-.. _cvs-input-config-file-inference-atom: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/inference/atom/
+.. _cvs-input-config-file-inference-atom: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/inference/atom/
 
 .. |cvs-input-cluster-file-atom-cluster-json| replace:: ``cvs/input/cluster_file/atom_cluster.json``
-.. _cvs-input-cluster-file-atom-cluster-json: https://github.com/ROCm/cvs/blob/main/cvs/input/cluster_file/atom_cluster.json
+.. _cvs-input-cluster-file-atom-cluster-json: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/input/cluster_file/atom_cluster.json

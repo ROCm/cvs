@@ -100,7 +100,7 @@ To configure:
 pfc_priority_bitmap
 ~~~~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos pfc``
+Command: ``nicctl show qos pfc``
 
 A bitmask indicating which priorities have no-drop (lossless) behavior
 enabled. Bit N set means priority N is no-drop. For example, ``0x8`` = binary
@@ -121,7 +121,7 @@ qos block
 classification_type
 ~~~~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos``
+Command: ``nicctl show qos``
 
 Whether incoming packets are classified by their DSCP field (``dscp``) or
 their 802.1p PCP field (``pcp``). Backend AI networks use DSCP classification.
@@ -138,7 +138,7 @@ To configure:
 dscp_to_priority
 ~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos dscp-to-priority``
+Command: ``nicctl show qos dscp-to-priority``
 
 A list of DSCP-to-priority mapping entries. Each entry specifies a DSCP value
 and the priority queue it maps to. These mappings determine how incoming packets
@@ -159,7 +159,7 @@ To configure:
 cts_dscp / cts_prio
 ~~~~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos``
+Command: ``nicctl show qos``
 
 DSCP value and priority queue for CTS (Credit-to-Send) traffic. CTS is the
 RCCL control path used to manage send credits between communicating nodes.
@@ -167,7 +167,7 @@ RCCL control path used to manage send credits between communicating nodes.
 data_dscp / data_prio
 ~~~~~~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos``
+Command: ``nicctl show qos``
 
 DSCP value and priority queue for general RDMA data traffic. Used to classify
 non-RoCE RDMA transfers.
@@ -175,14 +175,14 @@ non-RoCE RDMA transfers.
 default_prio
 ~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos``
+Command: ``nicctl show qos``
 
 The default priority queue for packets that do not match any DSCP mapping.
 
 cnp_dscp / cnp_prio
 ~~~~~~~~~~~~~~~~~~~
 
-**Command:** ``nicctl show qos``
+Command: ``nicctl show qos``
 
 DSCP value and priority queue for CNP (Congestion Notification Packets). CNP
 packets must be delivered with strict priority to ensure congestion signals

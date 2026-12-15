@@ -30,7 +30,7 @@ The following prerequisites are required.
 - SSH access to cluster nodes (direct or through a jump host)
 - ``amd-smi`` on GPU nodes (AMD MI300/MI325); RDMA tools optional for network views
 
-Docker Compose also starts a **Redis** sidecar for metric snapshots and events (no separate Redis install on the host).
+Docker Compose also starts a Redis sidecar for metric snapshots and events (no separate Redis install on the host).
 
 Quick start (Docker)
 ====================
@@ -62,7 +62,7 @@ Complete the following steps to deploy and open the dashboard.
 
      docker compose up -d --build
 
-4. Open the dashboard at ``http://<monitor-host>:8005`` (host port **8005** maps to the app inside the container on port 8001).
+4. Open the dashboard at ``http://<monitor-host>:8005`` (host port 8005 maps to the app inside the container on port 8001).
 
 5. (Optional) Change settings without rebuilding: open the **Configuration** tab, upload SSH keys if needed, edit nodes or jump-host settings, then **Save Configuration and Start Monitoring**.
 
@@ -95,16 +95,16 @@ Other deployment options
 
 .. note:: 
   
-  You should use ``docker-compose`` and port **8005** on the host — some older examples in that file reference port 8001 on the host.
+  You should use ``docker-compose`` and port 8005 on the host — some older examples in that file reference port 8001 on the host.
 
 To monitor with Prometheus and Grafana using exporters installed on nodes, see :doc:`/how-to/monitor/live-dashboards/exporters`.
 
 
 .. |cvs-monitors-cluster-mon| replace:: ``cvs/monitors/cluster-mon/``
-.. _cvs-monitors-cluster-mon: https://github.com/ROCm/cvs/tree/main/cvs/monitors/cluster-mon/
+.. _cvs-monitors-cluster-mon: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/monitors/cluster-mon/
 
 .. |cvs-monitors-cluster-mon-readme| replace:: ``cvs/monitors/cluster-mon/README.md``
-.. _cvs-monitors-cluster-mon-readme: https://github.com/ROCm/cvs/blob/main/cvs/monitors/cluster-mon/README.md
+.. _cvs-monitors-cluster-mon-readme: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/monitors/cluster-mon/README.md
 
 .. |cvs-monitors-cluster-mon-deployment| replace:: ``cvs/monitors/cluster-mon/DEPLOYMENT.md``
-.. _cvs-monitors-cluster-mon-deployment: https://github.com/ROCm/cvs/blob/main/cvs/monitors/cluster-mon/DEPLOYMENT.md
+.. _cvs-monitors-cluster-mon-deployment: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/monitors/cluster-mon/DEPLOYMENT.md

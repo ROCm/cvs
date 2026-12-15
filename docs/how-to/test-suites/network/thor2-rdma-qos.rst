@@ -100,7 +100,7 @@ auto-detect. See :ref:`thor2-nic-indices` above for how to find these values.
 prio_map
 --------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``PRIO_MAP`` line
+Command: ``niccli -i <idx> qos --ets --show`` → ``PRIO_MAP`` line
 
 Maps each 802.1p user priority (0–7) to a traffic class (TC). The format is a
 space-separated list of ``priority:tc`` pairs.
@@ -116,7 +116,7 @@ This means:
 tc_bandwidth
 ------------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``TC Bandwidth`` line
+Command: ``niccli -i <idx> qos --ets --show`` → ``TC Bandwidth`` line
 
 The minimum bandwidth guarantee for each TC as a percentage, allocated by ETS.
 The format is a space-separated list in TC order (TC0 TC1 TC2 ...).
@@ -130,7 +130,7 @@ drains ahead of other traffic regardless of bandwidth allocation.
 tsa_map
 -------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``TSA_MAP`` line
+Command: ``niccli -i <idx> qos --ets --show`` → ``TSA_MAP`` line
 
 The scheduling algorithm for each TC. The format is a space-separated list of
 ``tc:algorithm`` pairs.
@@ -146,7 +146,7 @@ Default: ``0:ets 1:ets 2:strict``
 pfc_enabled
 -----------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``PFC enabled`` line
+Command: ``niccli -i <idx> qos --ets --show`` → ``PFC enabled`` line
 
 A decimal bitmask of priorities that have PFC enabled. Each bit position
 corresponds to a priority (bit 0 = priority 0, bit 3 = priority 3, etc.).
@@ -161,7 +161,7 @@ must match on both the NIC and the switch port.
 app_tlv
 -------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``APP TLV`` section
+Command: ``niccli -i <idx> qos --ets --show`` → ``APP TLV`` section
 
 Application TLV entries advertised via LLDP DCBX. These tell the connected switch
 which DSCP values or UDP ports map to which priority.
@@ -179,7 +179,7 @@ port number. Port 4791 is the standard RoCE v2 UDP port.
 tc_rate_limit
 -------------
 
-**Command:** ``niccli -i <idx> qos --ets --show`` → ``TC Rate Limit`` line
+Command: ``niccli -i <idx> qos --ets --show`` → ``TC Rate Limit`` line
 
 Maximum transmit rate for each TC as a percentage of link speed. ``100%`` means
 no rate limiting for that TC.
@@ -189,7 +189,7 @@ Default: ``100% 100% 100% 0% 0% 0% 0% 0%``
 dscp_roce
 ---------
 
-**Command:** ``niccli -i <idx> qos --dscp2prio``
+Command: ``niccli -i <idx> qos --dscp2prio``
 
 The DSCP-to-priority mapping entry for RoCE data traffic. This entry must be
 present in the dscp2prio table so that the NIC applies the correct priority to
@@ -203,7 +203,7 @@ DSCP 26 (CS3) is the standard DSCP value for RoCE data. Priority 3 maps to TC 1
 dscp_cnp
 --------
 
-**Command:** ``niccli -i <idx> qos --dscp2prio``
+Command: ``niccli -i <idx> qos --dscp2prio``
 
 The DSCP-to-priority mapping entry for CNP (Congestion Notification Packet) traffic.
 
@@ -215,7 +215,7 @@ DSCP 48 (CS6) is the standard DSCP value for CNP packets. Priority 7 maps to TC 
 pri3_tc1
 --------
 
-**Command:** ``niccli -i <idx> qos --listmap --pri2cos``
+Command: ``niccli -i <idx> qos --listmap --pri2cos``
 
 Verifies that priority 3 is mapped to TC 1 in the hardware queue assignment table.
 
@@ -227,7 +227,7 @@ priority-to-TC mapping is applied in the hardware, consistent with ``prio_map``.
 pri7_tc2
 --------
 
-**Command:** ``niccli -i <idx> qos --listmap --pri2cos``
+Command: ``niccli -i <idx> qos --listmap --pri2cos``
 
 Verifies that priority 7 is mapped to TC 2 in the hardware queue assignment table.
 
@@ -236,7 +236,7 @@ Default: ``7         2``
 bidi_optimization
 -----------------
 
-**Command:** ``niccli -i <idx> qos --listmap --pri2cos``
+Command: ``niccli -i <idx> qos --listmap --pri2cos``
 
 RoCE Bi-Directional Optimization improves throughput when both ends of a connection
 send simultaneously (bidirectional traffic). It is enabled or disabled via an NVM

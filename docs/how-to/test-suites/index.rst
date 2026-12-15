@@ -248,7 +248,7 @@ Test output examples
 
 .. include:: /_includes/test-results.rst
 
-Sample reports for each category are on that category's page, under **Test results**:
+Sample reports for each category are on that category's page, under "Test results":
 
 - :doc:`Burn-in and diagnostics </how-to/test-suites/burn-in-diag/index>` — pytest HTML report and Run Deck
 - :doc:`Network </how-to/test-suites/network/index>` — RCCL pytest HTML report, Run Deck, and interactive viewer

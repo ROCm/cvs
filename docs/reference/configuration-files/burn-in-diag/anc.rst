@@ -73,13 +73,13 @@ The following table describes each key in the ``anc`` configuration block.
    * - Key
      - Meaning
    * - ``inactivity_timeout``
-     - Per-group inactivity timeout in seconds (default ``900``). A group is aborted only after this many seconds with **no new ANC output**. There is no total wall-clock cap.
+     - Per-group inactivity timeout in seconds (default ``900``). A group is aborted only after this many seconds with no new ANC output. There is no total wall-clock cap.
    * - ``install_timeout``
      - Download and install inactivity timeout in seconds (default ``1800``), used only by ``anc_installation`` / the install pre-task. Not a total budget: a progress heartbeat keeps a slow download alive; a genuine stall still fails.
    * - ``anc_version``
-     - Optional minimum ANC version. When unset, each suite runs against whatever version is installed. When set, a node below it triggers an install **only if** ``anc_release_url`` can satisfy it (its version >= ``anc_version``); otherwise the ``anc_installation`` suite fails, while normal group/item suites log the shortfall and proceed with the installed version. A release candidate counts as its base release (``1.7.0-rc.1`` is treated as ``1.7.0``); the rc number is never compared. Validated (must be a dotted release like ``1.7.0``) only when it is compared.
+     - Optional minimum ANC version. When unset, each suite runs against whatever version is installed. When set, a node below it triggers an install only if ``anc_release_url`` can satisfy it (its version >= ``anc_version``); otherwise the ``anc_installation`` suite fails, while normal group/item suites log the shortfall and proceed with the installed version. A release candidate counts as its base release (``1.7.0-rc.1`` is treated as ``1.7.0``); the rc number is never compared. Validated (must be a dotted release like ``1.7.0``) only when it is compared.
    * - ``anc_release_url``
-     - **Optional** URL of the ANC release archive, used only when ANC must be installed (absent on a node, or below ``anc_version`` with a URL new enough to upgrade). Leave blank when ANC is preinstalled. Packaging is auto-detected from the filename: **legacy (≤1.4.x)** outer tarballs include a ``-deb-`` / ``-rpm-`` / ``-tar-`` token; **direct (1.5.0+)** URLs point at a ``.deb`` / ``.rpm`` / ``.tar.gz`` with no flavour token. Parsed and shell-safety-checked only on the install path.
+     - **Optional** URL of the ANC release archive, used only when ANC must be installed (absent on a node, or below ``anc_version`` with a URL new enough to upgrade). Leave blank when ANC is preinstalled. Packaging is auto-detected from the filename: **legacy (≤1.4.x)** outer tarballs include a ``-deb-`` / ``-rpm-`` / ``-tar-`` token; direct (1.5.0+) URLs point at a ``.deb`` / ``.rpm`` / ``.tar.gz`` with no flavour token. Parsed and shell-safety-checked only on the install path.
    * - ``ANC_INSTALL_PATH``
      - **Tar installs only:** relocatable prefix (entrypoint ``<prefix>/anc/anc.py``), also where each suite probes for an existing install when set. Deb/rpm packages ignore this key and install under ``/opt/amdtools``. Validated (shell-safe, non-root) when the prefix is resolved for use. Leave blank to keep the default ``/opt/amdtools``.
    * - ``print_all_to_console``
@@ -106,10 +106,10 @@ Related resources
 
 
 .. |cvs-lib-anc-lib-py| replace:: ``cvs/lib/anc_lib.py``
-.. _cvs-lib-anc-lib-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/anc_lib.py
+.. _cvs-lib-anc-lib-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/anc_lib.py
 
 .. |cvs-input-config-file-anc-anc-config-json| replace:: ``cvs/input/config_file/anc/anc_config.json``
-.. _cvs-input-config-file-anc-anc-config-json: https://github.com/ROCm/cvs/blob/main/cvs/input/config_file/anc/anc_config.json
+.. _cvs-input-config-file-anc-anc-config-json: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/input/config_file/anc/anc_config.json
 
 .. |cvs-tests-anc-readme| replace:: ``cvs/tests/anc/README.md``
-.. _cvs-tests-anc-readme: https://github.com/ROCm/cvs/blob/main/cvs/tests/anc/README.md
+.. _cvs-tests-anc-readme: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/tests/anc/README.md

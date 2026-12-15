@@ -104,11 +104,11 @@ This is a quick way to install CVS from source.
      cd cvs
      make install
 
-   This will automatically:
+   ``make install``:
 
-   - Build the source distribution.
-   - Create a virtual environment in ``.cvs_venv/``.
-   - Install CVS in the virtual environment.
+   - Builds the source distribution.
+   - Creates a virtual environment in ``.cvs_venv/``.
+   - Installs CVS in the virtual environment.
 
 2. Activate the virtual environment:
 
@@ -267,7 +267,7 @@ bind mount under ``/workspace/cvs_runs/`` (the image venv is not on the mount):
 
   docker run --rm --init --network host \
     --mount type=bind,src="$HOME/cvs_workspace",dst=/workspace \
-    --mount type=bind,src="$HOME/.ssh/id_ed25519",dst=/run/secrets/cvs_ssh_key,readonly \
+    --mount type=bind,src="$HOME/.ssh/id_rsa",dst=/run/secrets/cvs_ssh_key,readonly \
     cvs:local run <testSuiteName> \
       --cluster_file /workspace/cluster.json \
       --config_file /workspace/<path-to-config.json> \

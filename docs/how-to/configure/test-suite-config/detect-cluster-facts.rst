@@ -8,7 +8,7 @@ Detect node facts for test suite configs
 
 .. note::
 
-   ``cvs generate detected_config_json`` and ``cvs generate suite_config_json`` are **beta** commands. They are complete but not yet tested end to end, and their options, files, and output might change in a later CVS release. Use them at your own risk. ``cvs generate`` shows them only when ``CVS_BETA`` is set; see :doc:`/how-to/use-beta-features`.
+   ``cvs generate detected_config_json`` and ``cvs generate suite_config_json`` are beta commands. They are complete but not yet tested end to end, and their options, files, and output might change in a later CVS release. Use them at your own risk. ``cvs generate`` shows them only when ``CVS_BETA`` is set; see :doc:`/how-to/use-beta-features`.
 
 Many ``<changeme>`` fields in a test suite config are facts about your nodes: the OS and kernel, ROCm version, GPU count and firmware, backend NICs, RDMA devices, GID index, and socket interfaces. ``cvs generate detected_config_json`` reads these facts from one node and writes them to ``detected_config_inputs.json``, keyed by the config field each value fills. It only reads; it changes nothing on the node. ``cvs generate suite_config_json`` then writes the facts, and your own values, into one config.
 

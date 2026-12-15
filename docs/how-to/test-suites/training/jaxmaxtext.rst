@@ -191,7 +191,7 @@ sweep launches.
 Sweeps
 ======
 
-A **sweep** is one full training run. ``sweeps`` is a ``{key: overrides}`` map
+A sweep is one full training run. ``sweeps`` is a ``{key: overrides}`` map
 and ``runs`` selects which sweep keys to execute. The key is a parseable spec —
 ``BS=<batch>,PRECISION=<BF16|FP8>,SL=<seqlen>`` (e.g. ``BS=3,PRECISION=FP8,SL=8192``)
 — that CVS turns into ``maxtext_config`` overrides (``per_device_batch_size`` /
