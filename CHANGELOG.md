@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `rccl_acceptance` suite runs the AMD Instinct System Acceptance guide's multi-node RCCL test: the guide's collectives on every cluster node, in cycles, for the guide's duration. It needs a config with `"profile": "acceptance"` (`rccl/rccl_acceptance_config.json`), which fixes the guide's values and fails on a config that changes them. `ib_perf_bw_test` takes the same profile in `ibperf/ibperf_acceptance_config.json`, running the guide's five OFED tests over its three paths with its bars, for the guide's time per test.
 - Preflight `connectivity_check.ifoe.aifm_mode` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
 - Platform `version_compatibility_check` compares component versions across nodes (drift), against a version matrix, and against expected values, and reports each check separately in the page, the terminal summary and the Run Deck. Drift always runs; set `version.version_matrix_file` and `version.expected_values_file` to turn on the other two, using the templates in `input/config_file/version_matrix/`.
+- ANC suites append the options in the new `anc.extra_args` config field to every `anc.py` call; see the ANC configuration reference.
+- ANC installation expands `${AMDTOOLS_PATH}`, `${ROCM_PATH}` and other variables in content `exe_path` entries before checking them, instead of reporting directories that exist as missing.
 
 ### Changed
 
