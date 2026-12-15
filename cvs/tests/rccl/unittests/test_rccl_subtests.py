@@ -97,6 +97,14 @@ class TestRcclSubtests(unittest.TestCase):
                 module.test_rccl_perf(*args, request, fake)
         return request, fake, from_config, verdict_store
 
+    def test_disable_firewall_defers_to_the_config_gate(self):
+        for module in (rccl_perf, rccl_regression):
+            with self.subTest(module=module.__name__):
+                orch, config = MagicMock(), {'cvs_params': {}}
+                with patch.object(module.rccl_lib, 'disable_firewall') as disable_firewall:
+                    module.test_disable_firewall(orch, config)
+                disable_firewall.assert_called_once_with(orch, config)
+
     def test_perf_reports_job_verdicts(self):
         request, fake, _, verdict_store = self._run_perf(rccl_perf)
         self.assertEqual(len(fake.calls), 2)

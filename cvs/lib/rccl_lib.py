@@ -13,6 +13,7 @@ import posixpath
 import re
 import shlex
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import quote
@@ -409,6 +410,52 @@ def configured_collectives(config):
     if test_params_collective is not None:
         return test_params_collective
     return config.get('rccl_collective', DEFAULT_COLLECTIVES)
+
+
+def firewall_disable_enabled(config_dict):
+    """True only for boolean true or the string "True" (any case) in cvs_params.disable_firewall."""
+    value = config_dict.get('cvs_params', {}).get('disable_firewall', False)
+    return value is True or (isinstance(value, str) and value.lower() == 'true')
+
+
+UFW_ACTIVE_RE = re.compile(r'\bactive\b', re.I)
+
+
+def _ufw_active_nodes(orch):
+    # systemctl is-active needs no root. "inactive" does not match: the word boundary fails inside it.
+    out_dict = orch.all.exec('systemctl is-active ufw')
+    return [node for node, output in out_dict.items() if UFW_ACTIVE_RE.search(output or '')]
+
+
+def disable_firewall(orch, config_dict):
+    """Stop ufw on every node when cvs_params.disable_firewall is "True"; otherwise leave it running.
+
+    With the flag off, a node where ufw is active is logged as a warning. That check does not need
+    sudo. Stopping ufw needs passwordless sudo on every node and is skipped with a warning when any
+    node lacks it. Calls fail_test for each node where ufw is still running afterwards.
+    """
+    if not firewall_disable_enabled(config_dict):
+        active_nodes = _ufw_active_nodes(orch)
+        if active_nodes:
+            log.warning(
+                'ufw is active and CVS left it running on nodes %s; if MPI or NCCL cannot connect between nodes, '
+                'set rccl.cvs_params.disable_firewall to "True" or allow the cluster subnet in ufw',
+                active_nodes,
+            )
+        return
+    sudo_status = get_passwordless_sudo_status(orch.all)
+    no_sudo_nodes = [node for node in orch.hosts if not sudo_status.get(node, False)]
+    if no_sudo_nodes:
+        log.warning(
+            "Skipping firewall disable check because passwordless sudo is unavailable on nodes: %s", no_sudo_nodes
+        )
+        return
+    orch.all.exec('sudo service ufw stop')
+    time.sleep(2)
+    out_dict = orch.all.exec('sudo service ufw status')
+    for node in out_dict.keys():
+        if not re.search('inactive|dead|stopped|disabled|not be found|unrecognized service', out_dict[node], re.I):
+            fail_test(f'Service ufw not disabled properly on node {node}')
 
 
 _MPIRUN_HOSTFILE_PREFIX = 'rccl_hosts_file_'
