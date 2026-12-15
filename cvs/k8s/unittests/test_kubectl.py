@@ -45,6 +45,12 @@ class TestKubectl(unittest.TestCase):
         with self.assertRaisesRegex(KubectlError, "cannot run kubectl"):
             Kubectl().server_version()
 
+    def test_dry_run_sends_a_list_on_stdin(self, run):
+        run.return_value = _done("pod/x created (server dry run)")
+        Kubectl().dry_run_create([{"kind": "Pod"}])
+        self.assertEqual(run.call_args[0][0][2:], ["create", "--dry-run=server", "-o", "name", "-f", "-"])
+        self.assertEqual(json.loads(run.call_args[1]["input"])["items"], [{"kind": "Pod"}])
+
     def test_server_version(self, run):
         run.return_value = _done(json.dumps({"serverVersion": {"major": "1", "minor": "33+"}}))
         self.assertEqual(Kubectl().server_version(), (1, 33))

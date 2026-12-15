@@ -149,3 +149,32 @@ def _read_queue(kubectl, spec, facts):
         )
     if names:
         facts.set(QUEUE, names[0], "the namespace's only LocalQueue")
+
+
+def check_run(kubectl, spec, objects):
+    """Before anything is applied: pvc claims exist, and the cluster admits the objects and the run's pod."""
+    for flag, volume in (("--workspace", spec.workspace), ("--data", spec.data)):
+        if volume and volume.kind == "pvc":
+            _check_claim(kubectl, spec, flag, volume.value)
+    job = objects[-1]
+    template = job["spec"]["template"]
+    metadata = dict(template["metadata"], name=f"{job['metadata']['name']}-0", namespace=job["metadata"]["namespace"])
+    # A Job dry run admits pods that pod admission later refuses, so the template is also tried as a Pod.
+    pod = {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": template["spec"]}
+    try:
+        kubectl.dry_run_create(objects + [pod])
+    except KubectlError as exc:
+        reason = "\n".join(line for line in exc.detail.splitlines() if not line.startswith("Warning:"))
+        raise DiscoveryError(f"the cluster refuses the run: {reason}") from None
+
+
+def _check_claim(kubectl, spec, flag, claim):
+    try:
+        pvc = kubectl.get("persistentvolumeclaim", claim, namespace=spec.namespace)
+    except KubectlError as exc:
+        raise DiscoveryError(f"{flag} pvc={claim}: {exc.detail}") from None
+    modes = pvc.get("status", {}).get("accessModes") or pvc["spec"].get("accessModes", [])
+    if spec.nodes > 1 and "ReadWriteMany" not in modes:
+        raise DiscoveryError(
+            f"{flag} pvc={claim} is {', '.join(modes)}; every pod mounts it, so it must be ReadWriteMany"
+        )

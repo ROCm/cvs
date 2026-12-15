@@ -35,6 +35,7 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.addCleanup(version.stop)
         self.allowed = mock.patch.object(SuiteMetadata, "allowed", return_value=True).start()
         self.discover = mock.patch("cvs.cli_plugins.k8s_job_plugin.discover", return_value=[]).start()
+        self.check_run = mock.patch("cvs.cli_plugins.k8s_job_plugin.check_run").start()
         self.addCleanup(mock.patch.stopall)
 
     def _write_config(self, config):
@@ -114,6 +115,14 @@ class TestK8sJobGenerate(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             self._run()
         self.assertEqual(cm.exception.code, 2)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_refused_dry_run_writes_nothing(self):
+        self.check_run.side_effect = DiscoveryError("the cluster refuses the run: forbidden")
+        with self.assertRaises(SystemExit) as cm:
+            self._run()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.check_run.call_args[0][2][-1]["kind"], "Job")
         self.assertFalse(os.path.exists(self.output))
 
     def test_suite_must_be_enabled_on_kubernetes(self):
