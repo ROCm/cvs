@@ -15,6 +15,20 @@ from cvs.lib.utils.remote_timeout import REMOTE_TIMEOUT_MARGIN, bound_remote_com
 # so this does not use os.path (Windows normpath rewrites /opt to \opt).
 _COMPANION_KEYS = ('TXB_PATH', 'MINIHPL_PATH', 'MEMROCKER_PATH', 'FIREXS_PATH', 'AFIDSAG_PATH')
 
+# Prefer the newest core-X.Y whose lib/ has an existing libamdhip64.so.7 (FireXS2's
+# soname), then any existing libamdhip64.so*, using [ -f ] so empty lib/ dirs, broken
+# symlinks, or a side-by-side ROCm 10 install do not shadow a working ROCm 7 tree;
+# preserve an inherited ROCM_PATH if already set.
+_ROCM_PATH_PROBE_LINES = (
+    'ROCM_PATH="${ROCM_PATH:-$('
+    ' for _p in /opt/rocm/core-*/lib/libamdhip64.so.7; do [ -f "$_p" ] && printf "%s\n" "$_p"; done'
+    ' | sort -V | tail -1 | xargs -r dirname | xargs -r dirname )}"',
+    'ROCM_PATH="${ROCM_PATH:-$('
+    ' for _p in /opt/rocm/core-*/lib/libamdhip64.so*; do [ -f "$_p" ] && printf "%s\n" "$_p"; done'
+    ' | sort -V | tail -1 | xargs -r dirname | xargs -r dirname )}"',
+    'export ROCM_PATH="${ROCM_PATH:-/opt/rocm}"',
+)
+
 
 def rootless_install(orchestrator_type, sudo_prefix):
     """True when ./install must use -o.
@@ -81,13 +95,42 @@ def agfhc_command(sudo_prefix, path, args, env=None, timeout=None):
     With ``timeout`` the node kills agfhc and its tools shortly before that many seconds.
     The bound runs inside the sudo shell so it can signal the root-owned tools; the
     transport timeout alone only stops CVS waiting and leaves agfhc running.
+
+    ROCM_PATH is exported because the sudo environment does not carry the caller's
+    path and FireXS2 links against libamdhip64.so.7, which is missing from ldconfig
+    on split /opt/rocm/core-* layouts. When agfhc.env.ROCM_PATH is set, it is
+    exported and its lib/ is appended to LD_LIBRARY_PATH unconditionally. When
+    unset, an inherited ROCM_PATH is preserved or the node probes /opt/rocm/core-*
+    for libamdhip64.so.7 (falling back to libamdhip64.so*, then /opt/rocm), and
+    $ROCM_PATH/lib is appended to LD_LIBRARY_PATH only when ldconfig does not
+    already resolve libamdhip64.so.7, leaving system-linked ROCm nodes unchanged.
     """
     tool = f'{path.rstrip("/")}/agfhc'
     resolved = resolve_agfhc_env(path, env)
     firexs = resolved['FIREXS_PATH'].rstrip('/')
     lines = [f'export {key}={shlex.quote(resolved[key])}' for key in _COMPANION_KEYS]
+    rocm = ((env or {}).get('ROCM_PATH') or '').rstrip('/')
     lines.append(f'export FIREXS2_APP_PATH={shlex.quote(firexs + "/usr/lib/firexs2")}')
-    lines.append('export LD_LIBRARY_PATH=' + shlex.quote(firexs + '/usr/lib') + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}')
+    # Base LD_LIBRARY_PATH: shlex.quote protects firexs literally and unquoted
+    # ${LD_LIBRARY_PATH:+...} keeps any inherited path ahead of any ROCM_PATH/lib.
+    base_ld = 'export LD_LIBRARY_PATH=' + shlex.quote(f'{firexs}/usr/lib') + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}'
+    if rocm:
+        lines.append(f'export ROCM_PATH={shlex.quote(rocm)}')
+        lines.append('printf "AGFHC ROCM_PATH=%s (override with agfhc.env.ROCM_PATH)\\n" "$ROCM_PATH" >&2')
+        lines.append(base_ld + '":$ROCM_PATH/lib"')
+    else:
+        lines.extend(_ROCM_PATH_PROBE_LINES)
+        lines.append(base_ld)
+        lines.append(
+            'if PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q "libamdhip64\\.so\\.7"; then '
+            'printf "AGFHC ROCM_PATH=%s (libamdhip64.so.7 in ldconfig; LD_LIBRARY_PATH unchanged; '
+            'override with agfhc.env.ROCM_PATH)\\n" "$ROCM_PATH" >&2; '
+            'else '
+            'export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$ROCM_PATH/lib"; '
+            'printf "AGFHC ROCM_PATH=%s (appended %s/lib to LD_LIBRARY_PATH; '
+            'override with agfhc.env.ROCM_PATH)\\n" "$ROCM_PATH" "$ROCM_PATH" >&2; '
+            'fi'
+        )
     launch = f'exec {shlex.quote(tool)} {args}'
     if timeout is not None:
         launch = bound_remote_command(launch, timeout, REMOTE_TIMEOUT_MARKER)
