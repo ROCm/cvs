@@ -6,6 +6,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 
 def _load_validator():
@@ -104,3 +105,36 @@ class TestValidateExePaths(unittest.TestCase):
             code, output = _run(tmp)
         self.assertEqual(code, 2)
         self.assertEqual(output, [f"ERROR: No exe directories found under {tmp}"])
+
+
+class TestExpandExePath(unittest.TestCase):
+    def test_variables_default_to_the_install_prefix_and_rocm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            content = os.path.join(tmp, "anc", "content")
+            self.assertEqual(
+                VALIDATOR.expand_exe_path("${AMDTOOLS_PATH}/rvs/bin", content, env={}), os.path.join(tmp, "rvs", "bin")
+            )
+        self.assertEqual(VALIDATOR.expand_exe_path("${ROCM_PATH}/bin", "/c", env={}), "/opt/rocm/bin")
+
+    def test_environment_overrides_rocm_path_only(self):
+        self.assertEqual(VALIDATOR.expand_exe_path("$ROCM_PATH/bin", "/c", env={"ROCM_PATH": "/x"}), "/x/bin")
+        self.assertEqual(
+            VALIDATOR.expand_exe_path("$AMDTOOLS_PATH/rvs", "/p/anc/content", env={"AMDTOOLS_PATH": "/opt/amdtools"}),
+            "/p/rvs",
+        )
+
+    def test_unset_variable_is_left_in_place(self):
+        self.assertEqual(VALIDATOR.expand_exe_path("${UNSET_TOOL_VAR}/bin", "/c", env={}), "${UNSET_TOOL_VAR}/bin")
+
+    def test_list_entries_expand_before_the_directory_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present = os.path.join(tmp, "rvs", "bin")
+            os.makedirs(present)
+            content = os.path.join(tmp, "anc", "content")
+            _write_yaml(content, "rvs", "rvs.yml", ["${UNSET_TOOL_VAR}/bin", "${AMDTOOLS_PATH}/rvs/bin"])
+            _write_yaml(content, "rvs", "rocm.yml", "${UNSET_TOOL_VAR}/bin")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                code, output = _run(content)
+        self.assertEqual(code, 1)
+        self.assertEqual(_lines(output, "OK:"), [f"OK: {present} (from rvs.yml)"])
+        self.assertEqual(_lines(output, "MISSING:"), ["MISSING: ${UNSET_TOOL_VAR}/bin (from rocm.yml)"])
