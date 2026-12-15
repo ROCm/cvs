@@ -38,6 +38,15 @@ class TestAmdHostRule(unittest.TestCase):
         ):
             self.assertNotIn("internal-amd-host", _rules(url), url)
 
+    def test_k8s_label_prefix_allowed(self):
+        for line in (
+            'RUN_LABEL = "cvs.amd.com/run"',
+            "    cvs.amd.com/cli-version: 0.4.0",
+            "kubectl delete job -n cvs -l cvs.amd.com/run=7f3a0b1c",
+        ):
+            self.assertNotIn("internal-amd-host", _rules(line), line)
+        self.assertIn("internal-amd-host", _rules("https://ci.cvs.amd.com/job/x"))
+
     def test_internal_amd_hosts_blocked(self):
         for url in (
             "https://chi-metrics-exp-mon.amd.com",

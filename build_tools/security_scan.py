@@ -43,6 +43,8 @@ PUBLIC_AMD_HOSTS = frozenset(
         "repo.amd.com",
         "stable.repo.amd.com",
         "nightly.repo.amd.com",
+        # Not a host: the Kubernetes label and annotation prefix of cvs k8s-job.
+        "cvs.amd.com",
     }
 )
 
