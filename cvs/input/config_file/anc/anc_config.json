@@ -22,6 +22,9 @@
         "_comment_print_all_to_console": "'True' echoes ANC group output to the console; 'False' suppresses it (install/version diagnostics still print).",
         "print_all_to_console": "True",
 
+        "_comment_extra_args": "OPTIONAL list of extra anc.py options appended to every group/item run, for example [\"--syssettings-skip\"]. See the ANC configuration reference. Default: none.",
+        "extra_args": [],
+
         "_comment_ADD_ANC_LOGS_TO_HTML_REPORTS": "'True' always bundles the collected ANC log tree into the pytest-html report zip. 'False' (default) bundles it only when the test fails, so passing runs stay lean while failures always carry their logs.",
         "ADD_ANC_LOGS_TO_HTML_REPORTS": "False"
     }
