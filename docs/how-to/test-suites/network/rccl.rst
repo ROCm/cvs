@@ -148,6 +148,8 @@ Run on bare metal or with the container backend
 
 Each ``cvs run`` writes its pytest HTML report and log as described in :ref:`pytest-html-report-and-bundle`. Pass ``--workspace <shared path>`` to choose where the run directory is created.
 
+``mpirun`` starts on the first ``node_dict`` host. To start it from a separate management host instead, see :ref:`cluster-file-mpi-launch-host`.
+
 .. _rccl-acceptance-sweep:
 
 Run the acceptance sweep

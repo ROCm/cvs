@@ -762,5 +762,67 @@ class TestBaremetalOrchestratorHttpTransport(unittest.TestCase):
         self.assertEqual(mock_pssh.call_args.kwargs["token_file"], self.token_file)
 
 
+class TestBaremetalMpiLaunchNode(unittest.TestCase):
+    """mpirun starts from head_node_dict.mgmt_ip; rank 0, results and probes stay on the first node."""
+
+    @staticmethod
+    def _config(mgmt_ip):
+        cfg = _make_orch_config()
+        cfg.head_node_dict = {"mgmt_ip": mgmt_ip} if mgmt_ip else {}
+        return cfg
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_launch_node_is_the_head_when_head_node_dict_names_a_fleet_node_or_nothing(self, mock_pssh):
+        for mgmt_ip in ("10.0.0.1", None):
+            with self.subTest(mgmt_ip=mgmt_ip):
+                mock_pssh.reset_mock()
+                orch = BaremetalOrchestrator(MagicMock(), self._config(mgmt_ip))
+                self.assertEqual(orch.mpi_launch_node, "10.0.0.1")
+                self.assertIs(orch.launch, orch.head)
+                self.assertEqual(mock_pssh.call_count, 2)
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_launch_node_outside_node_dict_gets_its_own_handle(self, mock_pssh):
+        mock_pssh.side_effect = lambda *args, **kwargs: MagicMock()
+        orch = BaremetalOrchestrator(MagicMock(), self._config("10.0.9.9"))
+        self.assertEqual(orch.mpi_launch_node, "10.0.9.9")
+        self.assertEqual(orch.head_node, "10.0.0.1")
+        self.assertEqual(mock_pssh.call_count, 3)
+        self.assertEqual(mock_pssh.call_args.args[1], ["10.0.9.9"])
+        self.assertIsNot(orch.launch, orch.head)
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_hostfile_mpirun_and_release_all_run_on_the_launch_node(self, mock_pssh):
+        mock_pssh.side_effect = lambda *args, **kwargs: MagicMock()
+        orch = BaremetalOrchestrator(MagicMock(), self._config("10.0.9.9"))
+        hostfile = "/tmp/mpi_hosts_abc"
+        orch.launch.exec.return_value = {"10.0.9.9": {"output": hostfile, "exit_code": 0}}
+
+        orch.distribute_using_mpi("hostname", ["10.0.0.1", "10.0.0.2"], 8, {}, "/opt/ompi")
+
+        commands = [call.args[0] for call in orch.launch.exec.call_args_list]
+        self.assertIn("mktemp", commands[0])
+        self.assertIn("10.0.0.1 slots=8", commands[0])
+        self.assertIn("mpirun", commands[1])
+        self.assertIn(hostfile, commands[1])
+        self.assertEqual(commands[2], f"rm -f -- {hostfile}")
+        orch.head.exec.assert_not_called()
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_close_destroys_a_separate_launch_handle_once(self, mock_pssh):
+        mock_pssh.side_effect = lambda *args, **kwargs: MagicMock()
+        orch = BaremetalOrchestrator(MagicMock(), self._config("10.0.9.9"))
+        orch.close()
+        for handle in (orch.head, orch.all, orch.launch):
+            handle.destroy_clients.assert_called_once_with()
+
+    @patch("cvs.core.orchestrators.baremetal.MultiProcessParallelHandle")
+    def test_close_destroys_the_shared_head_launch_handle_once(self, mock_pssh):
+        mock_pssh.side_effect = lambda *args, **kwargs: MagicMock()
+        orch = BaremetalOrchestrator(MagicMock(), self._config(None))
+        orch.close()
+        orch.head.destroy_clients.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

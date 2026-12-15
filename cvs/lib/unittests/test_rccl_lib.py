@@ -70,6 +70,9 @@ class _FakeOrch:
         self.ssh_port = ssh_port
         self.ssh_identity_file = ssh_identity_file
 
+    def exec_on_launch(self, *args, **kwargs):
+        return self.exec_on_head(*args, **kwargs)
+
 
 def _exec_ok(nodes):
     return {node: {'output': '', 'exit_code': 0} for node in nodes}
@@ -2316,6 +2319,45 @@ class TestRcclLib(unittest.TestCase):
         cmd = launcher.command('all_reduce_perf')
         self.assertIn('/opt/openmpi/bin/mpirun', cmd)
         self.assertNotIn('/opt/openmpi/bin/bin/mpirun', cmd)
+
+    def _launch_node_job(self, orch):
+        orch.head_node = 'n1'
+        orch.mpi_launch_node = 'cpu'
+        with patch('cvs.lib.rccl_lib.is_managed_compute', return_value=False):
+            return rccl_lib.RcclJob(
+                orch,
+                'all_reduce_perf',
+                '/dev/null',
+                {'mpi_pml': 'ob1'},
+                {},
+                {'cvs_exec_timeout': 60, 'rccl_result_file': '/shared/rccl.json'},
+                ['n1', 'n2'],
+                ['n1', 'n2'],
+            )
+
+    def test_rccl_job_runs_mpirun_from_the_launch_node_and_keeps_results_on_the_head(self):
+        job = self._launch_node_job(_FakeOrch())
+        self.assertEqual(job.head_node, 'n1')
+        self.assertEqual(job.launch_node, 'cpu')
+        self.assertEqual(job.launcher.launch_node, 'cpu')
+
+    def test_rccl_job_execute_reads_the_launch_node_result(self):
+        rccl_lib.globals.error_list = []
+        orch = _FakeOrch()
+        orch.exec_on_head.return_value = {'cpu': {'output': '# Avg bus bandwidth    : 1.8\n', 'exit_code': 0}}
+        job = self._launch_node_job(orch)
+        with patch.object(job, 'launch_command', return_value='mpirun x'):
+            self.assertIn('Avg bus bandwidth', job.execute('all_reduce_perf', 'unit'))
+
+    def test_mpirun_hostfile_is_created_and_removed_on_the_launch_node(self):
+        orch = self._mpirun_orch()
+        orch.exec_on_head.return_value = {'cpu': {'output': f'{HOSTFILE}\n', 'exit_code': 0}}
+        launcher = rccl_lib.MpiRun(self._openmpi(), orch, ['n1', 'n2'], ['v1', 'v2'], 16, 'cpu')
+        launcher.prepare()
+        self.assertEqual(launcher.hosts_file_path, HOSTFILE)
+        orch.exec_on_head.return_value = {'cpu': {'output': '', 'exit_code': 0}}
+        launcher.cleanup()
+        self.assertEqual(launcher.hosts_file_path, '')
 
     def test_require_spur_job_step_rejects_bare_allocation(self):
         env = {'SPUR_JOB_ID': '99', 'SLURM_JOB_ID': '99'}

@@ -154,7 +154,7 @@ The following table describes every key accepted at the top level of the cluster
      - Path to the SSH private key used for every host. The same ``{user-id}`` rule as ``username``. A leading ``~`` is expanded on the machine running CVS.
    * - ``head_node_dict.mgmt_ip``
      - (optional)
-     - Stored and schema-checked. The orchestrator does not SSH here. See "Which host is the head" below.
+     - The host that starts ``mpirun`` for bare-metal RCCL and other MPI runs. Defaults to the first ``node_dict`` key. It can be a host outside ``node_dict``. See "Which host is the head" below.
    * - ``env_vars``
      - ``{}``
      - Shell ``export`` prefix on host SSH commands, including ``cvs exec`` and the ``docker`` CLI calls CVS makes over SSH. This is the host shell. It is not passed as ``docker -e``. ``cvs scp`` does not read it. See ``container.env`` below. A name must be a valid environment variable name and a value must be a string; the name is interpolated into every remote command and cannot be quoted, so an invalid entry is skipped with a warning rather than exported. Suites that run their tool under ``sudo`` forward these into it separately — see :doc:`/how-to/test-suites/burn-in-diag/anc` for how ANC does it.
@@ -182,11 +182,25 @@ CVS uses three different hosts. Setting one does not change the others.
    * - Launch host
      - The machine where you run the ``cvs`` process. It can sit outside ``node_dict``. ``{user-id}`` and the default container name use this process's user. The SSH-key mount is ``/home/<that user>/.ssh`` on each cluster node, not the cluster ``username``.
    * - Orchestrator head
-     - The first ``node_dict`` key (or, when ``node_dict`` is a list, the first entry's ``mgmt_ip``). ``exec_on_head``, the MPI hostfile, and the sudo answer below all use this host.
-   * - ``head_node_dict.mgmt_ip``
-     - Optional field stored on the config. The orchestrator does not select its SSH head from it. Some suites overwrite it so it matches the host they already chose as the first ``node_dict`` key.
+     - The first ``node_dict`` key (or, when ``node_dict`` is a list, the first entry's ``mgmt_ip``). ``exec_on_head``, rank 0 and its result files, and the sudo answer below all use this host.
+   * - MPI launch host
+     - ``head_node_dict.mgmt_ip`` when it is set, otherwise the orchestrator head. Bare-metal RCCL and other MPI runs create the MPI hostfile and run ``mpirun`` here. Some suites overwrite ``head_node_dict.mgmt_ip`` so it matches the host they already chose as the first ``node_dict`` key. The container backend always launches from the orchestrator head.
 
-CVS's own privileged commands — the Docker CLI calls (``docker run``, ``exec``, ``rm``, ``ps``, ``load``, ``pull``, ``login``) and the MPI hostfile write — probe ``sudo -n true`` once per orchestrator. The cached answer is the orchestrator head's result, and CVS prefixes every later privileged command on every host with ``sudo -n `` or with nothing. If the nodes disagree, CVS logs a warning and still uses the head's answer. No cluster-file key controls this.
+CVS's own privileged commands — the Docker CLI calls (``docker run``, ``exec``, ``rm``, ``ps``, ``load``, ``pull``, ``login``) — probe ``sudo -n true`` once per orchestrator. The cached answer is the orchestrator head's result, and CVS prefixes every later privileged command on every host with ``sudo -n `` or with nothing. If the nodes disagree, CVS logs a warning and still uses the head's answer. No cluster-file key controls this.
+
+.. _cluster-file-mpi-launch-host:
+
+Start mpirun from a separate host
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``head_node_dict.mgmt_ip`` to a management host that is not in ``node_dict`` to start ``mpirun`` there and keep the GPU nodes as ranks only. Rank 0 still runs on the first ``node_dict`` key, so RCCL result files stay on that node. The launch host must have:
+
+- Open MPI installed at the configured ``mpi_dir``, the same version as on the nodes.
+- The cluster file's ``priv_key_file`` at the same absolute path. ``mpirun`` passes it to ``ssh -i``, so use an absolute path if that host's home directory differs from the one where you run CVS.
+- SSH access from it to every ``node_dict`` host.
+- ``mpi_params.mpi_oob_port`` set to an interface name or a subnet that exists on this host and on every rank. CVS passes that value to Open MPI on both. When the interface names differ, set it to a subnet that contains both addresses, such as ``192.168.0.0/24``.
+
+To stop ``mpirun`` from relaying SSH through the GPU nodes, add ``--mca plm_rsh_no_tree_spawn 1`` to ``mpi_params.mpi_extra_args``.
 
 Container block
 ===============

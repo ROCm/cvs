@@ -73,6 +73,14 @@ class BaremetalOrchestrator(Orchestrator):
         self.head = self._phandle([self.head_node])
         self.all = self._phandle(self.hosts)
 
+        # mpirun and its hostfile live on mpi_launch_node; head_node keeps rank 0, results and probes.
+        self.mpi_launch_node = self._resolve_mpi_launch_node(config)
+        self.launch = self.head if self.mpi_launch_node == self.head_node else self._phandle([self.mpi_launch_node])
+
+    def _resolve_mpi_launch_node(self, config):
+        """Return ``head_node_dict.mgmt_ip``, else the head node."""
+        return (config.get('head_node_dict') or {}).get('mgmt_ip') or self.head_node
+
     def _transport_kwargs(self):
         token_file = self.config.get('agent_token_file')
         node_dict = self.config.node_dict if isinstance(self.config.node_dict, dict) else {}
@@ -101,13 +109,15 @@ class BaremetalOrchestrator(Orchestrator):
         )
 
     def close(self):
-        """Destroy the two long-lived handles built in __init__.
+        """Destroy the long-lived handles built in __init__.
 
-        Subset handles are already destroyed at their call sites, but head/all live as
+        Subset handles are already destroyed at their call sites, but head/all/launch live as
         long as the orchestrator does -- a whole test module under the ``orch`` fixture --
         and each one holds either SSH sessions or an HTTP connection pool.
         """
-        for handle in (getattr(self, 'head', None), getattr(self, 'all', None)):
+        head = getattr(self, 'head', None)
+        launch = getattr(self, 'launch', None)
+        for handle in (head, getattr(self, 'all', None), None if launch is head else launch):
             if handle is None:
                 continue
             try:
@@ -240,6 +250,12 @@ class BaremetalOrchestrator(Orchestrator):
         """
         return self.head.exec(cmd, timeout=timeout, detailed=detailed, print_console=print_console)
 
+    def exec_on_launch(self, cmd, **kwargs):
+        """Execute command on the MPI launch node; takes the arguments of exec_on_head."""
+        if self.mpi_launch_node == self.head_node:
+            return self.exec_on_head(cmd, **kwargs)
+        return self.launch.exec(cmd, **kwargs)
+
     def upload_to_head(self, local_file, remote_file):
         """Upload a local file to the head node's host filesystem."""
         return self.head.upload_file(local_file, remote_file)
@@ -298,20 +314,20 @@ class BaremetalOrchestrator(Orchestrator):
             '(umask 077 && f=$(mktemp -p "${TMPDIR:-/tmp}" ' + _MPI_HOSTFILE_PREFIX + 'XXXXXXXXXX)'
             f' && printf %s {shlex.quote(host_file)} > "$f" && printf %s "$f")'
         )
-        result = self.exec_on_head(cmd, timeout=30, detailed=True)
+        result = self.exec_on_launch(cmd, timeout=30, detailed=True)
         failed = [
             host for host, res in (result or {}).items() if not isinstance(res, dict) or res.get('exit_code') != 0
         ]
         if not result or failed:
-            raise RuntimeError(f"Failed to create MPI hostfile on hosts: {failed or [self.head_node]}")
+            raise RuntimeError(f"Failed to create MPI hostfile on hosts: {failed or [self.mpi_launch_node]}")
 
-        head = result.get(self.head_node)
-        if head is None:
-            raise RuntimeError(f"Missing head node {self.head_node} in MPI hostfile result: {list(result)}")
+        launch = result.get(self.mpi_launch_node)
+        if launch is None:
+            raise RuntimeError(f"Missing launch node {self.mpi_launch_node} in MPI hostfile result: {list(result)}")
 
-        path = (head.get('output') or '').strip()
+        path = (launch.get('output') or '').strip()
         if '\n' in path or not posixpath.isabs(path) or not posixpath.basename(path).startswith(_MPI_HOSTFILE_PREFIX):
-            raise RuntimeError(f"MPI hostfile path from {self.head_node} failed validation: {path!r}")
+            raise RuntimeError(f"MPI hostfile path from {self.mpi_launch_node} failed validation: {path!r}")
         return path
 
     def release_mpi_hostfiles(self):
@@ -322,16 +338,16 @@ class BaremetalOrchestrator(Orchestrator):
         remaining = []
         for path in self._mpi_hostfiles:
             try:
-                result = self.exec_on_head(f'rm -f -- {shlex.quote(path)}', timeout=30, detailed=True)
+                result = self.exec_on_launch(f'rm -f -- {shlex.quote(path)}', timeout=30, detailed=True)
             except Exception as exc:
-                self.log.warning('Could not remove MPI hostfile %s on %s: %r', path, self.head_node, exc)
+                self.log.warning('Could not remove MPI hostfile %s on %s: %r', path, self.mpi_launch_node, exc)
                 remaining.append(path)
                 continue
             failed = [
                 host for host, res in (result or {}).items() if not isinstance(res, dict) or res.get('exit_code') != 0
             ]
             if not result or failed:
-                self.log.warning('Could not remove MPI hostfile %s on %s: %r', path, self.head_node, result)
+                self.log.warning('Could not remove MPI hostfile %s on %s: %r', path, self.mpi_launch_node, result)
                 remaining.append(path)
         self._mpi_hostfiles = remaining
         return not remaining
@@ -347,7 +363,7 @@ class BaremetalOrchestrator(Orchestrator):
         no_of_global_ranks=None,
     ):
         """
-        Build an MPI command with a private hostfile tracked on the head node.
+        Build an MPI command with a private hostfile tracked on the MPI launch node.
 
         distribute_using_mpi removes the hostfile. Direct callers should call
         release_mpi_hostfiles after running the command.
@@ -416,7 +432,7 @@ class BaremetalOrchestrator(Orchestrator):
             no_of_global_ranks: Total number of MPI ranks (optional, defaults to len(mpi_hosts) * ranks_per_host)
 
         Returns:
-            Execution results from head node
+            Execution results from the MPI launch node
         """
         try:
             full_mpi_cmd = self.build_mpi_cmd(
@@ -426,7 +442,7 @@ class BaremetalOrchestrator(Orchestrator):
             self.log.info("Launching MPI job")
             self.log.debug(f"MPI command: {redact_secrets(full_mpi_cmd)}")
 
-            return self.exec_on_head(full_mpi_cmd, timeout=500)
+            return self.exec_on_launch(full_mpi_cmd, timeout=500)
         finally:
             self.release_mpi_hostfiles()
 
