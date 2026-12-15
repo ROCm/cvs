@@ -3377,6 +3377,107 @@ class TestRcclLib(unittest.TestCase):
         self.assertEqual(job._reference_paths(['float']), ('rccl.results.scale_up.all_reduce_perf-float-16',))
 
 
+class TestDisableFirewall(unittest.TestCase):
+    def setUp(self):
+        self.orch = _FakeOrch()
+        self.orch.hosts = ['n0', 'n1']
+        self.orch.all.exec.return_value = {'n0': 'Status: inactive', 'n1': 'Status: inactive'}
+        self.addCleanup(patch.stopall)
+        patch.object(rccl_lib, 'get_passwordless_sudo_status', return_value={'n0': True, 'n1': True}).start()
+        patch.object(rccl_lib, 'time').start()
+        self.fail_test = patch.object(rccl_lib, 'fail_test').start()
+
+    @staticmethod
+    def _config(value=None):
+        return {'cvs_params': {} if value is None else {'disable_firewall': value}}
+
+    def test_enabled_only_for_a_true_value(self):
+        for value, expected in (
+            (None, False),
+            ('False', False),
+            ('', False),
+            ('True', True),
+            ('TRUE', True),
+            ('true', True),
+            (True, True),
+            ('not true', False),
+            ('untrue', False),
+            (' True', False),
+            ('[true]', False),
+            (['true'], False),
+            (1, False),
+            ('yes', False),
+        ):
+            with self.subTest(value=value):
+                self.assertIs(rccl_lib.firewall_disable_enabled(self._config(value)), expected)
+        self.assertIs(rccl_lib.firewall_disable_enabled({}), False)
+
+    def test_malformed_values_never_stop_ufw(self):
+        self.orch.all.exec.return_value = {'n0': 'Status: active', 'n1': 'Status: active'}
+        for value in ('not true', 'untrue', ' True', '[true]', ['true'], 1, 'yes'):
+            with self.subTest(value=value):
+                self.orch.all.exec.reset_mock()
+                rccl_lib.disable_firewall(self.orch, self._config(value))
+                self.assertNotIn('sudo service ufw stop', [call.args[0] for call in self.orch.all.exec.call_args_list])
+
+    def test_leaves_ufw_running_by_default(self):
+        for config in (self._config(), self._config('False'), {}):
+            with self.subTest(config=config):
+                self.orch.all.exec.reset_mock()
+                rccl_lib.disable_firewall(self.orch, config)
+                self.assertEqual(
+                    [call.args[0] for call in self.orch.all.exec.call_args_list], ['systemctl is-active ufw']
+                )
+        rccl_lib.get_passwordless_sudo_status.assert_not_called()
+        self.fail_test.assert_not_called()
+
+    def test_warns_when_ufw_is_active_and_left_running(self):
+        self.orch.all.exec.return_value = {'n0': 'active', 'n1': 'inactive'}
+        with patch.object(rccl_lib.log, 'warning') as warning:
+            rccl_lib.disable_firewall(self.orch, self._config())
+        warning.assert_called_once()
+        self.assertIn(['n0'], warning.call_args.args)
+        self.assertIn('disable_firewall', warning.call_args.args[0])
+        self.fail_test.assert_not_called()
+
+    def test_no_warning_when_ufw_is_inactive_or_missing(self):
+        self.orch.all.exec.return_value = {'n0': 'inactive', 'n1': 'unknown'}
+        with patch.object(rccl_lib.log, 'warning') as warning:
+            rccl_lib.disable_firewall(self.orch, self._config())
+        warning.assert_not_called()
+
+    def test_warns_about_active_ufw_without_passwordless_sudo(self):
+        rccl_lib.get_passwordless_sudo_status.return_value = {'n0': False, 'n1': False}
+        self.orch.all.exec.return_value = {'n0': 'active', 'n1': 'active'}
+        with patch.object(rccl_lib.log, 'warning') as warning:
+            rccl_lib.disable_firewall(self.orch, self._config())
+        self.assertEqual([call.args[0] for call in self.orch.all.exec.call_args_list], ['systemctl is-active ufw'])
+        rccl_lib.get_passwordless_sudo_status.assert_not_called()
+        warning.assert_called_once()
+        self.fail_test.assert_not_called()
+
+    def test_stops_ufw_then_checks_status_when_enabled(self):
+        rccl_lib.disable_firewall(self.orch, self._config('True'))
+        self.assertEqual(
+            [call.args[0] for call in self.orch.all.exec.call_args_list],
+            ['sudo service ufw stop', 'sudo service ufw status'],
+        )
+        self.fail_test.assert_not_called()
+
+    def test_fails_each_node_where_ufw_is_still_running(self):
+        self.orch.all.exec.return_value = {'n0': 'Status: inactive', 'n1': 'Status: active'}
+        rccl_lib.disable_firewall(self.orch, self._config('True'))
+        self.fail_test.assert_called_once_with('Service ufw not disabled properly on node n1')
+
+    def test_skips_without_passwordless_sudo_on_every_node(self):
+        rccl_lib.get_passwordless_sudo_status.return_value = {'n0': True}
+        with patch.object(rccl_lib.log, 'warning') as warning:
+            rccl_lib.disable_firewall(self.orch, self._config('True'))
+        self.assertEqual(warning.call_args.args[1], ['n1'])
+        self.orch.all.exec.assert_not_called()
+        self.fail_test.assert_not_called()
+
+
 class TestRcclTopology(unittest.TestCase):
     _AUDIT = {
         'run_perf': '/results/rccl_all_reduce_perf_topology_check.json',

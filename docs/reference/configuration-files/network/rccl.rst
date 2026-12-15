@@ -24,7 +24,7 @@ CVS provides the following RCCL suites:
    * - ``rccl_regression``
      - Regression suite with Cartesian product sweep using environment variable combinations from JSON configuration.
 
-All suites also collect host/network information and check firewall state before performance runs.
+All suites also collect host/network information before performance runs. ``rccl_perf``, ``rccl_regression`` and ``rccl_acceptance`` stop the ``ufw`` firewall on every node only when ``cvs_params.disable_firewall`` is ``"True"``.
 
 Run RCCL test commands
 ======================
@@ -215,6 +215,9 @@ Configuration parameters for RCCL suites:
    * - ``cluster_snapshot_debug``
      - ``"False"``
      - Enables before/after cluster metric snapshots around tests.
+   * - ``disable_firewall``
+     - ``"False"``
+     - Perf, regression and acceptance only. ``"True"`` runs ``sudo service ufw stop`` on every node before the performance tests and fails any node where ``ufw`` is still running. It needs passwordless sudo on every node and is skipped with a warning when a node lacks it. Left at ``"False"``, CVS does not change the firewall. It runs ``systemctl is-active ufw``, which needs no sudo, and logs a warning naming each node where ``ufw`` is active. Set it when ``ufw`` is active and blocks the MPI traffic between the nodes.
    * - ``report_ecc_delta``
      - ``"False"``
      - Capture ``amd-smi metric -g all --json`` before and after each RCCL test. After the test, logs one INFO table per node with UMC, SDMA, GFX, MMHUB, PCIE_BIF, HDP, and XGMI_WAFL counters (CE/UE/DE before, after, and Delta). Warns if any counter increases. Does not fail the test. Skipped without passwordless sudo. Independent of ``cluster_snapshot_debug``. Raw ``amd-smi`` JSON and capture one-liners are DEBUG.
