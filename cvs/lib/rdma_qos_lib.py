@@ -454,7 +454,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'errors': [err],
                 'sections': {
                     f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('ets', 'dscp', 'pri2cos', 'nvm')
+                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
                 },
             }
         elif indices == 'NONE':
@@ -465,7 +465,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'errors': [err],
                 'sections': {
                     f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('ets', 'dscp', 'pri2cos', 'nvm')
+                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
                 },
             }
         else:
@@ -486,7 +486,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'errors': [err],
                 'sections': {
                     f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('ets', 'dscp', 'pri2cos', 'nvm')
+                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
                 },
             }
         return result
@@ -500,7 +500,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
     nvm_dict = _get_nvm_output(phandle, indices_str)
 
     for node in nodes_to_check:
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         for idx in indices_by_node[node]:
             ets_lines = _extract_nic_section(ets_dict.get(node, ''), idx)
             dscp2prio_lines = _extract_nic_section(dscp2prio_dict.get(node, ''), idx)
@@ -518,8 +518,8 @@ def check_thor2_rdma_qos(phandle, thor2_config):
             'errors': all_errors,
             'sections': {
                 'nic_traffic_class': {
-                    'status': 'FAIL' if section_errors['ets'] else 'PASS',
-                    'errors': section_errors['ets'],
+                    'status': 'FAIL' if section_errors['traffic_class'] else 'PASS',
+                    'errors': section_errors['traffic_class'],
                     'summary': _thor2_ets_summary(qos_config),
                 },
                 'nic_dscp': {
@@ -567,12 +567,12 @@ def _validate_thor2_nic(
                     'PASS' if match else 'FAIL',
                 )
                 if not match:
-                    section_errors['ets'].append(
+                    section_errors['traffic_class'].append(
                         f'NIC {nic_idx} qos.{config_key}: expected {expected!r}, got {actual!r}'
                     )
                 break
         else:
-            section_errors['ets'].append(f'NIC {nic_idx} qos.{config_key}: not found in --ets --show output')
+            section_errors['traffic_class'].append(f'NIC {nic_idx} qos.{config_key}: not found in --ets --show output')
 
     pfc_expected = qos_config.get('pfc_enabled')
     if pfc_expected is not None:
@@ -588,12 +588,12 @@ def _validate_thor2_nic(
                     'PASS' if match else 'FAIL',
                 )
                 if not match:
-                    section_errors['ets'].append(
+                    section_errors['traffic_class'].append(
                         f'NIC {nic_idx} qos.pfc_enabled: expected {pfc_expected!r}, got {actual!r}'
                     )
                 break
         else:
-            section_errors['ets'].append(f'NIC {nic_idx} qos.pfc_enabled: not found in --ets --show output')
+            section_errors['traffic_class'].append(f'NIC {nic_idx} qos.pfc_enabled: not found in --ets --show output')
 
     expected_tlv = qos_config.get('app_tlv', [])
     if expected_tlv:
@@ -632,7 +632,7 @@ def _validate_thor2_nic(
             )
             log.debug('NIC %s qos.app_tlv entry %s -> %s', nic_idx, entry, 'PASS' if matched else 'FAIL')
             if not matched:
-                section_errors['ets'].append(f'NIC {nic_idx} qos.app_tlv: missing entry {entry}')
+                section_errors['traffic_class'].append(f'NIC {nic_idx} qos.app_tlv: missing entry {entry}')
 
     dscp2prio_text = '\n'.join(dscp2prio_lines)
     for config_key in ('dscp_roce', 'dscp_cnp'):

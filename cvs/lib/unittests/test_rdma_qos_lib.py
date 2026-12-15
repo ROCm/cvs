@@ -143,6 +143,22 @@ class TestCheckThor2RdmaQos(unittest.TestCase):
         result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
         self.assertEqual(result['node1']['status'], 'FAIL')
 
+    def test_no_indices_sentinel_sections_registered_in_rundeck(self):
+        orch = MagicMock()
+        orch.exec.return_value = {'node1': 'NONE'}
+        result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['nic_traffic_class'])
+        self.assertEqual(sections_records['nic_traffic_class']['node1']['status'], 'fail')
+
+    def test_unreachable_sentinel_sections_registered_in_rundeck(self):
+        orch = MagicMock()
+        orch.exec.return_value = {'node1': 'ABORT: Host Unreachable Error'}
+        result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['nic_traffic_class'])
+        self.assertEqual(sections_records['nic_traffic_class']['node1']['status'], 'fail')
+
     def test_all_matching_pass(self):
         phandle = _make_thor2_phandle()
         result = check_thor2_rdma_qos(phandle, _THOR2_CONFIG)
@@ -231,12 +247,12 @@ class TestMissingOutputFails(unittest.TestCase):
     '''Fix 1: absent output lines must produce errors, not silent pass.'''
 
     def test_thor2_empty_ets_fails_configured_fields(self):
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         _validate_thor2_nic('3', [], [], [], [], _THOR2_CONFIG['qos'], _THOR2_CONFIG['nvm'], section_errors)
-        self.assertTrue(any('not found' in e for e in section_errors['ets']))
+        self.assertTrue(any('not found' in e for e in section_errors['traffic_class']))
 
     def test_thor2_empty_nvm_fails_configured_fields(self):
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         _validate_thor2_nic(
             '3',
             _ETS_OUTPUT.splitlines(),
