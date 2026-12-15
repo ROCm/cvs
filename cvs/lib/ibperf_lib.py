@@ -15,6 +15,7 @@ import xlsxwriter
 from collections import Counter
 from xlsxwriter.utility import xl_col_to_name
 
+from cvs.lib.gpu_env import GPU_VISIBILITY_ENV_VARS
 from cvs.lib.host_configs_rundeck import nic_link_speed_cmd, parse_nic_link_speed_setting, parse_nic_links
 from cvs.lib.preflight.ifoe_l2_connectivity import build_afmctl_command
 from cvs.lib.preflight.scaleup_fabric import parse_afmctl_device_json
@@ -47,14 +48,13 @@ PERFTEST_DMABUF_BUILD_HINT = 'rebuild perftest with ROCm DMA-BUF support (config
 
 # Cached one-time ROCm path probe results for the current process.
 _rocm_path_cache = {}
-_GPU_VISIBILITY_ENV_VARS = ('HIP_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES', 'CUDA_VISIBLE_DEVICES', 'GPU_DEVICE_ORDINAL')
 _GPU_ENV_TAG = '__CVS_GPU_ENV__'
 # Job schedulers set these to a subset or to values ROCm can't parse. perftest runs with them cleared,
 # and the HIP-ordinal probe clears them too so KFD order matches the ordinals perftest sees.
-_GPU_ENV_UNSET = 'env ' + ' '.join(f'-u {var}' for var in _GPU_VISIBILITY_ENV_VARS)
+_GPU_ENV_UNSET = 'env ' + ' '.join(f'-u {var}' for var in GPU_VISIBILITY_ENV_VARS)
 _HIP_DEVICE_PROBE_SCRIPT = (
     'grep -HE "^(simd_count|location_id|domain) " /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null; '
-    f"printf '{_GPU_ENV_TAG} %s=%s\\n' " + ' '.join(f'{var} "${{{var}-}}"' for var in _GPU_VISIBILITY_ENV_VARS)
+    f"printf '{_GPU_ENV_TAG} %s=%s\\n' " + ' '.join(f'{var} "${{{var}-}}"' for var in GPU_VISIBILITY_ENV_VARS)
 )
 _HIP_DEVICE_PROBE_CMD = f'{_GPU_ENV_UNSET} sh -c {shlex.quote(_HIP_DEVICE_PROBE_SCRIPT)}'
 
@@ -796,7 +796,7 @@ def parse_gpu_visibility_env(probe_output):
         if match:
             var, value = match.groups()
             value = value.strip()
-            if value and var in _GPU_VISIBILITY_ENV_VARS:
+            if value and var in GPU_VISIBILITY_ENV_VARS:
                 visible_env[var] = value
     return visible_env
 

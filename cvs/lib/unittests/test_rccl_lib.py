@@ -1861,6 +1861,7 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('--mca pml ob1', cmd)
         self.assertNotIn('--mpi=pmix', cmd)
         self.assertNotIn('spur run', cmd)
+        self.assertNotIn('VISIBLE_DEVICES', cmd)
 
     def test_mpirun_command_appends_extra_args_before_rank_command(self):
         cmd = self._mpirun(extra_args=['--mca btl_tcp_if_exclude lo,docker0', '--report-bindings']).command(
@@ -2069,6 +2070,7 @@ class TestRcclLib(unittest.TestCase):
         self.assertIn('-w n1,n2', cmd)
         self.assertNotIn('spur run', cmd)
         self.assertNotIn('--jobid', cmd)
+        self.assertNotIn('VISIBLE_DEVICES', cmd)
 
     @patch('cvs.lib.rccl_lib.Srun._cpus_per_nested_task', return_value=None)
     @patch('cvs.lib.rccl_lib.detect_scheduler', return_value=rccl_lib.Scheduler.SLURM)
@@ -2082,6 +2084,15 @@ class TestRcclLib(unittest.TestCase):
     def test_srun_spur_rejects_subset_nodelist(self, _sched, _cpus, _hosts):
         with self.assertRaisesRegex(RuntimeError, 'does not apply --nodelist'):
             self._srun(['ref', 'cand'], 2, 8, 16).command('all_reduce_perf')
+
+    @patch('cvs.lib.rccl_lib.scheduler_hosts', return_value=['n1', 'n2'])
+    @patch('cvs.lib.rccl_lib.Srun._cpus_per_nested_task', return_value=None)
+    @patch('cvs.lib.rccl_lib.detect_scheduler', return_value=rccl_lib.Scheduler.SPUR)
+    def test_srun_spur_clears_gpu_visibility_before_env_script(self, _sched, _cpus, _hosts):
+        cmd = self._srun(['n1', 'n2'], 2, 8, 16).command('all_reduce_perf', '/home/user/env.sh')
+        unset = 'unset HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL'
+        self.assertIn(unset, cmd)
+        self.assertLess(cmd.index(unset), cmd.index('source /home/user/env.sh'))
 
     def test_wrap_rccl_test_cmd_env_overrides(self):
         wrapped = self._srun(['n1'], 1, 1, 1).command(

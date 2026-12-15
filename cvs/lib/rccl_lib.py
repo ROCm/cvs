@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from cvs.core.orchestrators.base import mpi_rsh_args
 from cvs.core.scheduler import Scheduler, detect_scheduler, is_managed_compute, scheduler_hosts
 from cvs.lib import globals
+from cvs.lib.gpu_env import UNSET_GPU_VISIBILITY
 from cvs.schema.rccl import RcclTests, RcclTestsAggregated, RcclTestsMultinodeRaw
 from cvs.lib.utils_lib import *
 from cvs.lib.verify_lib import *
@@ -815,14 +816,19 @@ class Srun:
 
     def command(self, binary_cmd, env_file=None, env_overrides=None):
         self.prepare()
+        on_spur = detect_scheduler() == Scheduler.SPUR
         rank_cmds = list(self.mpi_init_exports())
+        # Spur sets these to KFD gpu_ids, which ROCm can't parse. Cleared before the env script,
+        # so a GPU subset set there still applies.
+        if on_spur:
+            rank_cmds.append(UNSET_GPU_VISIBILITY)
         if env_file and str(env_file).lower() != 'none':
             rank_cmds.append(f'source {shlex.quote(str(env_file))}')
         if env_overrides:
             rank_cmds.extend(f'export {k}={shlex.quote(str(v))}' for k, v in env_overrides.items())
         rank_cmds.append(binary_cmd)
         rank_cmd = f'bash -c {shlex.quote(" && ".join(rank_cmds))}'
-        launcher = 'spur run' if detect_scheduler() == Scheduler.SPUR else 'srun'
+        launcher = 'spur run' if on_spur else 'srun'
         srun_args = [
             launcher,
             '--overlap',
