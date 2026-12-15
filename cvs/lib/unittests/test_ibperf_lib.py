@@ -72,7 +72,7 @@ def _kfd_output(nodes):
 
 def _env_output(**values):
     return ''.join(
-        f'{ibperf_lib._GPU_ENV_TAG} {var}={values.get(var, "")}\n' for var in ibperf_lib._GPU_VISIBILITY_ENV_VARS
+        f'{ibperf_lib._GPU_ENV_TAG} {var}={values.get(var, "")}\n' for var in ibperf_lib.GPU_VISIBILITY_ENV_VARS
     )
 
 
@@ -281,7 +281,7 @@ class TestGetHipDeviceDict(unittest.TestCase):
     def test_probe_cmd_reports_all_visibility_vars(self, _mock_fail_test):
         self.assertTrue(ibperf_lib._HIP_DEVICE_PROBE_CMD.startswith(f'{GPU_ENV_UNSET} sh -c '))
         self.assertIn('grep -HE', ibperf_lib._HIP_DEVICE_PROBE_CMD)
-        for var in ibperf_lib._GPU_VISIBILITY_ENV_VARS:
+        for var in ibperf_lib.GPU_VISIBILITY_ENV_VARS:
             self.assertIn(f'"${{{var}-}}"', ibperf_lib._HIP_DEVICE_PROBE_CMD)
 
     @patch.object(ibperf_lib, 'fail_test')
