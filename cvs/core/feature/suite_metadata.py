@@ -22,6 +22,9 @@ SUITE_STATUSES = (*STATUSES, UNSUPPORTED)
 KINDS = ("platforms", "schedulers")
 SKIP_DIRS = {"resources", "unittests", "__pycache__"}
 PLATFORM_PATTERN = re.compile(r"mi([0-9x]{3})x?")
+# What a suite needs from the node it runs on; cvs k8s-job shapes its pods from these.
+# nics: the suite tests the RDMA NICs on every node.
+NEEDS = {"gpus": True, "nics": False}
 
 
 class MetadataError(ValueError):
@@ -82,6 +85,15 @@ def _statuses(path, where, data, known):
     return {name: (status, path) for name, status in data.items()}
 
 
+def _needs(path, where, data):
+    data = data or {}
+    _check_keys(path, where, data, NEEDS)
+    for key, value in data.items():
+        if not isinstance(value, bool):
+            raise MetadataError(f"{path}: {where}.{key}: invalid value {value!r}")
+    return {**NEEDS, **data}
+
+
 class _MetadataLoader:
     """Reads the metadata files of one CVS install; see SuiteMetadata.load."""
 
@@ -96,6 +108,7 @@ class _MetadataLoader:
         self.known = {}
         self.defaults = {}
         self.entries = {}
+        self.needs = {}
         self.configs = []
         self._config_files = None
 
@@ -111,7 +124,8 @@ class _MetadataLoader:
                     self._read_suites(os.path.join(dirpath, SUITES_FILE), here)
         parts = {name: self._resolve(name, os.path.normpath(directory)) for name, directory in self.suites.items()}
         folders = {name: self._folder(os.path.normpath(directory)) for name, directory in self.suites.items()}
-        return SuiteMetadata(self.known["platforms"], self.known["schedulers"], parts, self.configs, folders)
+        needs = {name: self.needs.get(name, dict(NEEDS)) for name in self.suites}
+        return SuiteMetadata(self.known["platforms"], self.known["schedulers"], parts, self.configs, folders, needs)
 
     def _read_root(self):
         path = os.path.join(self.core, DEFAULTS_FILE)
@@ -145,10 +159,11 @@ class _MetadataLoader:
                     f"suites here: {', '.join(sorted(local_suites)) or 'none'}"
                 )
             entry = entry or {}
-            _check_keys(path, f"suites.{suite}", entry, ("platforms", "schedulers", "configs"))
+            _check_keys(path, f"suites.{suite}", entry, ("platforms", "schedulers", "configs", "needs"))
             self.entries[suite] = {
                 kind: _statuses(path, f"suites.{suite}.{kind}", entry.get(kind), self.known[kind]) for kind in KINDS
             }
+            self.needs[suite] = _needs(path, f"suites.{suite}.needs", entry.get("needs"))
             listed = entry.get("configs") or {}
             if not isinstance(listed, dict):
                 raise MetadataError(
@@ -225,12 +240,13 @@ class SuiteMetadata:
     ``configs`` is a list of {"pattern", "suite", "platforms" (None: from the file name), "source"}.
     """
 
-    def __init__(self, platforms, schedulers, parts, configs, folders):
+    def __init__(self, platforms, schedulers, parts, configs, folders, needs=None):
         self.platforms = platforms
         self.schedulers = schedulers
         self._parts = parts
         self.configs = configs
         self._folders = folders
+        self._needs = needs or {}
 
     @classmethod
     def load(cls, tests_dirs, config_dirs, suites):
@@ -250,6 +266,10 @@ class SuiteMetadata:
     def resolve(self, suite):
         """{"platforms": {name: (status, source_file)}, "schedulers": {...}} for ``suite``."""
         return {kind: dict(self._parts[suite][kind]) for kind in KINDS}
+
+    def needs(self, suite):
+        """The NEEDS of ``suite``, with its _metadata.yaml needs block applied; KeyError for an unknown suite."""
+        return dict(self._needs[suite])
 
     def status(self, suite, platform, scheduler):
         """(platform_status, scheduler_status) for ``suite`` on one platform and scheduler."""

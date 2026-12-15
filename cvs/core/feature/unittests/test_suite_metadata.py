@@ -4,7 +4,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from cvs.core.feature.suite_metadata import MetadataError, SuiteMetadata, expand
+from cvs.core.feature.suite_metadata import NEEDS, MetadataError, SuiteMetadata, expand
 
 ROOT = """
 schema_version: 1
@@ -137,11 +137,19 @@ class TestLoadRules(_Tree):
             ),
             ("suites: {rccl_perf: {configs: {rccl/rccl_config.json: {platforms: []}}}}\n", "non-empty list"),
             ("suites: {rccl_perf: {configs: [rccl/rccl_config.json]}}\n", "must map config paths"),
+            ("suites: {rccl_perf: {needs: {bmc: true}}}\n", r"needs: unknown key\(s\) bmc"),
+            ("suites: {rccl_perf: {needs: {nics: per_node}}}\n", r"needs.nics: invalid value 'per_node'"),
         )
         for text, regex in cases:
             with self.subTest(regex=regex):
                 self.write("tests/rccl/_metadata.yaml", "schema_version: 1\n" + text)
                 self.assertRefused(regex)
+
+    def test_needs_apply_over_the_defaults(self):
+        self.write("tests/rccl/_metadata.yaml", "schema_version: 1\nsuites: {rccl_perf: {needs: {nics: true}}}\n")
+        metadata = self.load()
+        self.assertEqual(metadata.needs("rccl_perf"), {**NEEDS, "nics": True})
+        self.assertEqual(metadata.needs("rvs_cvs"), NEEDS)
 
     def test_config_listed_by_two_suites_serves_both(self):
         listing = "  {name}:\n    configs:\n      other.json: {{platforms: [{gpu}]}}\n"

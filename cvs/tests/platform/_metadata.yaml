@@ -8,6 +8,7 @@ suites:
   host_configs_cvs:
     platforms: {}
     schedulers: {}
+    needs: {gpus: false}
   version_compatibility_check:
     platforms: {}
     schedulers: {}
