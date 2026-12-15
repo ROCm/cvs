@@ -50,6 +50,7 @@ def _env(spec, names):
         _downward("CVS_K8S_JOB_ID", f"metadata.labels['{RUN_LABEL}']"),
         _downward("CVS_K8S_NODE_NAME", "spec.nodeName"),
         _downward("CVS_K8S_POD_IP", "status.podIP"),
+        *({"name": switch, "value": "1"} for switch in spec.switches),
     ]
 
 
