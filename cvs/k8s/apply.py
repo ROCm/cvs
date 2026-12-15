@@ -91,6 +91,7 @@ def apply_run(kubectl, path, keep=False, say=print, sleep=time.sleep):
     code = _leader_code(pods)
     failed = current["status"].get("failedIndexes", "none")
     say(f"Job {finished['type']}: {finished.get('message', '')} (failed indexes: {failed}; leader exited {code})")
+    say(f"Collect the results: cvs k8s-job collect-results {path}")
     if keep:
         say(f"Kept the run (--keep); delete it with: kubectl delete -f {path}")
     else:

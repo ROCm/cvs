@@ -137,6 +137,15 @@ class TestK8sJobGenerate(unittest.TestCase):
             (kubectl.kubeconfig, manifest, apply_run.call_args[1]), ("/tmp/kc", "run.yaml", {"keep": True})
         )
 
+    @mock.patch("cvs.cli_plugins.k8s_job_plugin.collect_results", return_value=0)
+    def test_collect_results(self, collect_results):
+        args = self.parser.parse_args(["k8s-job", "collect-results", "run.yaml", "-d", "out"])
+        args.extra_pytest_args = []
+        with self.assertRaises(SystemExit) as cm:
+            args._plugin.run(args)
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(collect_results.call_args[0][1:], ("run.yaml", "out"))
+
     def test_suite_must_be_enabled_on_kubernetes(self):
         self.allowed.return_value = False
         with self.assertRaises(SystemExit) as cm:
