@@ -433,6 +433,14 @@ def _extract_nic_section(output, idx):
     return lines
 
 
+def _thor2_fail_sections(err):
+    '''Build a sections dict marking all Thor2 NIC sections as FAIL with the given error.'''
+    return {
+        f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
+        for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
+    }
+
+
 def check_thor2_rdma_qos(phandle, thor2_config):
     qos_config = thor2_config.get('qos', {})
     nvm_config = thor2_config.get('nvm', {})
@@ -452,10 +460,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         elif indices == 'NONE':
             err = 'no backend NIC indices found (check nic_indices config or ibv_devices)'
@@ -463,10 +468,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         else:
             nodes_to_check.append(node)
@@ -484,10 +486,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
-                    for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         return result
 
