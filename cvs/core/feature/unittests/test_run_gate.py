@@ -5,9 +5,7 @@ The year included in the foregoing notice is the year of creation of the work.
 All code contained here is Property of Advanced Micro Devices, Inc.
 '''
 
-import json
 import os
-import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -119,27 +117,6 @@ class TestCheckRun(unittest.TestCase):
         error = run_gate.check_run(_metadata(), "rccl_perf", "/c.json", self.log)
         self.assertTrue(error.startswith("cannot identify the GPU on the first node (amd-smi reported no device ID)."))
         self.log.warning.assert_called_once()
-
-
-class TestEmptyNodeSet(unittest.TestCase):
-    '''An empty node_dict must reach check_run as a refusal, not as a traceback.'''
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cluster_file = os.path.join(self.tmp.name, "cluster.json")
-        with open(self.cluster_file, "w") as handle:
-            json.dump({"node_dict": {}, "username": "u", "priv_key_file": "/dev/null"}, handle)
-
-    def test_the_probe_raises_a_type_check_run_catches(self):
-        with self.assertRaises(ValueError):
-            run_gate._first_node_handle(self.cluster_file, MagicMock())
-
-    def test_check_run_turns_it_into_a_refusal_and_warns(self):
-        log = MagicMock()
-        error = run_gate.check_run(_metadata(), "rccl_perf", self.cluster_file, log)
-        self.assertTrue(error.startswith("cannot identify the GPU"), error)
-        log.warning.assert_called_once()
 
 
 class TestProbePlatform(unittest.TestCase):

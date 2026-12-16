@@ -7,6 +7,7 @@ from pathlib import Path
 from cvs.core.agent.lifecycle import AgentRunner
 from cvs.core.run_layout import RunLayout
 from cvs.core.feature.run_gate import check_run
+from cvs.core.orchestrators.factory import OrchestratorConfig
 from cvs.core.scheduler import is_managed_compute
 from cvs.lib import globals
 
@@ -136,6 +137,8 @@ Run Commands:
         if args.cluster_file:
             self._validate_json_config(args.cluster_file, "--cluster_file")
         self._validate_json_config(args.config_file, "--config_file")
+        if args.cluster_file and not managed:
+            self._validate_cluster_config(args.cluster_file, args.config_file)
         test_file = self._resolve_test_file(args.test)
         error = check_run(self.load_suite_metadata(), args.test, args.cluster_file, globals.log)
         if error:
@@ -243,6 +246,24 @@ Run Commands:
             log_file = str(Path(run_dir) / f"{file_stem}.log")
 
         return html, log_file, contained
+
+    def _validate_cluster_config(self, cluster_file, config_file):
+        """Reject a cluster file the orchestrators cannot use, naming the field at fault.
+
+        Built the same way the orch fixture builds it, so what passes here is what
+        the run gets. Without this the gate probes first and reports whatever the
+        probe could not do, which names the wrong cause.
+
+        SSH mode only. On managed compute the suites read the job-owned
+        cluster_agents.json, and ClusterFile.build takes the node list from the
+        scheduler and defaults the credentials, so a file holding only operator
+        metadata is valid there.
+        """
+        try:
+            OrchestratorConfig.from_configs(cluster_file, config_file)
+        except ValueError as e:
+            print(f"Error: --cluster_file {cluster_file}: {e}")
+            sys.exit(1)
 
     def _validate_json_config(self, path, label):
         """Validate that a config file exists and is valid JSON."""

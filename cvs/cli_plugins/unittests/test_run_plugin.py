@@ -32,6 +32,7 @@ class TestSuiteGate(unittest.TestCase):
         with (
             patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=False),
             patch.object(plugin, "_validate_json_config"),
+            patch.object(plugin, "_validate_cluster_config"),
             patch.object(plugin, "_resolve_test_file", return_value="/x/rccl_perf.py"),
             patch("cvs.cli_plugins.run_plugin.check_run", return_value="rccl_perf is unsupported on mi45xx") as gate,
             patch.object(plugin, "_run_pytest") as run_pytest,
@@ -87,7 +88,10 @@ class TestRunPlugin(unittest.TestCase):
         mock_pytest_main.return_value = 0  # Mock successful pytest run
 
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
 
         # Verify pytest.main was called with correct arguments
@@ -113,7 +117,10 @@ class TestRunPlugin(unittest.TestCase):
         mock_pytest_main.return_value = 0
 
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
 
         # Verify pytest.main was called with multiple function targets
@@ -145,7 +152,10 @@ class TestRunPlugin(unittest.TestCase):
         mock_pytest_main.return_value = 0
 
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
 
         expected_args = [
@@ -155,6 +165,56 @@ class TestRunPlugin(unittest.TestCase):
         ]
         mock_pytest_main.assert_called_once_with(expected_args)
         mock_exit.assert_called_once_with(0)
+
+
+class TestRunPluginClusterValidation(unittest.TestCase):
+    """Tests for RunPlugin._validate_cluster_config, which rejects an unusable cluster file."""
+
+    def setUp(self):
+        self.plugin = RunPlugin()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _write(self, name, payload):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w") as handle:
+            json.dump(payload, handle)
+        return path
+
+    def _config(self):
+        return self._write("config.json", {"anc": {}})
+
+    @patch("cvs.cli_plugins.run_plugin.sys.exit", side_effect=SystemExit(1))
+    @patch("cvs.cli_plugins.run_plugin.print")
+    def test_empty_node_dict_names_the_cluster_file_and_the_field(self, mock_print, mock_exit):
+        cluster = self._write("cluster.json", {"node_dict": {}, "username": "u", "priv_key_file": "/dev/null"})
+        with self.assertRaises(SystemExit) as ctx:
+            self.plugin._validate_cluster_config(cluster, self._config())
+        self.assertEqual(ctx.exception.code, 1)
+        messages = " ".join(str(call[0][0]) for call in mock_print.call_args_list)
+        self.assertIn("--cluster_file", messages)
+        self.assertIn(cluster, messages)
+        self.assertIn("node_dict must contain at least one node", messages)
+
+    @patch("cvs.cli_plugins.run_plugin.sys.exit", side_effect=SystemExit(1))
+    @patch("cvs.cli_plugins.run_plugin.print")
+    def test_a_missing_required_key_is_reported_the_same_way(self, mock_print, mock_exit):
+        cluster = self._write("nouser.json", {"node_dict": {"1.1.1.1": {}}, "priv_key_file": "/dev/null"})
+        with self.assertRaises(SystemExit):
+            self.plugin._validate_cluster_config(cluster, self._config())
+        messages = " ".join(str(call[0][0]) for call in mock_print.call_args_list)
+        self.assertIn("username must be provided", messages)
+
+    def test_a_usable_cluster_file_passes_without_exiting(self):
+        cluster = self._write(
+            "good.json", {"node_dict": {"1.1.1.1": {}}, "username": "u", "priv_key_file": "/dev/null"}
+        )
+        self.plugin._validate_cluster_config(cluster, self._config())
+
+    def test_the_test_config_can_supply_what_the_cluster_file_omits(self):
+        cluster = self._write("partial.json", {"node_dict": {"1.1.1.1": {}}, "priv_key_file": "/dev/null"})
+        config = self._write("withuser.json", {"username": "u"})
+        self.plugin._validate_cluster_config(cluster, config)
 
 
 class TestRunPluginJsonValidation(unittest.TestCase):
@@ -267,7 +327,10 @@ class TestRunPluginWorkspace(unittest.TestCase):
         if mock_layout is not None:
             self._bind_run_dir(mock_layout)
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
 
     @patch("cvs.cli_plugins.run_plugin.RunLayout")
@@ -318,7 +381,10 @@ class TestRunPluginWorkspace(unittest.TestCase):
         self._bind_run_dir(mock_layout)
         with patch.object(self.plugin, "run_test") as mock_run_test:
             with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-                with patch.object(self.plugin, "_validate_json_config"):
+                with (
+                    patch.object(self.plugin, "_validate_json_config"),
+                    patch.object(self.plugin, "_validate_cluster_config"),
+                ):
                     self.plugin.run(args)
         mock_layout.get.assert_called_once_with("/shared/ws")
         mock_run_test.assert_called_once()
@@ -358,7 +424,10 @@ class TestRunPluginWorkspace(unittest.TestCase):
         run_dir = self._bind_run_dir(mock_layout)
         args = self._make_args("/shared/ws")
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/health.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
         forwarded = mock_pytest_main.call_args[0][0]
         self.assertIn(f"--html={run_dir}/health.html", forwarded)
@@ -373,7 +442,10 @@ class TestRunPluginWorkspace(unittest.TestCase):
         run_dir = self._bind_run_dir(mock_layout)
         args = self._make_args(None)
         with patch.object(self.plugin, "get_test_file", return_value="/mock/path/health.py"):
-            with patch.object(self.plugin, "_validate_json_config"):
+            with (
+                patch.object(self.plugin, "_validate_json_config"),
+                patch.object(self.plugin, "_validate_cluster_config"),
+            ):
                 self.plugin.run(args)
         forwarded = mock_pytest_main.call_args[0][0]
         self.assertIn(f"--html={run_dir}/health.html", forwarded)
@@ -390,7 +462,10 @@ class TestRunPluginWorkspace(unittest.TestCase):
         args.no_html = True
         with patch("cvs.cli_plugins.run_plugin.sys.exit", side_effect=SystemExit(1)) as mock_exit:
             with patch.object(self.plugin, "get_test_file", return_value="/mock/path/test.py"):
-                with patch.object(self.plugin, "_validate_json_config"):
+                with (
+                    patch.object(self.plugin, "_validate_json_config"),
+                    patch.object(self.plugin, "_validate_cluster_config"),
+                ):
                     with self.assertRaises(SystemExit):
                         self.plugin.run(args)
         mock_exit.assert_called_once_with(1)
@@ -530,6 +605,28 @@ class TestManagedRunPlugin(unittest.TestCase):
     def test_unmanaged_run_requires_cluster_file(self, _managed, mock_exit):
         self.plugin.run(self.args)
         mock_exit.assert_called_once_with(1)
+
+    @patch("cvs.cli_plugins.run_plugin.sys.exit")
+    @patch("cvs.cli_plugins.run_plugin.AgentRunner")
+    @patch("cvs.cli_plugins.run_plugin.is_managed_compute", return_value=True)
+    @patch("cvs.cli_plugins.run_plugin.RunLayout")
+    def test_operator_metadata_only_cluster_file_is_accepted(self, mock_layout, _managed, mock_agent_class, mock_exit):
+        """Managed compute takes its nodes from the scheduler, so the file need only add metadata."""
+        mock_layout.get.return_value.agent_dir = "/shared/workspace/agent"
+        mock_agent_class.return_value.is_rank0 = False
+        mock_agent_class.return_value.start.return_value = 0
+        with tempfile.TemporaryDirectory() as root:
+            cluster_file = os.path.join(root, "cluster.json")
+            with open(cluster_file, "w") as handle:
+                json.dump({"env_vars": {"ROCM_PATH": "/opt/rocm"}}, handle)
+            args = argparse.Namespace(**vars(self.args))
+            args.cluster_file = cluster_file
+            # _validate_cluster_config is deliberately not stubbed: the point is
+            # that managed compute never reaches it.
+            validate, resolve = self._prepare_run()
+            with validate, resolve, patch.object(self.plugin, "_run_pytest"):
+                self.plugin.run(args)
+        mock_agent_class.assert_called_once()
 
     @patch("cvs.cli_plugins.run_plugin.sys.exit")
     @patch("cvs.cli_plugins.run_plugin.AgentRunner")
