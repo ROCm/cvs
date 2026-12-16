@@ -31,7 +31,7 @@ def _variant_config(tasks=(), task_thresholds=None, enforce_thresholds=True):
     return SimpleNamespace(
         lm_eval_tasks=lambda: list(tasks),
         lm_eval_thresholds=lambda task_id: (task_thresholds or {}).get(task_id, {}),
-        server_params=SimpleNamespace(port=8000, model="meta-llama/Llama-3-8b"),
+        server_params=SimpleNamespace(port=8000, model="meta-llama/Llama-3-8b", engine_args={}),
         paths=SimpleNamespace(log_dir="/logs"),
         enforce_thresholds=enforce_thresholds,
     )
