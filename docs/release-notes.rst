@@ -166,7 +166,7 @@ Changed
   - There is no ``gpu_arch`` field; the Run Deck takes the GPU from the ``{gpu}_atom_*`` config file name.
   - The multinode master is the first host in the cluster file.
   - Rename these result metric fields (the ``client.`` and ``gpu.`` prefixes are
-   removed):
+    removed):
 
     - ``output_tput_per_gpu`` → ``output_throughput_per_gpu``
     - ``scaling.efficiency_pct`` → ``scaling_efficiency_pct``
