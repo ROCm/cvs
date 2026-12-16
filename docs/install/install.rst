@@ -70,11 +70,11 @@ Prerequisites
 Debian/Ubuntu Systems
 ~~~~~~~~~~~~~~~~~~~~~~
 
-On Debian and Ubuntu distributions, the ``venv`` module is not included in the base Python package. Install it before proceeding:
+On Debian and Ubuntu distributions, the ``venv`` and ``setuptools`` modules are not included in the base Python package. Install them before proceeding:
 
 .. code:: bash
 
-  sudo apt install python3-venv
+  sudo apt install python3-venv python3-setuptools
 
 Choose a virtual environment install method
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -83,7 +83,7 @@ Within a Python virtual environment, you can install CVS in either of these ways
 
 #. **Makefile** — run ``make install`` from the repository root. CVS builds the package, creates ``.cvs_venv/``, and installs into it. This is the fastest path for most users. See `Install with Makefile`_.
 
-#. **pip** — build a source distribution with ``python setup.py sdist``, create your own venv, and ``pip install`` the tarball. Use this when you need a custom venv name or location. See `Install with pip`_.
+#. **pip** — build a source distribution with ``python3 setup.py sdist``, create your own venv, and ``pip install`` the tarball. Use this when you need a custom venv name or location. See `Install with pip`_.
 
 Install with Makefile
 ~~~~~~~~~~~~~~~~~~~~~
@@ -135,7 +135,7 @@ Use this method to install CVS in a custom virtual environment; this gives you m
 
    .. code:: bash
 
-     python setup.py sdist
+     python3 setup.py sdist
 
 3. Create and activate a Python virtual environment, then install CVS:
 
