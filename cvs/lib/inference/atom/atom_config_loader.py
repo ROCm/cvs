@@ -24,7 +24,7 @@ from typing_extensions import Literal
 
 from cvs.lib import globals
 from cvs.lib.inference.atom.atom_parsing import GATED_METRICS
-from cvs.lib.inference.utils.serving_flags import merged_container, model_requires_hf_download, refuse_false
+from cvs.lib.inference.utils.serving_flags import merged_container, refuse_false
 from cvs.lib.utils.config_loader import ConfigError  # noqa: F401 - re-exported for ATOM callers
 from cvs.lib.utils.config_loader import _Forbid
 from cvs.lib.utils.config_loader import load_variant as load_inference_variant
@@ -146,24 +146,6 @@ def gpu_arch_from_config_path(config_path):
 
 
 CONTAINER_HF_TOKEN_PATH = "/run/secrets/hf_token"
-
-
-def hf_token_file_to_check(variant):
-    """The token path every GPU node must hold before the run, or "" when none is needed.
-
-    A set path is bind-mounted whatever the model, so it must exist on every
-    node or docker creates it there as a root-owned directory. A hub id cannot
-    run without a token, so an empty path is a config error, named here rather
-    than as a failed ``test -f ''`` over SSH.
-    """
-    token_file = str(variant.paths.hf_token_file or "").strip()
-    if not token_file and model_requires_hf_download(variant.model_id):
-        raise ValueError(
-            f"paths.hf_token_file must be set: server_params.model {variant.model_id!r} is a Hugging Face hub id"
-        )
-    return token_file
-
-
 SECRET_ENV_KEYS = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN"})
 
 

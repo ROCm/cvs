@@ -443,7 +443,7 @@ Legacy config key `node_smoke` is accepted as an alias for `node_smoke_tier1`.
 - **`shared_install`** (default: `true`)
   - Leader node clones/installs on shared NFS home; other nodes wait (recommended for shared home)
 - **`pip_install_mode`** (default: `"minimal"`)
-  - `"minimal"` — ROCm torch + numpy (numpy tries `torch_pip_index_url` first and falls back to the default pip index); `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
+  - `"minimal"` — ROCm PyTorch only; `"requirements"` — `pip install -r requirements.txt`; `"skip"` — venv only
 - **`torch_pip_index_url`** (default: `"https://download.pytorch.org/whl/rocm7.2"`)
   - PyTorch wheel index for minimal install; match your ROCm version
   - auto_setup reinstalls an importable torch whose HIP major.minor does not match `rocm<major>.<minor>` in this URL

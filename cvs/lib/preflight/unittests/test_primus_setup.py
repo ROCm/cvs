@@ -139,20 +139,9 @@ class TestPrimusSetupCommands(unittest.TestCase):
         )
         self.assertIn("runner/primus-cli", cmd)
         self.assertIn("import torch", cmd)
-        self.assertNotIn("import numpy", cmd)
         self.assertIn("while [ $i -lt 12 ]", cmd)
         self.assertIn("CVS_PRIMUS_SETUP_OK", cmd)
         self.assertNotIn("bash -c", cmd)
-
-    def test_wait_for_shared_primus_checks_numpy_only_when_requested(self):
-        cmd = build_wait_for_shared_primus_command(
-            primus_dir="/home/user/Primus",
-            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
-            max_wait=60,
-            require_numpy=True,
-        )
-        self.assertIn("import numpy, torch", cmd)
-        run_trusted(["bash", "-n", "-c", cmd], check=True)
 
     def test_wait_command_checks_fail_marker(self):
         cmd = build_wait_for_shared_primus_command(
@@ -180,7 +169,7 @@ class TestPrimusSetupCommands(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("fatal: leader setup failed", result.stdout + result.stderr)
 
-    def test_venv_minimal_installs_torch_and_numpy_separately(self):
+    def test_venv_minimal_installs_torch_not_editable(self):
         activate = "/home/user/envs/preflight/.venv/bin/activate"
         cmd = build_primus_venv_install_command(
             primus_dir="/home/user/Primus",
@@ -189,18 +178,13 @@ class TestPrimusSetupCommands(unittest.TestCase):
         )
         self.assertEqual(_venv_root_from_activate(activate), "/home/user/envs/preflight/.venv")
         self.assertIn("python3 -m venv", cmd)
-        self.assertIn("pip install torch --index-url", cmd)
-        self.assertIn("pip install numpy --index-url", cmd)
-        self.assertIn("pip install numpy --no-cache-dir", cmd)
-        self.assertNotIn("pip install torch numpy", cmd)
+        self.assertIn("pip install torch", cmd)
         self.assertNotIn("pip install -e .", cmd)
         self.assertIn("runner/primus-cli", cmd)
-        self.assertIn("import numpy", cmd)
+        self.assertIn("import torch", cmd)
         self.assertNotIn('if ! python -c "import torch"', cmd)
         self.assertIn("https://download.pytorch.org/whl/rocm7.2", cmd)
         self.assertIn(shlex.quote(_torch_hip_check_script("7.2")), cmd)
-        self.assertNotIn("numpy", _torch_hip_check_script("7.2"))
-        run_trusted(["bash", "-n", "-c", cmd], check=True)
 
     def test_minimal_install_replaces_importable_incompatible_torch(self):
         index = "https://download.pytorch.org/whl/rocm7.2"
@@ -242,81 +226,15 @@ class TestPrimusSetupCommands(unittest.TestCase):
         self.assertNotIn("torch.version", cmd)
         run_trusted(["bash", "-n", "-c", cmd], check=True)
 
-    def test_skip_and_requirements_modes_do_not_require_numpy(self):
-        for mode in ("skip", "requirements"):
-            with self.subTest(mode=mode):
-                cmd = build_primus_venv_install_command(
-                    primus_dir="/home/user/Primus",
-                    venv_activate="/home/user/envs/preflight/.venv/bin/activate",
-                    pip_install_mode=mode,
-                    torch_pip_index_url="https://download.pytorch.org/whl/rocm7.2",
-                )
-                self.assertNotIn("pip uninstall", cmd)
-                self.assertNotIn("pip install torch", cmd)
-                self.assertNotIn("numpy", cmd)
-                self.assertIn('python -c "import torch"', cmd)
-
-    def test_existing_torch_venv_installs_only_numpy_with_index_fallback(self):
-        """A venv with valid ROCm torch but no numpy never uninstalls/reinstalls torch, and falls back to default index."""
-        with tempfile.TemporaryDirectory() as tmp:
-            primus_dir = os.path.join(tmp, "Primus")
-            os.makedirs(os.path.join(primus_dir, "runner"))
-            open(os.path.join(primus_dir, "runner", "primus-cli"), "w", encoding="utf-8").close()
-            bindir = os.path.join(tmp, ".venv", "bin")
-            os.makedirs(bindir)
-            activate = os.path.join(bindir, "activate")
-            open(activate, "w", encoding="utf-8").close()
-            pip_log = os.path.join(tmp, "pip.log")
-            numpy_flag = os.path.join(tmp, "has_numpy")
-            fake_python = os.path.join(bindir, "python")
-            with open(fake_python, "w", encoding="utf-8") as handle:
-                handle.write(
-                    textwrap.dedent(
-                        f"""\
-                        #!{sys.executable}
-                        import builtins, os, sys, types
-                        args = sys.argv[1:]
-                        if args[:2] == ["-m", "pip"]:
-                            with open({pip_log!r}, "a", encoding="utf-8") as logf:
-                                logf.write(" ".join(args[2:]) + "\\n")
-                            if "--index-url" in args:
-                                sys.exit(1)
-                            open({numpy_flag!r}, "w", encoding="utf-8").close()
-                            sys.exit(0)
-                        _real = builtins.__import__
-                        def _imp(name, *a, **kw):
-                            if name == "numpy" and not os.path.exists({numpy_flag!r}):
-                                raise ModuleNotFoundError("numpy")
-                            return _real(name, *a, **kw)
-                        builtins.__import__ = _imp
-                        mod = types.ModuleType("torch")
-                        mod.version = types.SimpleNamespace(hip="7.2.25424")
-                        sys.modules["torch"] = mod
-                        if os.path.exists({numpy_flag!r}):
-                            sys.modules["numpy"] = types.ModuleType("numpy")
-                        if len(args) >= 2 and args[0] == "-c":
-                            exec(args[1])
-                        """
-                    )
-                )
-            os.chmod(fake_python, 0o700)
-            cmd = build_primus_venv_install_command(
-                primus_dir=primus_dir,
-                venv_activate=activate,
-                pip_install_mode="minimal",
-                torch_pip_index_url="https://mirror.invalid/whl/rocm7.2",
-            )
-            res = run_trusted(["bash", "-c", cmd], capture_output=True, text=True, check=False)
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            with open(pip_log, encoding="utf-8") as logf:
-                calls = [ln.strip() for ln in logf if ln.strip()]
-            self.assertEqual(
-                calls,
-                [
-                    "install numpy --index-url https://mirror.invalid/whl/rocm7.2 --no-cache-dir",
-                    "install numpy --no-cache-dir",
-                ],
-            )
+    def test_skip_mode_does_not_reinstall_torch(self):
+        cmd = build_primus_venv_install_command(
+            primus_dir="/home/user/Primus",
+            venv_activate="/home/user/envs/preflight/.venv/bin/activate",
+            pip_install_mode="skip",
+            torch_pip_index_url="https://download.pytorch.org/whl/rocm7.2",
+        )
+        self.assertNotIn("pip uninstall", cmd)
+        self.assertNotIn("pip install torch", cmd)
 
     def test_wait_requires_matching_hip_when_index_encodes_rocm(self):
         cmd = build_wait_for_shared_primus_command(
@@ -324,10 +242,8 @@ class TestPrimusSetupCommands(unittest.TestCase):
             venv_activate="/home/user/envs/preflight/.venv/bin/activate",
             max_wait=60,
             torch_pip_index_url="https://download.pytorch.org/whl/rocm7.2",
-            require_numpy=True,
         )
         self.assertIn(shlex.quote(_torch_hip_check_script("7.2")), cmd)
-        self.assertIn("import numpy", cmd)
         self.assertNotIn('python -c "import torch"', cmd)
         self.assertNotIn("bash -c", cmd)
         run_trusted(["bash", "-n", "-c", cmd], check=True)
@@ -386,23 +302,25 @@ class TestLeaderFailureMarker(unittest.TestCase):
 
 
 class TestTorchHipCheckScript(unittest.TestCase):
-    def _run(self, hip=None, *, block_torch=False, block_numpy=False):
+    def _run(self, hip=None, *, block_torch=False):
         script = _torch_hip_check_script("7.2")
-        blocked = [name for name, flag in (("torch", block_torch), ("numpy", block_numpy)) if flag]
-        prelude = (
-            "import builtins, sys, types\n"
-            f"blocked = {blocked!r}\n"
-            "_real = builtins.__import__\n"
-            "def _block(name, *args, **kwargs):\n"
-            "    if name.split('.')[0] in blocked:\n"
-            "        raise ModuleNotFoundError(name)\n"
-            "    return _real(name, *args, **kwargs)\n"
-            "builtins.__import__ = _block\n"
-            "sys.modules['numpy'] = types.ModuleType('numpy')\n"
-            "mod = types.ModuleType('torch')\n"
-            f"mod.version = types.SimpleNamespace(hip={hip!r})\n"
-            "sys.modules['torch'] = mod\n"
-        )
+        if block_torch:
+            prelude = (
+                "import builtins\n"
+                "_real = builtins.__import__\n"
+                "def _block(name, *args, **kwargs):\n"
+                "    if name == 'torch' or name.startswith('torch.'):\n"
+                "        raise ModuleNotFoundError(name)\n"
+                "    return _real(name, *args, **kwargs)\n"
+                "builtins.__import__ = _block\n"
+            )
+        else:
+            prelude = (
+                "import sys, types\n"
+                "mod = types.ModuleType('torch')\n"
+                f"mod.version = types.SimpleNamespace(hip={hip!r})\n"
+                "sys.modules['torch'] = mod\n"
+            )
         proc = run_trusted(
             [sys.executable, "-c", prelude + script],
             capture_output=True,
@@ -422,9 +340,6 @@ class TestTorchHipCheckScript(unittest.TestCase):
 
     def test_missing_torch_fails_the_check(self):
         self.assertNotEqual(self._run(block_torch=True), 0)
-
-    def test_missing_numpy_does_not_fail_torch_hip_check(self):
-        self.assertEqual(self._run("7.2.25424", block_numpy=True), 0)
 
     def test_shell_check_rejects_importable_incompatible_wheel(self):
         self.assertNotEqual(self._shell_check("6.4.43484-aaa"), 0)
@@ -446,7 +361,6 @@ class TestTorchHipCheckScript(unittest.TestCase):
                         mod = types.ModuleType("torch")
                         mod.version = types.SimpleNamespace(hip={hip!r})
                         sys.modules["torch"] = mod
-                        sys.modules["numpy"] = types.ModuleType("numpy")
                         if len(sys.argv) > 2 and sys.argv[1] == "-c":
                             exec(sys.argv[2])
                         """

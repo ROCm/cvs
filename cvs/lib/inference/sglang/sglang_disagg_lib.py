@@ -51,11 +51,8 @@ from cvs.lib.inference.sglang.sglang_common import (
     log_sglang_log_matches,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
-    sglang_served_model_name,
     SGLANG_KV_TRANSFER_PATTERNS,
     stage_and_start_launch_script,
-    dead_server_tail,
-    server_exit_check_cmd,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -528,10 +525,7 @@ class SglangDisaggPD:
         first_wait, iterations = server_ready_schedule(self.config.timeouts.server_ready_s)
         log.info('Waiting %s secs after launching decode script', first_wait)
         time.sleep(first_wait)
-        self._role_exited = False
         ready_on = self.poll_for_server_ready(0, 'prefill', iterations)
-        if self._role_exited:
-            return
         if self.config.timeouts.server_ready_s is not None:
             # Both roles start together, so decode gets only the polls prefill left.
             iterations = max(1, iterations - 1 - (ready_on or iterations - 1)) + 1
@@ -702,7 +696,6 @@ class SglangDisaggPD:
         label: str,
         no_of_iterations: int = 16,
     ):
-        self._role_exited = False
         for iteration in range(1, no_of_iterations):
             log.info('Starting %s readiness poll iteration %d', label, iteration)
             grep_cmd = f"grep -a -o -m 1 -E {_SERVER_READY_RE.pattern!r} {shlex.quote(log_path)} || true"
@@ -711,11 +704,6 @@ class SglangDisaggPD:
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
                 return iteration
-            tail = dead_server_tail(self._container_exec_text(server_exit_check_cmd(log_path), hosts=hosts))
-            if tail is not None:
-                self._role_exited = True
-                fail_test(f'{label} on {hosts[0]!r} exited before becoming ready; last log lines:\n{tail}')
-                return None
             log.info('Wait 120 secs and continue polling')
             time.sleep(120)
         fail_test(f'{label} on {hosts[0]!r} did not reach ready state in {no_of_iterations} iterations')
@@ -877,7 +865,7 @@ class SglangDisaggPD:
         """
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=sglang_served_model_name(self.config),
+            model_name=self.model_name,
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._container_exec(cmd, hosts=self.benchmark_serv_node, timeout=timeout),
@@ -921,7 +909,7 @@ class SglangDisaggPD:
             settings,
             port=port,
             host=self.client_host,
-            model_id=sglang_served_model_name(self.config),
+            model_id=self.model_name,
             isl=int(isl),
             osl=int(osl),
             log_dir=self.log_dir,

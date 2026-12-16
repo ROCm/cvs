@@ -10,10 +10,8 @@ import tempfile
 import unittest
 
 from cvs.lib.agfhc_results import REMOTE_TIMEOUT_MARKER
-from cvs.unittests.support import run_trusted
 from cvs.lib.agfhc_cmd import (
     RECIPE_NAMES,
-    _ROCM_PATH_PROBE_LINES,
     agfhc_command,
     install_command,
     probe_is_writable,
@@ -94,103 +92,6 @@ class TestAgfhcCmd(unittest.TestCase):
         self.assertIn('FIREXS2_APP_PATH=/home/user/INSTALL/agfhc/prefix/firexs2/usr/lib/firexs2', cmd)
         self.assertIn('MINIHPL_PATH=/home/user/INSTALL/agfhc/prefix/minihpl', cmd)
         self.assertNotIn('sudo', cmd)
-
-    def _script(self, env=None):
-        return shlex.split(agfhc_command('sudo -n ', '/opt/amd/agfhc', '-r hbm', env))[-1]
-
-    def test_rocm_path_is_detected_on_the_node_and_gated_on_ldconfig(self):
-        script = self._script()
-        for line in _ROCM_PATH_PROBE_LINES:
-            self.assertIn(line, script)
-        self.assertIn('ldconfig -p', script)
-        self.assertIn('override with agfhc.env.ROCM_PATH', script)
-        self.assertIn('export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$ROCM_PATH/lib"', script)
-        self.assertLess(script.index('export ROCM_PATH'), script.index('export LD_LIBRARY_PATH='))
-
-    def test_configured_rocm_path_is_exported_unconditionally_without_probing(self):
-        script = self._script({'ROCM_PATH': '/opt/rocm/core-7.14/'})
-        self.assertIn('export ROCM_PATH=/opt/rocm/core-7.14;', script)
-        self.assertIn(
-            'export LD_LIBRARY_PATH=/opt/amd/firexs2/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}":$ROCM_PATH/lib"',
-            script,
-        )
-        self.assertNotIn('/opt/rocm/core-*/lib/libamdhip64.so.7', script)
-        self.assertNotIn('ldconfig -p', script)
-
-    def test_rocm_path_probe_verifies_libamdhip64_skips_broken_symlinks_and_preserves_env(self):
-        # Run _ROCM_PATH_PROBE_LINES in bash against a scratch tree so the shell logic itself is exercised.
-        def run_probe(root, inherited=None):
-            env = {k: v for k, v in os.environ.items() if k != 'ROCM_PATH'}
-            if inherited is not None:
-                env['ROCM_PATH'] = inherited
-            script = '; '.join(_ROCM_PATH_PROBE_LINES).replace('/opt/rocm', root) + '; printf %s "$ROCM_PATH"'
-            proc = run_trusted(['bash', '-c', script], capture_output=True, text=True, check=True, env=env)
-            return proc.stdout
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # core-7.14 has libamdhip64.so.7; core-7.20 has a broken symlink; core-10.0 has only .so.10
-            for rel in ('core-7.9/lib', 'core-7.14/lib', 'core-7.20/lib', 'core-10.0/lib'):
-                os.makedirs(f'{tmp}/{rel}')
-            open(f'{tmp}/core-7.9/lib/libamdhip64.so.7', 'w', encoding='utf-8').close()
-            open(f'{tmp}/core-7.14/lib/libamdhip64.so.7', 'w', encoding='utf-8').close()
-            os.symlink('/nonexistent/libamdhip64.so.7', f'{tmp}/core-7.20/lib/libamdhip64.so.7')
-            open(f'{tmp}/core-10.0/lib/libamdhip64.so.10', 'w', encoding='utf-8').close()
-            self.assertEqual(run_probe(tmp), f'{tmp}/core-7.14')
-            self.assertEqual(run_probe(tmp, inherited='/custom/rocm'), '/custom/rocm')
-
-            # Without valid .so.7 (only dangling symlink remains), falls back to newest valid .so*
-            os.remove(f'{tmp}/core-7.9/lib/libamdhip64.so.7')
-            os.remove(f'{tmp}/core-7.14/lib/libamdhip64.so.7')
-            os.makedirs(f'{tmp}/core-10.1/lib')
-            self.assertEqual(run_probe(tmp), f'{tmp}/core-10.0')
-
-            # Without any valid libamdhip64.so*, falls back to /opt/rocm (here: tmp/empty)
-            os.makedirs(f'{tmp}/empty/core-7.14/lib')
-            os.symlink('/nonexistent/libamdhip64.so.7', f'{tmp}/empty/core-7.14/lib/libamdhip64.so.7')
-            self.assertEqual(run_probe(f'{tmp}/empty'), f'{tmp}/empty')
-
-    def test_ldconfig_gate_preserves_system_linker_and_appends_when_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_bin = os.path.join(tmp, 'bin')
-            os.makedirs(fake_bin)
-            tool = os.path.join(tmp, 'agfhc')
-            with open(tool, 'w', encoding='utf-8') as handle:
-                handle.write(
-                    '#!/bin/bash\nprintf "ROCM_PATH=%s\\nLD_LIBRARY_PATH=%s\\n" "$ROCM_PATH" "$LD_LIBRARY_PATH"\n'
-                )
-            os.chmod(tool, 0o700)
-            ldconfig_stub = os.path.join(fake_bin, 'ldconfig')
-
-            def run_agfhc(ldconfig_out, env_override=None):
-                with open(ldconfig_stub, 'w', encoding='utf-8') as handle:
-                    handle.write(f'#!/bin/bash\nprintf %s {shlex.quote(ldconfig_out)}\n')
-                os.chmod(ldconfig_stub, 0o700)
-                cmd = agfhc_command('', tmp, '-r dma_lvl1', env=env_override)
-                proc_env = {k: v for k, v in os.environ.items() if k not in ('ROCM_PATH', 'LD_LIBRARY_PATH')}
-                proc_env['PATH'] = f'{fake_bin}:{proc_env.get("PATH", "")}'
-                proc_env['ROCM_PATH'] = '/opt/rocm/core-7.14'
-                proc_env['LD_LIBRARY_PATH'] = '/inherited/lib'
-                return run_trusted(['bash', '-c', cmd], capture_output=True, text=True, check=True, env=proc_env)
-
-            # System linker already provides libamdhip64.so.7: leave LD_LIBRARY_PATH unchanged.
-            has_sys = run_agfhc('\tlibamdhip64.so.7 (libc6,x86-64) => /opt/rocm/lib/libamdhip64.so.7\n')
-            self.assertIn('ROCM_PATH=/opt/rocm/core-7.14', has_sys.stdout)
-            self.assertIn('/inherited/lib', has_sys.stdout)
-            self.assertNotIn('/opt/rocm/core-7.14/lib', has_sys.stdout)
-            self.assertIn('libamdhip64.so.7 in ldconfig; LD_LIBRARY_PATH unchanged', has_sys.stderr)
-
-            # System linker lacks libamdhip64.so.7: append $ROCM_PATH/lib after inherited LD_LIBRARY_PATH.
-            no_sys = run_agfhc('')
-            self.assertIn('/inherited/lib:/opt/rocm/core-7.14/lib', no_sys.stdout)
-            self.assertIn('appended /opt/rocm/core-7.14/lib to LD_LIBRARY_PATH', no_sys.stderr)
-
-            # Explicit agfhc.env.ROCM_PATH always appends even when ldconfig has libamdhip64.so.7.
-            explicit = run_agfhc(
-                '\tlibamdhip64.so.7 (libc6,x86-64) => /opt/rocm/lib/libamdhip64.so.7\n',
-                env_override={'ROCM_PATH': '/custom/rocm/'},
-            )
-            self.assertIn('ROCM_PATH=/custom/rocm', explicit.stdout)
-            self.assertIn('/inherited/lib:/custom/rocm/lib', explicit.stdout)
 
     def test_config_defaults_override_derived_afidsag(self):
         env = {

@@ -49,15 +49,6 @@ def _deep_merge(base, override):
     return out
 
 
-def model_requires_hf_download(model):
-    """True unless ``model`` is an absolute local checkpoint path (starting with ``/``).
-
-    Shared by ATOM and SGLang so Hub-ID vs local-path checks stay in sync.
-    """
-    text = str(model or "").strip()
-    return bool(text) and not text.startswith("/")
-
-
 def merged_container(cluster_dict, config):
     """The cluster's container block with the config's merged over it, as a copy.
 

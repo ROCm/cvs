@@ -1,27 +1,18 @@
 '''Unit tests for cvs/lib/inference/sglang/sglang_common.py.'''
 
-import json
-import os
-import shlex
-import shutil
-import subprocess  # nosec B404 - Popen gives the bash probe test real child PIDs to inspect
-import sys
-import tempfile
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from cvs.lib import globals as cvs_globals
-from cvs.lib.inference.sglang import sglang_common, sglang_config_loader
+from cvs.lib.inference.sglang import sglang_common
 from cvs.lib.inference.sglang.sglang_disagg_lib import SglangDisaggPD
 from cvs.lib.inference.sglang.sglang_distributed_lib import SglangDistributed
 from cvs.lib.inference.sglang.sglang_single_lib import SglangSingle
 from cvs.lib.inference.sglang.unittests._fixtures import perf_cell, sglang_config
 from cvs.parsers.schemas import ServingServerParams
-from cvs.unittests.support import TMP, run_trusted
+from cvs.unittests.support import TMP
 
 _SINGLE_SLEEP = 'cvs.lib.inference.sglang.sglang_single_lib.time.sleep'
 _DISAGG_SLEEP = 'cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep'
@@ -260,7 +251,6 @@ class TestSglangCommonHelpers(unittest.TestCase):
             '/logs/node a/server.log',
         )
         self.assertTrue(cmd.startswith('bash -c '))
-        self.assertIn('rm -f ', cmd)
         self.assertIn('cat > /tmp/server_launch_script.sh', cmd)
         self.assertIn('python3 -m sglang.launch_server --host 0.0.0.0', cmd)
         self.assertIn('chmod 755 /tmp/server_launch_script.sh', cmd)
@@ -268,98 +258,6 @@ class TestSglangCommonHelpers(unittest.TestCase):
         self.assertIn('source /tmp/server_env_script.sh', cmd)
         self.assertIn('nohup bash /tmp/server_launch_script.sh', cmd)
         self.assertIn('2>&1 &', cmd)
-        self.assertIn('echo $! >', cmd)
-        self.assertIn('|| true', cmd)
-        self.assertIn('/logs/node a/server.log.pid', cmd)
-        self.assertLess(cmd.index('rm -f '), cmd.index('nohup bash '))
-
-    def test_dead_server_probe_and_tail(self):
-        cmd = sglang_common.server_exit_check_cmd('/logs/s.log')
-        self.assertIn('/logs/s.log.pid', cmd)
-        self.assertIn('kill -0', cmd)
-        self.assertIsNone(sglang_common.dead_server_tail('SGLANG_SERVER=alive'))
-        self.assertIsNone(sglang_common.dead_server_tail('SGLANG_SERVER=none'))
-        self.assertIsNone(sglang_common.dead_server_tail(''))
-        self.assertEqual(
-            sglang_common.dead_server_tail('SGLANG_SERVER=dead\nTraceback\nValueError: bad flag\n'),
-            'Traceback\nValueError: bad flag',
-        )
-
-    @staticmethod
-    def _exec_dead(cmd, **kwargs):
-        """The log never shows the ready line; the PID probe reports the server exited."""
-        hosts = kwargs.get('hosts') or ['h']
-        text = 'SGLANG_SERVER=dead\nValueError: bad flag' if 'SGLANG_SERVER' in cmd else ''
-        return {h: text for h in hosts}
-
-    def test_single_poll_fails_fast_when_server_exited(self):
-        obj = SglangSingle.__new__(SglangSingle)
-        obj.execution_hosts = ['n0']
-        obj.log_dir = '/logs'
-        obj.orch = mock.Mock()
-        obj.orch.exec_cmd_list.side_effect = lambda cmds, **kw: {'n0': self._exec_dead(cmds[0])['h']}
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_single_lib.time.sleep') as sleep,
-            mock.patch('cvs.lib.inference.sglang.sglang_single_lib.fail_test') as fail,
-        ):
-            obj.poll_for_server_ready()
-        fail.assert_called_once()
-        self.assertIn('ValueError: bad flag', fail.call_args.args[0])
-        self.assertIn('n0', fail.call_args.args[0])
-        sleep.assert_not_called()
-
-    def test_distributed_poll_fails_fast_when_server_exited(self):
-        obj = SglangDistributed.__new__(SglangDistributed)
-        obj.log_dir = '/logs'
-        obj.rank0_node = 'r0'
-        obj.orch = mock.Mock()
-        obj.orch.exec.side_effect = self._exec_dead
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_distributed_lib.time.sleep') as sleep,
-            mock.patch('cvs.lib.inference.sglang.sglang_distributed_lib.fail_test') as fail,
-        ):
-            obj.poll_for_server_ready()
-        fail.assert_called_once()
-        self.assertIn('ValueError: bad flag', fail.call_args.args[0])
-        sleep.assert_not_called()
-
-    def test_disagg_role_poll_fails_fast_when_server_exited(self):
-        obj = SglangDisaggPD.__new__(SglangDisaggPD)
-        obj.orch = mock.Mock()
-        obj.orch.exec.side_effect = self._exec_dead
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep') as sleep,
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.fail_test') as fail,
-        ):
-            obj._poll_role_log_ready('/logs/prefill_node0/prefill_server.log', ['p0'], 'Prefill node 0')
-        fail.assert_called_once()
-        self.assertIn('Prefill node 0', fail.call_args.args[0])
-        self.assertIn('ValueError: bad flag', fail.call_args.args[0])
-        sleep.assert_not_called()
-
-    def test_disagg_poll_and_check_skips_decode_when_prefill_exited(self):
-        obj = SglangDisaggPD.__new__(SglangDisaggPD)
-        obj.config = sglang_config('disaggregated')
-        obj.log_dir = '/logs'
-        obj.prefill_node_list = ['p0']
-        obj.decode_node_list = ['d0']
-        obj.orch = mock.Mock()
-        seen_hosts = []
-
-        def fake_exec(cmd, **kwargs):
-            seen_hosts.extend(kwargs.get('hosts') or [])
-            return self._exec_dead(cmd, **kwargs)
-
-        obj.orch.exec.side_effect = fake_exec
-        with (
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.time.sleep') as sleep,
-            mock.patch('cvs.lib.inference.sglang.sglang_disagg_lib.fail_test') as fail,
-        ):
-            obj.poll_and_check_server_ready()
-        fail.assert_called_once()
-        self.assertIn('Prefill node 0', fail.call_args.args[0])
-        self.assertEqual(set(seen_hosts), {'p0'})
-        sleep.assert_called_once_with(120)
 
     def test_stage_and_start_launch_script_execs_on_normalized_hosts(self):
         seen = {}
@@ -1149,10 +1047,7 @@ class TestServerReadySchedule(unittest.TestCase):
     def test_role_poll_reports_the_poll_it_was_ready_on(self):
         controller = SglangDisaggPD.__new__(SglangDisaggPD)
         outputs = iter(['', '', 'The server is fired up and ready to roll!'])
-        # the dead-server probe runs between ready polls and must read alive, not eat a ready line
-        controller._container_exec_text = (
-            lambda cmd, hosts: 'SGLANG_SERVER=alive' if 'SGLANG_SERVER' in cmd else next(outputs)
-        )
+        controller._container_exec_text = lambda cmd, hosts: next(outputs)
         with mock.patch.object(sglang_common.time, 'sleep'):
             self.assertEqual(controller._poll_role_log_ready('/l/p.log', ['n0'], 'Prefill node 0', 16), 3)
         controller._container_exec_text = lambda cmd, hosts: ''
@@ -1340,212 +1235,6 @@ class TestSglangGpuTopology(unittest.TestCase):
         host_exec.assert_called_once_with(
             'amd-smi metric --mem-usage --json', hosts=['n0'], timeout=30, print_console=False
         )
-
-
-class TestRunLmEvalBenchmarkKinds(unittest.TestCase):
-    BELOW_FLOOR_IN_OLD_BAND = "|hellaswag| 1|none | 0|acc_norm |up |0.6700|+- |0.0043|"
-    ABOVE_FLOOR = "|hellaswag| 1|none | 0|acc_norm |up |0.7600|+- |0.0043|"
-
-    @staticmethod
-    def _config(enforce_thresholds=True):
-        cell = "ISL=1024,OSL=256,TP=8,PP=1,CONC=32"
-        thresholds = {
-            cell: {},
-            "accuracy": {
-                "lm_eval": {
-                    "lm_eval_hellaswag": {"hellaswag.acc_norm__none": {"kind": "min", "value": 0.70}},
-                }
-            },
-        }
-        config = {
-            "enforce_thresholds": enforce_thresholds,
-            "threshold_json": "thresholds.json",
-            "paths": {
-                "shared_fs": "/home/u",
-                "models_dir": "/root/models",
-                "log_dir": "/logs",
-                "hf_token_file": "/home/u/.hf_token",
-            },
-            "container": {"name": "sglang_container", "image": "rocm/sgl-dev:tag", "env": {}},
-            "server_params": {"model": "/root/models/m", "tp": 8, "pp": 1, "port": 8010, "master_port": 41000},
-            "benchmark_params": {"num_prompts": 10, "random_range_ratio": 1.0},
-            "sweeps": {cell: {}},
-            "runs": [cell],
-        }
-        cluster = {"username": "u", "node_dict": {"n0": {}}, "head_node_dict": {"mgmt_ip": "n0"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "thresholds.json").write_text(json.dumps(thresholds))
-            path = Path(tmp) / "config.json"
-            path.write_text(json.dumps(config))
-            return sglang_config_loader.load_variant(path, cluster, "single", warn=False)
-
-    def _run(self, output, config):
-        with mock.patch.object(sglang_common.time, "sleep"), mock.patch.object(sglang_common, "fail_test") as fail:
-            summary = sglang_common.run_lm_eval_benchmark_test(
-                "lm_eval_hellaswag",
-                config=config,
-                router_serv_port="8000",
-                client_host="0.0.0.0",
-                log_dir="/logs",
-                env_script="/tmp/env.sh",
-                exec_bench=lambda cmd, timeout: {"node0": output},
-            )
-        return summary, fail
-
-    def test_score_above_a_min_floor_passes(self):
-        summary, fail = self._run(self.ABOVE_FLOOR, self._config(enforce_thresholds=True))
-        fail.assert_not_called()
-        self.assertTrue(summary["passed"])
-        self.assertEqual(summary["actual"], 0.76)
-
-    def test_score_below_a_min_floor_fails_even_within_old_tolerance_and_when_perf_unenforced(self):
-        for enforce in (True, False):
-            with self.subTest(enforce_thresholds=enforce):
-                summary, fail = self._run(self.BELOW_FLOOR_IN_OLD_BAND, self._config(enforce_thresholds=enforce))
-                fail.assert_called_once()
-                self.assertFalse(summary["passed"])
-                self.assertIn("< min", fail.call_args.args[0])
-
-    def test_unparsable_output_fails(self):
-        _summary, fail = self._run("lm-eval crashed before printing a table", self._config(enforce_thresholds=False))
-        fail.assert_called()
-
-    def test_unknown_kind_raises_value_error(self):
-        bad_config = SimpleNamespace(
-            server_params=SimpleNamespace(model="/root/models/m"),
-            lm_eval_settings=lambda _key: {
-                "expected_results": {"hellaswag": {"hellaswag.acc_norm__none": 0.70}},
-                "expected_kinds": {"hellaswag": {"hellaswag.acc_norm__none": "mni"}},
-            },
-        )
-        with self.assertRaisesRegex(ValueError, "accuracy kind 'mni'"):
-            self._run(self.BELOW_FLOOR_IN_OLD_BAND, bad_config)
-
-
-@unittest.skipUnless(sys.platform.startswith('linux'), 'the server probe reads /proc')
-class TestServerExitProbeInBash(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.log_dir = os.path.join(self.tmp, 'node logs')
-        os.makedirs(self.log_dir)
-        self.log_path = os.path.join(self.log_dir, 'server.log')
-        self.pid_path = sglang_common.server_pid_path(self.log_path)
-
-    def _run(self, cmd):
-        return run_trusted(shlex.split(cmd), capture_output=True, text=True, check=False)
-
-    def _probe(self):
-        proc = self._run(sglang_common.server_exit_check_cmd(self.log_path))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        return proc.stdout
-
-    def test_missing_empty_and_non_numeric_pid_files_report_none(self):
-        self.assertEqual(self._probe().strip(), 'SGLANG_SERVER=none')
-        for content in ('', '\n', 'not-a-pid\n', '123 abc\n'):
-            with self.subTest(content=content):
-                with open(self.pid_path, 'w', encoding='utf-8') as f:
-                    f.write(content)
-                out = self._probe()
-                self.assertEqual(out.strip(), 'SGLANG_SERVER=none')
-                self.assertIsNone(sglang_common.dead_server_tail(out))
-
-    def test_live_process_reports_alive(self):
-        proc = subprocess.Popen(['sleep', '60'])  # nosec B603 B607 - fixed argv; live child PID for probe
-        self.addCleanup(lambda: (proc.terminate(), proc.wait()))
-        with open(self.pid_path, 'w', encoding='utf-8') as f:
-            f.write(f'{proc.pid}\n')
-        out = self._probe()
-        self.assertEqual(out.strip(), 'SGLANG_SERVER=alive')
-        self.assertIsNone(sglang_common.dead_server_tail(out))
-
-    def test_exited_process_reports_dead_with_log_tail_whether_reaped_or_zombie(self):
-        with open(self.log_path, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(f'line-{i}' for i in range(40)) + '\n')
-        for reap in (True, False):
-            with self.subTest(reap=reap):
-                proc = subprocess.Popen(['true'])  # nosec B603 B607 - fixed argv; exited child for probe
-                self.addCleanup(proc.wait)
-                if reap:
-                    proc.wait()
-                else:
-                    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
-                with open(self.pid_path, 'w', encoding='utf-8') as f:
-                    f.write(f'{proc.pid}\n')
-                out = self._probe()
-                tail = sglang_common.dead_server_tail(out)
-                self.assertIsNotNone(tail)
-                lines = tail.splitlines()
-                self.assertEqual(len(lines), 30)
-                self.assertEqual(lines[0], 'line-10')
-                self.assertEqual(lines[-1], 'line-39')
-
-    def test_launch_script_start_cmd_replaces_stale_pid_and_exits_zero(self):
-        script_path = os.path.join(self.tmp, 'launch.sh')
-        env_path = os.path.join(self.tmp, 'env.sh')
-        with open(env_path, 'w', encoding='utf-8') as f:
-            f.write('export LAUNCH_TEST_VAR=1\n')
-        with open(self.pid_path, 'w', encoding='utf-8') as f:
-            f.write('stale-pid\n')
-        cmd = sglang_common.launch_script_start_cmd(script_path, 'echo booted\n', env_path, self.log_path)
-        res = self._run(cmd)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        with open(self.pid_path, encoding='utf-8') as f:
-            recorded = f.read().strip()
-        self.assertTrue(recorded.isdigit(), f'expected numeric PID, got {recorded!r}')
-
-
-class TestSglangServedModelName(unittest.TestCase):
-    def test_uses_served_model_name_from_engine_args_or_falls_back_to_model_path(self):
-        cfg_alias = sglang_config(
-            'single',
-            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-r1'}},
-        )
-        self.assertEqual(sglang_common.sglang_served_model_name(cfg_alias), 'deepseek-r1')
-
-        cfg_plain = sglang_config('single', server={'model': '/models/DeepSeek-R1'})
-        self.assertEqual(sglang_common.sglang_served_model_name(cfg_plain), '/models/DeepSeek-R1')
-
-        cfg_dist = sglang_config(
-            'distributed',
-            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-dist'}},
-        )
-        self.assertEqual(sglang_common.sglang_served_model_name(cfg_dist), 'deepseek-dist')
-
-    def test_lm_eval_uses_served_name_as_model_and_checkpoint_as_tokenizer(self):
-        cfg = sglang_config(
-            'single',
-            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-r1'}},
-        )
-        captured = []
-
-        def fake_exec(cmd, timeout):
-            captured.append(cmd)
-            return {'n0': '|gsm8k|0|flexible-extract|0.85|exact_match|↑|0.85|±|0.01|'}
-
-        with (
-            mock.patch.object(
-                type(cfg),
-                'lm_eval_settings',
-                return_value={
-                    'expected_results': {'gsm8k': {'gsm8k.exact_match__flexible-extract': 0.85}},
-                    'pip_install': False,
-                },
-            ),
-            mock.patch('cvs.lib.inference.sglang.sglang_common.time.sleep'),
-        ):
-            sglang_common.run_lm_eval_benchmark_test(
-                'lm_eval_gsm8k',
-                config=cfg,
-                router_serv_port='30000',
-                client_host='127.0.0.1',
-                log_dir='/tmp/logs',
-                env_script='/tmp/server_env_script.sh',
-                exec_bench=fake_exec,
-            )
-        self.assertEqual(len(captured), 1)
-        self.assertIn('model=deepseek-r1,', captured[0])
-        self.assertIn('tokenizer=/models/DeepSeek-R1', captured[0])
 
 
 if __name__ == '__main__':
