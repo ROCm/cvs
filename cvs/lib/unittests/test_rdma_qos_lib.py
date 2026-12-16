@@ -143,6 +143,22 @@ class TestCheckThor2RdmaQos(unittest.TestCase):
         result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
         self.assertEqual(result['node1']['status'], 'FAIL')
 
+    def test_no_indices_sentinel_sections_registered_in_rundeck(self):
+        orch = MagicMock()
+        orch.exec.return_value = {'node1': 'NONE'}
+        result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['nic_traffic_class'])
+        self.assertEqual(sections_records['nic_traffic_class']['node1']['status'], 'fail')
+
+    def test_unreachable_sentinel_sections_registered_in_rundeck(self):
+        orch = MagicMock()
+        orch.exec.return_value = {'node1': 'ABORT: Host Unreachable Error'}
+        result = check_thor2_rdma_qos(orch, _THOR2_CONFIG)
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['nic_traffic_class'])
+        self.assertEqual(sections_records['nic_traffic_class']['node1']['status'], 'fail')
+
     def test_all_matching_pass(self):
         phandle = _make_thor2_phandle()
         result = check_thor2_rdma_qos(phandle, _THOR2_CONFIG)
@@ -231,12 +247,12 @@ class TestMissingOutputFails(unittest.TestCase):
     '''Fix 1: absent output lines must produce errors, not silent pass.'''
 
     def test_thor2_empty_ets_fails_configured_fields(self):
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         _validate_thor2_nic('3', [], [], [], [], _THOR2_CONFIG['qos'], _THOR2_CONFIG['nvm'], section_errors)
-        self.assertTrue(any('not found' in e for e in section_errors['ets']))
+        self.assertTrue(any('not found' in e for e in section_errors['traffic_class']))
 
     def test_thor2_empty_nvm_fails_configured_fields(self):
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         _validate_thor2_nic(
             '3',
             _ETS_OUTPUT.splitlines(),
@@ -304,16 +320,16 @@ class TestEvalRdmaQos(unittest.TestCase):
                 'vendor': 'ainic',
                 'errors': [],
                 'sections': {
-                    'ainic_pfc': {'status': 'PASS', 'errors': []},
-                    'ainic_qos': {'status': 'PASS', 'errors': []},
-                    'ainic_dscp': {'status': 'PASS', 'errors': []},
-                    'ainic_dcqcn': {'status': 'PASS', 'errors': []},
+                    'nic_pfc': {'status': 'PASS', 'errors': []},
+                    'nic_qos': {'status': 'PASS', 'errors': []},
+                    'nic_dscp': {'status': 'PASS', 'errors': []},
+                    'nic_dcqcn': {'status': 'PASS', 'errors': []},
                 },
             }
         }
         sections_records, messages = eval_rdma_qos(result)
-        self.assertIn('node1', sections_records['ainic_pfc'])
-        self.assertNotIn('node1', sections_records['thor2_ets'])
+        self.assertIn('node1', sections_records['nic_pfc'])
+        self.assertNotIn('node1', sections_records['nic_traffic_class'])
         self.assertEqual(messages, [])
 
     def test_thor2_nvm_fail_produces_fail_record(self):
@@ -323,16 +339,80 @@ class TestEvalRdmaQos(unittest.TestCase):
                 'vendor': 'thor2',
                 'errors': ['nvm err'],
                 'sections': {
-                    'thor2_ets': {'status': 'PASS', 'errors': []},
-                    'thor2_dscp': {'status': 'PASS', 'errors': []},
-                    'thor2_pri2cos': {'status': 'PASS', 'errors': []},
-                    'thor2_nvm': {'status': 'FAIL', 'errors': ['nvm err']},
+                    'nic_traffic_class': {'status': 'PASS', 'errors': []},
+                    'nic_dscp': {'status': 'PASS', 'errors': []},
+                    'nic_pri2cos': {'status': 'PASS', 'errors': []},
+                    'nic_nvm': {'status': 'FAIL', 'errors': ['nvm err']},
                 },
             }
         }
         sections_records, messages = eval_rdma_qos(result)
-        self.assertEqual(sections_records['thor2_nvm']['node1']['status'], 'fail')
+        self.assertEqual(sections_records['nic_nvm']['node1']['status'], 'fail')
         self.assertTrue(len(messages) > 0)
+
+
+class TestEvalRdmaQosNegativeCases(unittest.TestCase):
+    '''Covers cases where rdma_qos is enabled but no nic_* section applies.
+
+    Negative cases:
+      vendor=unknown   rdma_qos enabled but no RDMA driver in lsmod
+      vendor=mellanox  Mellanox detected; not yet implemented
+      vendor mismatch  thor2 enabled but node has AINIC (or vice versa)
+      sudo fail        node lacks passwordless sudo; check ran but produced FAIL with no sections
+    All produce a catch-all rdma_qos record visible in the Run Deck.
+    '''
+
+    def test_unknown_vendor_produces_rdma_qos_na(self):
+        result = {'node1': {'status': 'SKIPPED', 'vendor': 'unknown', 'errors': [], 'sections': {}}}
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['rdma_qos'])
+        self.assertEqual(sections_records['rdma_qos']['node1']['status'], 'na')
+        self.assertEqual(messages, [])
+
+    def test_mellanox_vendor_produces_rdma_qos_na(self):
+        result = {'node1': {'status': 'SKIPPED', 'vendor': 'mellanox', 'errors': [], 'sections': {}}}
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['rdma_qos'])
+        self.assertEqual(sections_records['rdma_qos']['node1']['status'], 'na')
+
+    def test_vendor_mismatch_produces_rdma_qos_na(self):
+        # ainic block enabled but node has thor2 vendor (or vice versa): SKIPPED, sections={}
+        result = {'node1': {'status': 'SKIPPED', 'vendor': 'ainic', 'errors': [], 'sections': {}}}
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['rdma_qos'])
+        self.assertEqual(sections_records['rdma_qos']['node1']['status'], 'na')
+
+    def test_sudo_fail_produces_rdma_qos_fail(self):
+        result = {
+            'node1': {
+                'status': 'FAIL',
+                'vendor': 'unknown',
+                'errors': ['passwordless sudo required for niccli/nicctl'],
+                'sections': {},
+            }
+        }
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertIn('node1', sections_records['rdma_qos'])
+        self.assertEqual(sections_records['rdma_qos']['node1']['status'], 'fail')
+        self.assertTrue(len(messages) > 0)
+
+    def test_normal_ainic_node_does_not_produce_rdma_qos_catchall(self):
+        # When nic_* sections are found, rdma_qos catch-all must stay empty
+        result = {
+            'node1': {
+                'status': 'PASS',
+                'vendor': 'ainic',
+                'errors': [],
+                'sections': {
+                    'nic_pfc': {'status': 'PASS', 'errors': [], 'summary': 'pause_type=pfc'},
+                    'nic_qos': {'status': 'PASS', 'errors': [], 'summary': 'classification=dscp'},
+                    'nic_dscp': {'status': 'PASS', 'errors': [], 'summary': ''},
+                    'nic_dcqcn': {'status': 'PASS', 'errors': [], 'summary': ''},
+                },
+            }
+        }
+        sections_records, messages = eval_rdma_qos(result)
+        self.assertNotIn('node1', sections_records['rdma_qos'])
 
 
 class TestCheckRdmaQosSudoPerNode(unittest.TestCase):
