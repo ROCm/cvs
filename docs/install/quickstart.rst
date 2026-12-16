@@ -15,7 +15,7 @@ The following prerequisites are required before you begin:
 
 - Ubuntu-based Linux on the head node (see :doc:`/install/install` for supported versions).
 - :doc:`Passwordless SSH </reference/cluster/passwordless-ssh>` from the head node to every worker.
-- Python 3.10+ and ``python3-venv``.
+- Python 3.10+, ``python3-venv`` and ``python3-setuptools``.
 
 .. include:: /_includes/head-node.rst
 
