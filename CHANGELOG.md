@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mpirun` uses the cluster file's `priv_key_file` on port 22 as well as other ports. RCCL and other MPI runs on port 22 no longer fail with `Permission denied (publickey)`.
 - RCCL with `mpi_pml` `auto` (the default) uses `ob1` instead of UCX when any node running ranks for this job has AMD Pensando AINIC (`ionic_*`) RDMA devices. UCX's UD transport aborts every rank on them (`ud_ep.c: Fatal: UD endpoint unhandled timeout`, exit 134), and 0.3.0 picked UCX whenever the OpenMPI build had it. `mpi_pml` `ucx` still forces UCX and logs a warning on AINIC nodes; the NIC check is skipped when it cannot be read.
 - AGFHC FireXS2 recipes no longer fail with `libamdhip64.so.7: cannot open shared object file` on nodes where ROCm is not in the system linker path: the launcher exports `ROCM_PATH` (probing for the newest `/opt/rocm/core-X.Y` whose `lib` directory provides a valid `libamdhip64.so.7`, then any `libamdhip64.so*`, else `/opt/rocm`), appends `$ROCM_PATH/lib` after inherited `LD_LIBRARY_PATH` when `ldconfig` does not already resolve `libamdhip64.so.7`, and logs the chosen `ROCM_PATH`. Set `agfhc.env.ROCM_PATH` to override unconditionally.
+- Preflight Node Smoke: `pip_install_mode` `minimal` installs `numpy` in a separate step (trying `torch_pip_index_url` first and falling back to the default pip index) without reinstalling an already-valid `torch`, so Tier 3 no longer fails with `Numpy is not available`. `skip` and `requirements` modes are unchanged.
 
 ### Deprecated
 
