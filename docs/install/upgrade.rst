@@ -33,8 +33,10 @@ If installed manually in a custom venv
 .. code:: bash
 
   cd /path/to/cvs/source
+  source /path/to/cvs_env/bin/activate
   git pull
-  python setup.py sdist
+  rm -rf dist
+  python3 setup.py sdist
   pip install --upgrade dist/cvs*.tar.gz
 
 If installed as a Docker image
