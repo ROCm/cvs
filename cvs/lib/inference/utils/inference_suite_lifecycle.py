@@ -49,6 +49,7 @@ except ImportError:
 from cvs.lib import globals
 from cvs.lib.inference.utils.cache_probe import du_bytes
 from cvs.lib.inference.utils.lm_eval_job import run_accuracy_tasks
+from cvs.lib.inference.vllm_job import served_model_name_for
 from cvs.lib.utils.verdict import evaluate_all
 
 log = globals.log
@@ -176,7 +177,9 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
         pytest.skip(f"accuracy task {accuracy_task!r} not present in accuracy.tasks")
 
     base_url = f"http://0.0.0.0:{variant_config.server_params.port}"
-    model_id = variant_config.server_params.model
+    # The served alias is what the server answers to; the tokenizer still loads from the path.
+    model_path = variant_config.server_params.model
+    model_id = served_model_name_for(model_path, variant_config.server_params.engine_args)
     output_dir = f"{variant_config.paths.log_dir}/accuracy"
 
     t = time.monotonic()
@@ -186,7 +189,7 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
             tasks=[task],
             base_url=base_url,
             model_id=model_id,
-            model_path=model_id,
+            model_path=model_path,
             output_dir=output_dir,
         )
     except RuntimeError as e:
