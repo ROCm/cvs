@@ -152,6 +152,12 @@ class TestOrchestratorConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             OrchestratorConfig.from_configs(cluster)
 
+    def test_from_configs_raises_when_node_dict_is_empty(self):
+        cluster = {"node_dict": {}, "username": "u", "priv_key_file": "/dev/null"}
+        with self.assertRaises(ValueError) as ctx:
+            OrchestratorConfig.from_configs(cluster)
+        self.assertIn("at least one node", str(ctx.exception))
+
     def test_from_configs_raises_when_username_missing(self):
         cluster = {"node_dict": {"1.1.1.1": {}}, "priv_key_file": "/dev/null"}
         with self.assertRaises(ValueError):

@@ -220,6 +220,10 @@ class OrchestratorConfig:
         # Validate required keys
         if required_config['node_dict'] is None:
             raise ValueError("node_dict must be provided in configuration")
+        # Empty as well as absent: every orchestrator indexes the first node, so
+        # an empty set reaches them as an IndexError with nothing naming the cause.
+        if not required_config['node_dict']:
+            raise ValueError("node_dict must contain at least one node")
         if required_config['username'] is None:
             raise ValueError("username must be provided in configuration")
         if required_config['priv_key_file'] is None:
