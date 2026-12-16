@@ -223,7 +223,7 @@ An ATOM config is the shared inference config plus an ``atom`` block, so every b
      - Sibling threshold filename. Empty records without gating.
    * - ``paths``
      - yes
-     - ``shared_fs``, ``models_dir``, ``log_dir``, ``hf_token_file``.
+     - ``shared_fs``, ``models_dir``, ``log_dir``, ``hf_token_file``. ``hf_token_file`` may be empty when ``server_params.model`` is a local checkpoint path (starting with ``/``); a set path is mounted and must exist on every GPU node.
    * - ``container``
      - yes
      - Image, lifetime, Docker runtime, and ``env``, which is the server environment. ``runtime.args.env`` is rejected.
