@@ -123,7 +123,7 @@ class TestAlwaysOnChecks(unittest.TestCase):
             with mock.patch.object(atom_suite, "AtomJob") as job_class:
                 job = job_class.from_variant.return_value
                 getattr(job, probe).return_value = ["ok"]
-                stage(SimpleNamespace(), variant, "tok", InferenceLifecycle(), _request())
+                stage(SimpleNamespace(), variant, InferenceLifecycle(), _request())
             getattr(job, probe).assert_called_once_with()
 
 
@@ -155,6 +155,51 @@ class TestLoadVariantConfig(unittest.TestCase):
                 env.pop("CVS_CONFIG_PROFILE", None)
                 loaded = atom_conftest.load_variant_config(str(path), {"username": "u"})
         self.assertEqual(loaded.model_id, "m")
+
+
+class TestAtomConftestHfToken(unittest.TestCase):
+    def _run_orch_fixture(self, variant):
+        fake_orch = mock.MagicMock()
+        fake_orch.exec_on_host.return_value = {"10.0.0.1": {"exit_code": 0}}
+        lifecycle = InferenceLifecycle()
+        lifecycle.torn_down = True
+        with (
+            mock.patch.object(atom_conftest.OrchestratorConfig, "from_configs", return_value=mock.MagicMock()),
+            mock.patch.object(atom_conftest.OrchestratorFactory, "create_orchestrator", return_value=fake_orch),
+        ):
+            gen = atom_conftest.orch.__wrapped__({}, variant, lifecycle)
+            yielded = next(gen)
+            try:
+                next(gen)
+            except StopIteration:
+                pass
+        return fake_orch, yielded
+
+    def test_orch_skips_node_token_check_for_local_checkpoint_without_token_file(self):
+        variant = make_variant(model="/models/local-ckpt", hf_token_file="")
+        fake_orch, yielded = self._run_orch_fixture(variant)
+        self.assertIs(yielded, fake_orch)
+        fake_orch.exec_on_host.assert_not_called()
+
+    def test_orch_checks_node_token_when_explicit_path_set_on_local_checkpoint(self):
+        variant = make_variant(model="/models/local-ckpt", hf_token_file="/shared/.hf_token")
+        fake_orch, _ = self._run_orch_fixture(variant)
+        fake_orch.exec_on_host.assert_called_once()
+        self.assertIn("/shared/.hf_token", fake_orch.exec_on_host.call_args[0][0])
+
+    def test_orch_fails_cleanly_for_hub_model_with_empty_token_file(self):
+        variant = make_variant(model="openai/gpt-oss-120b", hf_token_file="")
+        fake_orch = mock.MagicMock()
+        lifecycle = InferenceLifecycle()
+        with (
+            mock.patch.object(atom_conftest.OrchestratorConfig, "from_configs", return_value=mock.MagicMock()),
+            mock.patch.object(atom_conftest.OrchestratorFactory, "create_orchestrator", return_value=fake_orch),
+        ):
+            gen = atom_conftest.orch.__wrapped__({}, variant, lifecycle)
+            with self.assertRaisesRegex(pytest.fail.Exception, "paths.hf_token_file must be set"):
+                next(gen)
+        fake_orch.exec_on_host.assert_not_called()
+        fake_orch.close.assert_called_once()
 
 
 if __name__ == "__main__":
