@@ -109,8 +109,8 @@ Expected output:
   $ cvs --version
   0.3.0
 
-Use ``pip install dist/cvs*.tar.gz`` or ``docker build --tag cvs:local .``
-instead if that is how you originally installed CVS.
+Use ``rm -rf dist``, ``python3 setup.py sdist`` and ``pip install dist/cvs*.tar.gz``,
+or ``docker build --tag cvs:local .``, instead if that is how you originally installed CVS.
 
 Next steps
 ==========
