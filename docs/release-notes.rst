@@ -191,8 +191,8 @@ Changed
 - Running a suite with a config file that is missing, unreadable, not valid JSON, or lacks the suite's section (or has a non-object section) now exits with a message naming the problem, instead of a traceback or ``KeyError``.
 - ``cvs config copy`` accepts a root prefix such as ``config_file/`` or ``cluster_file/``, as ``cvs config list`` does.
 
-Fixed
-=====
+Resolved issues
+==================
 
 - RCCL:
 
@@ -243,7 +243,7 @@ Fixed
 - IB Perf, MORI, and other suites:
 
   - IB Perf: when a node pair is excluded, the remaining pairs no longer wait out the perftest timeouts or report extra failures for the excluded nodes. A node that runs a bandwidth test but returns no output now fails with ``Client did not complete`` instead of passing without a result.
-  - MORI ``test_io_read`` and ``test_io_write`` run on two nodes, ``master_addr`` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MoRI an IP address for each node; a cluster file that lists nodes by hostname failed the I/O tests before.
+  - MORI ``test_io_read`` and ``test_io_write`` run on two nodes, ``master_addr`` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MORI an IP address for each node; a cluster file that lists nodes by hostname failed the I/O tests before.
   - ``csp_qual_agfhc``: a node whose ``results.json`` cannot be read (missing file, SSH error, or empty read) now fails with a message naming the node and what the read returned, instead of reporting nonzero failed tests. The Run Deck cell shows the same reason.
   - ``test_install_agfhc`` no longer fails a node when a companion tool directory is missing (``TXB_PATH``, ``MINIHPL_PATH``, ``MEMROCKER_PATH``, ``FIREXS_PATH``, or ``AFIDSAG_PATH``). Those paths are still exported when AGFHC is launched.
   - Platform ``test_check_dmesg_driver_errors`` reads kernel journal entries logged since the platform run started with ``journalctl -k``, so stale amdgpu events from before the run no longer fail healthy nodes. The user that runs CVS must be in the ``systemd-journal`` or ``adm`` group or have passwordless sudo for ``journalctl -k``; a node where neither applies fails the check as denied. A sudo rule that allows only ``dmesg`` must also allow ``journalctl -k``.
