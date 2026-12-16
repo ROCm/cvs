@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.serving_flags import serialize_cli_options
+from cvs.lib.inference.utils.serving_flags import model_requires_hf_download, serialize_cli_options
 from cvs.lib.inference.vllm_job import served_model_name_for
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status
@@ -695,12 +695,6 @@ def network_env_exports(env):
     lines.append(f"export GLOO_TCP_IFNAME={values['GLOO_SOCKET_IFNAME']}")
     lines.append(f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}")
     return '\n'.join(lines) + '\n'
-
-
-def model_requires_hf_download(model):
-    """Hub ids are fetched inside the container; an absolute path is already local."""
-    text = str(model or '').strip()
-    return bool(text) and not text.startswith('/')
 
 
 def hf_token_export_line(token_file, model=''):

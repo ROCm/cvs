@@ -117,6 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sglang_single`, `sglang_distributed` and `sglang_disagg_pd` readiness polls fail within one poll interval when the server process has exited (bad flag, missing model, OOM), quoting the last 30 log lines; before, the poll waited up to 16 x 120 s for a ready line that could never appear. The launch command records the server PID next to its log (`<server.log>.pid`), as the vLLM suites do.
 - vLLM suites address the server by `server_params.engine_args.served_model_name` when it is set (the first name when it is a list), so the smoke probe, the benchmark client and the accuracy tasks ask for the name the server exposes; the tokenizer still loads from `server_params.model`.
 - Inference accuracy tasks (vLLM, ATOM) resolve any Hub-ID tokenizer to its local snapshot under `paths.models_dir` and then point `HF_HOME` (`paths.log_dir/accuracy/hf-cache`) and `HF_HUB_CACHE` (`paths.log_dir/accuracy/hf-cache/hub`) at writable paths, so `datasets >= 3.0` Hub downloads no longer fail on a read-only models mount; an `HF_HOME`, `HF_DATASETS_CACHE`, or custom writable `HF_HUB_CACHE` set in `container.env` still wins.
+- ATOM suites no longer require `paths.hf_token_file` when `server_params.model` is a local checkpoint path; a Hugging Face hub id still does.
 
 ### Deprecated
 

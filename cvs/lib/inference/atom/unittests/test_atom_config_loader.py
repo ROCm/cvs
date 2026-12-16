@@ -18,6 +18,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
     bind_hf_token_volume,
     expand_sweep_parametrize,
     gpu_arch_from_config_path,
+    hf_token_file_to_check,
     merge_mxfp4_triton_env,
     resolved_atom_image_pin,
     run_cells,
@@ -26,6 +27,7 @@ from cvs.lib.inference.atom.atom_config_loader import (
 from cvs.lib.inference.atom.atom_parsing import CLIENT_METRICS, METRIC_TIER_ORDER
 from cvs.lib.inference.atom.unittests.shipped_configs import ATOM_CONFIG_DIR, load_shipped, shipped_config_paths
 from cvs.lib.inference.atom.unittests.atom_variants import make_variant
+from cvs.lib.inference.utils.serving_flags import model_requires_hf_download
 from cvs.parsers.schemas import UNIFIED_GATED_METRICS
 
 CELL = "ISL=128,OSL=32,TP=8,PP=1,CONC=1"
@@ -1196,6 +1198,59 @@ class TestContainerBlock(unittest.TestCase):
     def test_no_token_file_adds_no_mount(self):
         block = {"runtime": {"args": {"volumes": ["/a:/a"]}}}
         self.assertEqual(bind_hf_token_volume(block, ""), {"runtime": {"args": {"volumes": ["/a:/a"]}}})
+
+    def test_local_checkpoint_with_empty_token_file_omits_mount(self):
+        variant = make_variant(
+            model="/models/DeepSeek-V4-Pro",
+            hf_token_file="",
+            runtime={"name": "docker", "args": {"volumes": ["/models:/models:ro"]}},
+        )
+        block = atom_container_block({}, variant)
+        self.assertEqual(block["runtime"]["args"]["volumes"], ["/models:/models:ro"])
+
+    def test_local_checkpoint_with_configured_token_file_mounts_it_ro(self):
+        variant = make_variant(
+            model="/models/DeepSeek-V4-Pro",
+            hf_token_file="/home/x/.hf_token",
+            runtime={"name": "docker", "args": {"volumes": ["/models:/models:ro"]}},
+        )
+        block = atom_container_block({}, variant)
+        self.assertEqual(
+            block["runtime"]["args"]["volumes"],
+            ["/models:/models:ro", f"/home/x/.hf_token:{CONTAINER_HF_TOKEN_PATH}:ro"],
+        )
+
+
+class TestHfTokenPolicy(unittest.TestCase):
+    def test_model_requires_hf_download_distinguishes_local_paths_from_hub_ids(self):
+        self.assertTrue(model_requires_hf_download("openai/gpt-oss-120b"))
+        self.assertTrue(model_requires_hf_download("deepseek-ai/DeepSeek-R1"))
+        self.assertTrue(model_requires_hf_download("  org/model  "))
+        self.assertFalse(model_requires_hf_download("/models/DeepSeek-V4-Pro"))
+        self.assertFalse(model_requires_hf_download(""))
+        self.assertFalse(model_requires_hf_download("   "))
+
+    def test_hf_token_file_to_check_waives_empty_path_for_local_checkpoint(self):
+        variant = make_variant(model="/models/local-ckpt", hf_token_file="")
+        self.assertEqual(hf_token_file_to_check(variant), "")
+
+    def test_hf_token_file_to_check_checks_explicit_path_even_for_local_checkpoint(self):
+        variant = make_variant(model="/models/local-ckpt", hf_token_file="/home/x/.hf_token")
+        self.assertEqual(hf_token_file_to_check(variant), "/home/x/.hf_token")
+
+    def test_hf_token_file_to_check_rejects_empty_path_for_hub_id(self):
+        variant = make_variant(model="openai/gpt-oss-120b", hf_token_file="")
+        with self.assertRaisesRegex(ValueError, "paths.hf_token_file must be set.*openai/gpt-oss-120b"):
+            hf_token_file_to_check(variant)
+
+    def test_load_variant_accepts_empty_hf_token_file_for_local_checkpoint(self):
+        config = _new_config(
+            paths={**PATHS, "hf_token_file": ""},
+            server_params={"model": "/models/local-ckpt", "tp": 8},
+        )
+        loaded, _ = _load(config)
+        self.assertEqual(loaded.paths.hf_token_file, "")
+        self.assertEqual(hf_token_file_to_check(loaded), "")
 
 
 if __name__ == "__main__":
