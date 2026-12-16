@@ -17,7 +17,7 @@ from unittest import mock
 
 from cvs.lib.inference.unittests.fake_orch import FakeOrch
 from cvs.lib.inference.unittests.vllm_variant import old_vllm_config
-from cvs.lib.inference.vllm_job import VllmJob
+from cvs.lib.inference.vllm_job import VllmJob, served_model_name_for
 from cvs.unittests.support import FAKE_CRED, TMP, run_trusted
 
 FAKE_CRED_FILE = "/models/.hf"
@@ -356,6 +356,21 @@ class TestServerCommandsInBash(unittest.TestCase):
             pid = int(f.read())
         self.addCleanup(os.kill, pid, signal.SIGKILL)
         self.assertEqual(self.job._server_state(0, HEAD)[1], "alive")
+
+
+class TestServedModelName(unittest.TestCase):
+    def test_defaults_to_the_model_path(self):
+        self.assertEqual(served_model_name_for("/models/m", None), "/models/m")
+        self.assertEqual(served_model_name_for("/models/m", {}), "/models/m")
+        self.assertEqual(served_model_name_for("/models/m", {"served_model_name": "  "}), "/models/m")
+        self.assertEqual(served_model_name_for("/models/m", {"served_model_name": []}), "/models/m")
+
+    def test_uses_the_configured_served_name(self):
+        self.assertEqual(served_model_name_for("/models/m", {"served_model_name": "org/model"}), "org/model")
+
+    def test_first_alias_wins_when_several_are_served(self):
+        self.assertEqual(served_model_name_for("/models/m", {"served_model_name": ["a", "b"]}), "a")
+        self.assertEqual(served_model_name_for("/models/m", {"served_model_name": ["  ", "a", "b"]}), "a")
 
 
 if __name__ == "__main__":

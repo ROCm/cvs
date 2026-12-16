@@ -1495,5 +1495,58 @@ class TestServerExitProbeInBash(unittest.TestCase):
         self.assertTrue(recorded.isdigit(), f'expected numeric PID, got {recorded!r}')
 
 
+class TestSglangServedModelName(unittest.TestCase):
+    def test_uses_served_model_name_from_engine_args_or_falls_back_to_model_path(self):
+        cfg_alias = sglang_config(
+            'single',
+            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-r1'}},
+        )
+        self.assertEqual(sglang_common.sglang_served_model_name(cfg_alias), 'deepseek-r1')
+
+        cfg_plain = sglang_config('single', server={'model': '/models/DeepSeek-R1'})
+        self.assertEqual(sglang_common.sglang_served_model_name(cfg_plain), '/models/DeepSeek-R1')
+
+        cfg_dist = sglang_config(
+            'distributed',
+            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-dist'}},
+        )
+        self.assertEqual(sglang_common.sglang_served_model_name(cfg_dist), 'deepseek-dist')
+
+    def test_lm_eval_uses_served_name_as_model_and_checkpoint_as_tokenizer(self):
+        cfg = sglang_config(
+            'single',
+            server={'model': '/models/DeepSeek-R1', 'engine_args': {'served_model_name': 'deepseek-r1'}},
+        )
+        captured = []
+
+        def fake_exec(cmd, timeout):
+            captured.append(cmd)
+            return {'n0': '|gsm8k|0|flexible-extract|0.85|exact_match|↑|0.85|±|0.01|'}
+
+        with (
+            mock.patch.object(
+                type(cfg),
+                'lm_eval_settings',
+                return_value={
+                    'expected_results': {'gsm8k': {'gsm8k.exact_match__flexible-extract': 0.85}},
+                    'pip_install': False,
+                },
+            ),
+            mock.patch('cvs.lib.inference.sglang.sglang_common.time.sleep'),
+        ):
+            sglang_common.run_lm_eval_benchmark_test(
+                'lm_eval_gsm8k',
+                config=cfg,
+                router_serv_port='30000',
+                client_host='127.0.0.1',
+                log_dir='/tmp/logs',
+                env_script='/tmp/server_env_script.sh',
+                exec_bench=fake_exec,
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertIn('model=deepseek-r1,', captured[0])
+        self.assertIn('tokenizer=/models/DeepSeek-R1', captured[0])
+
+
 if __name__ == '__main__':
     unittest.main()

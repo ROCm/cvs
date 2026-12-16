@@ -51,6 +51,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     log_sglang_log_matches,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
+    sglang_served_model_name,
     SGLANG_KV_TRANSFER_PATTERNS,
     stage_and_start_launch_script,
     dead_server_tail,
@@ -876,7 +877,7 @@ class SglangDisaggPD:
         """
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=self.model_name,
+            model_name=sglang_served_model_name(self.config),
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._container_exec(cmd, hosts=self.benchmark_serv_node, timeout=timeout),
@@ -920,7 +921,7 @@ class SglangDisaggPD:
             settings,
             port=port,
             host=self.client_host,
-            model_id=self.model_name,
+            model_id=sglang_served_model_name(self.config),
             isl=int(isl),
             osl=int(osl),
             log_dir=self.log_dir,
