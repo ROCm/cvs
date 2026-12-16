@@ -82,7 +82,7 @@ Then fill in the expected values as described below.
 Run
 ===
 
-Run the host configuration check using the following command.
+Run the host configuration check using the following command:
 
 .. code:: bash
 

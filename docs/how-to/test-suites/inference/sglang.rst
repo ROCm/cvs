@@ -1,5 +1,5 @@
 .. meta::
-  :description: Run SGLang LLM inference benchmarks with CVS on AMD Instinct GPU clusters, covering single-node, distributed, and disaggregated prefill and decode topologies.
+  :description: Run SGLang LLM inference benchmarks with CVS on AMD Instinct GPU clusters, covering single-node, distributed, and disaggregated prefill-and-decode topologies.
   :keywords: CVS, SGLang, inference, benchmark, AMD Instinct, ROCm, AMD, GPU, LLM, disaggregated, distributed, Llama
 
 ***********************************************************************
@@ -40,7 +40,7 @@ CVS ships three SGLang suite variants, one per deployment topology.
 Set up config
 =============
 
-Follow these steps to set up the SGLang configuration.
+Follow these steps to set up the SGLang configuration:
 
 1. List available SGLang templates:
 

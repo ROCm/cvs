@@ -11,22 +11,26 @@ These release notes describe notable changes since the previous CVS release.
 .. important::
 
    Upgrading from CVS 0.3.0? Follow :doc:`/install/upgrade` for install steps, then review
-   the Changed section below — ATOM configs require manual updates, and vLLM and SGLang configs
+   the :ref:`Changed <release-040-changed>` section below — ATOM configs require manual updates, and vLLM and SGLang configs
    load with deprecation warnings if old key names are present.
 
 Release highlights
 ==================
 
-CVS 0.4.0 introduces automation for the `AMD Instinct Customer Acceptance Guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/index.html>`_: ``rccl_acceptance``, ``ib_perf_bw_test``, and the new ``topology_validation`` suite run the guide's prescribed network and connectivity tests end-to-end, so you can confirm acceptance criteria without working through the guide manually.
-Four new training suites add vision workload and HuggingFace large language model (LLM) training validation on bare metal or in containers. For inference, ``vllm_disagg_distributed`` tests disaggregated serving (where prefill and decode run on separate hosts), and all three inference suites — vLLM, SGLang, and ATOM — now share the same config structure and metric names, so learning one config format applies to all three. 
-``cvs consolidate-report`` assembles a single overview from multiple suite runs, and Run Decks now record elapsed time, the nodes used, and their GPU and ROCm details. ``cvs run`` stops early with a clear message when a suite is not supported on your hardware or scheduler, rather than failing mid-run with a traceback.
+CVS 0.4.0 introduces new validation suites, improved inference testing, and enhancements to reporting and usability:
+* **Customer acceptance guide automation**: The ``rccl_acceptance``, ``ib_perf_bw_test``, and the new ``topology_validation`` suites automate the network and connectivity tests end-to-end, described in the `AMD Instinct Customer Acceptance Guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/index.html>`_. These suites help you verify acceptance criteria without manually performing each test.
+* **Expanded training validation**: Four new training suites validate vision workloads and HuggingFace large language model (LLM) training, on bare metal or in containers. 
+* **Improved inference validation**: The new``vllm_disagg_distributed`` suite validates disaggregated inference, where prefill and decode operations run on separate hosts. The vLLM, SGLang, and ATOM inference suites now share the same config structure and metric names, so learning one config format applies to all three. 
+* **Consolidated run reports**: `The new `cvs consolidate-report`` command combines results from multiple suite runs into a single overview. Run Decks now include execution time, node information, and GPU and ROCm details.
+
+* **Improved compatibility checks**: The ``cvs run`` command now detects unsupported hardware or schedulers before starting a suite and displays a clear error message instead of failing mid-run with a traceback.
 
 Added
 =====
 
 - ``cvs list -l`` and ``cvs config list -l`` filter suites and sample configs by platform, scheduler, suite, or model, and show each suite's support status; beta and preview suites require ``CVS_BETA=1`` or ``CVS_PREVIEW=1``. See the :doc:`CLI reference </reference/cli/cvs-run>`.
 - ``cvs config copy -l`` copies the sample configs for a suite, GPU, or model, together with their threshold files.
-- Platform host readiness tests: ``host_configs_cvs`` adds six new platform tests that check whether each host is ready before you run workloads. Each test reads an optional section in the platform config; a missing or disabled section skips its test, so existing configs run unchanged.
+- Platform host readiness tests: ``host_configs_cvs`` adds the listed six new platform tests that check whether each host is ready before you run workloads. Each test reads an optional section in the platform config; a missing or disabled section skips its test, so existing configs run unchanged.
 
   - ``test_gpu_idle_state`` — no GPUs are in use
   - ``test_host_kernel_params`` — required kernel parameters are set (reads ``host.kernel_params``)
@@ -51,13 +55,13 @@ Added
   - Run with ``cvs run topology_validation`` (config ``topology/topology_config.json``).
   - Checks GPU-to-NIC pairing, backend-NIC cabling, cross-node RDMA (Remote Direct Memory Access) bandwidth, and switch proximity.
   - Configurable through ``coverage``, ``flag_below_pct_of_median``, and the ``CVS_TOPO_*`` environment variables.
-  - See the :doc:`topology configuration reference </reference/configuration-files/network/topology>`.
+  - See the :doc:`topology validation configuration reference </reference/configuration-files/network/topology>`.
 
-- ``install_mori`` builds MoRI from ``git_url`` at ``git_ref`` into ``mori_dir``, using the MORI config, before ``mori_benchmark_test`` runs. In container mode it requires ``container.lifetime`` ``persistent`` or ``no_launch``. The MORI run card shows the built commit.
+- ``install_mori`` builds MoRI from ``git_url`` at ``git_ref`` into ``mori_dir``, using the MORI config, before ``mori_benchmark_test`` runs. In container mode it requires ``container.lifetime``, ``persistent``, or ``no_launch``. The MORI run card shows the built commit.
 - Hardware support matrix gate: Training and inference suites now run a ``test_support_matrix_gate`` stage after the container launches. This catches unsupported configurations early instead of letting them fail mid-run.
 
-  - Applies to: ``jaxmaxtext``, ``megatron``, ``torchtitan``, ``pytorch_vision``, ``pytorch_training``, vLLM, SGLang, ATOM, xDiT.
-  - Stops the run when the framework or model is unsupported on the detected GPU architecture or ROCm version — for example, MXFP4 on MI300X or MI325X.
+  - Applies to: ``jaxmaxtext``, ``megatron``, ``torchtitan``, ``pytorch_vision``, ``pytorch_training``, vLLM, SGLang, ATOM, and xDiT.
+  - Stops the run when the framework or model is unsupported on the detected GPU architecture or ROCm version — for example, the MXFP4 model on MI300X or MI325X.
   - Support is declared in ``cvs/lib/support_matrix/{training,inference}_support_matrix.json``.
   - Set ``CVS_SUPPORT_MATRIX_GATE=OFF`` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked.
   - See ``cvs/lib/support_matrix/README.md``.
@@ -151,7 +155,7 @@ Changed
     - The test module picks the mode (single, distributed, or disaggregated) automatically; remove any mode flag.
     - Threshold specs use ``min``, ``max``, or ``info``; rewrite ``within`` and ``min_ratio`` as a ``min`` or ``max`` bound.
     - lm-eval thresholds go under ``accuracy.lm_eval``; NIAH thresholds go under ``accuracy.custom_eval``.
-    - Disaggregated configs set the KV-transfer backend in ``server_params.kv_transfer_backend``; a CVS 0.3.0 config uses whatever backend its flags set, or Mooncake.
+    - Disaggregated configs set the KV-transfer backend in ``server_params.kv_transfer_backend``; a CVS 0.3.0 config uses whatever backend its flags set, or ``mooncake``.
 
   - vLLM threshold specs use ``min``, ``max``, or ``info``; rewrite ``within`` and ``min_ratio`` as a ``min`` or ``max`` bound. A quoted accuracy value such as ``"0.75"`` still loads as a number, with a deprecation warning.
   - A vLLM or SGLang threshold cell records each metric the shipped vLLM threshold files gate that the cell omits, as ``info``, without gating it; an SGLang cell fails when its client does not report one of those metrics.
@@ -161,7 +165,8 @@ Changed
   - Use ``server_params``, ``benchmark_params``, ``timeouts``, ``accuracy``, and ``thresholds``; add an ``atom`` block for the ``driver`` field.
   - There is no ``gpu_arch`` field; the Run Deck takes the GPU from the ``{gpu}_atom_*`` config file name.
   - The multinode master is the first host in the cluster file.
-  - Rename these metric fields (the ``client.`` and ``gpu.`` prefix is gone):
+  - Rename these result metric fields (the ``client.`` and ``gpu.`` prefixes are
+   removed):
 
     - ``output_tput_per_gpu`` → ``output_throughput_per_gpu``
     - ``scaling.efficiency_pct`` → ``scaling_efficiency_pct``

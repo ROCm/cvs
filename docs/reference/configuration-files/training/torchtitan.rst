@@ -107,7 +107,7 @@ Cluster-specific edits
      - Measured single-node total tok/s; ``0.0`` disables scaling efficiency (**distributed only**).
    * - Threshold JSON
      - per-metric bounds
-     - Calibrated pass or fail limits for your hardware.
+     - Calibrated pass-or-fail limits for your hardware.
 
 Top-level fields
 ================
@@ -298,7 +298,7 @@ Each entry in ``sweep.combinations`` is one parametrized training run. ``sweep.r
 Threshold files
 ===============
 
-Threshold files map each sweep combo to per-metric pass or fail limits. Cell keys use the format ``MBS=<mbs>,GBS=<gbs>,PRECISION=<precision>``.
+Threshold files map each sweep combo to per-metric pass-or-fail limits. Cell keys use the format ``MBS=<mbs>,GBS=<gbs>,PRECISION=<precision>``.
 
 .. list-table::
    :widths: 3 5

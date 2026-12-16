@@ -6,7 +6,7 @@
 vLLM inference benchmark configuration file for Cluster Validation Suite (CVS)
 ******************************************************************************
 
-The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disagg-reference`). Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass or fail limits.
+The vLLM suites benchmark LLM serving throughput, latency, and accuracy on AMD Instinct GPUs. ``vllm_single`` runs on the first cluster host and ignores additional hosts. ``vllm_distributed`` uses every host in the cluster file. One host does not raise: ``resolve_vllm_topology`` returns an effective single-node topology, and ``vllm serve`` omits the multi-host flags. ``vllm_disagg_distributed`` splits the hosts into a prefill group and a decode group (see :ref:`vllm-disagg-reference`). Packaged distributed recipes are laid out for two hosts. Their threshold values are zeros, not measured pass-or-fail limits.
 
 For a mapping-style ``node_dict``, "first cluster host" means the first JSON key
 in insertion order. ``vllm_single`` scopes execution to that host and rewrites
@@ -24,7 +24,7 @@ For a step-by-step walkthrough of a first run, see :doc:`/how-to/test-suites/inf
 Lifecycle
 =========
 
-Each stage of the run is an independent test, so every stage becomes its own timed, pass or fail row in the HTML report. The suite pins this order explicitly rather than relying on definition order:
+Each stage of the run is an independent test, so every stage becomes its own timed, pass-or-fail row in the HTML report. The suite pins this order explicitly rather than relying on definition order:
 
 .. list-table::
    :widths: 1 3 6
@@ -137,7 +137,7 @@ A vLLM configuration file has these top-level keys:
      - Nonempty ordered list of the sweep cells to execute.
    * - ``thresholds``
      - no
-     - Per-cell pass or fail specs. See :ref:`vllm-thresholds`.
+     - Per-cell pass-or-fail specs. See :ref:`vllm-thresholds`.
    * - ``accuracy``
      - no
      - ``lm_eval`` task selection. See :ref:`vllm-accuracy`.

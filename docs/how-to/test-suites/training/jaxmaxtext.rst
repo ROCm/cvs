@@ -31,7 +31,7 @@ In addition to the :ref:`common training prerequisites <training-common-prerequi
 Set up config
 =============
 
-Follow these steps to set up the JAX MaxText configuration.
+Follow these steps to set up the JAX MaxText configuration:
 
 1. List available JAX MaxText configuration files:
 
@@ -231,7 +231,7 @@ and the full metric list.
 Reports and logs
 ================
 
-The following artifacts are created for each run.
+The following artifacts are created for each run:
 
 - **Results table** — one row per test; metric rows show PASS/FAIL.
 - **Full Log** — each test row links to its own captured log.

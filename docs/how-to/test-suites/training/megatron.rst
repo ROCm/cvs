@@ -394,7 +394,7 @@ A match fails that combo's ``test_training`` with the matched pattern name and t
 Reports and logs
 ================
 
-The following artifacts are created for each run.
+The following artifacts are created for each run:
 
 - **Results table** — one row per test; metric rows show PASS/FAIL from the threshold check.
 - **Pytest metric subtests** — each ``test_metric[combo]`` row expands to show one verdict per parsed metric, with pass/fail/skip counts reflected in the pytest HTML filter summary.

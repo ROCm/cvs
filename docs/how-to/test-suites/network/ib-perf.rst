@@ -20,7 +20,7 @@ The suite runs in one of two ways:
 Prerequisites
 =============
 
-Meet the following prerequisites before running IB Perf tests.
+Meet the following prerequisites before running IB Perf tests:
 
 - A cluster file with at least two nodes. One node cannot form a server-client pair.
 - SSH key access from the machine where you run ``cvs``, as in your cluster file.
@@ -36,7 +36,7 @@ Meet the following prerequisites before running IB Perf tests.
 Set up config
 =============
 
-Follow these steps to set up the IB Perf configuration.
+Follow these steps to set up the IB Perf configuration:
 
 1. Copy the IB performance configuration file:
 

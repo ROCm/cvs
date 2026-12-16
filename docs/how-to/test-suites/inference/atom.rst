@@ -232,9 +232,10 @@ Reports and logs
 Launcher vs GPU node
 ====================
 
-SSH and jumphost labs: ``cvs run`` and the venv live on the launcher. SPUR or
-Slurm managed labs: ``cvs run`` and ``make install`` run inside the job step
-on the GPU node (shared home for ``~/input/`` and reports).
+Installing and running the CVS depends on how your lab is managed:
+
+* SSH and jump host labs: ``cvs run`` and the venv live on the launcher.
+* SPUR or Slurm managed labs: ``cvs run`` and ``make install`` run inside the job step on the GPU node (shared home for ``~/input/`` and reports).
 
 .. list-table::
    :widths: 4 2 2 3

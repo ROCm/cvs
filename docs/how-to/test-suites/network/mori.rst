@@ -13,7 +13,7 @@ MORI tests measure RDMA put, write, and I/O throughput using the MORI tree in ``
 Prerequisites
 =============
 
-Meet the following prerequisites before running MORI tests.
+Meet the following prerequisites before running MORI tests:
 
 - A cluster file that lists at least two nodes for this run. The ``no_of_nodes`` field in the MORI config is not read. The single-node tests run on every node in the cluster file. The I/O tests run on two: ``master_addr`` and the node after it in the cluster file.
 - For the shipped ``orchestrator`` value ``container``: Docker on the hosts, a GPU image with ROCm (including ``hipcc``) and torch, and ``/dev/dri`` plus ``/dev/kfd``. This value overrides the cluster file for this suite. Set ``orchestrator`` to ``baremetal`` to run on the host instead.
@@ -23,7 +23,7 @@ Meet the following prerequisites before running MORI tests.
 Set up config
 =============
 
-Follow these steps to set up the MORI configuration.
+Follow these steps to set up the MORI configuration:
 
 1. Copy the MORI configuration file:
 

@@ -18,7 +18,7 @@ RCCL tests validate collective communication bandwidth and correctness across AM
 Set up config
 =============
 
-Follow these steps to set up the RCCL configuration.
+Follow these steps to set up the RCCL configuration:
 
 1. Copy the RCCL configuration file:
 
@@ -115,7 +115,7 @@ Use ``cvs scp`` to copy the environment script to all nodes. See :doc:`/how-to/c
 Run on bare metal or with the container backend
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Follow these steps to run RCCL suites.
+Follow these steps to run RCCL suites:
 
 1. Run RCCL performance suite:
 

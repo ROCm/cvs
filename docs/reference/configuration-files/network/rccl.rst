@@ -33,7 +33,7 @@ See :doc:`/how-to/test-suites/network/rccl` for ``cvs run`` examples, environmen
 
 .. note::
 
-  Update expected thresholds in ``results`` for your platform and cluster size before relying on pass or fail status.
+  Update expected thresholds in ``results`` for your platform and cluster size before relying on pass-or-fail status.
   Placeholders such as ``{user-id}`` in config paths are resolved by CVS at runtime.
 
 ``rccl_config.json``
@@ -447,7 +447,7 @@ Verified on a 2-node bnxt_re/Helios cluster (4 GPUs/node, 8 ranks total): with
 Validation and artifacts
 ========================
 
-After a run, CVS produces the following outputs that can be used for pass or fail assessment and further analysis.
+After a run, CVS produces the following outputs that can be used for pass-or-fail assessment and further analysis.
 
 - Test-level pass or fail is based on command execution plus enabled validations (``results``, bandwidth checks, dip checks).
 - Performance reports are generated under ``/tmp/rccl_perf_report_*.html``.

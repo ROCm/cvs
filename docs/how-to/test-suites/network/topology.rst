@@ -11,7 +11,7 @@ Run CVS topology validation tests
 Prerequisites
 =============
 
-Meet the following prerequisites before running topology validation.
+Meet the following prerequisites before running topology validation:
 
 - TransferBench built with NIC support on each node. The suite looks in ``PATH``, ``<ROCm path>/bin``, ``/opt/rocm/bin``, the health suite's ``install_transferbench`` location (``/home/<user>/INSTALL/TransferBench``, where ``<user>`` is the cluster file ``username``), ``/opt/amdtools/transferbench`` and ``/opt/amdtools/rvs/bin``. Set ``CVS_TOPO_TB_BIN`` for any other location.
 - ``lshw`` and ``rdma`` available on every node.
@@ -33,7 +33,7 @@ See :doc:`/reference/configuration-files/network/topology` for its fields.
 Run tests
 =========
 
-Run topology validation using the following command.
+Run topology validation using the following command:
 
 .. code:: bash
 
@@ -102,7 +102,7 @@ The Run Deck adds a node-by-node grid colored by estimated switch count, with th
 Troubleshooting
 ===============
 
-Use the following table to diagnose common failures.
+Use the following table to diagnose common failures:
 
 .. list-table::
    :header-rows: 1

@@ -35,7 +35,7 @@ Docker Compose also starts a Redis sidecar for metric snapshots and events (no s
 Quick start (Docker)
 ====================
 
-Complete the following steps to deploy and open the dashboard.
+Complete the following steps to deploy and open the dashboard:
 
 1. From your CVS checkout, go to |cvs-monitors-cluster-mon|_.
 
@@ -69,7 +69,7 @@ Complete the following steps to deploy and open the dashboard.
 Verify deployment
 =================
 
-Run the following commands to verify that the monitoring stack is running.
+Run the following commands to verify that the monitoring stack is running:
 
 .. code:: bash
 

@@ -68,7 +68,7 @@ Check the prerequisites, then choose one of the following venv installation meth
 Prerequisites
 ~~~~~~~~~~~~~
 
-Meet the following prerequisites before installing CVS.
+Meet the following prerequisites before installing CVS:
 
 - Python 3.10 or later
 - Git

@@ -100,7 +100,7 @@ Templates are named ``<gpu>_sglang_<model>_<topology>.json``. ``<model>`` is
 Threshold files
 ---------------
 
-Performance cells and pass or fail limits are stored separately. Each workload points at its
+Performance cells and pass-or-fail limits are stored separately. Each workload points at its
 threshold file through top-level ``threshold_json`` (a filename beside the config).
 
 .. list-table::

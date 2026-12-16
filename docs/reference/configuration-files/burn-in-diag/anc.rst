@@ -102,7 +102,7 @@ Related resources
 
 - :doc:`/how-to/test-suites/burn-in-diag/anc` — ``cvs run`` examples and group lists
 - :doc:`/reference/cluster/cluster-file` — Cluster topology and SSH
-- |cvs-tests-anc-readme|_ — Install flavours, pass or fail criteria, and artifact layout
+- |cvs-tests-anc-readme|_ — Install flavours, pass-or-fail criteria, and artifact layout
 
 
 .. |cvs-lib-anc-lib-py| replace:: ``cvs/lib/anc_lib.py``

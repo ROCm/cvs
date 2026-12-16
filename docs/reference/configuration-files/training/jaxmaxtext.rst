@@ -9,7 +9,7 @@ JAX MaxText training configuration files for Cluster Validation Suite (CVS)
 The JAX MaxText suites (``jaxmaxtext_single`` or ``jaxmaxtext_distributed``) run
 `MaxText <https://github.com/AI-Hypercomputer/maxtext>`_ pre-training inside a
 container on one or more nodes and gate the run on performance and correctness
-metrics with a pass or fail HTML report.
+metrics with a pass-or-fail HTML report.
 
 .. note::
 
