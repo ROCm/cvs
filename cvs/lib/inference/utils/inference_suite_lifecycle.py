@@ -181,6 +181,7 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
     model_path = variant_config.server_params.model
     model_id = served_model_name_for(model_path, variant_config.server_params.engine_args)
     output_dir = f"{variant_config.paths.log_dir}/accuracy"
+    models_dir = getattr(variant_config.paths, "models_dir", "") or ""
 
     t = time.monotonic()
     try:
@@ -191,6 +192,7 @@ def test_accuracy_eval(orch, variant_config, accuracy_task, lifecycle, request):
             model_id=model_id,
             model_path=model_path,
             output_dir=output_dir,
+            models_dir=models_dir,
         )
     except RuntimeError as e:
         lifecycle.record(request.node.nodeid, "accuracy_eval", time.monotonic() - t)
