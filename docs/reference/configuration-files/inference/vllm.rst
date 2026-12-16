@@ -433,7 +433,7 @@ Runtime arguments
    * - ``shm_size``
      - ``--shm-size``.
    * - ``entrypoint``
-     - ``--entrypoint`` for the long-running container. Unset keeps the image's entrypoint. The official ``vllm/vllm-openai-rocm`` images set ``ENTRYPOINT ["vllm", "serve"]``, so for them set ``"entrypoint": ""``; any other value is a wrapper script that runs first.
+     - ``--entrypoint`` for the long-running container. The official ``vllm/vllm-openai-rocm`` images need ``""``; see :doc:`/reference/cluster/cluster-file`.
    * - ``registry``
      - Registry login before a pull. See `Registry authentication`_.
 
@@ -442,8 +442,6 @@ The assembled command is:
 .. code:: bash
 
   docker run -d --name <name> <args> <image> sleep infinity
-
-With ``runtime.args.entrypoint`` set to ``""`` the line carries ``--entrypoint '' <image> sleep infinity``; with a wrapper, ``--entrypoint <wrapper> <image> sleep infinity``.
 
 The container is a long-lived sidecar; every workload command runs through ``docker exec`` inside it. InfiniBand devices are additionally passed through by per-host shell expansion at launch time, so each node mounts the devices it actually has.
 
@@ -1269,14 +1267,11 @@ accuracy schema also exposes that release's evaluation controls, including
 ``system_instruction``, ``fewshot_as_multiturn``, ``predict_only``, ``seed``,
 ``trust_remote_code``, ``confirm_run_unsafe_code``, ``metadata``, and
 ``gen_kwargs``. CVS owns the endpoint, model path, output path, and sample
-logging. Results land under ``<log_dir>/accuracy``. Before running lm-eval, CVS
-resolves any Hub-ID tokenizer to its cached local snapshot under
-``paths.models_dir`` and then directs ``HF_HOME``
-(``<log_dir>/accuracy/hf-cache``) and ``HF_HUB_CACHE``
-(``<log_dir>/accuracy/hf-cache/hub``) to writable paths so ``datasets`` Hub
-downloads do not write to a read-only models mount. If ``HF_HOME`` is already
-set in ``container.env``, CVS keeps it and points ``HF_HUB_CACHE`` at
-``$HF_HOME/hub`` unless a separate writable ``HF_HUB_CACHE`` was set.
+logging. Results land under ``<log_dir>/accuracy``, and lm-eval caches its Hub
+downloads under ``<log_dir>/accuracy/hf-cache``, so a read-only models mount
+works. A Hub-ID tokenizer is read from its local copy under ``paths.models_dir``
+when one is there. An ``HF_HOME``, ``HF_DATASETS_CACHE`` or writable
+``HF_HUB_CACHE`` set in ``container.env`` is kept.
 
 .. note::
 
