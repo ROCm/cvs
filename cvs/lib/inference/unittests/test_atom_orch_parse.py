@@ -957,22 +957,45 @@ class _RecordingOrch:
         return {}
 
 
-def _readiness_responder(exit_code=0, empty=False):
+def _readiness_responder(ready=True, empty=False):
     def responder(cmd, hosts, detailed):
         if empty:
             return {}
         host = hosts[0] if hosts else _RecordingOrch.hosts[0]
         if detailed:
-            return {host: {"exit_code": exit_code, "output": "", "stdout": ""}}
+            output = "INFO:     Application startup complete.\n" if ready else ""
+            return {host: {"exit_code": 0, "output": output, "stdout": ""}}
         return {host: ""}
 
     return responder
 
 
 class TestATOMAtomIsReady(unittest.TestCase):
+    def _single_node_job(self, ready):
+        orch = _RecordingOrch(responder=_readiness_responder(ready=ready))
+        job = AtomJob(
+            orch=orch,
+            variant=make_variant(driver="vllm_atom"),
+            hf_token=FAKE_CRED,
+            isl="512",
+            osl="512",
+            concurrency=16,
+            num_prompts=128,
+        )
+        orch.calls.clear()
+        return job, orch
+
+    def test_single_node_ready_needs_a_matching_line_not_just_exit_zero(self):
+        job, orch = self._single_node_job(ready=False)
+        self.assertFalse(job.is_ready())
+        job, orch = self._single_node_job(ready=True)
+        self.assertTrue(job.is_ready())
+        self.assertTrue(orch.calls)
+        self.assertTrue(all(cmd.startswith("grep -m1 -iE ") for cmd, _hosts in orch.calls))
+
     def test_multinode_vllm_atom_skips_worker_readiness_grep(self):
         head, worker = _RecordingOrch.hosts
-        orch = _RecordingOrch(responder=_readiness_responder(exit_code=0))
+        orch = _RecordingOrch(responder=_readiness_responder(ready=True))
         job = AtomJob(
             orch=orch,
             variant=make_variant(
@@ -992,7 +1015,7 @@ class TestATOMAtomIsReady(unittest.TestCase):
         self.assertTrue(any(hosts == [head] for _cmd, hosts in orch.calls))
 
     def test_multinode_vllm_atom_false_when_head_not_ready(self):
-        orch = _RecordingOrch(responder=_readiness_responder(exit_code=1))
+        orch = _RecordingOrch(responder=_readiness_responder(ready=False))
         job = AtomJob(
             orch=orch,
             variant=make_variant(

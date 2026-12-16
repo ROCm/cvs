@@ -14,6 +14,7 @@ import pytest
 
 from cvs.lib import globals
 from cvs.lib.inference.utils.serving_flags import serialize_cli_options
+from cvs.lib.inference.vllm_job import served_model_name_for
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status
 from cvs.lib.utils.verdict import _check_one
@@ -1190,6 +1191,17 @@ def verify_openai_compatible_endpoints(
     return OpenAIProbe.summarize_results(results, ok, err), completions_5xx_or_hang
 
 
+def sglang_served_model_name(config) -> str:
+    """Model id an SGLang server exposes: served_model_name from engine args, else server_params.model."""
+    server = config.server_params
+    engine_args = (
+        getattr(server, "engine_args", None)
+        or getattr(server, "prefill_engine_args", None)
+        or getattr(server, "decode_engine_args", None)
+    )
+    return served_model_name_for(server.model, engine_args)
+
+
 def run_lm_eval_benchmark_test(
     bench_key: str,
     *,
@@ -1205,11 +1217,18 @@ def run_lm_eval_benchmark_test(
     log.info("lm-eval %s benchmark", spec["display"])
     log.info("#================ * * * =========================#")
     task_name = bench_key.removeprefix("lm_eval_")
+    model_path = config.server_params.model
+    served_name = sglang_served_model_name(config)
+    lm_settings = dict(config.lm_eval_settings(bench_key))
+    if served_name != model_path:
+        extra = str(lm_settings.get("extra_model_args", "")).strip()
+        if "tokenizer=" not in extra:
+            lm_settings["extra_model_args"] = f"tokenizer={model_path},{extra}" if extra else f"tokenizer={model_path}"
     inner_cmd, scoring = LmEvalBenchmark.prepare(
-        config.lm_eval_settings(bench_key),
+        lm_settings,
         port=int(router_serv_port),
         host=client_host,
-        model_id=config.server_params.model,
+        model_id=served_name,
         task_name=task_name,
         default_tasks=task_name,
         default_metric=spec["default_metric"],
