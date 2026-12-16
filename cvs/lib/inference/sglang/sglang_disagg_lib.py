@@ -53,6 +53,8 @@ from cvs.lib.inference.sglang.sglang_common import (
     scan_sglang_error_logs,
     SGLANG_KV_TRANSFER_PATTERNS,
     stage_and_start_launch_script,
+    dead_server_tail,
+    server_exit_check_cmd,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -525,7 +527,10 @@ class SglangDisaggPD:
         first_wait, iterations = server_ready_schedule(self.config.timeouts.server_ready_s)
         log.info('Waiting %s secs after launching decode script', first_wait)
         time.sleep(first_wait)
+        self._role_exited = False
         ready_on = self.poll_for_server_ready(0, 'prefill', iterations)
+        if self._role_exited:
+            return
         if self.config.timeouts.server_ready_s is not None:
             # Both roles start together, so decode gets only the polls prefill left.
             iterations = max(1, iterations - 1 - (ready_on or iterations - 1)) + 1
@@ -696,6 +701,7 @@ class SglangDisaggPD:
         label: str,
         no_of_iterations: int = 16,
     ):
+        self._role_exited = False
         for iteration in range(1, no_of_iterations):
             log.info('Starting %s readiness poll iteration %d', label, iteration)
             grep_cmd = f"grep -a -o -m 1 -E {_SERVER_READY_RE.pattern!r} {shlex.quote(log_path)} || true"
@@ -704,6 +710,11 @@ class SglangDisaggPD:
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
                 return iteration
+            tail = dead_server_tail(self._container_exec_text(server_exit_check_cmd(log_path), hosts=hosts))
+            if tail is not None:
+                self._role_exited = True
+                fail_test(f'{label} on {hosts[0]!r} exited before becoming ready; last log lines:\n{tail}')
+                return None
             log.info('Wait 120 secs and continue polling')
             time.sleep(120)
         fail_test(f'{label} on {hosts[0]!r} did not reach ready state in {no_of_iterations} iterations')
