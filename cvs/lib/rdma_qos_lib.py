@@ -53,6 +53,79 @@ def _parse_nicctl_qos(output):
     return parsed
 
 
+def _ainic_pfc_summary(pfc_config):
+    parts = [f'{f}={pfc_config[f]}' for f in ('pause_type', 'rx_pause', 'tx_pause') if pfc_config.get(f) is not None]
+    if pfc_config.get('pfc_priority_bitmap') is not None:
+        parts.append(f'bitmap={pfc_config["pfc_priority_bitmap"]}')
+    return ', '.join(parts)
+
+
+def _ainic_qos_summary(qos_config):
+    ct = qos_config.get('classification_type')
+    return f'classification={ct}' if ct else ''
+
+
+def _ainic_dscp_summary(qos_config):
+    entries = qos_config.get('dscp_to_priority', [])
+    return ', '.join(f'dscp{e["dscp"]}→p{e["priority"]}' for e in entries if 'dscp' in e and 'priority' in e)
+
+
+def _ainic_dcqcn_summary(dcqcn_config):
+    labels = {
+        'rate_increase_in_ai_phase': 'ai_rate',
+        'rate_increase_in_hai_phase': 'hai_rate',
+        'token_bucket_size': 'bucket',
+    }
+    parts = [
+        f'{labels.get(k, k)}={v}'
+        for k, v in dcqcn_config.items()
+        if not k.startswith('_') and v is not None and k in labels
+    ]
+    return ', '.join(parts)
+
+
+def _thor2_ets_summary(qos_config):
+    parts = []
+    if qos_config.get('tc_bandwidth'):
+        parts.append(f'tc_bw={qos_config["tc_bandwidth"]}')
+    if qos_config.get('pfc_enabled') is not None:
+        parts.append(f'pfc={qos_config["pfc_enabled"]}')
+    if qos_config.get('tsa_map'):
+        tsa_short = '/'.join(p.split(':')[1] for p in qos_config['tsa_map'].split() if ':' in p)
+        parts.append(f'tsa={tsa_short}')
+    return ', '.join(parts)
+
+
+def _thor2_dscp_summary(qos_config):
+    parts = []
+    if qos_config.get('dscp_roce'):
+        parts.append(f'roce={qos_config["dscp_roce"]}')
+    if qos_config.get('dscp_cnp'):
+        parts.append(f'cnp={qos_config["dscp_cnp"]}')
+    return ', '.join(parts)
+
+
+def _thor2_pri2cos_summary(qos_config):
+    parts = []
+    if qos_config.get('pri3_tc1'):
+        parts.append('pri3→tc1')
+    if qos_config.get('pri7_tc2'):
+        parts.append('pri7→tc2')
+    bidi = qos_config.get('bidi_optimization', '')
+    if bidi:
+        parts.append(f'bidi={"Enabled" if "Enabled" in bidi else "Disabled"}')
+    return ', '.join(parts)
+
+
+def _thor2_nvm_summary(nvm_config):
+    parts = [
+        f'{f}={nvm_config[f]}'
+        for f in ('support_rdma', 'performance_profile', 'pcie_relaxed_ordering')
+        if nvm_config.get(f) is not None
+    ]
+    return ', '.join(parts)
+
+
 def check_ainic_rdma_qos(phandle, ainic_config, vendors):
     pfc_config = ainic_config.get('pfc', {})
     qos_config = ainic_config.get('qos', {})
@@ -237,10 +310,26 @@ def check_ainic_rdma_qos(phandle, ainic_config, vendors):
             'vendor': 'ainic',
             'errors': all_errors,
             'sections': {
-                'ainic_pfc': {'status': 'FAIL' if pfc_errors else 'PASS', 'errors': pfc_errors},
-                'ainic_qos': {'status': 'FAIL' if qos_errors else 'PASS', 'errors': qos_errors},
-                'ainic_dscp': {'status': 'FAIL' if dscp_errors else 'PASS', 'errors': dscp_errors},
-                'ainic_dcqcn': {'status': 'FAIL' if dcqcn_errors else 'PASS', 'errors': dcqcn_errors},
+                'nic_pfc': {
+                    'status': 'FAIL' if pfc_errors else 'PASS',
+                    'errors': pfc_errors,
+                    'summary': _ainic_pfc_summary(pfc_config),
+                },
+                'nic_qos': {
+                    'status': 'FAIL' if qos_errors else 'PASS',
+                    'errors': qos_errors,
+                    'summary': _ainic_qos_summary(qos_config),
+                },
+                'nic_dscp': {
+                    'status': 'FAIL' if dscp_errors else 'PASS',
+                    'errors': dscp_errors,
+                    'summary': _ainic_dscp_summary(qos_config),
+                },
+                'nic_dcqcn': {
+                    'status': 'FAIL' if dcqcn_errors else 'PASS',
+                    'errors': dcqcn_errors,
+                    'summary': _ainic_dcqcn_summary(dcqcn_config),
+                },
             },
         }
     return result
@@ -344,6 +433,14 @@ def _extract_nic_section(output, idx):
     return lines
 
 
+def _thor2_fail_sections(err):
+    '''Build a sections dict marking all Thor2 NIC sections as FAIL with the given error.'''
+    return {
+        f'nic_{s}': {'status': 'FAIL', 'errors': [err], 'summary': ''}
+        for s in ('traffic_class', 'dscp', 'pri2cos', 'nvm')
+    }
+
+
 def check_thor2_rdma_qos(phandle, thor2_config):
     qos_config = thor2_config.get('qos', {})
     nvm_config = thor2_config.get('nvm', {})
@@ -363,9 +460,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'thor2_{s}': {'status': 'FAIL', 'errors': [err]} for s in ('ets', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         elif indices == 'NONE':
             err = 'no backend NIC indices found (check nic_indices config or ibv_devices)'
@@ -373,9 +468,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'thor2_{s}': {'status': 'FAIL', 'errors': [err]} for s in ('ets', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         else:
             nodes_to_check.append(node)
@@ -393,9 +486,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
                 'status': 'FAIL',
                 'vendor': 'thor2',
                 'errors': [err],
-                'sections': {
-                    f'thor2_{s}': {'status': 'FAIL', 'errors': [err]} for s in ('ets', 'dscp', 'pri2cos', 'nvm')
-                },
+                'sections': {**_thor2_fail_sections(err)},
             }
         return result
 
@@ -408,7 +499,7 @@ def check_thor2_rdma_qos(phandle, thor2_config):
     nvm_dict = _get_nvm_output(phandle, indices_str)
 
     for node in nodes_to_check:
-        section_errors = {'ets': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
+        section_errors = {'traffic_class': [], 'dscp': [], 'pri2cos': [], 'nvm': []}
         for idx in indices_by_node[node]:
             ets_lines = _extract_nic_section(ets_dict.get(node, ''), idx)
             dscp2prio_lines = _extract_nic_section(dscp2prio_dict.get(node, ''), idx)
@@ -425,7 +516,26 @@ def check_thor2_rdma_qos(phandle, thor2_config):
             'vendor': 'thor2',
             'errors': all_errors,
             'sections': {
-                f'thor2_{k}': {'status': 'FAIL' if v else 'PASS', 'errors': v} for k, v in section_errors.items()
+                'nic_traffic_class': {
+                    'status': 'FAIL' if section_errors['traffic_class'] else 'PASS',
+                    'errors': section_errors['traffic_class'],
+                    'summary': _thor2_ets_summary(qos_config),
+                },
+                'nic_dscp': {
+                    'status': 'FAIL' if section_errors['dscp'] else 'PASS',
+                    'errors': section_errors['dscp'],
+                    'summary': _thor2_dscp_summary(qos_config),
+                },
+                'nic_pri2cos': {
+                    'status': 'FAIL' if section_errors['pri2cos'] else 'PASS',
+                    'errors': section_errors['pri2cos'],
+                    'summary': _thor2_pri2cos_summary(qos_config),
+                },
+                'nic_nvm': {
+                    'status': 'FAIL' if section_errors['nvm'] else 'PASS',
+                    'errors': section_errors['nvm'],
+                    'summary': _thor2_nvm_summary(nvm_config),
+                },
             },
         }
     return result
@@ -456,12 +566,12 @@ def _validate_thor2_nic(
                     'PASS' if match else 'FAIL',
                 )
                 if not match:
-                    section_errors['ets'].append(
+                    section_errors['traffic_class'].append(
                         f'NIC {nic_idx} qos.{config_key}: expected {expected!r}, got {actual!r}'
                     )
                 break
         else:
-            section_errors['ets'].append(f'NIC {nic_idx} qos.{config_key}: not found in --ets --show output')
+            section_errors['traffic_class'].append(f'NIC {nic_idx} qos.{config_key}: not found in --ets --show output')
 
     pfc_expected = qos_config.get('pfc_enabled')
     if pfc_expected is not None:
@@ -477,12 +587,12 @@ def _validate_thor2_nic(
                     'PASS' if match else 'FAIL',
                 )
                 if not match:
-                    section_errors['ets'].append(
+                    section_errors['traffic_class'].append(
                         f'NIC {nic_idx} qos.pfc_enabled: expected {pfc_expected!r}, got {actual!r}'
                     )
                 break
         else:
-            section_errors['ets'].append(f'NIC {nic_idx} qos.pfc_enabled: not found in --ets --show output')
+            section_errors['traffic_class'].append(f'NIC {nic_idx} qos.pfc_enabled: not found in --ets --show output')
 
     expected_tlv = qos_config.get('app_tlv', [])
     if expected_tlv:
@@ -521,7 +631,7 @@ def _validate_thor2_nic(
             )
             log.debug('NIC %s qos.app_tlv entry %s -> %s', nic_idx, entry, 'PASS' if matched else 'FAIL')
             if not matched:
-                section_errors['ets'].append(f'NIC {nic_idx} qos.app_tlv: missing entry {entry}')
+                section_errors['traffic_class'].append(f'NIC {nic_idx} qos.app_tlv: missing entry {entry}')
 
     dscp2prio_text = '\n'.join(dscp2prio_lines)
     for config_key in ('dscp_roce', 'dscp_cnp'):

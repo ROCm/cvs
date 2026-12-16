@@ -50,15 +50,14 @@ HOST_PERSISTENT_ENV = 'host_persistent_env'
 HOST_INVENTORY = 'host_inventory'
 HOST_PLATFORM_EXTRAS = 'host_platform_extras'
 RDMA_QOS = 'rdma_qos'
-AINIC_PFC = 'ainic_pfc'
-AINIC_QOS = 'ainic_qos'
-AINIC_DSCP = 'ainic_dscp'
-AINIC_DCQCN = 'ainic_dcqcn'
-THOR2_ETS = 'thor2_ets'
-THOR2_DSCP = 'thor2_dscp'
-THOR2_PRI2COS = 'thor2_pri2cos'
-THOR2_NVM = 'thor2_nvm'
-RDMA_QOS_SECTIONS = (AINIC_PFC, AINIC_QOS, AINIC_DSCP, AINIC_DCQCN, THOR2_ETS, THOR2_DSCP, THOR2_PRI2COS, THOR2_NVM)
+NIC_PFC = 'nic_pfc'
+NIC_QOS = 'nic_qos'
+NIC_DSCP = 'nic_dscp'
+NIC_DCQCN = 'nic_dcqcn'
+NIC_TRAFFIC_CLASS = 'nic_traffic_class'
+NIC_PRI2COS = 'nic_pri2cos'
+NIC_NVM = 'nic_nvm'
+RDMA_QOS_SECTIONS = (NIC_PFC, NIC_QOS, NIC_DCQCN, NIC_TRAFFIC_CLASS, NIC_DSCP, NIC_PRI2COS, NIC_NVM)
 CHECK_IDS = (
     OS_RELEASE,
     KERNEL_VERSION,
@@ -994,20 +993,44 @@ def eval_dmesg_reset_events(events_by_node):
 
 
 def eval_rdma_qos(result):
-    '''Return ({section_id: {node: record}}, fail_messages) for RDMA QoS validation.'''
+    '''Return ({section_id: {node: record}}, fail_messages) for RDMA QoS validation.
+
+    Negative cases that produce a catch-all rdma_qos record instead of nic_* records:
+      - vendor=unknown:   rdma_qos enabled but lsmod shows no RDMA driver (ionic_rdma/bnxt_re/mlx5_core)
+      - vendor=mellanox:  Mellanox NIC detected; validation not yet implemented
+      - vendor mismatch:  e.g. thor2 block enabled but node has AINIC (or vice versa);
+                          the other vendor's block is silently skipped and a warning is logged
+      - sudo fail:        node lacks passwordless sudo; niccli/nicctl cannot run
+    In all these cases sections={} in the result, so sections_found=False and a single
+    rdma_qos row appears in the Run Deck (na for skipped, fail for errors).
+    '''
     sections_records = {s: {} for s in RDMA_QOS_SECTIONS}
+    sections_records[RDMA_QOS] = {}  # catch-all for nodes where no NIC section applies
     messages = []
     for node, data in result.items():
+        vendor = data.get('vendor', 'unknown')
         node_sections = data.get('sections', {})
+        sections_found = False
         for section_id in RDMA_QOS_SECTIONS:
             if section_id not in node_sections:
                 continue
+            sections_found = True
             sec = node_sections[section_id]
             if sec['status'] == 'PASS':
-                sections_records[section_id][str(node)] = _pass_record(f'{section_id} matched')
+                summary = sec.get('summary') or section_id
+                sections_records[section_id][str(node)] = _pass_record(summary)
             else:
                 errs = sec['errors']
                 msg = f'{section_id} mismatch on {node}: {"; ".join(errs)}'
                 sections_records[section_id][str(node)] = _fail_record(section_id, msg, f'{len(errs)} mismatch(es)')
                 messages.append(msg)
+        if not sections_found:
+            status = data.get('status', 'SKIPPED')
+            if status == 'FAIL':
+                errs = data.get('errors', [])
+                err = errs[0] if errs else f'rdma_qos check failed ({vendor})'
+                sections_records[RDMA_QOS][str(node)] = _fail_record(RDMA_QOS, f'rdma_qos failed on {node}: {err}', err)
+                messages.append(f'rdma_qos failed on {node}: {err}')
+            else:
+                sections_records[RDMA_QOS][str(node)] = build_node_record('na', [], f'vendor={vendor}')
     return sections_records, messages
