@@ -5,7 +5,7 @@ All rights reserved.
 
 import unittest
 
-from cvs.lib.utils.model_query_lib import OpenAIProbe
+from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 
 
 def _chat_body(*, content="", reasoning_content="", model="test/model"):
@@ -155,6 +155,75 @@ class TestOpenAIProbeReasoningModels(unittest.TestCase):
         obj = OpenAIProbe._extract_json_object(text)
         self.assertIsNotNone(obj)
         self.assertEqual(obj["title"], "1984")
+
+
+class TestLmEvalThresholdKinds(unittest.TestCase):
+    TEXT = "|hellaswag| 1|none | 0|acc_norm |up |0.7600|+- |0.0043|"
+
+    def _check(self, expected, kind):
+        return LmEvalBenchmark.check_results(
+            self.TEXT,
+            task_name="hellaswag",
+            parse_metric="acc_norm",
+            expected=expected,
+            metric_key="acc_norm,none",
+            expected_kind=kind,
+        )
+
+    def test_min_is_a_floor(self):
+        self.assertTrue(self._check(0.23, "min")[0])
+        # Strict floor: tolerance_frac is not applied below a min bar (0.76 fails against 0.78, within 5%).
+        ok, summary, err = self._check(0.78, "min")
+        self.assertFalse(ok)
+        self.assertIn("< min", err)
+        self.assertFalse(summary["passed"])
+
+    def test_target_keeps_the_tolerance_band(self):
+        self.assertTrue(self._check(0.75, "target")[0])
+        self.assertIn("outside", self._check(0.23, "target")[2])
+
+    def test_unknown_kind_is_a_config_error(self):
+        # A bad kind is a configuration error and must raise rather than returning a score miss.
+        with self.assertRaisesRegex(ValueError, "accuracy kind 'mni' is not one of min, target"):
+            self._check(0.23, "mni")
+
+    def _prepare(self, i_dict):
+        return LmEvalBenchmark.prepare(
+            i_dict,
+            port=8000,
+            model_id="m",
+            task_name="hellaswag",
+            default_tasks="hellaswag",
+            default_metric="acc_norm",
+            default_metric_key="acc_norm,none",
+            log_dir="/logs",
+            log_basename="hellaswag.log",
+        )
+
+    def test_prepare_carries_the_kind_into_the_check_kwargs(self):
+        _cmd, scoring = self._prepare(
+            {
+                "expected_results": {"hellaswag": {"acc_norm,none": 0.23}},
+                "expected_kinds": {"hellaswag": {"acc_norm,none": "min"}},
+            }
+        )
+        self.assertEqual(scoring["expected_kind"], "min")
+        self.assertEqual(LmEvalBenchmark.check_kwargs_from_scoring(scoring)["expected_kind"], "min")
+
+    def test_prepare_defaults_to_target_and_rejects_a_bad_kinds_block(self):
+        _cmd, scoring = self._prepare({"expected_results": {"hellaswag": {"acc_norm,none": 0.23}}})
+        self.assertEqual(scoring["expected_kind"], "target")
+        _cmd, empty_kind = self._prepare(
+            {
+                "expected_results": {"hellaswag": {"acc_norm,none": 0.23}},
+                "expected_kinds": {"hellaswag": {"acc_norm,none": ""}},
+            }
+        )
+        self.assertEqual(empty_kind["expected_kind"], "")
+        with self.assertRaisesRegex(ValueError, "expected_kinds"):
+            self._prepare(
+                {"expected_results": {"hellaswag": {"acc_norm,none": 0.23}}, "expected_kinds": {"hellaswag": "min"}}
+            )
 
 
 if __name__ == "__main__":
