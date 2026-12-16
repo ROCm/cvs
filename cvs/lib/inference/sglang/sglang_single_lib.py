@@ -41,6 +41,8 @@ from cvs.lib.inference.sglang.sglang_common import (
     scan_sglang_error_logs,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
+    dead_server_tail,
+    server_exit_check_cmd,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -208,6 +210,12 @@ class SglangSingle:
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
                 return
+            probe = self._container_exec_per_host(lambda host: server_exit_check_cmd(self._server_log_path(host)))
+            for host in sorted(pending):
+                tail = dead_server_tail(probe.get(host))
+                if tail is not None:
+                    fail_test(f'Single-node server on {host} exited before becoming ready; last log lines:\n{tail}')
+                    return
             log.info('Wait 120 secs and continue polling; not ready: %s', sorted(pending))
             time.sleep(120)
         fail_test(
