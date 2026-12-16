@@ -25,7 +25,7 @@ See :doc:`/how-to/test-suites/burn-in-diag/health` for more information on runni
             "path": "/opt/amd/agfhc",
             "package_tar_ball": "/home/{user-id}/PACKAGES/agfhc-mi300x_1.22.0_ub2204.tar.bz2",
             "install_dir": "/home/{user-id}/INSTALL/agfhc/",
-            "_comment_env": "Companion-tool paths. Defaults match an /opt/amd install. Update every value when path changes. A missing key falls back to the directory next to path. FIREXS2_APP_PATH and LD_LIBRARY_PATH are derived from FIREXS_PATH; Optional ROCM_PATH is exported too; unset, each node keeps an inherited ROCM_PATH or picks its newest /opt/rocm/core-X.Y whose lib/ provides libamdhip64.so.7 (else any libamdhip64.so*, else /opt/rocm), and appends <ROCM_PATH>/lib to LD_LIBRARY_PATH only when ldconfig does not already resolve libamdhip64.so.7 (an explicit agfhc.env.ROCM_PATH appends unconditionally).",
+            "_comment_env": "Companion-tool paths. Defaults match an /opt/amd install. Update every value when path changes. A missing key falls back to the directory next to path. FIREXS2_APP_PATH and LD_LIBRARY_PATH are derived from FIREXS_PATH.",
             "env": {
                 "TXB_PATH": "/opt/amd/transferbench",
                 "MINIHPL_PATH": "/opt/amd/minihpl",
@@ -183,8 +183,8 @@ AGFHC configuration parameters and their defaults are listed below.
      - ``/home/{user-id}/INSTALL/agfhc/``
      - Path where AGFHC runs
    * - ``env``
-     - ``TXB_PATH=/opt/amd/transferbench``, ``MINIHPL_PATH=/opt/amd/minihpl``, ``MEMROCKER_PATH=/opt/amd/memrocker``, ``FIREXS_PATH=/opt/amd/firexs2``, ``AFIDSAG_PATH=/opt/amd/afid``, optional ``ROCM_PATH``
-     - Companion-tool paths exported for every AGFHC run, including ``/opt/amd``. Update them when ``path`` changes. A missing key falls back to ``<parent of path>/transferbench``, ``minihpl``, ``memrocker``, ``firexs2``, or ``<path>/sag`` for ``AFIDSAG_PATH``. ``FIREXS2_APP_PATH`` and ``LD_LIBRARY_PATH`` are derived from ``FIREXS_PATH``; ``ROCM_PATH`` is exported too; when unset, each node preserves an inherited ``ROCM_PATH`` or uses its newest ``/opt/rocm/core-X.Y`` whose ``lib`` directory provides ``libamdhip64.so.7`` (falling back to any ``libamdhip64.so*``, then ``/opt/rocm``), and appends ``<ROCM_PATH>/lib`` after inherited ``LD_LIBRARY_PATH`` only when ``ldconfig`` does not already resolve ``libamdhip64.so.7`` (an explicit ``agfhc.env.ROCM_PATH`` appends unconditionally).
+     - ``TXB_PATH=/opt/amd/transferbench``, ``MINIHPL_PATH=/opt/amd/minihpl``, ``MEMROCKER_PATH=/opt/amd/memrocker``, ``FIREXS_PATH=/opt/amd/firexs2``, ``AFIDSAG_PATH=/opt/amd/afid``
+     - Companion-tool paths exported for every AGFHC run, including ``/opt/amd``. Update them when ``path`` changes. A missing key falls back to ``<parent of path>/transferbench``, ``minihpl``, ``memrocker``, ``firexs2``, or ``<path>/sag`` for ``AFIDSAG_PATH``. ``FIREXS2_APP_PATH`` and ``LD_LIBRARY_PATH`` are derived from ``FIREXS_PATH``.
    * - ``log_dir``
      - ``/root/agfhc_logs``
      - Local, non-NFS log directory. CVS runs ``mkdir -p`` and ``test -w`` on each node before the recipes.

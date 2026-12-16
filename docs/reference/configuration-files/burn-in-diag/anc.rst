@@ -57,7 +57,6 @@ Keys prefixed with ``_comment`` are documentation only and ignored at runtime.
         "anc_release_url": "",
         "ANC_INSTALL_PATH": "",
         "print_all_to_console": "True",
-        "extra_args": [],
         "ADD_ANC_LOGS_TO_HTML_REPORTS": "False"
       }
     }
@@ -85,8 +84,6 @@ The following table describes each key in the ``anc`` configuration block.
      - **Tar installs only:** relocatable prefix (entrypoint ``<prefix>/anc/anc.py``), also where each suite probes for an existing install when set. Deb/rpm packages ignore this key and install under ``/opt/amdtools``. Validated (shell-safe, non-root) when the prefix is resolved for use. Leave blank to keep the default ``/opt/amdtools``.
    * - ``print_all_to_console``
      - ``True`` echoes ANC group output to the console; ``False`` suppresses it (install diagnostics still print).
-   * - ``extra_args``
-     - **Optional** list of extra ``anc.py`` options prepended before ``-g <group>`` / ``-i <item>`` on every group or item run, for example ``["--syssettings-skip"]`` so ANC does not change host settings (transparent hugepages, CPU governor, SMT, NUMA balancing, MSR modules) before testing. Each entry is split with ``shlex.split`` and each word is shell-quoted (matching ``mpi_params.mpi_extra_args``), so both separate tokens and multi-word entries are supported; invalid quoting or non-string entries fail before ANC runs. Default: none (``[]``).
    * - ``ADD_ANC_LOGS_TO_HTML_REPORTS``
      - ``True`` always bundles each node's ANC log tarball into the pytest-html report. ``False`` (default) bundles tarballs only when the test fails.
 

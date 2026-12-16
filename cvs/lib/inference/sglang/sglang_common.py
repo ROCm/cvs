@@ -13,8 +13,7 @@ from typing import Any, Callable, Mapping
 import pytest
 
 from cvs.lib import globals
-from cvs.lib.inference.utils.serving_flags import model_requires_hf_download, serialize_cli_options
-from cvs.lib.inference.vllm_job import served_model_name_for
+from cvs.lib.inference.utils.serving_flags import serialize_cli_options
 from cvs.lib.utils.model_query_lib import LmEvalBenchmark, OpenAIProbe
 from cvs.lib.utils_lib import fail_test, get_passwordless_sudo_status
 from cvs.lib.utils.verdict import _check_one
@@ -210,58 +209,14 @@ def scan_sglang_error_logs(
 def launch_script_start_cmd(script_path, script_body, env_script, log_path):
     """Quoted ``bash -c`` that writes, chmods, sources env, and nohups a launch script."""
     log_dir = os.path.dirname(log_path) or '.'
-    pid_path = shlex.quote(server_pid_path(log_path))
     body = script_body if script_body.endswith('\n') else script_body + '\n'
     return "bash -c " + shlex.quote(
-        f"rm -f {pid_path}\n"
         f"cat > {shlex.quote(script_path)} <<'EOF'\n{body}EOF\n"
         f"chmod 755 {shlex.quote(script_path)}\n"
         f"mkdir -p {shlex.quote(log_dir)}\n"
         f"source {shlex.quote(env_script)}\n"
-        f"nohup bash {shlex.quote(script_path)} > {shlex.quote(log_path)} 2>&1 &\n"
-        f"echo $! > {pid_path} || true"
+        f"nohup bash {shlex.quote(script_path)} > {shlex.quote(log_path)} 2>&1 &"
     )
-
-
-def server_pid_path(log_path):
-    return f'{log_path}.pid'
-
-
-_SERVER_EXITED_MARKER = 'SGLANG_SERVER=dead'
-
-
-def server_exit_check_cmd(log_path):
-    """Probe whether the launch script started by ``launch_script_start_cmd`` is still running.
-
-    Prints ``SGLANG_SERVER=none|alive|dead``; on ``dead`` the last 30 log lines follow. The PID is the
-    ``bash`` wrapper, which lives as long as the server it runs. A zombie counts as dead: ``kill -0``
-    succeeds on one and the container's PID 1 (``sleep infinity``) never reaps it.
-    """
-    log, pid = shlex.quote(log_path), shlex.quote(server_pid_path(log_path))
-    probe = '\n'.join(
-        (
-            f'pid=$(cat {pid} 2>/dev/null)',
-            'case "$pid" in',
-            '  ""|*[!0-9]*) echo SGLANG_SERVER=none ;;',
-            '  *)',
-            '    if kill -0 "$pid" 2>/dev/null && ! grep -qs "^State:[[:space:]]*[ZX]" "/proc/$pid/status"; then',
-            '      echo SGLANG_SERVER=alive',
-            '    else',
-            f'      echo {_SERVER_EXITED_MARKER}',
-            f'      tail -n 30 {log} 2>/dev/null',
-            '    fi ;;',
-            'esac',
-        )
-    )
-    return 'bash -c ' + shlex.quote(probe)
-
-
-def dead_server_tail(text):
-    """The log tail printed by ``server_exit_check_cmd`` when the server exited, else None."""
-    text = text or ''
-    if _SERVER_EXITED_MARKER not in text:
-        return None
-    return text.split(_SERVER_EXITED_MARKER, 1)[1].strip()
 
 
 def stage_and_start_launch_script(exec_in_container, hosts, script_path, script_body, env_script, log_path):
@@ -695,6 +650,12 @@ def network_env_exports(env):
     lines.append(f"export GLOO_TCP_IFNAME={values['GLOO_SOCKET_IFNAME']}")
     lines.append(f"export HSA_FORCE_FINE_GRAIN_PCIE={hsa_force_fine_grain_pcie(env)}")
     return '\n'.join(lines) + '\n'
+
+
+def model_requires_hf_download(model):
+    """Hub ids are fetched inside the container; an absolute path is already local."""
+    text = str(model or '').strip()
+    return bool(text) and not text.startswith('/')
 
 
 def hf_token_export_line(token_file, model=''):
@@ -1185,17 +1146,6 @@ def verify_openai_compatible_endpoints(
     return OpenAIProbe.summarize_results(results, ok, err), completions_5xx_or_hang
 
 
-def sglang_served_model_name(config) -> str:
-    """Model id an SGLang server exposes: served_model_name from engine args, else server_params.model."""
-    server = config.server_params
-    engine_args = (
-        getattr(server, "engine_args", None)
-        or getattr(server, "prefill_engine_args", None)
-        or getattr(server, "decode_engine_args", None)
-    )
-    return served_model_name_for(server.model, engine_args)
-
-
 def run_lm_eval_benchmark_test(
     bench_key: str,
     *,
@@ -1211,18 +1161,11 @@ def run_lm_eval_benchmark_test(
     log.info("lm-eval %s benchmark", spec["display"])
     log.info("#================ * * * =========================#")
     task_name = bench_key.removeprefix("lm_eval_")
-    model_path = config.server_params.model
-    served_name = sglang_served_model_name(config)
-    lm_settings = dict(config.lm_eval_settings(bench_key))
-    if served_name != model_path:
-        extra = str(lm_settings.get("extra_model_args", "")).strip()
-        if "tokenizer=" not in extra:
-            lm_settings["extra_model_args"] = f"tokenizer={model_path},{extra}" if extra else f"tokenizer={model_path}"
     inner_cmd, scoring = LmEvalBenchmark.prepare(
-        lm_settings,
+        config.lm_eval_settings(bench_key),
         port=int(router_serv_port),
         host=client_host,
-        model_id=served_name,
+        model_id=config.server_params.model,
         task_name=task_name,
         default_tasks=task_name,
         default_metric=spec["default_metric"],

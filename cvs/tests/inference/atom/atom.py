@@ -154,7 +154,7 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize(argnames, argvalues, ids=ids)
 
 
-def test_openai_compatible_smoke(orch, variant_config, lifecycle, request):
+def test_openai_compatible_smoke(orch, variant_config, hf_token, lifecycle, request):
     """FUNC-1: OpenAI-compatible HTTP smoke."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
@@ -162,6 +162,7 @@ def test_openai_compatible_smoke(orch, variant_config, lifecycle, request):
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
+        hf_token=hf_token,
         isl=_SMOKE_ISL,
         osl=_SMOKE_OSL,
         concurrency=1,
@@ -189,7 +190,7 @@ def test_openai_compatible_smoke(orch, variant_config, lifecycle, request):
     log.info("OpenAI-compatible smoke results:\n%s", "\n".join(summary))
 
 
-def test_server_health(orch, variant_config, lifecycle, request):
+def test_server_health(orch, variant_config, hf_token, lifecycle, request):
     """FUNC-2: /health, model list, and max_tokens=1 liveness."""
     if lifecycle.failed:
         pytest.skip("a prior lifecycle stage failed")
@@ -197,6 +198,7 @@ def test_server_health(orch, variant_config, lifecycle, request):
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
+        hf_token=hf_token,
         isl=_SMOKE_ISL,
         osl=_SMOKE_OSL,
         concurrency=1,
@@ -227,6 +229,7 @@ def test_server_health(orch, variant_config, lifecycle, request):
 def test_atom_inference(
     orch,
     variant_config,
+    hf_token,
     seq_combo,
     concurrency,
     inf_res_dict,
@@ -242,6 +245,7 @@ def test_atom_inference(
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
+        hf_token=hf_token,
         isl=isl,
         osl=osl,
         concurrency=concurrency,
@@ -426,6 +430,7 @@ def test_atom_mtp_quality(orch, variant_config, lifecycle, request):
     job = AtomJob.from_variant(
         orch=orch,
         variant=variant_config,
+        hf_token="",
         isl=first_run["isl"],
         osl=first_run["osl"],
         concurrency=first_run["concurrency"],

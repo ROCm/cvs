@@ -19,6 +19,7 @@ def _job(variant, **kwargs):
     return AtomJob(
         orch=FakeOrch(hosts=["10.0.0.1"]),
         variant=variant,
+        hf_token="tok",
         isl="1024",
         osl="1024",
         concurrency=8,
@@ -126,7 +127,9 @@ class TestFromVariant(unittest.TestCase):
     def test_the_job_spends_the_config_timeouts(self):
         variant = make_variant()
         variant.timeouts = Timeouts(server_ready_s=1800, client_s=900)
-        job = AtomJob.from_variant(orch=FakeOrch(hosts=["10.0.0.1"]), variant=variant, isl=128, osl=32, concurrency=1)
+        job = AtomJob.from_variant(
+            orch=FakeOrch(hosts=["10.0.0.1"]), variant=variant, hf_token="t", isl=128, osl=32, concurrency=1
+        )
         schedule = wait_schedule(variant.timeouts)
         self.assertEqual(job._precheck_wait, schedule["server_precheck_wait_s"])
         self.assertEqual(job._warmup_wait, schedule["server_warmup_wait_s"])
@@ -139,31 +142,13 @@ class TestFromVariant(unittest.TestCase):
         job = AtomJob.from_variant(
             orch=FakeOrch(hosts=["10.0.0.1"]),
             variant=make_variant(),
+            hf_token="t",
             isl=128,
             osl=32,
             concurrency=1,
             num_prompts=1,
         )
         self.assertEqual(job.num_prompts, "1")
-
-
-class TestServerCmdHfToken(unittest.TestCase):
-    def test_hub_model_fails_closed_when_token_mount_missing(self):
-        job = _job(make_variant(model="openai/gpt-oss-120b", hf_token_file="/home/x/.hf_token"))
-        job.build_server_cmd()
-        rendered = "\n".join(cmd for cmd, _hosts in job.orch.commands)
-        self.assertIn("/run/secrets/hf_token", rendered)
-        self.assertIn("server failed to start", rendered)
-        self.assertIn("return 1", rendered)
-
-    def test_local_checkpoint_allows_missing_token_mount(self):
-        job = _job(make_variant(model="/models/DeepSeek-V4-Pro", hf_token_file=""))
-        job.build_server_cmd()
-        rendered = "\n".join(cmd for cmd, _hosts in job.orch.commands)
-        self.assertIn("/run/secrets/hf_token", rendered)
-        self.assertIn("else true; fi", rendered)
-        self.assertNotIn("server failed to start", rendered)
-        self.assertNotIn("return 1", rendered)
 
 
 if __name__ == "__main__":
