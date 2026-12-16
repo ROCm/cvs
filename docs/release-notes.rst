@@ -18,11 +18,11 @@ Release highlights
 ==================
 
 CVS 0.4.0 introduces new validation suites, improved inference testing, and enhancements to reporting and usability:
+
 * **Customer acceptance guide automation**: The ``rccl_acceptance``, ``ib_perf_bw_test``, and the new ``topology_validation`` suites automate the network and connectivity tests end-to-end, described in the `AMD Instinct Customer Acceptance Guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/index.html>`_. These suites help you verify acceptance criteria without manually performing each test.
 * **Expanded training validation**: Four new training suites validate vision workloads and HuggingFace large language model (LLM) training, on bare metal or in containers. 
 * **Improved inference validation**: The new``vllm_disagg_distributed`` suite validates disaggregated inference, where prefill and decode operations run on separate hosts. The vLLM, SGLang, and ATOM inference suites now share the same config structure and metric names, so learning one config format applies to all three. 
 * **Consolidated run reports**: `The new `cvs consolidate-report`` command combines results from multiple suite runs into a single overview. Run Decks now include execution time, node information, and GPU and ROCm details.
-
 * **Improved compatibility checks**: The ``cvs run`` command now detects unsupported hardware or schedulers before starting a suite and displays a clear error message instead of failing mid-run with a traceback.
 
 Added
@@ -64,7 +64,7 @@ Added
   - Stops the run when the framework or model is unsupported on the detected GPU architecture or ROCm version — for example, the MXFP4 model on MI300X or MI325X.
   - Support is declared in ``cvs/lib/support_matrix/{training,inference}_support_matrix.json``.
   - Set ``CVS_SUPPORT_MATRIX_GATE=OFF`` to log violations and continue instead of stopping; a framework or model with no entry runs unchecked.
-  - See ``cvs/lib/support_matrix/README.md``.
+  - See `README.md <https://github.com/ROCm/cvs/blob/main/cvs/lib/support_matrix/README.md>`_.
 
 - SGLang single, distributed, and disaggregated suites detect the image in the container and use its cuda-graph flags, proxy router, and benchmark module, so both the ROCm 10 ``sgl-dev`` v0.5.23 images and older images run with the same config.
 - SGLang suites can run ``deepseek-ai/DeepSeek-V4-Flash-Base`` on one node or disaggregated across two, on MI300X or MI325X (``mi3xx_sglang_deepseek_v4_flash_{single,disaggregated}.json``) and MI350X or MI355X (``mi35x_sglang_deepseek_v4_flash_{single,disaggregated}.json``). The TP=8 thresholds are starting values and are not enforced.
@@ -191,8 +191,16 @@ Changed
 - Running a suite with a config file that is missing, unreadable, not valid JSON, or lacks the suite's section (or has a non-object section) now exits with a message naming the problem, instead of a traceback or ``KeyError``.
 - ``cvs config copy`` accepts a root prefix such as ``config_file/`` or ``cluster_file/``, as ``cvs config list`` does.
 
+Removed
+=======
+
+- SGLang no longer loads configs older than CVS 0.3.0 (a top-level ``config`` or ``container_image``, or a CVS 0.2.x ``server_params`` without ``tensor_parallelism``); rewrite them from a shipped sample. A CVS 0.3.0 SGLang config that sets a disaggregated role port, ``backend``, ``data_set_name``, a NIAH timeout, or an lm-eval ``tolerance_frac`` to anything but its default, or a ``sweeps`` entry that sets ``peak_gpu_tflops``, ``model_num_params``, or ``enforce_thresholds``, fails at load naming the key; remove the key, and set those three fields once for the whole config.
+- An ATOM config that sets ``benchmark_params.reuse_server_across_sweep`` to ``false``, ``platform.gpu_metrics_poll`` to ``false``, or ``functional.api_smoke`` or ``functional.health_check`` to ``false`` fails at load and names the key. The job now always reuses the server across the sweep and always runs these checks, including the kernel-log scan; delete the key or set it to the value it always ran with. ``platform.dmesg_scan`` is dropped at either value.
+- ``cvs run atom`` no longer takes ``--config_profile`` and fails when ``CVS_CONFIG_PROFILE`` is set. Give each profile its own config file; a CVS 0.3.0 config with ``profiles`` runs its ``default_profile`` and warns. The shipped single-node DeepSeek-R1, Qwen 3.5, and GLM-5.2 ATOM configs are now ``_single_perf`` and ``_single_mtp3`` files, each with its own threshold file, so point ``--config_file`` at the one you ran before (``perf`` was the default).
+- The ANC suites no longer write ``/etc/ld.so.conf.d/rocm.conf`` or run ``ldconfig`` on the nodes; ANC resolves its own ROCm library path. Remove a ``rocm.conf`` left by an earlier CVS run, and set ``ROCM_PATH`` or ``LD_LIBRARY_PATH`` in the cluster file ``env_vars`` if a node needed that linker entry.
+
 Resolved issues
-==================
+===============
 
 - RCCL:
 
@@ -253,11 +261,3 @@ Deprecated
 ==========
 
 - The old vLLM, SGLang, and ATOM config keys are deprecated in favor of the shared inference config names in the vLLM, SGLang, and ATOM configuration references. A CVS 0.3.0 vLLM, SGLang, or ATOM config — including the ATOM ``params``, ``roles``, and ``profiles`` layout — and its threshold file still load with one warning naming each old key; wait and poll settings become the ``timeouts`` totals.
-
-Removed
-=======
-
-- SGLang no longer loads configs older than CVS 0.3.0 (a top-level ``config`` or ``container_image``, or a CVS 0.2.x ``server_params`` without ``tensor_parallelism``); rewrite them from a shipped sample. A CVS 0.3.0 SGLang config that sets a disaggregated role port, ``backend``, ``data_set_name``, a NIAH timeout, or an lm-eval ``tolerance_frac`` to anything but its default, or a ``sweeps`` entry that sets ``peak_gpu_tflops``, ``model_num_params``, or ``enforce_thresholds``, fails at load naming the key; remove the key, and set those three fields once for the whole config.
-- An ATOM config that sets ``benchmark_params.reuse_server_across_sweep`` to ``false``, ``platform.gpu_metrics_poll`` to ``false``, or ``functional.api_smoke`` or ``functional.health_check`` to ``false`` fails at load and names the key. The job now always reuses the server across the sweep and always runs these checks, including the kernel-log scan; delete the key or set it to the value it always ran with. ``platform.dmesg_scan`` is dropped at either value.
-- ``cvs run atom`` no longer takes ``--config_profile`` and fails when ``CVS_CONFIG_PROFILE`` is set. Give each profile its own config file; a CVS 0.3.0 config with ``profiles`` runs its ``default_profile`` and warns. The shipped single-node DeepSeek-R1, Qwen 3.5, and GLM-5.2 ATOM configs are now ``_single_perf`` and ``_single_mtp3`` files, each with its own threshold file, so point ``--config_file`` at the one you ran before (``perf`` was the default).
-- The ANC suites no longer write ``/etc/ld.so.conf.d/rocm.conf`` or run ``ldconfig`` on the nodes; ANC resolves its own ROCm library path. Remove a ``rocm.conf`` left by an earlier CVS run, and set ``ROCM_PATH`` or ``LD_LIBRARY_PATH`` in the cluster file ``env_vars`` if a node needed that linker entry.
