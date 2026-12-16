@@ -26,7 +26,7 @@ from unittest.mock import MagicMock, patch
 
 from cvs.core.orchestrators.baremetal import BaremetalOrchestrator
 from cvs.core.orchestrators.factory import OrchestratorConfig
-from cvs.core.runtimes.docker import DockerRuntime
+from cvs.core.runtimes.docker import DockerRuntime, container_start_command
 from cvs.unittests.support import FAKE_CRED, TMP
 
 
@@ -767,6 +767,30 @@ class TestDockerRuntimeStartCommandRedaction(unittest.TestCase):
         logged = [str(c.args[0]) for c in rt.log.debug.call_args_list if "Container start command" in str(c.args[0])]
         self.assertNotIn(FAKE_CRED, logged[0])
         self.assertIn("-e HF_TOKEN=<redacted> -e 'WANDB_API_KEY=<redacted>'", logged[0])
+
+
+class TestContainerStartCommand(unittest.TestCase):
+    def test_unset_entrypoint_keeps_the_image_entrypoint_as_before(self):
+        cmd = container_start_command('sudo -n ', 'cvs_vllm', '--network host', 'img:tag')
+        self.assertEqual(cmd, 'sudo -n docker run -d --name cvs_vllm --network host img:tag sleep infinity')
+
+    def test_empty_entrypoint_clears_the_image_entrypoint(self):
+        cmd = container_start_command('', 'c', '', 'vllm/vllm-openai-rocm:x', '')
+        self.assertTrue(cmd.endswith(" --entrypoint '' vllm/vllm-openai-rocm:x sleep infinity"))
+
+    def test_configured_entrypoint_runs_with_sleep_as_its_command(self):
+        cmd = container_start_command('', 'c', '', 'img:tag', '/opt/entrypoint.sh')
+        self.assertTrue(cmd.endswith(' --entrypoint /opt/entrypoint.sh img:tag sleep infinity'))
+
+    def test_image_and_name_are_shell_quoted(self):
+        cmd = container_start_command('', 'name with space', '', 'repo/img@sha256:abc')
+        self.assertIn("--name 'name with space'", cmd)
+        self.assertIn('repo/img@sha256:abc sleep infinity', cmd)
+
+    def test_setup_containers_passes_the_configured_entrypoint(self):
+        captured = []
+        _make_runtime(captured).setup_containers(_container_config(extra_runtime_args={"entrypoint": ""}), "c")
+        self.assertTrue(captured[0].endswith(" --entrypoint '' img:test sleep infinity"))
 
 
 if __name__ == "__main__":
