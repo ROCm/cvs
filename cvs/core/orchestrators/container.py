@@ -383,7 +383,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         if not image:
             self.log.error("Container image not specified in config")
             return False
-        container_name = self.get_container_name(self.container_config, image)
+        container_name = self.get_container_name(self.container_config, image, self.log)
 
         if lifetime == 'no_launch':
             # CVS never launches it: verify only, never start.
@@ -453,7 +453,7 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         container before starting.
         """
         self.log.info("Launching containers...")
-        container_name = self.get_container_name(self.container_config, self.container_config['image'])
+        container_name = self.get_container_name(self.container_config, self.container_config['image'], self.log)
         self.container_id = container_name
 
         # Use provided parameters or get standards
@@ -663,13 +663,14 @@ class ContainerOrchestrator(BaremetalOrchestrator):
         return re.sub(r'[^a-zA-Z0-9_]', '_', image_name)
 
     @staticmethod
-    def get_container_name(container_config, image):
+    def get_container_name(container_config, image, log=None):
         """
         Get container name from config or generate default.
 
         Args:
             container_config: Container configuration dict
             image: Docker image name
+            log: Optional logger; told when the name had to be changed for docker
 
         Returns:
             Container name string
@@ -680,7 +681,23 @@ class ContainerOrchestrator(BaremetalOrchestrator):
             username = getpass.getuser()
             sanitized_image = ContainerOrchestrator.sanitize_container_name(image)
             container_name = f"{username}_{sanitized_image}"
-        return container_name
+        valid_name = ContainerOrchestrator.valid_container_name(container_name)
+        if log is not None and valid_name != container_name:
+            log.info(f"Container name '{container_name}' adjusted to '{valid_name}' for docker")
+        return valid_name
+
+    @staticmethod
+    def valid_container_name(name):
+        """
+        Coerce a name into docker's [a-zA-Z0-9][a-zA-Z0-9_.-]+ form.
+
+        User names such as ``first.last+team@example.com`` reach here through
+        ``{user-id}`` templates and the default prefix; docker rejects them.
+        """
+        name = re.sub(r'[^a-zA-Z0-9_.-]', '_', name)
+        if len(name) < 2 or not re.match(r'[a-zA-Z0-9]', name):
+            name = f"cvs_{name}"
+        return name
 
     def exec(self, cmd, hosts=None, timeout=None, detailed=False, print_console=True):
         """
