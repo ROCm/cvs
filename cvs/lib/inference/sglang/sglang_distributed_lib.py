@@ -42,8 +42,11 @@ from cvs.lib.inference.sglang.sglang_common import (
     poll_for_inference_completion as poll_for_inference_completion_common,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
+    sglang_served_model_name,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
+    dead_server_tail,
+    server_exit_check_cmd,
     verify_inference_results_subtests as verify_inference_results_subtests_common,
     verify_openai_compatible_endpoints as verify_openai_compatible_endpoints_common,
     _SERVER_READY_RE,
@@ -254,6 +257,12 @@ class SglangDistributed:
                 log.info('Wait 60 secs before serving traffic')
                 time.sleep(60)
                 return
+            tail = dead_server_tail(self._container_exec_text(server_exit_check_cmd(log_path), hosts=[self.rank0_node]))
+            if tail is not None:
+                fail_test(
+                    f'Distributed rank-0 server on {self.rank0_node} exited before becoming ready; last log lines:\n{tail}'
+                )
+                return
             log.info('Wait 120 secs and continue polling')
             time.sleep(120)
         fail_test(
@@ -288,7 +297,7 @@ class SglangDistributed:
     def verify_openai_compatible_endpoints(self) -> list[str]:
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=self.model_name,
+            model_name=sglang_served_model_name(self.config),
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._bench_exec(cmd, timeout=timeout),

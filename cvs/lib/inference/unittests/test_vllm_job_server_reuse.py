@@ -11,7 +11,9 @@ Unit tests for cvs.lib.inference.vllm_job.VllmJob server-command construction:
   - probe_openai_endpoints(), the OpenAI-compatible HTTP smoke probe
 '''
 
+import base64
 import json
+import re
 import unittest
 import unittest.mock as mock
 from cvs.lib.inference.unittests.vllm_variant import old_vllm_config
@@ -460,6 +462,36 @@ class TestProbeOpenAIEndpoints(unittest.TestCase):
         job.orch = orch
         with self.assertRaises(RuntimeError):
             job.probe_openai_endpoints()
+
+    def test_probe_uses_served_model_name_alias(self):
+        orch = FakeOrchWithHeadOutput(head_output=self._raw(self._all_pass_results()))
+        job = _job("1024", "1024", 1, serve_args={"served_model_name": "llama70b"})
+        job.orch = orch
+        job.probe_openai_endpoints()
+        match = re.search(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", orch.head_cmds[0])
+        self.assertIsNotNone(match)
+        probe_src = base64.b64decode(match.group(1)).decode("utf-8")
+        self.assertIn("llama70b", probe_src)
+        self.assertNotIn("/models/Kimi-K2.5-W4A8", probe_src)
+
+
+class TestRunClientServedModelName(unittest.TestCase):
+    """vllm bench serve loads its tokenizer from --model, so the model path stays there and a
+    served alias travels separately as --served-model-name."""
+
+    def _bench_cmd(self, job):
+        job.run_client()
+        return [c for c in job.orch.head_cmds if "vllm" in c and "bench" in c][-1]
+
+    def test_served_name_keeps_the_model_path_as_tokenizer_source(self):
+        bench = self._bench_cmd(_job("1024", "1024", 8, serve_args={"served_model_name": "llama70b"}))
+        self.assertIn("--model /models/Kimi-K2.5-W4A8", bench)
+        self.assertIn("--served-model-name llama70b", bench)
+
+    def test_without_a_served_name_only_the_model_path_is_sent(self):
+        bench = self._bench_cmd(_job("1024", "1024", 8))
+        self.assertIn("--model /models/Kimi-K2.5-W4A8", bench)
+        self.assertNotIn("--served-model-name", bench)
 
 
 if __name__ == "__main__":
