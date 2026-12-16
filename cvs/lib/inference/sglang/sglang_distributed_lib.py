@@ -42,6 +42,7 @@ from cvs.lib.inference.sglang.sglang_common import (
     poll_for_inference_completion as poll_for_inference_completion_common,
     run_lm_eval_benchmark_test as run_lm_eval_benchmark_test_common,
     scan_sglang_error_logs,
+    sglang_served_model_name,
     SGLANG_ERROR_PATTERNS,
     stage_and_start_launch_script,
     dead_server_tail,
@@ -296,7 +297,7 @@ class SglangDistributed:
     def verify_openai_compatible_endpoints(self) -> list[str]:
         summaries, self.openai_completions_5xx_or_hang = verify_openai_compatible_endpoints_common(
             port=int(self.router_serv_port),
-            model_name=self.model_name,
+            model_name=sglang_served_model_name(self.config),
             client_host=self.client_host,
             log_dir=self.log_dir,
             exec_probe=lambda cmd, timeout: self._bench_exec(cmd, timeout=timeout),
