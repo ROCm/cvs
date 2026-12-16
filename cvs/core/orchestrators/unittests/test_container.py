@@ -777,5 +777,25 @@ class TestResolveContainerLifetime(unittest.TestCase):
             )
 
 
+class TestContainerNames(unittest.TestCase):
+    def test_configured_name_is_made_valid_for_docker(self):
+        log = MagicMock()
+        name = ContainerOrchestrator.get_container_name({"name": "first.last+team@example.com_aorta"}, "img:1", log)
+        self.assertEqual(name, "first.last_team_example.com_aorta")
+        log.info.assert_called_once()
+        ContainerOrchestrator.get_container_name({"name": "already_valid"}, "img:1", log)
+        log.info.assert_called_once()
+
+    def test_default_name_uses_the_user_and_image(self):
+        with patch("cvs.core.orchestrators.container.getpass.getuser", return_value="first.last+team@example.com"):
+            name = ContainerOrchestrator.get_container_name({}, "rocm/pytorch:v1")
+        self.assertEqual(name, "first.last_team_example.com_rocm_pytorch_v1")
+
+    def test_leading_character_is_alphanumeric(self):
+        self.assertEqual(ContainerOrchestrator.valid_container_name("-x"), "cvs_-x")
+        self.assertEqual(ContainerOrchestrator.valid_container_name("ok-name.1"), "ok-name.1")
+        self.assertEqual(ContainerOrchestrator.valid_container_name("x"), "cvs_x")
+
+
 if __name__ == "__main__":
     unittest.main()
