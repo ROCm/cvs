@@ -68,7 +68,10 @@ runs (two hosts for distributed PP). In the config, set at minimum:
 - ``container.image`` — your ATOM ROCm image.
 - ``container.runtime.args.volumes`` — replace ``<changeme>`` with
   the host models directory (for example ``/it-share-prj2-1/models``).
-- ``paths.shared_fs``, ``paths.log_dir``, ``paths.hf_token_file``.
+- ``paths.shared_fs``, ``paths.log_dir``, ``paths.hf_token_file``. The token file is required when
+  ``server_params.model`` is a Hugging Face hub id. Leave it empty when ``server_params.model`` is a local
+  checkpoint path (starting with ``/``) and nothing is mounted; when it is set, CVS mounts it, so the file
+  must exist on every GPU node.
 - ``server_params.model`` — model under test.
 
 ``paths.models_dir`` is ``/models``, the in-container weights mount. Keep it

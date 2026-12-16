@@ -33,6 +33,7 @@ import time
 
 from cvs.lib import globals
 from cvs.lib.inference.atom.atom_config_loader import CONTAINER_HF_TOKEN_PATH, SECRET_ENV_KEYS
+from cvs.lib.inference.utils.serving_flags import model_requires_hf_download
 from cvs.lib.inference.atom.atom_config_loader import wait_schedule
 from cvs.lib.inference.atom.hf_token_redaction import install_hf_token_log_redaction, redact_hf_token_text
 from cvs.lib.inference.atom.atom_parsing import sglang_bench_jsonl_to_raw, to_client_metrics
@@ -121,11 +122,11 @@ class AtomJob:
         self,
         orch,
         variant,
-        hf_token,
         isl,
         osl,
         concurrency,
         num_prompts,
+        hf_token="",
         log_subdir="atom",
         server_precheck_wait_s=30,
         server_warmup_wait_s=330,
@@ -138,9 +139,9 @@ class AtomJob:
         ib_hcas=None,
         ib_netdev=None,
     ):
+        del hf_token
         self.orch = orch
         self.variant = variant
-        self.hf_token = hf_token
         self.isl = str(isl)
         self.osl = str(osl)
         self.concurrency = str(concurrency)
@@ -216,12 +217,11 @@ class AtomJob:
         self._bench_max_failed_requests = int(bench_max_failed_requests)
 
     @classmethod
-    def from_variant(cls, orch, variant, hf_token, isl, osl, concurrency, **overrides):
+    def from_variant(cls, orch, variant, isl, osl, concurrency, **overrides):
         """Construct a job whose waits and poll counts spend ``variant.timeouts``."""
         kw = dict(
             orch=orch,
             variant=variant,
-            hf_token=hf_token,
             isl=isl,
             osl=osl,
             concurrency=concurrency,
@@ -397,12 +397,17 @@ class AtomJob:
         # no_launch and older persistent containers can pass the host file check without
         # this mount. Skipping the export would start the server with HF_TOKEN unset.
         token_path = shlex.quote(CONTAINER_HF_TOKEN_PATH)
+        needs_token = model_requires_hf_download(self.model_id)
+        missing_token = (
+            f'echo "HF token file missing or empty in container: {token_path}; server failed to start" >&2; return 1'
+            if needs_token
+            else "true"
+        )
         env_lines = [
             (
                 f"if [ -f {token_path} ] && [ -s {token_path} ]; then "
                 f"export HF_TOKEN=\"$(tr -d '[:space:]' < {token_path})\"; "
-                f"else echo \"HF token file missing or empty in container: {token_path}; server failed to start\" >&2; "
-                "return 1; fi"
+                f"else {missing_token}; fi"
             ),
             f"export HF_HUB_CACHE={shlex.quote(self.models_dir)}",
         ]
