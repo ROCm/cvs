@@ -51,7 +51,9 @@ Requirements
   the same paths on every node.
 - Allow network connections in both directions between rank 0 and every worker.
   Each rank's agent listens on a random high port chosen at startup, so allow
-  the ephemeral port range between job nodes, not a single fixed port.
+  the ephemeral port range between job nodes. To allow agent traffic through
+  one firewall port instead, set ``CVS_AGENT_PORT`` to the same free port
+  (1 to 65535) on every node.
 - Pick a suite that supports your scheduler: ``cvs list -l scheduler=slurm``
   or ``cvs list -l scheduler=spur`` lists them. ``cvs run`` stops before a
   suite that is unsupported on the scheduler or GPU, or that needs
@@ -60,6 +62,13 @@ Requirements
 - Request the node and GPU count required by the suite.
 - If the login node cannot create a virtual environment, update the checkout
   there and run ``make install`` inside a GPU-node job step.
+
+Use a workspace that only the account running CVS can read and write. Each run
+keeps its agents' access token and command files there. Anything running as
+that account can take the token and plant commands for the agents to run, and
+other users who can write the workspace can capture the token or stop the run.
+If your team shares one account, use that workspace only for the team's CVS
+runs.
 
 Quickstart
 ==========

@@ -24,6 +24,9 @@ REGISTER_PATH = "/v1/register"
 EXEC_PATH = "/v1/exec"
 SHUTDOWN_PATH = "/v1/shutdown"
 HEALTH_PATH = "/v1/health"
+# Kubelet probes carry no token, so these answer only {"ok": true}.
+HEALTHZ_PATH = "/healthz"
+READYZ_PATH = "/readyz"
 # Specs live on the shared FS so the bearer token alone cannot choose what runs.
 EXEC_SPEC_DIRNAME = "exec"
 EXEC_SPEC_ID_PATTERN = r"^[0-9a-f]{32}$"
@@ -124,6 +127,13 @@ class ErrorResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     '''Check status of current agent'''
+
+    ok: bool
+    run_id: str | None = None  # lets a caller tell this run's agent from another process on the port
+
+
+class ProbeResponse(BaseModel):
+    '''Token-free liveness answer for scheduler probes'''
 
     ok: bool
 
