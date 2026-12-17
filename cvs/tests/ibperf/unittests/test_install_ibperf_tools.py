@@ -10,6 +10,7 @@ from cvs.tests.ibperf import install_ibperf_tools
 from cvs.unittests.support import run_trusted
 
 _NODES = ('n1', 'n2')
+_CHECKOUT_OK = object()
 
 
 class TestInstallIbPerf(unittest.TestCase):
@@ -19,9 +20,16 @@ class TestInstallIbPerf(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _run(self, config, deps_out=None, managed=False, gpu_tool_out=None):
+    def _run(self, config, deps_out=None, managed=False, gpu_tool_out=None, checkout_out=_CHECKOUT_OK):
         deps_out = deps_out or {}
         gpu_tool_out = gpu_tool_out or {}
+        if checkout_out is _CHECKOUT_OK:
+            checkout_out = {'head': install_ibperf_tools.ibperf_lib.PERFTEST_CHECKOUT_OK}
+
+        def head_exec(cmd, **_kwargs):
+            if cmd == install_ibperf_tools.ibperf_lib.perftest_checkout_cmd('/shared'):
+                return checkout_out
+            return {'head': ''}
 
         def all_exec(cmd, **_kwargs):
             if cmd == install_ibperf_tools.RUNTIME_DEPS_CHECK:
@@ -34,6 +42,7 @@ class TestInstallIbPerf(unittest.TestCase):
 
         orch = MagicMock()
         orch.exec.side_effect = all_exec
+        orch.exec_on_head.side_effect = head_exec
         config = {'install_perf_package': 'True', 'install_dir': '/shared', **config}
         with patch.object(install_ibperf_tools, 'is_managed_compute', return_value=managed):
             try:
@@ -136,6 +145,26 @@ class TestInstallIbPerf(unittest.TestCase):
         self._run({'install_system_packages': 'True'}, managed=True)
         self.assertEqual(self._apt_cmds(), [])
         self.assertIn(install_ibperf_tools.RUNTIME_DEPS_CHECK, self.all_cmds)
+
+    def test_build_runs_after_checkout_of_pinned_tag(self):
+        self._run({})
+        checkout = install_ibperf_tools.ibperf_lib.perftest_checkout_cmd('/shared')
+        self.assertIn(checkout, self.head_cmds)
+        self.assertLess(self.head_cmds.index(checkout), self.head_cmds.index('cd /shared/perftest; ./autogen.sh'))
+        self.assertFalse(any('git' in c for c in self.head_cmds if c != checkout))
+
+    def test_checkout_failure_names_head_node_and_reason(self):
+        with self.assertRaises(BaseException) as ctx:
+            self._run({}, checkout_out={'head': 'git fetch of tag failed\n'})
+        self.assertIn('on head node head: git fetch of tag failed', str(ctx.exception))
+
+    def test_checkout_failure_stops_build(self):
+        for out in (None, {}, {'head': ''}, {'head': 'git fetch of tag failed'}, {'head': 'PERFTEST_CHECKOUT_OKX'}):
+            with self.subTest(out=out):
+                with self.assertRaises(BaseException) as ctx:
+                    self._run({}, checkout_out=out)
+                self.assertIn(f'perftest {install_ibperf_tools.ibperf_lib.PERFTEST_TAG}', str(ctx.exception))
+                self.assertFalse(any('autogen' in c or 'make' in c for c in self.head_cmds))
 
 
 if __name__ == '__main__':

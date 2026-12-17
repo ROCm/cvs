@@ -84,7 +84,16 @@ def test_install_ib_perf(orch, config_dict):
             if missing:
                 fail_test(f'perftest runtime dependencies missing on node {node}: {", ".join(missing)}; {hint}')
         update_test_result()
-        orch.exec_on_head(f'cd {install_dir}; git clone https://github.com/linux-rdma/perftest', print_console=False)
+        checkout_out = orch.exec_on_head(
+            ibperf_lib.perftest_checkout_cmd(install_dir), timeout=200, print_console=False
+        )
+        checkout_failure = f'Could not check out perftest {ibperf_lib.PERFTEST_TAG} into {install_dir}/perftest'
+        if not checkout_out:
+            fail_test(f'{checkout_failure}: the head node returned no output')
+        for node, out in (checkout_out or {}).items():
+            if ibperf_lib.PERFTEST_CHECKOUT_OK not in out.split():
+                fail_test(f'{checkout_failure} on head node {node}: {out.strip()}')
+        update_test_result()
         orch.exec_on_head(f'cd {install_dir}/perftest; ./autogen.sh', timeout=100, print_console=False)
         rocm_path = ibperf_lib.detect_rocm_path(orch, config_dict.get('rocm_dir', '<changeme>'))
         ibperf_lib.configure_perftest(orch, install_dir, rocm_path)

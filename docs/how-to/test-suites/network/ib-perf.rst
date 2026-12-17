@@ -112,7 +112,7 @@ Install perftest once, then run the suite. Both commands use the config you edit
     --workspace ~/cvs_workspace \
     --capture=tee-sys -vvv
 
-Set ``install_perf_package`` to ``False`` when ``<install_dir>/perftest/bin`` already contains the ROCm build you want. The install test then logs ``Skipping perftest installation``. With ``True`` and an existing ``<install_dir>/perftest`` checkout, ``git clone`` fails without failing the test, and the existing checkout is rebuilt as is. Delete ``<install_dir>/perftest`` first to build a fresh copy.
+Set ``install_perf_package`` to ``False`` when ``<install_dir>/perftest/bin`` already contains the ROCm build you want. The install test then logs ``Skipping perftest installation``. With ``True``, the install builds perftest tag ``25.07.0-0.104``. A rerun fetches the tag from GitHub again and resets an existing ``<install_dir>/perftest`` checkout to it, which deletes local edits and the earlier build. The install fails before the build if the fetch fails, the tag no longer points at the pinned commit, or ``<install_dir>/perftest`` is not a git checkout (remove it and rerun).
 
 Run one bandwidth case and its spreadsheet in the same command. The chart test reads measurements stored in that process. A chart test run in a separate ``cvs run`` has no measurements to chart:
 
