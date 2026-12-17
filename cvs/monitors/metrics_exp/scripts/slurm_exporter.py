@@ -398,10 +398,12 @@ def collect_recent_jobs() -> List[Dict]:
     rows: List[Dict] = []
     out = _run(
         [
+            "env",
+            "SLURM_TIME_FORMAT=%s",
             "sacct",
             "-X",
             "--starttime=now-24hours",
-            "--format=JobID,JobName,User,State,Elapsed,ExitCode",
+            "--format=JobID,JobName,User,State,Elapsed,ExitCode,End",
             "--noheader",
             "--parsable2",
         ],
@@ -411,9 +413,9 @@ def collect_recent_jobs() -> List[Dict]:
         return rows
     for line in out.splitlines():
         parts = line.strip().split("|")
-        if len(parts) < 6:
+        if len(parts) < 7:
             continue
-        job_id, name, user, state, elapsed, exit_code = parts[:6]
+        job_id, name, user, state, elapsed, exit_code, end = parts[:7]
         # Skip running/pending - we only want completed
         state_lower = state.lower()
         if "running" in state_lower or "pending" in state_lower:
@@ -426,9 +428,12 @@ def collect_recent_jobs() -> List[Dict]:
                 "state": state_lower,
                 "elapsed": elapsed,
                 "exit_code": exit_code,
+                "end": end,
             }
         )
-    return rows[:200]  # Cap at 200 rows for metric cardinality safety
+    # sacct lists jobs by job ID. Keep the last to end; jobs with no end time yet sort first.
+    rows.sort(key=lambda row: int(row["end"]) if row["end"].isdigit() else 0)
+    return rows[-200:]
 
 
 def collect_scheduler_metrics() -> Dict[str, float]:
