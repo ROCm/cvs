@@ -248,17 +248,7 @@ Run Commands:
         return html, log_file, contained
 
     def _validate_cluster_config(self, cluster_file, config_file):
-        """Reject a cluster file the orchestrators cannot use, naming the field at fault.
-
-        Built the same way the orch fixture builds it, so what passes here is what
-        the run gets. Without this the gate probes first and reports whatever the
-        probe could not do, which names the wrong cause.
-
-        SSH mode only. On managed compute the suites read the job-owned
-        cluster_agents.json, and ClusterFile.build takes the node list from the
-        scheduler and defaults the credentials, so a file holding only operator
-        metadata is valid there.
-        """
+        """Reject a cluster file the orchestrators cannot use, naming the field at fault."""
         try:
             OrchestratorConfig.from_configs(cluster_file, config_file)
         except ValueError as e:
