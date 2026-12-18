@@ -191,10 +191,10 @@ rows. A warm server is kept across cells with the same ``server_session_key``.
 Sweeps and metrics
 ==================
 
-Each **sweep cell** is one ``(ISL, OSL, concurrency)`` pair from ``runs``.
+Each sweep cell is one ``(ISL, OSL, concurrency)`` pair from ``runs``.
 Parametrize IDs look like ``isl1024_osl1024-conc128`` or ``isl1024_osl1024-conc128-throughput``.
 
-Threshold **cell keys** (must match the sibling threshold file):
+Threshold cell keys (must match the sibling threshold file):
 
 - Single-node: ``ISL=1024,OSL=1024,TP=8,PP=1,CONC=128``
 - Multinode PP: ``ISL=1024,OSL=1024,TP=8,PP=2,CONC=128``
@@ -236,9 +236,10 @@ Reports and logs
 Launcher vs GPU node
 ====================
 
-SSH and jumphost labs: ``cvs run`` and the venv live on the **launcher**. SPUR or
-Slurm managed labs: ``cvs run`` and ``make install`` run **inside the job step**
-on the GPU node (shared home for ``~/input/`` and reports).
+Installing and running the CVS depends on how your lab is managed:
+
+* SSH and jump host labs: ``cvs run`` and the venv live on the launcher.
+* SPUR or Slurm managed labs: ``cvs run`` and ``make install`` run inside the job step on the GPU node (shared home for ``~/input/`` and reports).
 
 .. list-table::
    :widths: 4 2 2 3

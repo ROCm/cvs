@@ -48,7 +48,7 @@ The table below maps each supported model to its configuration file and availabl
    :header-rows: 1
 
    * - Model
-     - MI300X / MI325X config
+     - MI300X or MI325X config
      - MI355X config
      - Mode
    * - Llama 3.1 8B
@@ -68,7 +68,7 @@ The table below maps each supported model to its configuration file and availabl
      - —
      - distributed (Primus only)
 
-Single-node configs set ``container.env.MASTER_ADDR`` to ``127.0.0.1``. ``NNODES`` is not in the JSON: the suite sets it from the cluster host count into ``docker run -e``. Distributed configs require ``MASTER_ADDR`` and ``NCCL_IB_HCA`` and add a ``scaling_baseline`` section and ``checkpoint_dir`` to the ``checkpoint`` block. NIC type is not in the JSON: Megatron-LM defaults to ``thor2`` for MI300X/MI325X and ``ainic`` for MI355X from ``gpu_name``.
+Single-node configs set ``container.env.MASTER_ADDR`` to ``127.0.0.1``. ``NNODES`` is not in the JSON: the suite sets it from the cluster host count into ``docker run -e``. Distributed configs require ``MASTER_ADDR`` and ``NCCL_IB_HCA`` and add a ``scaling_baseline`` section and ``checkpoint_dir`` to the ``checkpoint`` block. NIC type is not in the JSON: Megatron-LM defaults to ``thor2`` for MI300X or MI325X and ``ainic`` for MI355X from ``gpu_name``.
 
 Required edits
 ==============
@@ -77,15 +77,15 @@ Set these before a run (full field tables are under `Common parameters`_):
 
 The following fields must be customized to match your cluster and hardware before invoking any Megatron suite.
 
-* ``gpu_name`` / ``threshold_json`` — on ``mi3xx_`` templates, set ``MI300X`` or ``MI325X`` and the matching SKU threshold filename. ``gpu_name`` must be exactly ``MI300X``, ``MI325X``, or ``MI355X`` after uppercase.
+* ``gpu_name`` and ``threshold_json`` — on ``mi3xx_`` templates, set ``MI300X`` or ``MI325X`` and the matching SKU threshold filename. ``gpu_name`` must be exactly ``MI300X``, ``MI325X``, or ``MI355X`` after uppercase.
 * ``paths.rocm_dir`` — ROCm path inside the container, for example ``/opt/rocm``, or ``""`` to auto-detect it.
 * ``gpus_per_node`` — number of GPUs available on each node. Packaged templates set ``8``; change it only for systems with a different per-node GPU count.
 * ``container.image`` — Megatron-LM or Primus ROCm image on all nodes.
 * ``train_params.training_iterations`` — default training steps (for example ``"30"``). Each ``sweep.combinations`` body sets ``training_iterations`` (packaged value ``"20"``); that overlay wins for that cell.
-* ``train_params.micro_batch_size`` / ``global_batch_size`` / ``precision`` — required when ``sweep`` is omitted. Packaged files already set them; with a declared sweep the combination key supplies those values for each cell.
+* ``train_params.micro_batch_size``, ``global_batch_size``, and ``precision`` — required when ``sweep`` is omitted. Packaged files already set them; with a declared sweep the combination key supplies those values for each cell.
 * ``train_params.primus_cli_overrides`` — optional Primus-only extra ``primus-cli`` args. Set as a raw string (for example ``"--use_backend triton"``) or as a JSON object rendered to ``--key value`` pairs.
 * ``paths.hf_token_file`` — Hugging Face token file, read inside the container on each node when the tokenizer download or training command runs. CVS does not read it on the machine running ``cvs run``. The path must be mounted into the container. If the file is not visible inside the container, Megatron fails that stage and sets ``lifecycle.failed``, so later stages are skipped. Primus exports an empty ``HF_TOKEN`` and the run continues.
-* ``container.env.NCCL_SOCKET_IFNAME`` / ``GLOO_SOCKET_IFNAME`` / ``NCCL_IB_GID_INDEX`` / ``NCCL_DEBUG`` — templates include example values plus ``<changeme>`` (for example ``enp193s0f1np1 <changeme>``, ``3 <changeme>``, ``ERROR <changeme>``). Remove ``<changeme>`` and keep or edit the example. Required on single-node and distributed.
+* ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, ``NCCL_IB_GID_INDEX``, and ``NCCL_DEBUG`` — templates include example values plus ``<changeme>`` (for example ``enp193s0f1np1 <changeme>``, ``3 <changeme>``, ``ERROR <changeme>``). Remove ``<changeme>`` and keep or edit the example. Required on single-node and distributed.
 * ``sweep.runs`` — combination keys to execute (same ``MBS=…,GBS=…,PRECISION=…`` strings as in ``sweep.combinations``). Must be non-empty when ``combinations`` is present.
 * Do not set ``NNODES`` in JSON.
 * **Distributed only:** ``container.env.MASTER_ADDR``, ``container.env.NCCL_IB_HCA`` (example HCA list plus ``<changeme>``). Set ``paths.data_cache_dir`` to a shared filesystem (not node-local home) and bind-mount it in ``container.runtime.args.volumes``. When ``checkpoint.enforce`` is ``true``, also set ``checkpoint.checkpoint_dir`` and replace the last ``<changeme>:<changeme>`` volume with that shared path.
@@ -103,7 +103,7 @@ These fields appear at the root of every config file.
      - Example
      - Description
    * - ``gpu_name``
-     - ``MI300X`` / ``<changeme>``
+     - ``MI300X`` or ``<changeme>``
      - GPU architecture string used for logging and Primus YAML path resolution (``examples/megatron/configs/{gpu_name}/``). Loaded as uppercase (``mi300x`` becomes ``MI300X``). Allowed values: ``MI300X``, ``MI325X``, ``MI355X``. Extra tokens fail at load. On ``mi3xx_`` templates this is ``<changeme>`` until you set ``MI300X`` or ``MI325X``.
    * - ``gpus_per_node``
      - ``8``
@@ -118,13 +118,13 @@ These fields appear at the root of every config file.
      - see per-model tables
      - Model knobs plus ``training_iterations``. Packaged files also set ``micro_batch_size``, ``global_batch_size``, and ``precision`` (used when ``sweep`` is omitted). With a declared ``sweep``, those three values for each cell come from the combination key. With no ``sweep``, those three ``train_params`` keys are required for the implicit ``default`` cell.
    * - ``verify_network_errors``
-     - omitted (single) / ``True`` (distributed)
+     - omitted (single) or ``True`` (distributed)
      - Compare RDMA and ethtool error counters before and after training. Single-node templates omit it (schema/lib default ``False``).
    * - ``enforce_thresholds``
      - ``true``
      - If ``false``, threshold checks in ``test_metric`` log results but do not fail the test.
    * - ``threshold_json``
-     - ``mi355x_megatron_llama-3.1-8b_single_threshold.json`` / ``mi325x_megatron_llama-3.1-8b_single_threshold.json <changeme>``
+     - ``mi355x_megatron_llama-3.1-8b_single_threshold.json`` or ``mi325x_megatron_llama-3.1-8b_single_threshold.json <changeme>``
      - Filename of the companion threshold file, looked up in the same directory as the config file. On ``mi3xx_`` templates the value names the MI325X file followed by ``<changeme>``: replace the whole value with the ``mi300x_*`` or ``mi325x_*`` threshold file for the SKU.
 
 Model configurations
@@ -135,7 +135,7 @@ Each model section below shows only the ``train_params`` and ``sweep`` blocks, w
 Llama 3.1 8B
 ------------
 
-Available as ``mi3xx_megatron_llama-3.1-8b_{single,distributed}.json`` (MI300X/MI325X) and ``mi355x_megatron_llama-3.1-8b_single.json`` (MI355X).
+Available as ``mi3xx_megatron_llama-3.1-8b_{single,distributed}.json`` (MI300X or MI325X) and ``mi355x_megatron_llama-3.1-8b_single.json`` (MI355X).
 
 .. dropdown:: ``mi3xx_megatron_llama-3.1-8b_single.json`` (representative)
 
@@ -235,7 +235,7 @@ Available as ``mi3xx_megatron_llama-3.1-8b_{single,distributed}.json`` (MI300X/M
 Llama 3.3 70B
 -------------
 
-Available as ``mi3xx_megatron_llama-3.3-70b_{single,distributed}.json`` (MI300X/MI325X) and ``mi355x_megatron_llama-3.3-70b_single.json`` (MI355X).
+Available as ``mi3xx_megatron_llama-3.3-70b_{single,distributed}.json`` (MI300X or MI325X) and ``mi355x_megatron_llama-3.3-70b_single.json`` (MI355X).
 
 .. dropdown:: ``mi3xx_megatron_llama-3.3-70b_single.json`` (representative)
 
@@ -327,7 +327,7 @@ Available as ``mi3xx_megatron_llama-3.3-70b_{single,distributed}.json`` (MI300X/
 DeepSeek V2 Lite
 ----------------
 
-Available as ``mi3xx_megatron_deepseek-v2-lite_{single,distributed}.json`` (MI300X/MI325X).
+Available as ``mi3xx_megatron_deepseek-v2-lite_{single,distributed}.json`` (MI300X or MI325X).
 
 .. dropdown:: ``mi3xx_megatron_deepseek-v2-lite_single.json`` (representative)
 
@@ -419,7 +419,7 @@ Available as ``mi3xx_megatron_deepseek-v2-lite_{single,distributed}.json`` (MI30
 Llama 3.1 405B
 --------------
 
-Available as ``mi3xx_megatron_llama-3.1-405b_distributed.json`` (MI300X/MI325X; distributed only). Unlike the other models, 405B runs on **Primus only**: ``container.image`` must contain ``primus``. Megatron-LM does not support 405B.
+Available as ``mi3xx_megatron_llama-3.1-405b_distributed.json`` (MI300X or MI325X; distributed only). Unlike the other models, 405B runs on **Primus only**: ``container.image`` must contain ``primus``. Megatron-LM does not support 405B.
 
 For Primus 405B, when total decoder layers (126) are not evenly divisible by
 ``train_params.pipeline_parallelism`` (pipeline stage count), CVS
@@ -572,7 +572,7 @@ These values are passed into the container as ``docker run -e`` flags and also f
      - Default
      - Description
    * - ``MASTER_ADDR``
-     - ``127.0.0.1`` (single) / ``<changeme>`` (distributed)
+     - ``127.0.0.1`` (single) or ``<changeme>`` (distributed)
      - Rank-0 address (loopback on single-node).
    * - ``NCCL_SOCKET_IFNAME``
      - ``enp193s0f1np1 <changeme>``
@@ -685,7 +685,7 @@ Controls ``test_smoke``: a small fixed cell (not a ``sweep.runs`` entry) that lo
      - ``"1"``
      - Micro-batch size for the smoke cell and for ``test_checkpoint``.
    * - ``global_batch_size``
-     - ``"8"`` (single) / ``"16"`` (distributed) in packaged files; empty in schema default
+     - ``"8"`` (single) or ``"16"`` (distributed) in packaged files; empty in schema default
      - Global batch size for smoke and ``test_checkpoint``. Empty string lets the suite pick the topology default above.
    * - ``precision``
      - ``BF16``

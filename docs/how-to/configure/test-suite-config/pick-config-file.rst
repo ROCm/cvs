@@ -9,7 +9,7 @@ Choose a Cluster Validation Suite (CVS) config template for your workload
 For the complete field-by-field schema for each test suite's config file, see :doc:`/reference/configuration-files/index`.
 Use ``cvs config copy <path> --output <dest>`` to copy a template, or ``cvs config list <path>`` to browse templates in a directory. To list the configs for one suite or model, run ``cvs config list -l suite=<suite>`` or ``cvs config list -l model=<model>``; see :doc:`/how-to/find-suites-and-configs`.
 
-Platform, health, RCCL, and other diagnostic/network configs use fixed filenames (see :ref:`burn-in` and :ref:`network`). :ref:`training` and :ref:`inference` workloads use the naming patterns in their respective sections.
+Platform, health, RCCL, and other diagnostic and network configs use fixed filenames (see :ref:`burn-in` and :ref:`network`). :ref:`training` and :ref:`inference` workloads use the naming patterns in their respective sections.
 
 Threshold pairs
 ===============
@@ -44,7 +44,7 @@ The following suites are available for burn-in and diagnostic workloads:
      - ``input/config_file/preflight/preflight_config.json``
      - ``cvs config list preflight``
 
-       `README_preflight_config.md <https://github.com/ROCm/cvs/blob/main/cvs/input/config_file/preflight/README_preflight_config.md>`_
+       `README_preflight_config.md <https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/input/config_file/preflight/README_preflight_config.md>`_
 
 .. _network:
 
@@ -129,10 +129,10 @@ Training suites and their config template paths are listed below.
        | ``mi{gpu}_jaxmaxtext_{model}_{single|distributed}_threshold.json``
      - ``cvs config list training/jaxmaxtext``
 
-       `Config README <https://github.com/ROCm/cvs/blob/main/cvs/input/config_file/training/jaxmaxtext/README.md>`_
+       `Config README <https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/input/config_file/training/jaxmaxtext/README.md>`_
    * - Megatron
      - - ``input/config_file/training/megatron/``
-       - MI300X/MI325X:
+       - MI300X and MI325X:
 
          - ``mi3xx_megatron_{model}_{single|distributed}.json``
          - ``mi300x_*`` and ``mi325x_*`` threshold files

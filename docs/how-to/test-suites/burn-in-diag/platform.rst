@@ -140,7 +140,7 @@ How a result is decided
 
 A warning does not fail a test. The Run Deck cell stays green and shows the first warning.
 
-For every ``host.idle_state``, ``host.kernel_params``, ``host.os_tuning``, ``host.env``, ``host.inventory`` and ``host.platform_extras`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.
+For every ``host.idle_state``, ``host.kernel_params``, ``host.os_tuning``, ``host.env``, ``host.inventory``, and ``host.platform_extras`` field, see :doc:`/reference/configuration-files/burn-in-diag/platform`. For the report and bundle, see :ref:`pytest-html-report-and-bundle`.
 
 .. _version-compatibility-check:
 

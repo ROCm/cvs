@@ -8,7 +8,7 @@ Topology validation configuration reference
 
 The shipped file is ``topology/topology_config.json``. All fields are under ``topology_validation``. It runs as shipped.
 
-Rail validation has no configuration fields; CVS infers rails from LLDP neighbours.
+Rail validation has no configuration fields; CVS infers rails from LLDP neighbors.
 
 .. list-table::
    :header-rows: 1

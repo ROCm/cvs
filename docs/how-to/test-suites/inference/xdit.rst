@@ -10,7 +10,7 @@ CVS provides seven xDiT suites under |cvs-tests-inference-xdit|_. Each suite is 
 separate pytest module; pick the one that matches your topology and launcher, then point
 ``--config_file`` at a template from |cvs-input-config-file-inference-xdit|_.
 
-- **Single-node** suites run one independent docker+torchrun job on **every** node in
+- **Single-node** suites run one independent docker+torchrun job on every node in
   the cluster file (full model on each node).
 - **Distributed** suites run one coordinated torchrun job across ``server_params.nnodes``
   (``nnodes >= 2``), using the first that many cluster hosts, or ``server_node_list`` when set.
@@ -105,7 +105,7 @@ Follow these steps to set up the xDiT configuration.
    - Set ``paths.models_dir`` by removing ``<changeme>``. It is the host directory that holds
      the model weights and the scoring checkpoints from step 5, mounted at ``/hf_home``.
    - Set ``gpu_name`` by removing ``<changeme>`` (templates hint ``mi325`` or ``mi355``).
-   - On distributed templates, replace every ``<changeme>`` NCCL/socket field and confirm
+   - On distributed templates, replace every ``<changeme>`` NCCL and socket field and confirm
      the RDMA library bind mounts match the host.
    - Resolve ``{user-id}`` and ``{home}`` or leave them for CVS to expand.
    - Keep ``threshold_json`` as the sibling filename unless you point it at your own file.
@@ -422,19 +422,19 @@ Distributed runs write to the rank-0 hostname directory.
 
 
 .. |cvs-tests-inference-xdit| replace:: ``cvs/tests/inference/xdit/``
-.. _cvs-tests-inference-xdit: https://github.com/ROCm/cvs/tree/main/cvs/tests/inference/xdit/
+.. _cvs-tests-inference-xdit: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/tests/inference/xdit/
 
 .. |cvs-input-config-file-inference-xdit| replace:: ``cvs/input/config_file/inference/xdit/``
-.. _cvs-input-config-file-inference-xdit: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/inference/xdit/
+.. _cvs-input-config-file-inference-xdit: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/inference/xdit/
 
 .. |cvs-lib-inference-xdit-scripts-run-usp-py| replace:: ``cvs/lib/inference/xdit/scripts/run_usp.py``
-.. _cvs-lib-inference-xdit-scripts-run-usp-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/inference/xdit/scripts/run_usp.py
+.. _cvs-lib-inference-xdit-scripts-run-usp-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/inference/xdit/scripts/run_usp.py
 
 .. |cvs-lib-inference-xdit-scripts-flux2-example-py| replace:: ``cvs/lib/inference/xdit/scripts/flux2_example.py``
-.. _cvs-lib-inference-xdit-scripts-flux2-example-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/inference/xdit/scripts/flux2_example.py
+.. _cvs-lib-inference-xdit-scripts-flux2-example-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/inference/xdit/scripts/flux2_example.py
 
 .. |cvs-lib-inference-xdit-scripts-wan-i2v-example-py| replace:: ``cvs/lib/inference/xdit/scripts/wan_i2v_example.py``
-.. _cvs-lib-inference-xdit-scripts-wan-i2v-example-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/inference/xdit/scripts/wan_i2v_example.py
+.. _cvs-lib-inference-xdit-scripts-wan-i2v-example-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/inference/xdit/scripts/wan_i2v_example.py
 
 .. |cvs-lib-inference-xdit-scripts-wan-t2v-example-py| replace:: ``cvs/lib/inference/xdit/scripts/wan_t2v_example.py``
-.. _cvs-lib-inference-xdit-scripts-wan-t2v-example-py: https://github.com/ROCm/cvs/blob/main/cvs/lib/inference/xdit/scripts/wan_t2v_example.py
+.. _cvs-lib-inference-xdit-scripts-wan-t2v-example-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/lib/inference/xdit/scripts/wan_t2v_example.py

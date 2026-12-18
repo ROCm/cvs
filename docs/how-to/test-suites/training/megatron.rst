@@ -10,7 +10,7 @@ Cluster validation that runs Megatron-LM or Primus pre-training on AMD Instinct 
 
 The suite drives a training job inside a Docker container on one or more cluster nodes, then parses the training log to produce metrics and verdicts. It provides:
 
-- **Two suites** — ``megatron_single`` (single-node) and ``megatron_distributed`` (multi-node, adds RDMA/NIC setup).
+- **Two suites** — ``megatron_single`` (single-node) and ``megatron_distributed`` (multi-node, adds RDMA and NIC setup).
 - **Megatron-LM or Primus** — if ``container.image`` contains ``primus`` (case-insensitive), the suite uses Primus; otherwise Megatron-LM. Llama 3.1 8B, Llama 3.3 70B, and DeepSeek V2 Lite support both backends. Llama 3.1 405B is Primus only (distributed). Primus reads YAML from ``examples/megatron/configs/{gpu_arch}/`` inside the image.
 - **Parameter sweeps** — one full training run per enabled combo (for example FP8 and BF16), each with its own result rows in the report.
 - **Loss curve** — a per-combo decreasing-trend check on ``lm_loss`` at steps 100 / 500 / 1k / 5k.
@@ -90,15 +90,15 @@ The same ordered test stages run for both backends. ``_make_training_job`` in ``
      - Downloads ``tokenizer.model`` into ``data_cache_dir`` for DeepSeek/Mixtral. Llama/Qwen skip (HF repo ID is enough)
      - Always a no-op (``_needs_local_tokenizer()`` is false; Primus takes HF repo IDs in YAML)
    * - ``test_smoke``
-     - Runs the cell from the config ``smoke`` block (default 10 iters) via the Megatron-LM training script under ``/workspace/Megatron-LM``. Skipped when ``smoke.enabled`` is ``false``
-     - Same cell via ``primus-cli direct -- train pretrain --config examples/megatron/configs/{gpu_arch}/{model}-{precision}-pretrain.yaml``. If the MI325X YAML is missing, Primus retries ``MI300X``. Skipped when ``smoke.enabled`` is ``false``
+     - Runs the cell from the config ``smoke`` block (default 10 iters) using the Megatron-LM training script under ``/workspace/Megatron-LM``. Skipped when ``smoke.enabled`` is ``false``
+     - Same cell using ``primus-cli direct -- train pretrain --config examples/megatron/configs/{gpu_arch}/{model}-{precision}-pretrain.yaml``. If the MI325X YAML is missing, Primus retries ``MI300X``. Skipped when ``smoke.enabled`` is ``false``
    * - ``test_checkpoint``
      - Skipped (``checkpoint test is Primus-only``)
      - Runs only when ``checkpoint.enforce`` is ``true``. Uses ``smoke`` MBS/GBS/precision. Single-node writes under ``{log_dir}/ckpt_primus``. Distributed requires ``checkpoint.checkpoint_dir`` on a shared filesystem
    * - ``test_training[combo]``
-     - Wrapper script + Megatron-LM shell. Distributed also runs ``exec_nic_setup_scripts()`` (Broadcom ``libbnxt_re`` copy when the GPU-derived NIC type is Thor/Broadcom: ``thor2`` on MI300X/MI325X, ``ainic`` on MI355X). After the copy, ``ibv_devinfo`` is matched against the library default HCA prefixes ``bnxt_|rocep``. NCCL/socket/``MASTER_ADDR`` come from ``container.env`` (``docker run -e``); ``NNODES`` is set from the cluster host count into that same env. The wrapper re-exports ``NCCL_IB_GID_INDEX`` after Broadcom NIC setup.
+     - Wrapper script + Megatron-LM shell. Distributed also runs ``exec_nic_setup_scripts()`` (Broadcom ``libbnxt_re`` copy when the GPU-derived NIC type is Thor/Broadcom: ``thor2`` on MI300X/MI325X, ``ainic`` on MI355X). After the copy, ``ibv_devinfo`` is matched against the library default HCA prefixes ``bnxt_|rocep``. NCCL, socket, and ``MASTER_ADDR`` come from ``container.env`` (``docker run -e``); ``NNODES`` is set from the cluster host count into that same env. The wrapper re-exports ``NCCL_IB_GID_INDEX`` after Broadcom NIC setup.
      - Wrapper script + ``primus-cli``. Same ``docker run -e`` env (including ``NNODES``). The wrapper sets ``NODE_RANK`` per host; it does not re-export ``NNODES`` or NCCL/socket keys. No Broadcom lib copy
-   * - ``test_metric`` / ``test_loss_curve``
+   * - ``test_metric`` and ``test_loss_curve``
      - Parse Megatron-LM log metrics
      - Parse Primus log metrics (same ``training.*`` names)
    * - ``test_print_results_table``
@@ -169,8 +169,8 @@ Use a ``*_single.json`` config with ``megatron_single`` and a ``*_distributed.js
 - ``--config_file`` — one of the files under ``input/config_file/training/megatron/``; field reference: :doc:`/reference/configuration-files/training/megatron`.
 - ``--html`` / ``--self-contained-html`` — optional HTML path override. The report layout is described in :ref:`pytest-html-report-and-bundle`.
 
-Single-node — MI300X / MI325X
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Single-node — MI300X or MI325X
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Use the shared ``mi3xx_`` template. Set ``gpu_name`` and ``threshold_json`` to the SKU before running.
 
@@ -191,8 +191,8 @@ Single-node — MI355X
     --config_file input/config_file/training/megatron/mi355x_megatron_llama-3.1-8b_single.json \
     -vvv -s
 
-Distributed — MI300X / MI325X
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Distributed — MI300X or MI325X
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Use the shared ``mi3xx_`` template. Set ``gpu_name`` and ``threshold_json`` to the SKU before running.
 
@@ -394,6 +394,8 @@ A match fails that combo's ``test_training`` with the matched pattern name and t
 Reports and logs
 ================
 
+The following artifacts are created for each run:
+
 - **Results table** — one row per test; metric rows show PASS/FAIL from the threshold check.
 - **Pytest metric subtests** — each ``test_metric[combo]`` row expands to show one verdict per parsed metric, with pass/fail/skip counts reflected in the pytest HTML filter summary.
 - **Megatron Run Deck** — ``megatron_run_deck.html``,
@@ -427,8 +429,8 @@ Located in |cvs-input-config-file-training-megatron|_. Field-level schema: :doc:
 
 ``container.env`` NIC fields include example values plus ``<changeme>``. ``NNODES`` is not a JSON field. Every config except Llama 3.1 405B supports Megatron-LM or Primus; 405B is Primus only.
 
-MI300X / MI325X (shared config)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+MI300X or MI325X (shared config)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 One ``mi3xx_`` config per model and mode. Set ``gpu_name`` to ``MI300X`` or ``MI325X`` and ``threshold_json`` to the matching SKU file.
 
@@ -490,4 +492,4 @@ MI355X ships Llama 3.1 8B and Llama 3.3 70B configs for single-node runs.
 
 
 .. |cvs-input-config-file-training-megatron| replace:: ``cvs/input/config_file/training/megatron/``
-.. _cvs-input-config-file-training-megatron: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/training/megatron/
+.. _cvs-input-config-file-training-megatron: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/training/megatron/
