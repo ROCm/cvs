@@ -21,7 +21,7 @@ CVS supports these GPUs:
 CVS supports the following Linux distributions and ROCm versions.
 
 .. list-table::
-   :widths: 3 3 4 4 
+   :widths: 3 3 4 4
    :header-rows: 1
 
    * - Operating system
@@ -36,6 +36,10 @@ CVS supports the following Linux distributions and ROCm versions.
      - 5.15 [GA], 6.8 [HWE]
      - 10.2.0
      - 3.10
+
+.. note::
+
+   CVS is compatible with the PLDM Bundle (Firmware) specified by ROCm 10.2.0. See `Kernel driver and firmware bundle support <https://rocm.docs.amd.com/en/latest/about/release-notes.html#kernel-driver-and-firmware-bundle-support>`_ for more information.
 
 Install CVS
 ===========
