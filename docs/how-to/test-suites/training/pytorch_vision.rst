@@ -122,7 +122,7 @@ The three images build on each other, in this order, so every workload runs the 
   * - tasks
     - ``Dockerfile.tasks-7.2.4``
     - ``cvs/pytorch-vision-tasks:rocm7.2.4-py3.12-torch2.10-tasks``
-    - timm, pycocotools, scipy, einops and the Vision Mamba kernels
+    - timm, pycocotools, scipy, einops, and the Vision Mamba kernels
 
 ``build_tools/pytorch_vision/README.md`` gives the build commands. Build all three on the same builder, and compare image IDs (``docker image inspect -f '{{.Id}}' <tag>``) on the builder and every GPU node before a run.
 
@@ -158,7 +158,7 @@ Follow these steps to set up the PyTorch Vision configuration.
 
    Copy the sibling ``*_threshold.json`` file next to it.
 
-3. Replace every ``<changeme>``. The config does not load while any remains. Set the dataset, model-cache and checkpoint host paths the config names, on distributed configs the fabric settings (``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``, ``NCCL_SOCKET_IFNAME``), and create the log directory (``paths.log_dir``) before the run: it holds the logs and results, and Docker would otherwise create it owned by root. The suite adds a run id to the ``per_run`` container name, so overlapping runs of one config do not remove each other's container.
+3. Replace every ``<changeme>``. The config does not load while any remains. Set the dataset, model-cache and checkpoint host paths the config names, on distributed configs the fabric settings (``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``, and ``NCCL_SOCKET_IFNAME``), and create the log directory (``paths.log_dir``) before the run: it holds the logs and results, and Docker would otherwise create it owned by root. The suite adds a run id to the ``per_run`` container name, so overlapping runs of one config do not remove each other's container.
 4. Edit the sibling ``*_threshold.json`` file if you gate on performance metrics. The shipped smoke thresholds bound correctness only; calibrate any throughput or memory bound on your own hardware, filesystem, and fabric before enabling it.
 5. Optional: set ``training.dataset_staging`` to copy ImageNet onto node-local storage before the run. ResNet-50 is input-bound, so reading from ``/dev/shm`` instead of a shared filesystem raises throughput considerably. ``/dev/shm`` holds the copy in RAM (about 146 GB for ImageNet-1k); point ``destination`` at local NVMe on smaller nodes.
 6. Optional: on distributed runs, set ``training.scaling_baseline`` from a single-node run to report scaling efficiency.

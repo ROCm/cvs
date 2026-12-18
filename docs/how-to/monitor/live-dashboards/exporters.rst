@@ -16,10 +16,10 @@ Architecture
 The stack is composed of the following components:
 
 - **Fleet Monitor UI** (port 30080): Manage monitoring servers, GPU node groups, and control-plane groups; install exporters over SSH
-- **Monitoring server**: Prometheus (30090), Grafana (30030), Loki (30100)
-- **GPU nodes**: AMD Device Metrics Exporter (5000), node_exporter (9100), RDMA exporter (9417), user-activity exporter (9420), Promtail
-- **Slurm head/login**: Slurm exporter (9418), node_exporter, Promtail
-- **Kubernetes control plane**: K8s CP exporter (9419), node_exporter, Promtail
+- **Monitoring server**: Prometheus (30090), Grafana (30030), and Loki (30100)
+- **GPU nodes**: AMD Device Metrics Exporter (5000), node_exporter (9100), RDMA exporter (9417), user-activity exporter (9420), and Promtail
+- **Slurm head/login**: Slurm exporter (9418), node_exporter, and Promtail
+- **Kubernetes control plane**: Kubernetes CP exporter (9419), node_exporter, and Promtail
 
 Prerequisites
 =============
@@ -36,6 +36,8 @@ The following prerequisites are required:
 
 Deploy the monitoring stack
 ===========================
+
+Complete the following steps to build and start the monitoring stack:
 
 1. Go to the stack directory in your CVS checkout:
 
@@ -75,7 +77,7 @@ For a lightweight SSH-only dashboard without node agents, see :doc:`/how-to/moni
 
 
 .. |cvs-monitors-metrics-exp| replace:: ``cvs/monitors/metrics_exp/``
-.. _cvs-monitors-metrics-exp: https://github.com/ROCm/cvs/tree/main/cvs/monitors/metrics_exp/
+.. _cvs-monitors-metrics-exp: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/monitors/metrics_exp/
 
 .. |cvs-monitors-metrics-exp-readme| replace:: ``cvs/monitors/metrics_exp/README.md``
-.. _cvs-monitors-metrics-exp-readme: https://github.com/ROCm/cvs/blob/main/cvs/monitors/metrics_exp/README.md
+.. _cvs-monitors-metrics-exp-readme: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/monitors/metrics_exp/README.md

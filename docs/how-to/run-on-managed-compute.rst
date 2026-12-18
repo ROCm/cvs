@@ -29,7 +29,7 @@ Both conditions must hold:
   ``CVS_SCHEDULER`` to ``spur``, ``slurm``, or ``bare_metal`` to override
   detection. ``bare_metal`` forces SSH mode even inside a job step. ``spur``
   or ``slurm`` still requires a job step.
-- The process runs in a job step: ``SLURM_JOB_ID``, ``SLURM_STEP_ID`` and
+- The process runs in a job step: ``SLURM_JOB_ID``, ``SLURM_STEP_ID``, and
   ``SLURM_PROCID`` are all set. SPUR exports these ``SLURM_*`` names too.
 
 A bare ``salloc`` shell, or an ``sbatch`` script that calls ``cvs run``
@@ -42,6 +42,8 @@ Set ``SPUR_CONTROLLER_ADDR`` when the SPUR deployment requires it.
 
 Requirements
 ============
+
+Meet the following requirements before running CVS in managed compute mode.
 
 - Start ``cvs run`` with ``srun`` or ``spur run``, using ``--ntasks-per-node 1``
   and ``--mpi=none``.
@@ -243,6 +245,8 @@ other listed errors are printed as ``Error:`` messages by ``cvs run``.
 
 Related
 =======
+
+The following resources provide additional information.
 
 - :doc:`/reference/cli/cvs-run`
 - :doc:`/reference/cluster/cluster-file`

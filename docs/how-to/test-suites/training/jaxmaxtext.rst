@@ -31,6 +31,8 @@ In addition to the :ref:`common training prerequisites <training-common-prerequi
 Set up config
 =============
 
+Follow these steps to set up the JAX MaxText configuration:
+
 1. List available JAX MaxText configuration files:
 
    .. code:: bash
@@ -45,10 +47,10 @@ Set up config
      cvs config copy training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.3-70b_single_threshold.json --output ~/cvs_workspace/training/jaxmaxtext/mi300x_jaxmaxtext_llama-3.3-70b_single_threshold.json
 
    The ``mi3xx_*`` configs run on both MI300X and MI325X; threshold files stay per-platform
-   (``mi300x_*`` / ``mi325x_*``).
+   (``mi300x_*`` or ``mi325x_*``).
 
 3. Replace every ``<changeme>`` with cluster-specific values: the ``threshold_json`` filename
-   for your GPU platform and the ``container.image`` tag on every config, plus the NCCL/RDMA
+   for your GPU platform and the ``container.image`` tag on every config, plus the NCCL and RDMA
    fields in ``container.env`` on distributed configs.
 4. Change any other parameters relevant to your testing requirements. On MI300X, if a sweep
    OOMs, lower ``per_device_batch_size`` (the ``BS`` in the sweep key) — the ``mi3xx_*`` configs
@@ -182,14 +184,14 @@ The tests run in this fixed order. ``[sweep]`` = one row per enabled sweep;
      - Tear the container down.
 
 A training failure is isolated to that sweep's ``test_training_run`` row; other
-sweeps still run, and the failed sweep's downstream ``test_metric`` /
+sweeps still run, and the failed sweep's downstream ``test_metric`` and
 ``test_loss_curve`` rows are skipped. Lingering ranks are killed before the next
 sweep launches.
 
 Sweeps
 ======
 
-A **sweep** is one full training run. ``sweeps`` is a ``{key: overrides}`` map
+A sweep is one full training run. ``sweeps`` is a ``{key: overrides}`` map
 and ``runs`` selects which sweep keys to execute. The key is a parseable spec —
 ``BS=<batch>,PRECISION=<BF16|FP8>,SL=<seqlen>`` (e.g. ``BS=3,PRECISION=FP8,SL=8192``)
 — that CVS turns into ``maxtext_config`` overrides (``per_device_batch_size`` /
@@ -228,6 +230,8 @@ and the full metric list.
 
 Reports and logs
 ================
+
+The following artifacts are created for each run:
 
 - **Results table** — one row per test; metric rows show PASS/FAIL.
 - **Full Log** — each test row links to its own captured log.

@@ -93,6 +93,8 @@ The following examples show common diagnostic and information-gathering commands
 System information
 ------------------
 
+These commands check uptime, kernel version, and memory on all nodes.
+
 .. code:: bash
 
   # Check system uptime on all nodes
@@ -107,6 +109,8 @@ System information
 GPU information
 ---------------
 
+These commands query GPU metrics using ``rocm-smi`` on all nodes.
+
 .. code:: bash
 
   # Get GPU information using rocm-smi
@@ -120,6 +124,8 @@ GPU information
 
 Network information
 -------------------
+
+These commands gather RDMA devices, network interfaces, and connectivity on all nodes.
 
 .. code:: bash
 
@@ -138,6 +144,8 @@ Network information
 Storage and disk information
 ----------------------------
 
+These commands check disk usage, mounted filesystems, and I/O statistics on all nodes.
+
 .. code:: bash
 
   # Check disk usage
@@ -151,6 +159,8 @@ Storage and disk information
 
 Process and service information
 -------------------------------
+
+These commands check running processes, system load, and services on all nodes.
 
 .. code:: bash
 
@@ -240,7 +250,7 @@ Timeout behavior
      - Phase controlled
      - Default
    * - ``--connect-timeout``
-     - TCP/SSH handshake per host
+     - TCP and SSH handshake per host
      - ``15`` s
    * - ``--timeout``
      - Command output reading after connection

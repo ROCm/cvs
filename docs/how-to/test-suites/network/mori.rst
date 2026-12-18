@@ -13,6 +13,8 @@ MORI tests measure RDMA put, write, and I/O throughput using the MORI tree in ``
 Prerequisites
 =============
 
+Meet the following prerequisites before running MORI tests:
+
 - A cluster file that lists at least two nodes for this run. The ``no_of_nodes`` field in the MORI config is not read. The single-node tests run on every node in the cluster file. The I/O tests run on two: ``master_addr`` and the node after it in the cluster file.
 - For the shipped ``orchestrator`` value ``container``: Docker on the hosts, a GPU image with ROCm (including ``hipcc``) and torch, and ``/dev/dri`` plus ``/dev/kfd``. This value overrides the cluster file for this suite. Set ``orchestrator`` to ``baremetal`` to run on the host instead.
 - Passwordless sudo on the hosts if you want the dmesg scan. The scan reads host ``dmesg`` on every node even when the benchmarks run in a container. The scan skips when the head node has no passwordless sudo.
@@ -20,6 +22,8 @@ Prerequisites
 
 Set up config
 =============
+
+Follow these steps to set up the MORI configuration:
 
 1. Copy the MORI configuration file:
 
@@ -143,8 +147,8 @@ What a pass produces
 
 ``cvs run`` writes these files under ``<workspace>/cvs_runs/<run_id>/``:
 
-- ``mori_benchmark_test.html`` — pytest pass/fail.
-- ``mori_benchmark_test_html/mori_benchmark_test_run_deck.html`` and ``.json`` — bandwidth and latency curves, linked from the pytest report as ``Mori Benchmark Run Deck``. The deck does not decide pass/fail.
+- ``mori_benchmark_test.html`` — pytest pass and fail results.
+- ``mori_benchmark_test_html/mori_benchmark_test_run_deck.html`` and ``.json`` — bandwidth and latency curves, linked from the pytest report as ``Mori Benchmark Run Deck``. The deck does not decide pass or fail.
 - ``mori_benchmark_test.log`` — the pytest log.
 - ``mori_benchmark_test_<timestamp>.zip`` — the pytest HTML, the run deck, and per-test logs.
 

@@ -116,7 +116,7 @@ Lifecycle and teardown
   - Pin ``container.name``. The default name changes with the image tag.
 - ``no_launch`` — CVS starts nothing. It checks that the resolved name is already running on every host. Teardown leaves it in place.
 
-The full setup/teardown matrix is in :doc:`/reference/cluster/cluster-file`.
+The full setup and teardown matrix is in :doc:`/reference/cluster/cluster-file`.
 
 To remove a container CVS left running (``persistent`` or ``no_launch``):
 
@@ -129,6 +129,8 @@ Replace ``cvs_container`` with your ``container.name``. ``cvs exec`` runs that o
 
 Common pitfalls
 ===============
+
+Watch for the following issues when setting up container runs.
 
 - Running a multi-node suite that starts sshd against an image without
   ``/usr/sbin/sshd`` fails at the sshd setup stage. Single-node runs skip
@@ -151,6 +153,8 @@ Common pitfalls
 Related resources
 =================
 
+The following resources provide additional context for container-based CVS runs.
+
 - :doc:`/reference/cluster/cluster-file` — cluster file schema, container block, and ``runtime.args`` table.
 - :doc:`/how-to/test-suites/burn-in-diag/health` — AGFHC, TransferBench, and RVS, which follow the cluster key.
 - |cvs-input-cluster-file-readme|_ — in-tree reference next to the templates.
@@ -159,4 +163,4 @@ Related resources
 
 
 .. |cvs-input-cluster-file-readme| replace:: ``cvs/input/cluster_file/README.md``
-.. _cvs-input-cluster-file-readme: https://github.com/ROCm/cvs/blob/main/cvs/input/cluster_file/README.md
+.. _cvs-input-cluster-file-readme: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/input/cluster_file/README.md

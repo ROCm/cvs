@@ -6,8 +6,8 @@
 Run the Aorta training benchmark with CVS on AMD Instinct GPUs
 **************************************************************
 
-Aorta runs an RCCL/training workload in containers, collects PyTorch profiler traces, and
-validates iteration time, compute ratio, overlap ratio and rank balance.
+Aorta runs an RCCL training workload in containers, collects PyTorch profiler traces, and
+validates iteration time, compute ratio, overlap ratio, and rank balance.
 Each run produces a pytest HTML report with one row per stage and a JSON benchmark report
 with the measured metrics.
 
