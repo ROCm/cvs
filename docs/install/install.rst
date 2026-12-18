@@ -29,11 +29,11 @@ CVS supports the following Linux distributions and ROCm versions.
      - ROCm version (tested on)
      - Python version (tested on)
      - Best Known Configuration (BKC) Firmware Version
-   * - Ubuntu 24.04.4
+   * - Ubuntu 24.04.5
      - 6.8 [GA], 6.14 [HWE]
-     - 10.2.0 (or later)
+     - 10.2.0 
      - 3.12
-     - 01.25.16.03 (or later)
+     - 01.25.16.03
    * - Ubuntu 22.04.5
      - 5.15 [GA], 6.8 [HWE]
      - 10.2.0 (or later)
