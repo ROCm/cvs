@@ -11,6 +11,8 @@ Run CVS topology validation tests
 Prerequisites
 =============
 
+Meet the following prerequisites before running topology validation:
+
 - TransferBench built with NIC support on each node. The suite looks in ``PATH``, ``<ROCm path>/bin``, ``/opt/rocm/bin``, the health suite's ``install_transferbench`` location (``/home/<user>/INSTALL/TransferBench``, where ``<user>`` is the cluster file ``username``), ``/opt/amdtools/transferbench`` and ``/opt/amdtools/rvs/bin``. Set ``CVS_TOPO_TB_BIN`` for any other location.
 - ``lshw`` and ``rdma`` available on every node.
 - ``lldpd`` running on every node, with ``lldpcli`` reachable through passwordless sudo or membership in the ``_lldpd`` group, and LLDP enabled on switch ports. CVS does not install it. If ``lldpcli`` is missing on every node, ``test_rail_validation`` skips.
@@ -30,6 +32,8 @@ See :doc:`/reference/configuration-files/network/topology` for its fields.
 
 Run tests
 =========
+
+Run topology validation using the following command:
 
 .. code:: bash
 
@@ -83,7 +87,7 @@ Switch proximity
 
 Switches do not answer RDMA, so a hop count cannot be measured directly and is inferred from latency. CVS measures one ``ib_write_lat`` per cross-node NIC pair, at a fixed 8-byte message size and 2000 iterations so results compare across clusters. Pairs whose two NICs report the same LLDP switch cross exactly one switch, and the median of those is the baseline. The remaining latencies are grouped into tiers above it, each tier a further two switches, giving 1, 3 and 5 hops. A node pair is reported at the lowest hop count any of its NIC pairs achieved, because that is the best path a job would use.
 
-The estimated delay per switch is half the average step between tiers. It is an average that **includes the cable** either side of the switch, not a pure switch latency. With only one tier there is no step to measure and the report says so rather than printing zero.
+The estimated delay per switch is half the average step between tiers. It is an average that includes the cable either side of the switch, not a pure switch latency. With only one tier there is no step to measure and the report says so rather than printing zero.
 
 CVS reports what it cannot answer instead of guessing. With no same-switch pair the tiers are still shown but no hop count is claimed, because nothing ties the lowest tier to one switch. If the latencies split into more tiers than a Clos fabric produces, the spread is noise rather than hops and no hop count is reported. A pair that shares a switch yet is slower than the other one-switch pairs is reported as a bad link and left out of the baseline, rather than being allowed to create a tier of its own. When every same-switch pair is slow there is none left to re-anchor on, so the hop counts are still reported but the report says they rest on a baseline it cannot vouch for. A pair slower than the others at its own hop count is reported as congestion or a longer path.
 
@@ -93,10 +97,12 @@ Pairs follow the same ``coverage`` setting as the bandwidth matrix, cross-node o
 
 Before any RDMA happens, ``ib_write_lat`` exchanges queue-pair details over an ordinary TCP connection. CVS points that at the node address from the cluster file, not at the backend NIC's own address: on a routed fabric the backend NICs are point-to-point ``/31`` links towards the switch and carry no host-to-host IP traffic, so dialling them never connects. Which link is measured is fixed by the RDMA device and GID index, so this changes only the rendezvous. The nodes therefore need to reach each other on their cluster-file addresses, and the latency port (18515 by default, ``CVS_TOPO_LAT_PORT``) must not be blocked between them. Set ``traceroute`` to ``true`` to also record ``traceroute`` output between NIC addresses: one trace per node pair, up to 64, run one at a time. These switches often do not answer it, so it is supporting evidence in ``topology.json``, never decides a result, and a fabric that stays silent spends the run's time without adding to the measurement.
 
-The Run Deck adds a node-by-node grid coloured by estimated switch count, with the latency and its distance from the baseline on each cell's hover, plus the proximity groups and a hostfile ordering hint. ``topology.json`` carries the tiers, the per-switch estimate, every measured pair and the nodes that went unmeasured, under ``proximity``.
+The Run Deck adds a node-by-node grid colored by estimated switch count, with the latency and its distance from the baseline on each cell's hover, plus the proximity groups and a hostfile ordering hint. ``topology.json`` carries the tiers, the per-switch estimate, every measured pair and the nodes that went unmeasured, under ``proximity``.
 
 Troubleshooting
 ===============
+
+Use the following table to diagnose common failures:
 
 .. list-table::
    :header-rows: 1

@@ -51,7 +51,7 @@ Follow these steps to set up the PyTorch Training configuration.
 
    Copy the sibling ``*_threshold.json`` file next to it.
 
-3. Replace every ``<changeme>``. The config does not load while any remains; ``cvs/input/config_file/training/pytorch_training/README.md`` lists them. Set the models, training data, token cache, and scratch host paths, on distributed configs the fabric settings (``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``, ``NCCL_SOCKET_IFNAME``), and create the log directory (``paths.log_dir``) before the run: it holds the logs and results, and Docker would otherwise create it owned by root. The suite adds a run id to the ``per_run`` container name, so overlapping runs of one config do not remove each other's container.
+3. Replace every ``<changeme>``. The config does not load while any remains; ``cvs/input/config_file/training/pytorch_training/README.md`` lists them. Set the models, training data, token cache, and scratch host paths, on distributed configs the fabric settings (``NCCL_IB_HCA``, ``NCCL_IB_GID_INDEX``, and ``NCCL_SOCKET_IFNAME``), and create the log directory (``paths.log_dir``) before the run: it holds the logs and results, and Docker would otherwise create it owned by root. The suite adds a run id to the ``per_run`` container name, so overlapping runs of one config do not remove each other's container.
 4. Edit the sibling ``*_threshold.json`` file if you gate on performance metrics. The shipped smoke thresholds bound correctness only; calibrate any throughput or memory bound on your own hardware, filesystem, and fabric before enabling it.
 5. Optional: on distributed runs, set ``training.scaling_baseline`` from a single-node run to report scaling efficiency.
 

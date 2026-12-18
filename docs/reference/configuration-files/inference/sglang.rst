@@ -100,7 +100,7 @@ Templates are named ``<gpu>_sglang_<model>_<topology>.json``. ``<model>`` is
 Threshold files
 ---------------
 
-Performance cells and pass/fail limits are stored separately. Each workload points at its
+Performance cells and pass-or-fail limits are stored separately. Each workload points at its
 threshold file through top-level ``threshold_json`` (a filename beside the config).
 
 .. list-table::
@@ -356,7 +356,7 @@ backend in the SGLang images CVS has been tested against.
    * - ``engine_args.deepep_mode``
      - ``normal``, ``low_latency`` or ``auto``. Unset, CVS uses ``normal``.
 
-``engine_args`` may not set the flags CVS derives (``model_path``, ``tp_size``, ``pp_size``,
+``engine_args`` must not set the flags CVS derives (``model_path``, ``tp_size``, ``pp_size``,
 ``ep_size``, ``dp_size``, ``attn_dp_size``, ``enable_dp_attention`` and ``dist_init_addr``). Also required: ``pp`` of ``1`` and ``tp`` divisible by ``nnodes``.
 
 ``test_wide_ep_preflight`` runs before the server launch and fails the run when a node has fewer
@@ -590,13 +590,13 @@ Troubleshooting
 
 
 .. |cvs-input-config-file-inference-sglang| replace:: ``cvs/input/config_file/inference/sglang/``
-.. _cvs-input-config-file-inference-sglang: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/inference/sglang/
+.. _cvs-input-config-file-inference-sglang: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/inference/sglang/
 
 .. |cvs-tests-inference-sglang-single-py| replace:: ``cvs/tests/inference/sglang/sglang_single.py``
-.. _cvs-tests-inference-sglang-single-py: https://github.com/ROCm/cvs/blob/main/cvs/tests/inference/sglang/sglang_single.py
+.. _cvs-tests-inference-sglang-single-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/tests/inference/sglang/sglang_single.py
 
 .. |cvs-tests-inference-sglang-distributed-py| replace:: ``cvs/tests/inference/sglang/sglang_distributed.py``
-.. _cvs-tests-inference-sglang-distributed-py: https://github.com/ROCm/cvs/blob/main/cvs/tests/inference/sglang/sglang_distributed.py
+.. _cvs-tests-inference-sglang-distributed-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/tests/inference/sglang/sglang_distributed.py
 
 .. |cvs-tests-inference-sglang-disagg-distributed-py| replace:: ``cvs/tests/inference/sglang/sglang_disagg_distributed.py``
-.. _cvs-tests-inference-sglang-disagg-distributed-py: https://github.com/ROCm/cvs/blob/main/cvs/tests/inference/sglang/sglang_disagg_distributed.py
+.. _cvs-tests-inference-sglang-disagg-distributed-py: https://github.com/ROCm/cvs/blob/release/cvs-0.4.0/cvs/tests/inference/sglang/sglang_disagg_distributed.py

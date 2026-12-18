@@ -48,7 +48,7 @@ steps with evaluation and the checkpoint round trip.
      - Llama-3.3-70B, BF16
      - SL8192, MBS3, GBS96
    * - W8/W9
-     - Llama-3.1-405B, BF16 / FP8
+     - Llama-3.1-405B, BF16 or FP8
      - SL8192, MBS1, GA1; distributed only, five MI325X nodes
    * - W10
      - Mixtral-8x22B (MoE), BF16
@@ -60,7 +60,7 @@ steps with evaluation and the checkpoint round trip.
      - Qwen3-30B-A3B (MoE), BF16
      - SL4096, MBS8, GBS512
    * - W13/W14
-     - GPT-OSS-20B (MoE), BF16 / FP8
+     - GPT-OSS-20B (MoE), BF16 or FP8
      - SL4096, MBS8, GBS640
 
 W4 and W5 (Llama-3.1-8B MXFP8 and MXFP4) need MI355X. W8 and W9 use about 254
@@ -94,8 +94,8 @@ Training block
   the first cluster host for multi-node runs.
 - ``enabled`` and ``allow_long_run``: safety switches. ``soak`` needs both
   ``allow_long_run`` and ``max_duration_seconds``.
-- ``phase`` and ``run_mode``: ``smoke``/``smoke``, ``performance``/``perf``,
-  ``accuracy``/``train_5k`` or ``finetune``, and ``soak``/``soak``.
+- ``phase`` and ``run_mode``: ``smoke`` and ``smoke``, ``performance`` and ``perf``,
+  ``accuracy`` and ``train_5k`` or ``finetune``, and ``soak`` and ``soak``.
   Accuracy modes need ``eval_enabled`` and ``warmup_steps: 0``. ``smoke`` is
   shipped and runs 10 steps with evaluation and the checkpoint round trip;
   ``perf`` measures 30 steps after warmup with evaluation off; ``train_5k``

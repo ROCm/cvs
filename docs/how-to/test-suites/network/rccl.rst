@@ -10,13 +10,15 @@ RCCL tests validate collective communication bandwidth and correctness across AM
 
 - ``rccl_perf`` runs configured collectives across ``rccl_test_params.data_types``.
 - ``rccl_regression`` runs the Cartesian product of the ``regression`` environment axes and collectives.
-- ``rccl_pairwise`` runs Phase 0 reference sanity, Phase 1 reference/candidate pairs, and a Phase 2 incremental group.
+- ``rccl_pairwise`` runs Phase 0 reference validation, Phase 1 reference and candidate pairs, and a Phase 2 incremental group.
 - ``rccl_acceptance`` runs the multi-node RCCL test from the `AMD Instinct System Acceptance guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/>`__: the guide's collectives on every node in the cluster file, cycle after cycle, for 10 hours. See :ref:`rccl-acceptance-sweep`.
 
 .. _rccl-set-up-config:
 
 Set up config
 =============
+
+Follow these steps to set up the RCCL configuration:
 
 1. Copy the RCCL configuration file:
 
@@ -112,6 +114,8 @@ Use ``cvs scp`` to copy the environment script to all nodes. See :doc:`/how-to/c
 
 Run on bare metal or with the container backend
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Follow these steps to run RCCL suites:
 
 1. Run RCCL performance suite:
 

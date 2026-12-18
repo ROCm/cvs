@@ -6,14 +6,14 @@
 Use beta features
 **********************************
 
-Some CVS commands and test suites are released as **beta** before they are fully supported. A beta feature is complete, but it has not yet been tested end to end. Its options, files and output may change in a later CVS release, so use it at your own risk and check its page again when you upgrade.
+Some CVS commands and test suites are released as **beta** before they are fully supported. A beta feature is complete, but it has not yet been tested end to end. Its options, files, and output might change in a later CVS release, so use it at your own risk and check its page again when you upgrade.
 
 CVS hides beta features until you turn them on with the ``CVS_BETA`` environment variable.
 
 Turn on beta features
 =====================
 
-Set ``CVS_BETA`` to ``1``, ``true``, ``yes`` or ``on`` (in any case). For every command in the shell:
+Set ``CVS_BETA`` to ``1``, ``true``, ``yes``, or ``on`` (in any case). For every command in the shell:
 
 .. code:: bash
 
@@ -36,6 +36,8 @@ When you start CVS inside a Slurm or SPUR job step, the step needs ``CVS_BETA`` 
 What changes when it is set
 ===========================
 
+The following table shows the behavior with and without ``CVS_BETA``.
+
 .. list-table::
    :header-rows: 1
    :widths: 30 35 35
@@ -57,6 +59,8 @@ A suite's status can differ by GPU and scheduler, so a suite can be supported on
 
 Beta commands
 =============
+
+The following commands are currently in beta.
 
 .. list-table::
    :header-rows: 1

@@ -149,7 +149,7 @@ The following examples show common scenarios for copying files to a cluster.
 RCCL testing without shared storage
 ------------------------------------
 
-When cluster nodes don't have shared mount/storage, you need to copy MPI, RCCL-tests build artifacts, and environment scripts to all nodes. Use compressed archives for efficient transfer:
+When cluster nodes don't have shared mount or storage, you need to copy MPI, RCCL-tests build artifacts, and environment scripts to all nodes. Use compressed archives for efficient transfer:
 
 .. code:: bash
 

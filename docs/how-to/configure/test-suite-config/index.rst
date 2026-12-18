@@ -55,9 +55,11 @@ For a suite-by-suite index of example config paths, see :doc:`/how-to/configure/
 Next steps
 ==========
 
-- :doc:`/how-to/test-suites/index` — run a test suite. Each suite's page includes a **Set up config** section with the copy command and the fields you must edit.
+After setting up your config files, complete the following steps.
+
+- :doc:`/how-to/test-suites/index` — run a test suite. Each suite's page includes a "Set up config" section with the copy command and the fields you must edit.
 - :doc:`/reference/configuration-files/index` — full field-by-field schema for every test suite config file.
 
 
 .. |cvs-input-config-file| replace:: ``cvs/input/config_file/``
-.. _cvs-input-config-file: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/
+.. _cvs-input-config-file: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/

@@ -14,7 +14,7 @@ templates for the same workload share that file.
 - **Single-node** templates run one independent docker+torchrun job on every node in the
   cluster file.
 - **Distributed** templates run one coordinated torchrun job (``server_params.nnodes >= 2``).
-  Replace every ``<changeme>`` (image, model, ``paths.models_dir``, GPU label, and NCCL/network fields) before running.
+  Replace every ``<changeme>`` (image, model, ``paths.models_dir``, GPU label, and NCCL and network fields) before running.
   Stage model weights on every participating node before the run.
 
 See :doc:`/how-to/test-suites/inference/xdit` for more information on running these tests.
@@ -204,7 +204,7 @@ The following parameters appear in every packaged xDiT template.
      - HF id or ``/data/models/…``
      - Repo id (offline cache) or absolute host path. Stage the weights before the run.
    * - ``server_params.nnodes``
-     - ``"1"`` / ``"2"``
+     - ``"1"`` or ``"2"``
      - Participating node count. Distributed templates require ``>= 2``.
    * - ``container.runtime.args.devices``
      - ``["/dev/dri", "/dev/kfd"]``
@@ -265,10 +265,10 @@ A repo or path containing
      - ``4.0``
      - FLUX.2 guidance. FLUX.1 templates omit this.
    * - ``num_inference_steps``
-     - ``25`` / ``50``
+     - ``25`` or ``50``
      - Denoising steps (FLUX.1 ``25``, FLUX.2 ``50``).
    * - ``max_sequence_length``
-     - ``256`` / ``512``
+     - ``256`` or ``512``
      - Text encoder sequence length.
    * - ``no_use_resolution_binning``
      - ``true``
@@ -280,10 +280,10 @@ A repo or path containing
      - ``1024``
      - Output image size.
    * - ``ulysses_degree``, ``ring_degree``
-     - ``8``, ``1`` (single) / ``8``, ``2`` (2-node)
+     - ``8``, ``1`` (single) or ``8``, ``2`` (2-node)
      - Sequence-parallel layout. Product with pipefusion, tensor-parallel, and data-parallel degrees (each default ``1``) must equal ``nnodes × torchrun_nproc``.
    * - ``use_torch_compile``
-     - ``true`` / ``false``
+     - ``true`` or ``false``
      - ``mi3xx`` and ``mi35x`` FLUX.2 single templates and ``mi3xx`` FLUX.1 single set ``true``. ``mi3xx`` FLUX.1 and FLUX.2 distributed templates and ``mi35x`` FLUX.1 (single and distributed) and FLUX.2 distributed set ``false``.
    * - ``torchrun_nproc``
      - ``8``
@@ -325,7 +325,7 @@ The native suite has no FID vs steps stage. Setting ``fid_nfe_steps`` on a nativ
      - ``5``
      - Measured steps after compile/warmup. Parse requires this count of rank-0 step JSONs.
    * - ``compile``
-     - ``true`` / ``false``
+     - ``true`` or ``false``
      - ``mi3xx`` ships ``true``. ``mi35x`` ships ``false``.
    * - ``torchrun_nproc``
      - ``8``
@@ -533,12 +533,12 @@ Troubleshooting
   Stage weights on every participating node before the run. A Hugging Face repo id must already exist under ``paths.models_dir``. An absolute ``server_params.model`` path must exist on each participating host.
 
 **Parallel degree product != world_size**
-  Align ``ulysses`` / ``ring`` (and FLUX pipefusion, tensor-parallel, and data-parallel degrees) with ``nnodes × torchrun_nproc``.
+  Align ``ulysses`` and ``ring`` (and FLUX pipefusion, tensor-parallel, and data-parallel degrees) with ``nnodes × torchrun_nproc``.
 
-**FLUX requires num_repetitions / native WAN requires num_benchmark_steps**
+**FLUX requires ``num_repetitions``; native WAN requires ``num_benchmark_steps``**
   Set the field in ``benchmark_params``. The parsed artifact count must match that value.
 
-**Missing ``timing.json`` / ``video.mp4``**
+**Missing ``timing.json`` or ``video.mp4``**
   The benchmark docker exit code was non-zero or artifacts were written elsewhere; inspect the log tail on the failing node.
 
 **CLIP score command failed**
@@ -552,7 +552,7 @@ Troubleshooting
 
 
 .. |cvs-tests-inference-xdit| replace:: ``cvs/tests/inference/xdit/``
-.. _cvs-tests-inference-xdit: https://github.com/ROCm/cvs/tree/main/cvs/tests/inference/xdit/
+.. _cvs-tests-inference-xdit: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/tests/inference/xdit/
 
 .. |cvs-input-config-file-inference-xdit| replace:: ``cvs/input/config_file/inference/xdit/``
-.. _cvs-input-config-file-inference-xdit: https://github.com/ROCm/cvs/tree/main/cvs/input/config_file/inference/xdit/
+.. _cvs-input-config-file-inference-xdit: https://github.com/ROCm/cvs/tree/release/cvs-0.4.0/cvs/input/config_file/inference/xdit/

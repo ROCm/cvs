@@ -31,6 +31,7 @@ The component public repository is located at `https://github.com/ROCm/cvs <http
     * :doc:`Run on managed compute <how-to/run-on-managed-compute>`
     * :doc:`Run cluster commands <how-to/execute-cluster-commands>`
     * :doc:`Copy files to cluster nodes <how-to/copy-to-cluster>`
+    * :doc:`Use beta features <how-to/use-beta-features>`
     * :doc:`Monitor cluster health <how-to/monitor/index>`
 
   .. grid-item-card:: Reference

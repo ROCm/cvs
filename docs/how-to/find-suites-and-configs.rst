@@ -8,7 +8,7 @@ Find suites and configs for your cluster
 
 Before you write a cluster file or edit a config, find out which test suites run on your
 cluster and which sample configs go with them. ``cvs list`` and ``cvs config list`` filter
-both by GPU, scheduler, suite and model. Neither command needs a cluster file.
+both by GPU, scheduler, suite, and model. Neither command needs a cluster file.
 
 List the suites for your GPU and scheduler
 ==========================================

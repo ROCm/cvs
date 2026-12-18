@@ -87,13 +87,13 @@ Replace every ``<changeme>`` before the run. ``{user-id}`` is not a
 ``<changeme>``: it is replaced with the login name of the ``cvs run`` process
 unless the cluster file sets ``username``.
 
-In the **cluster file**, set your SSH user, private key path, and node
+In the cluster file, set your SSH user, private key path, and node
 addresses. Unresolved ``<changeme>`` strings in the cluster file stop
 startup. A ``<changeme>`` left in the workload file fails when it loads,
 before any container starts, and the error names every such field.
 See :doc:`/how-to/run-with-containers` for the cluster-file walkthrough.
 
-In the **Llama single-node file**, replace these placeholders:
+In the Llama single-node file, replace these placeholders:
 
 .. list-table::
    :header-rows: 1
@@ -149,7 +149,7 @@ The single-node file also runs one lm-eval task (``gsm8k_flex``) after the
 sweep. Remove the ``accuracy`` block to skip accuracy evaluation on the first
 run.
 
-For the **distributed** file, replace the same image, model, models mount,
+For the distributed file, replace the same image, model, models mount,
 and NIC lines, and also replace:
 
 - ``container.env.NCCL_SOCKET_IFNAME``, ``GLOO_SOCKET_IFNAME``, and
@@ -163,7 +163,7 @@ discovers the HCAs on each node. To pin them, add it with your nodes' RDMA
 device names from ``ibv_devinfo -l``, for example ``rdma0`` through ``rdma7``;
 a wrong name fails HCA preflight.
 
-The **disaggregated** file has the same placeholders as the distributed file.
+The disaggregated file has the same placeholders as the distributed file.
 
 .. _vllm-thresholds-first-run:
 
@@ -278,7 +278,7 @@ row. The row names correspond to the test functions:
 
 Expand a benchmark row to see the metric table. With ``enforce_thresholds``
 false, every recorded metric's status is set to ``pass`` and the HTML
-Result column shows **Passed**. No threshold subtest is emitted. The Note
+Result column shows "Passed". No threshold subtest is emitted. The Note
 column shows one of:
 
 - ``metric produced without a configured threshold`` — the cell has no spec
