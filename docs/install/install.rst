@@ -21,7 +21,7 @@ CVS supports these GPUs:
 CVS supports the following Linux distributions and ROCm versions.
 
 .. list-table::
-   :widths: 3 3 4 4 4
+   :widths: 3 3 4 4 
    :header-rows: 1
 
    * - Operating system
