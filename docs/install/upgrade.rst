@@ -55,7 +55,7 @@ Rebuild the image from the updated source:
     .
   docker run --rm cvs:local --version
 
-If upgrading from CVS 0.2.x or earlier, workspace directories written by an
+If upgrading from CVS 0.3.x or earlier, workspace directories written by an
 older root-based image need to be re-owned. Replace ``/path/to/workspace`` with
 the host directory mounted at the path passed to ``cvs run --workspace`` (for
 example, the source mounted at ``/workspace``):

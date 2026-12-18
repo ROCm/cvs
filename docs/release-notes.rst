@@ -19,11 +19,11 @@ Release highlights
 
 CVS 0.4.0 introduces new validation suites, improved inference testing, and enhancements to reporting and usability:
 
-* **Customer acceptance guide automation**: The ``rccl_acceptance``, ``ib_perf_bw_test``, and the new ``topology_validation`` suites automate the network and connectivity tests end-to-end, described in the `AMD Instinct Customer Acceptance Guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/index.html>`_. These suites help you verify acceptance criteria without manually performing each test.
-* **Expanded training validation**: Four new training suites validate vision workloads and HuggingFace large language model (LLM) training, on bare metal or in containers. 
-* **Improved inference validation**: The new``vllm_disagg_distributed`` suite validates disaggregated inference, where prefill and decode operations run on separate hosts. The vLLM, SGLang, and ATOM inference suites now share the same config structure and metric names, so learning one config format applies to all three. 
-* **Consolidated run reports**: `The new `cvs consolidate-report`` command combines results from multiple suite runs into a single overview. Run Decks now include execution time, node information, and GPU and ROCm details.
-* **Improved compatibility checks**: The ``cvs run`` command now detects unsupported hardware or schedulers before starting a suite and displays a clear error message instead of failing mid-run with a traceback.
+* **Acceptance guide automation**: The ``rccl_acceptance`` and ``ib_perf_bw_test`` suites run the network tests from the `AMD Instinct System Acceptance Guide <https://instinct.docs.amd.com/projects/system-acceptance/en/latest/index.html>`_ with the guide's settings, so you don't run each one manually. The new ``topology_validation`` suite checks GPU-to-NIC pairing and cabling. See :doc:`/how-to/test-suites/network/rccl` and :doc:`/how-to/test-suites/network/topology`.
+* **Expanded training validation**: Four new training suites validate vision workloads and Hugging Face large language model (LLM) training, on one node or across nodes. See :doc:`/how-to/test-suites/training/pytorch_training`.
+* **Improved inference validation**: The new ``vllm_disagg_distributed`` suite validates disaggregated inference, with prefill and decode on separate hosts. The vLLM, SGLang, and ATOM suites now share one config structure and metric names. Check existing ATOM configs before upgrading; see :doc:`/install/upgrade`.
+* **Consolidated run reports**: The new ``cvs consolidate-report`` command combines results from multiple suite runs into a single overview. Run Decks now include execution time, node information, and GPU and ROCm details. See :ref:`consolidated-report`.
+* **Improved compatibility checks**: The ``cvs run`` command now detects unsupported hardware or schedulers before starting a suite and displays a clear error message instead of failing mid-run with a traceback. See :doc:`/how-to/test-suites/support-matrix-gate`.
 
 Added
 =====
@@ -49,6 +49,7 @@ Added
 - The GPU metric poll records ``gpu.max_used_vram``, the largest single-device used memory per poll (see ``cvs/lib/utils/docs/gpu-metrics.md``), for suites that report per-GPU peak memory.
 - RCCL ``mpi_params.mpi_extra_args`` (list of strings) adds extra arguments, such as ``--mca`` settings, to the ``mpirun`` command on bare-metal and container runs. It is ignored with a warning under Slurm and SPUR managed compute.
 - Container runs accept ``runtime.args.exclude_default_caps`` and ``runtime.args.exclude_default_security_opts``, which drop entries from the built-in ``cap_add`` and ``security_opt`` defaults for hosts whose container policy denies them (for example, ``SYS_ADMIN``). Entries you list in ``cap_add`` and ``security_opt`` are still honored, and behavior is unchanged when the keys are unset. A policy that rejects ``--privileged`` also needs ``privileged: false``.
+- ``runtime.args.entrypoint`` sets the container entrypoint, so images whose default entrypoint is a server — such as the official vLLM images — can run CVS suites.
 - Every Run Deck's run card shows the GPU model and ROCm version of the nodes the suite ran on. Nodes that differ are listed with their node counts, and a value that cannot be read shows as unknown without affecting the result.
 - New ``topology_validation`` suite checks whether your cluster is correctly cabled and configured before running workloads on it:
 
@@ -108,6 +109,7 @@ Added
   - ``ib_perf_bw_test`` also takes a matching profile (``ibperf/ibperf_acceptance_config.json``), running the guide's five OFED (OpenFabrics Enterprise Distribution) tests over its three paths with its bars, for the guide's time per test.
 
 - Preflight ``connectivity_check.ifoe.aifm_mode`` selects how AIFM programs the scale-up fabric, for platforms where it runs out of band and no host node agent exists.
+- ``anc.extra_args`` (list of strings) appends extra options to every ``anc.py`` call.
 - Platform version compatibility check: ``version_compatibility_check`` compares component versions across nodes and against expected values, and reports each check in the page, the terminal summary, and the Run Deck:
 
   - Drift detection (version differences across nodes) always runs.
@@ -137,6 +139,7 @@ Changed
 
   - Perf, regression, and pairwise enforce ``results`` bus-bandwidth thresholds by default. ``cvs_params.verify_bus_bw`` defaults to ``"True"``, an absent ``bus_bw_tolerance`` means 1.0, and the sample sweep and default ``end_msg_size`` end at ``8g``; set ``verify_bus_bw`` to ``"False"`` for runs that should not be gated, and remove ``17179869184`` thresholds from configs ending at ``8g``.
   - ``rccl_config.json`` has single-node (8-rank) ``all_reduce`` bars so a default ``rccl_pairwise`` run no longer stops at Phase 0; they are calibration values, not guide bars. Other GPU and NIC combinations must add an ``all_reduce_perf-float-8`` entry for ``rccl_perf`` and ``rccl_regression`` to pass with ``verify_bus_bw`` on. No ``results.connectx`` entries are shipped for two or more nodes: ConnectX users add their own.
+  - ``rccl_perf``, ``rccl_regression``, and ``rccl_acceptance`` no longer stop the ufw firewall before a run. Set ``cvs_params.disable_firewall`` to ``"True"`` to restore the previous behavior.
 
 - Inference (vLLM, SGLang) — these changes affect all CVS 0.3.0 vLLM and SGLang configs and threshold files. Update :ref:`vLLM <vllm-thresholds>` and :ref:`SGLang <sglang-metrics>` configs before running CVS 0.4.0:
 
@@ -159,6 +162,8 @@ Changed
 
   - vLLM threshold specs use ``min``, ``max``, or ``info``; rewrite ``within`` and ``min_ratio`` as a ``min`` or ``max`` bound. A quoted accuracy value such as ``"0.75"`` still loads as a number, with a deprecation warning.
   - A vLLM or SGLang threshold cell records each metric the shipped vLLM threshold files gate that the cell omits, as ``info``, without gating it; an SGLang cell fails when its client does not report one of those metrics.
+  - SGLang accuracy checks enforce a ``min`` threshold as a strict floor: a score just below the threshold now fails. Adjust any ``min`` values that relied on the previous margin.
+  - SGLang readiness detection fails as soon as the server process exits and includes the last lines of the server log in the error, instead of waiting out the timeout.
 
 - ATOM config format is now the same as vLLM — :ref:`update CVS 0.3.0 ATOM configs <atom-old-keys>` as follows:
 
@@ -214,6 +219,7 @@ Resolved issues
 
 - Containers and infrastructure:
 
+  - Container names derived from ``{user-id}`` or the host login name are sanitized to characters Docker accepts, so logins containing ``+`` or ``@`` no longer prevent container launch.
   - Container launch no longer fails on hosts whose ``/dev/infiniband`` holds directories such as ``by-ibdev`` and ``by-path``. CVS passes through only the character devices there, so Docker no longer rejects the launch with "not a device node".
   - With ``"orchestrator": "container"``, a head-node command issued before the container is launched (or after it is torn down) now fails with ``No containers running. Call setup_containers() first.``, like other in-container commands, instead of running ``docker exec None`` on the head node.
   - rocm-smi JSON reads, including the GPU PCIe bus map used by ibperf and the host config checks, no longer fail when ROCm 10.1 or later prints its deprecation warning alongside the command output.
@@ -221,6 +227,7 @@ Resolved issues
   - Cluster file ``env_vars`` now reach the ANC suites, which run ANC under ``sudo`` and so never saw them. Set ``ROCM_PATH`` there when ROCm is not at ``/opt/rocm``; sudoers must permit ``env`` and ``printenv``, or CVS logs a warning and runs ANC unforwarded as before.
   - A cluster file ``env_vars`` entry whose name is not a valid environment variable name, or whose value is not a string, is skipped with a warning instead of being passed to the remote shell.
   - Config file validation errors — including preflight's cluster file check and the unresolved ``<changeme>`` error for cluster and config files — name the failing field without printing its value, which might be a credential.
+  - ANC installation expands environment variables such as ``${ROCM_PATH}`` in ``exe_path`` entries before searching for the executable.
 
 - Preflight:
 
@@ -228,6 +235,8 @@ Resolved issues
   - IFoE fabric admission accepts programmed half-station masks (for example ``000fff333000fff333``) by default: each station is checked against the ports its mask nibble enables (``f`` both ports, ``3`` the even port, ``c`` the odd port, ``0`` none), so a node no longer fails node health when every enabled port is UP. An enabled port that is DOWN or missing still fails. Set ``reject_partial_stations`` to ``true`` to restore the old strict behavior.
   - ``node_health`` admits a node whose driver publishes no UALink station mask, or names the attribute ``station_lane_en_bitmap``, checking the IFoE ports AFM reports instead of failing it. A mask that cannot be read, an inactive fabric, and a station policy stricter than the default still fail.
   - A check that stops with an error before recording a result is now reported as ``ERROR``, and Overall Status is ``FAIL``. It was previously listed as ``SKIPPED``, and the summary said the cluster was ready for performance testing. A check skipped by configuration still does not affect Overall Status.
+  - Node Smoke with ``pip_install_mode`` set to ``minimal`` now installs numpy.
+  - ``test_rdma_connectivity`` basic mode retries a failed pair on a new port. ``connectivity_check.rdma.port_retry_max`` sets the number of retries and ``connectivity_check.rdma.port_retry_gap`` the delay between them.
 
 - Inference and training:
 
@@ -240,7 +249,10 @@ Resolved issues
 
   - The inference Run Deck shows RECORD, not FAIL, for a threshold spec of kind ``info``, such as ATOM's, and draws no gate, bar, or margin for it.
   - The interactive viewers of inference and training Run Decks show their tables, heatmap, and gate matrix when Chart.js cannot load, for example without internet access. They previously stopped with "Failed to load report JSON".
-  - vLLM waits for the server log's startup line before starting the benchmark, so a server that is still starting — most often on a distributed run — no longer gets every request refused.
+  - vLLM and ATOM with the vLLM or SGLang driver wait for the server log's startup line before starting the benchmark, so a server that is still starting — most often on a distributed run — no longer gets every request refused.
+  - vLLM and SGLang send requests to the model named in ``server_params.engine_args.served_model_name`` when it is set, instead of always using the path from ``paths.model_path``.
+  - vLLM and ATOM accuracy tasks no longer fail with ``Read-only file system`` when the models mount is read-only.
+  - ATOM suites no longer require ``paths.hf_token_file`` when ``paths.model_path`` points to a local checkpoint.
 
 - Health and TransferBench:
 
@@ -254,6 +266,7 @@ Resolved issues
   - MORI ``test_io_read`` and ``test_io_write`` run on two nodes, ``master_addr`` and the node after it in the cluster file, so they work with a cluster file that lists more than two nodes. They also pass MORI an IP address for each node; a cluster file that lists nodes by hostname failed the I/O tests before.
   - ``csp_qual_agfhc``: a node whose ``results.json`` cannot be read (missing file, SSH error, or empty read) now fails with a message naming the node and what the read returned, instead of reporting nonzero failed tests. The Run Deck cell shows the same reason.
   - ``test_install_agfhc`` no longer fails a node when a companion tool directory is missing (``TXB_PATH``, ``MINIHPL_PATH``, ``MEMROCKER_PATH``, ``FIREXS_PATH``, or ``AFIDSAG_PATH``). Those paths are still exported when AGFHC is launched.
+  - AGFHC FireXS2 recipes no longer fail with ``libamdhip64.so.7`` not found on nodes where ROCm is not on the default linker path; set ``agfhc.env.ROCM_PATH`` to the ROCm install directory.
   - Platform ``test_check_dmesg_driver_errors`` reads kernel journal entries logged since the platform run started with ``journalctl -k``, so stale amdgpu events from before the run no longer fail healthy nodes. The user that runs CVS must be in the ``systemd-journal`` or ``adm`` group or have passwordless sudo for ``journalctl -k``; a node where neither applies fails the check as denied. A sudo rule that allows only ``dmesg`` must also allow ``journalctl -k``.
   - ``cvs list <suite>`` exits 1 with an error when ``--cluster_file`` or ``--config_file`` is not an existing file, and when the suite's test collection fails. It previously exited 0 in both cases. Plain ``cvs list`` warns on stderr that these flags are ignored.
 
