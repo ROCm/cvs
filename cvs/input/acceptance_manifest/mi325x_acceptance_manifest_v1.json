@@ -30,6 +30,15 @@
       "enabled": true
     },
     {
+      "REQ_ID": "MI325X-VER-01",
+      "enabled": true
+    },
+    {
+      "REQ_ID": "MI325X-VER-02",
+      "enabled": false,
+      "_reason": "Needs an approved MI325X version matrix JSON in bkc.version_matrix_file"
+    },
+    {
       "REQ_ID": "MI325X-HC-01",
       "enabled": true
     },
@@ -233,6 +242,26 @@
       "test_suite_name": "preflight_checks",
       "tests": [
         "test_node_health"
+      ]
+    },
+    "MI325X-VER-01": {
+      "category": "Prerequisites Validation",
+      "title": "Cluster version consistency (drift)",
+      "kind": "Required",
+      "pass_criterion": "Every node reports identical OS, kernel, BIOS, BMC, ROCm, AMDGPU, GPU firmware and NIC versions",
+      "test_suite_name": "version_compatibility_check",
+      "tests": [
+        "test_check_version_drift"
+      ]
+    },
+    "MI325X-VER-02": {
+      "category": "Prerequisites Validation",
+      "title": "Approved BKC version matrix compliance",
+      "kind": "Required",
+      "pass_criterion": "Every node matches an approved BKC row in version_matrix_file",
+      "test_suite_name": "version_compatibility_check",
+      "tests": [
+        "test_check_version_matrix"
       ]
     },
     "MI325X-HC-01": {
@@ -651,6 +680,7 @@
     "rocm_version": "<amd-pending: BKC ROCm version>",
     "sbios": "<amd-pending: BKC SBIOS version>",
     "gpu_firmware": "<amd-pending: amd-smi firmware ids and versions>",
+    "version_matrix_file": "<amd-pending: approved MI325X version matrix JSON path>",
     "kernel_parameters": [
       "pci=realloc=off",
       "pci=bfsort",
@@ -670,6 +700,12 @@
     "host_configs_cvs": {
       "_comment": "Every <changeme> here is filled from the detected facts. host.nic_link_interfaces is read as <ambiguous ...> and must be answered in config_overrides.",
       "config_file": "cvs/input/config_file/platform/host_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "version_compatibility_check": {
+      "_comment": "version_matrix_file takes the approved BKC matrix once AMD supplies it; until then test_check_version_drift verifies node-to-node consistency.",
+      "config_file": "cvs/input/config_file/version_matrix/version_compatibility_check.json",
       "config_overrides": {},
       "threshold_overrides": {}
     },

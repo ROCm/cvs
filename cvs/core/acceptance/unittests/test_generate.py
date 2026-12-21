@@ -257,7 +257,7 @@ class TestShippedManifest(AcceptanceCase):
             with redirect_stdout(io.StringIO()):
                 generated = gen.generate_configs(plan, attempt, facts)
         keys = {key for _, key, _ in gen.unresolved_fields(generated)}
-        self.assertEqual(len(generated), 5)
+        self.assertEqual(len(generated), 6)
         for answered_by_facts in ('host.rocm_version', 'host.fw_dict.CP_MEC1', 'rvs.path', 'transferbench.rocm_path'):
             self.assertNotIn(answered_by_facts, keys)
         for site_answer in ('container.image', 'preflight.node_check.expected_rocm_version'):
@@ -308,6 +308,14 @@ class TestBkc(unittest.TestCase):
         config = {'host': {'kernel_params': {'required': ['pci=realloc=off']}}}
         entries, notes = gen.bkc_overrides({'kernel_parameters': ['iommu=pt']}, 'host_configs_cvs', config)
         self.assertEqual(entries, {'host.kernel_params.required': ['iommu=pt']})
+        self.assertEqual(notes, [])
+
+    def test_version_matrix_file_maps_to_version_compatibility_check(self):
+        config = {'version': {'version_matrix_file': ''}}
+        entries, notes = gen.bkc_overrides(
+            {'version_matrix_file': '/etc/cvs/mi3xx.json'}, 'version_compatibility_check', config
+        )
+        self.assertEqual(entries, {'version.version_matrix_file': '/etc/cvs/mi3xx.json'})
         self.assertEqual(notes, [])
 
     def test_gpu_firmware_must_be_a_mapping(self):
