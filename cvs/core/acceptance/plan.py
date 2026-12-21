@@ -180,14 +180,18 @@ def _run_name(suite, inputs, default, taken):
     return name
 
 
-def build_plan(manifest, skip_install=False):
+def build_plan(manifest, skip_install=False, only_requirements=None):
     """The plan for ``manifest``; raise ManifestError when a planned suite or installer cannot be configured.
 
     With ``skip_install`` the installers stay in the plan, to be reported as skipped, but need no
     inputs, because a cluster with the tools in place should not have to answer their fields.
+    When ``only_requirements`` is given, only those enabled requirement IDs are planned.
     """
     runs, names, unconfigured = {}, set(), []
+    selected = set(only_requirements) if only_requirements is not None else None
     for req in manifest.enabled_requirements:
+        if selected is not None and req.req_id not in selected:
+            continue
         default = manifest.suite_inputs[req.suite]
         inputs = default
         own = req.block.get('config_file')

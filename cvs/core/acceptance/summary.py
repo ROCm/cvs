@@ -26,6 +26,7 @@ from cvs.core.acceptance.outcome import (
     gate,
     readiness,
 )
+from cvs.core.acceptance.resume import extract_failed_nodes
 
 SCHEMA_VERSION = 1
 
@@ -57,7 +58,9 @@ def _result(req, result, record, attempt):
         return entry
     entry['reason'] = result.reason
     entry['verdict'] = result.verdict
-    entry['failed_nodes'] = []
+    entry['failed_nodes'] = (
+        extract_failed_nodes(record.run_dir) if result.status == REQ_FAILED and record and record.run_dir else []
+    )
     entry['test_results'] = result.test_results
     entry['failure_messages'] = result.failure_messages
     entry['skip_reasons'] = result.skip_reasons
@@ -183,17 +186,25 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, labelin
         run = plan.run_of(req)
         record = records.get(run.name) if run else None
         results[req.req_id] = _result(req, judgement.results[req.req_id], record, attempt)
+    top_failed_nodes = sorted(
+        {
+            node
+            for entry in results.values()
+            if entry.get('status') == REQ_FAILED
+            for node in (entry.get('failed_nodes') or [])
+        }
+    )
     return {
         'schema_version': SCHEMA_VERSION,
         'preview': PREVIEW,
         'manifest': {
             'file': os.path.abspath(manifest.path),
-            'copy': MANIFEST_COPY,
+            'copy': attempt.relative(os.path.join(attempt.path, MANIFEST_COPY)),
             'sha256': manifest.sha256,
             'canonical': {'file': canonical.path, 'sha256': canonical.sha256} if canonical else None,
         },
         'guide': manifest.guide,
-        'accept_run_dir': attempt.path,
+        'accept_run_dir': getattr(attempt, 'root', attempt.path),
         'label': label,
         'gate': passed_gate,
         'display_verdict': display_verdict(label, passed_gate, counts),
@@ -201,7 +212,7 @@ def build_summary(plan, attempt, facts, generated, execution, judgement, labelin
         'readiness': counts,
         'failed_requirements': [rid for rid, r in judgement.results.items() if r.status == REQ_FAILED],
         'skipped_requirements': [rid for rid, r in judgement.results.items() if r.status == REQ_SKIPPED],
-        'failed_nodes': [],
+        'failed_nodes': top_failed_nodes,
         'results': results,
         'suite_coverage': _suite_coverage(plan, judgement, records, attempt),
         'deviations': _deviations(plan, judgement, generated, labeling),
