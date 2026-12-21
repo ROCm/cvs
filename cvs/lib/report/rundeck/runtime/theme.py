@@ -81,6 +81,12 @@ h1 { font-weight: 500; letter-spacing: -0.035em; }
 .cmd-pre, .sm-iname { font-family: var(--f-mono); }
 .cmd-pre, .sm-body { background: var(--f-surface-2); }
 .tl-seg, .tl-group { background: var(--f-surface-2); }
+.rd-results-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.rd-results-search { background: var(--f-surface-2); border: 1px solid var(--f-border); color: var(--f-text); border-radius: 6px; padding: 6px 10px; font-size: 12px; min-width: 240px; }
+.rd-results-reset { background: var(--f-surface-2); border: 1px solid var(--f-border); color: var(--f-text); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.rd-results-count { font: 500 11px var(--f-mono); }
+.rd-sortable { cursor: pointer; user-select: none; }
+.rd-sortable:hover { color: var(--f-text); }
 .tl-cell, .summary-card, .chart-panel { background: var(--f-surface-1); }
 .summary-stat, .tl-val { color: var(--f-text); font-family: var(--f-display); font-weight: 500; }
 .summary-stat-pass { color: var(--f-ok); }

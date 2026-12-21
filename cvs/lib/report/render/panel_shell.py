@@ -8,6 +8,38 @@ from typing import Any, Iterable, Sequence
 TABLE_PAGE_SIZE = 25
 
 
+def _results_controls_html(table_id):
+    safe_id = html.escape(table_id)
+    return (
+        f"<div class='rd-results-toolbar' data-table='{safe_id}'>"
+        "<input class='rd-results-search' type='search' placeholder='Search Full Results (node, check, status)...' />"
+        "<button type='button' class='rd-results-reset'>Reset</button>"
+        "<span class='rd-results-count muted'></span></div>"
+        "<script>(function(bar){"
+        "var tbl=document.getElementById(bar.getAttribute('data-table'));if(!tbl||!tbl.tBodies.length)return;"
+        "var tbody=tbl.tBodies[0];var allRows=Array.prototype.slice.call(tbody.rows);"
+        "var inp=bar.querySelector('.rd-results-search');var rst=bar.querySelector('.rd-results-reset');var cnt=bar.querySelector('.rd-results-count');"
+        "function applyFilter(){var q=inp.value.trim().toLowerCase();var shown=0;"
+        "allRows.forEach(function(r){var ok=!q||r.textContent.toLowerCase().indexOf(q)>=0;r.hidden=!ok;if(ok)shown++;});"
+        "cnt.textContent=shown+' of '+allRows.length+' rows';}"
+        "inp.addEventListener('input',applyFilter);"
+        "rst.addEventListener('click',function(){inp.value='';applyFilter();});"
+        "var ths=tbl.querySelectorAll('thead th');"
+        "ths.forEach(function(th,ci){th.classList.add('rd-sortable');var base=th.textContent.trim();var dir=0;"
+        "th.addEventListener('click',function(){dir=dir===1?-1:1;"
+        "ths.forEach(function(o){o.textContent=o.textContent.replace(/\\s*[\\u25B2\\u25BC]$/,'');});"
+        "th.textContent=base+(dir===1?' \\u25B2':' \\u25BC');"
+        "var sorted=allRows.slice().sort(function(a,b){"
+        "var av=(a.cells[ci]?a.cells[ci].textContent:'').trim();var bv=(b.cells[ci]?b.cells[ci].textContent:'').trim();"
+        "var an=parseFloat(av.replace(/[^0-9.\\-]/g,'')),bn=parseFloat(bv.replace(/[^0-9.\\-]/g,''));"
+        "if(!isNaN(an)&&!isNaN(bn)&&String(an)===av.replace(/[^0-9.\\-]/g,''))return(an-bn)*dir;"
+        "return av.localeCompare(bv)*dir;});"
+        "sorted.forEach(function(r){tbody.appendChild(r);});allRows=sorted;applyFilter();});});"
+        "cnt.textContent=allRows.length+' rows';"
+        "})(document.currentScript.previousElementSibling);</script>"
+    )
+
+
 def paged_table_html(table_id, table_class, header_html, body_rows, wrap_class="results-wrap", wrap_style=""):
     """One page of body rows. Shorter tables render without a pager."""
     rows = list(body_rows)
@@ -17,7 +49,9 @@ def paged_table_html(table_id, table_class, header_html, body_rows, wrap_class="
         f"<thead><tr>{header_html}</tr></thead><tbody>{''.join(shown)}</tbody></table>"
     )
     style = f" style='{html.escape(wrap_style)}'" if wrap_style else ""
+    controls = _results_controls_html(table_id) if "results-table" in str(table_class) else ""
     return (
+        f"{controls}"
         f"<div class='{html.escape(wrap_class)}'{style}>{table}</div>"
         f"{_pager_html(table_id, len(rows), TABLE_PAGE_SIZE)}"
     )
