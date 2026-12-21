@@ -229,3 +229,9 @@ td { font-family: var(--f-mono); }
   .status-filter { padding: 12px; }
 }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: background-color .12s, border-color .12s; } }
+
+.fabric-slot { padding: 18px 24px; }
+.fabric-slot-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.fabric-slot-head h2 { margin: 0 0 2px; font-size: 18px; }
+.fabric-slot-head p { margin: 0; font-size: 12px; color: var(--f-text-3); }
+.fabric-slot-body { border: 1px dashed var(--f-border-strong); border-radius: 6px; padding: 16px; text-align: center; color: var(--f-text-3); font-size: 12px; }

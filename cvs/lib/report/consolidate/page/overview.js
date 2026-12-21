@@ -418,8 +418,19 @@
   }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
 
+  function fabricRailSlotPanel() {
+    return h('section', { class: 'panel fabric-slot', 'aria-label': 'Fabric and rail heat maps slot' },
+      h('div', { class: 'fabric-slot-head' },
+        h('div', null,
+          h('h2', null, 'Fabric & Rail Heat Maps'),
+          h('p', null, 'Per-rail RDMA/NIC link and bandwidth matrix slot for topology validation heat maps.')),
+        h('span', { class: 'eyebrow' }, 'Reserved slot')),
+      h('div', { class: 'fabric-slot-body' },
+        'No fabric or rail heat map data attached to this consolidated run yet.'));
+  }
+
   var app = document.getElementById('app');
   add(app, [cvsPage.siteHeader('Consolidated qualification report'), h('main', { id: 'main', class: 'report', tabindex: '-1' },
-    intro(), acceptancePanel(), summaryPanel(), warningsNote(), workspace(), recommendationsPanel(), footer())]);
+    intro(), acceptancePanel(), summaryPanel(), fabricRailSlotPanel(), recommendationsPanel(), warningsNote(), workspace(), footer())]);
   update();
 }());
