@@ -2,7 +2,7 @@
 schema_version: 1
 suites:
   rocblas_cvs:
-    platforms: {}
+    platforms: {mi300x: unsupported, mi350x: unsupported, mi355x: unsupported, mi45xx: unsupported}
     schedulers: {}
     configs:
       "benchmark/rocblas/*_gemm.json":
