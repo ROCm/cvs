@@ -1,0 +1,8 @@
+# Platform and scheduler statuses of the rocBLAS installer suite.
+schema_version: 1
+suites:
+  install_rocblas:
+    platforms: {}
+    schedulers: {}
+    configs:
+      "benchmark/rocblas/*_gemm.json":

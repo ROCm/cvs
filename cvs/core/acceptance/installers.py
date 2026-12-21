@@ -21,6 +21,7 @@ INSTALLERS = {
     'rccl_regression': ('install_ompi', 'install_rccl_tests'),
     'ib_perf_bw_test': ('install_ibperf_tools',),
     'mori_benchmark_test': ('install_mori',),
+    'rocblas_cvs': ('install_rocblas',),
 }
 PREFIX_INSTALLERS = (
     ('anc_test_', ('anc_installation',)),

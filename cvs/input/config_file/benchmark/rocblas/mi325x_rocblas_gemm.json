@@ -1,0 +1,60 @@
+{
+  "_comment": "MI325X rocBLAS GEMM benchmarks from the AMD Instinct Customer Acceptance Guide. Leave rocm_path and rocblas_bench_path empty for auto-detection.",
+  "rocblas": {
+    "threshold_json": "mi325x_rocblas_gemm_threshold.json",
+    "enforce_thresholds": true,
+    "rocm_path": "",
+    "rocblas_bench_path": "",
+    "build_root": "/tmp/cvs_rocblas_bench",
+    "repo_url": "https://github.com/ROCm/rocm-libraries",
+    "git_ref": "rocm-7.2.4",
+    "gpu_ids": [0],
+    "repeat_runs": 3,
+    "cold_iters": 2,
+    "hot_iters": 10,
+    "timeout_seconds": 300,
+    "install_timeout_seconds": 600,
+    "env_vars": {
+      "OMP_WAIT_POLICY": "PASSIVE"
+    },
+    "benchmarks": {
+      "fp32_gemm_4000": {
+        "args": [
+          "-f", "gemm",
+          "-r", "s",
+          "-m", "4000", "-n", "4000", "-k", "4000",
+          "--lda", "4000", "--ldb", "4000", "--ldc", "4000",
+          "--transposeA", "N", "--transposeB", "T"
+        ]
+      },
+      "bf16_strided_batched_gemm": {
+        "args": [
+          "-f", "gemm_strided_batched_ex",
+          "--transposeA", "N", "--transposeB", "T",
+          "-m", "1024", "-n", "2048", "-k", "512",
+          "--a_type", "h", "--lda", "1024", "--stride_a", "4096",
+          "--b_type", "h", "--ldb", "2048", "--stride_b", "4096",
+          "--c_type", "s", "--ldc", "1024", "--stride_c", "2097152",
+          "--d_type", "s", "--ldd", "1024", "--stride_d", "2097152",
+          "--compute_type", "s",
+          "--alpha", "1.1", "--beta", "1",
+          "--batch_count", "5"
+        ]
+      },
+      "int8_strided_batched_gemm": {
+        "args": [
+          "-f", "gemm_strided_batched_ex",
+          "--transposeA", "N", "--transposeB", "T",
+          "-m", "1024", "-n", "2048", "-k", "512",
+          "--a_type", "i8_r", "--lda", "1024", "--stride_a", "4096",
+          "--b_type", "i8_r", "--ldb", "2048", "--stride_b", "4096",
+          "--c_type", "i32_r", "--ldc", "1024", "--stride_c", "2097152",
+          "--d_type", "i32_r", "--ldd", "1024", "--stride_d", "2097152",
+          "--compute_type", "i32_r",
+          "--alpha", "1.1", "--beta", "1",
+          "--batch_count", "5"
+        ]
+      }
+    }
+  }
+}

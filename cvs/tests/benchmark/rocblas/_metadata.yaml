@@ -1,0 +1,9 @@
+# Platform and scheduler statuses of the rocBLAS suites.
+schema_version: 1
+suites:
+  rocblas_cvs:
+    platforms: {}
+    schedulers: {}
+    configs:
+      "benchmark/rocblas/*_gemm.json":
+      "benchmark/rocblas/*_threshold.json":

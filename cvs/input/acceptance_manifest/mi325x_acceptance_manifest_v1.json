@@ -180,18 +180,15 @@
     },
     {
       "REQ_ID": "MI325X-PERF-05",
-      "enabled": false,
-      "_reason": "Needs a rocBLAS suite (new)"
+      "enabled": true
     },
     {
       "REQ_ID": "MI325X-PERF-06",
-      "enabled": false,
-      "_reason": "Needs a rocBLAS suite (new)"
+      "enabled": true
     },
     {
       "REQ_ID": "MI325X-PERF-07",
-      "enabled": false,
-      "_reason": "Needs a rocBLAS suite (new)"
+      "enabled": true
     }
   ],
   "guide_requirements": {
@@ -625,7 +622,9 @@
       "kind": "Required",
       "pass_criterion": "≥ 94,100 GFLOPS",
       "test_suite_name": "rocblas_cvs",
-      "tests": []
+      "tests": [
+        "test_rocblas_benchmark[fp32_gemm_4000]"
+      ]
     },
     "MI325X-PERF-06": {
       "category": "Performance Benchmarks",
@@ -633,7 +632,9 @@
       "kind": "Required",
       "pass_criterion": "≥ 130,600 GFLOPS",
       "test_suite_name": "rocblas_cvs",
-      "tests": []
+      "tests": [
+        "test_rocblas_benchmark[bf16_strided_batched_gemm]"
+      ]
     },
     "MI325X-PERF-07": {
       "category": "Performance Benchmarks",
@@ -641,7 +642,9 @@
       "kind": "Required",
       "pass_criterion": "≥ 162,700 GFLOPS",
       "test_suite_name": "rocblas_cvs",
-      "tests": []
+      "tests": [
+        "test_rocblas_benchmark[int8_strided_batched_gemm]"
+      ]
     }
   },
   "bkc": {
@@ -733,6 +736,11 @@
       "config_overrides": {},
       "threshold_overrides": {}
     },
+    "rocblas_cvs": {
+      "config_file": "cvs/input/config_file/benchmark/rocblas/mi325x_rocblas_gemm.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
     "_comment_installers": "Installer suites run once each, before the suites that need them. They are listed so their configs are generated and can be answered like any other.",
     "install_rvs": {
       "config_file": "cvs/input/config_file/health/health_config.json",
@@ -765,6 +773,11 @@
     },
     "install_ibperf_tools": {
       "config_file": "cvs/input/config_file/ibperf/ibperf_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "install_rocblas": {
+      "config_file": "cvs/input/config_file/benchmark/rocblas/mi325x_rocblas_gemm.json",
       "config_overrides": {},
       "threshold_overrides": {}
     }

@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Platform `version_compatibility_check` compares component versions across nodes (drift), against a version matrix, and against expected values, and reports each check separately in the page, the terminal summary and the Run Deck. Drift always runs; set `version.version_matrix_file` and `version.expected_values_file` to turn on the other two, using the templates in `input/config_file/version_matrix/`.
 - ANC suites append the options in the new `anc.extra_args` config field to every `anc.py` call; see the ANC configuration reference.
 - `runtime.args.entrypoint` sets the entrypoint of the long-running container, so images whose entrypoint is a server, such as the official vLLM images, can run; see the cluster file reference.
+- The `rocblas_cvs` benchmark runs the MI325X GEMM cases from the AMD Instinct acceptance guide with `rocblas-bench` and checks each case against its threshold. Configs are under `cvs/input/config_file/benchmark/rocblas/`.
 
 ### Changed
 

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "extends": "health_status_base",
+  "profile_id": "rocblas_cvs_rundeck",
+  "suite_id": "rocblas_cvs",
+  "report_basename": "rocblas_run_deck",
+  "title": "rocBLAS Run Deck",
+  "subtitle": "rocBLAS · GEMM microbenchmark results across the cluster",
+  "footer": "CVS rocBLAS · render-only · per-node GFLOPS verdict from configured GEMM cases (pass / fail)",
+  "link_name": "rocBLAS Run Deck",
+  "group_label": "benchmark",
+  "sources": {
+    "results": "rocblas_res_dict"
+  },
+  "lifecycle": {
+    "session_labels": [
+      "fp32_gemm_4000",
+      "bf16_strided_batched_gemm",
+      "int8_strided_batched_gemm"
+    ]
+  },
+  "cards": [
+    {
+      "id": "metrics",
+      "title": "GFLOPS highlights"
+    }
+  ]
+}

@@ -247,13 +247,14 @@ class TestShippedPlan(unittest.TestCase):
                 'jaxmaxtext_single',
                 'jaxmaxtext_distributed',
                 'transferbench_cvs',
+                'rocblas_cvs',
             ],
         )
         self.assertEqual(
             [run.suite for run in plan.installers],
-            ['install_rvs', 'install_agfhc', 'install_transferbench'],
+            ['install_rvs', 'install_agfhc', 'install_transferbench', 'install_rocblas'],
         )
-        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 23)
+        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 26)
 
 
 if __name__ == '__main__':

@@ -257,7 +257,7 @@ class TestShippedManifest(AcceptanceCase):
             with redirect_stdout(io.StringIO()):
                 generated = gen.generate_configs(plan, attempt, facts)
         keys = {key for _, key, _ in gen.unresolved_fields(generated)}
-        self.assertEqual(len(generated), 5)
+        self.assertEqual(len(generated), 6)
         for answered_by_facts in ('host.rocm_version', 'host.fw_dict.CP_MEC1', 'rvs.path', 'transferbench.rocm_path'):
             self.assertNotIn(answered_by_facts, keys)
         for site_answer in ('container.image', 'preflight.node_check.expected_rocm_version'):

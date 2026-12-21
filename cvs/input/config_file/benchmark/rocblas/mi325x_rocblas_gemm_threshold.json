@@ -1,0 +1,14 @@
+{
+  "_comment": "MI325X rocBLAS GEMM acceptance thresholds (GFLOPS) from the AMD Instinct Customer Acceptance Guide.",
+  "expected_results": {
+    "fp32_gemm_4000": {
+      "min_gflops": 94100
+    },
+    "bf16_strided_batched_gemm": {
+      "min_gflops": 130600
+    },
+    "int8_strided_batched_gemm": {
+      "min_gflops": 162700
+    }
+  }
+}

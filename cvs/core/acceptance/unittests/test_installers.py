@@ -6,6 +6,7 @@ from cvs.core.acceptance import installers
 class TestInstallers(unittest.TestCase):
     def test_table_and_prefixes(self):
         self.assertEqual(installers.installers_for('rvs_cvs'), ('install_rvs',))
+        self.assertEqual(installers.installers_for('rocblas_cvs'), ('install_rocblas',))
         self.assertEqual(installers.installers_for('rccl_perf'), ('install_ompi', 'install_rccl_tests'))
         self.assertEqual(installers.installers_for('anc_test_gemm'), ('anc_installation',))
         self.assertEqual(installers.installers_for('arc_test_flows'), ('arc_installation',))
