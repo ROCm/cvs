@@ -418,8 +418,166 @@
   }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
 
+  var NODE_GROUP_SIZE = 8;
+  var clusterNodes = ((summary.manifest || {}).hosts || []).map(function (x) {
+    return { id: x.host, failed: (x.failed_in || []).length > 0, failedIn: x.failed_in || [], reportedBy: x.suites || [] };
+  });
+  var totalFailedNodes = clusterNodes.filter(function (n) { return n.failed; }).length;
+  var totalPassedNodes = clusterNodes.length - totalFailedNodes;
+  var snState = { view: 'all', openGroups: {} };
+
+  function openNodeDrawer(n) {
+    closeDrawer();
+    var lastFocus = document.activeElement;
+    var closeButton = h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Close node details', onclick: closeDrawer }, '\u00d7');
+    var items = n.reportedBy.map(function (sName) {
+      var isFail = n.failedIn.indexOf(sName) >= 0;
+      var matched = suites.filter(function (x) { return x.name === sName; })[0];
+      return h('div', { class: 'ns-drawer-item' },
+        h('div', null,
+          matched ? h('button', { class: 'link-button mono', type: 'button', onclick: function () { openDrawer(matched); } }, sName) : h('span', { class: 'mono' }, sName),
+          h('div', { class: 'muted', style: 'font-size:11px;margin-top:2px' }, isFail ? 'Failed on ' + n.id : 'Passed on ' + n.id)),
+        mark(isFail ? 'fail' : 'pass'));
+    });
+    var drawer = h('div', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'drawer-title' },
+      h('div', { class: 'drawer-header' },
+        h('div', null, h('div', { class: 'eyebrow' }, 'Node detail'), h('h2', { id: 'drawer-title' }, n.id)),
+        h('div', { class: 'drawer-header-actions' }, mark(n.failed ? 'fail' : 'pass'), closeButton)),
+      h('div', { class: 'drawer-body' },
+        h('p', { class: 'muted' }, n.failedIn.length + ' of ' + n.reportedBy.length + ' suites failed on ' + n.id + '.'),
+        items.length ? items : h('p', { class: 'muted' }, 'No suite results recorded for this node.')));
+    var layer = h('div', { class: 'drawer-layer' }, h('div', { class: 'drawer-backdrop', onclick: closeDrawer }), drawer);
+    refs.drawer = { layer: layer, lastFocus: lastFocus };
+    document.body.appendChild(layer);
+    document.body.classList.add('drawer-open');
+    closeButton.focus();
+  }
+
+  function nodeSummaryPanel() {
+    if (!clusterNodes.length) return null;
+    var failing = clusterNodes.filter(function (n) { return n.failed; });
+    var chips = failing.map(function (n) {
+      return h('button', {
+        class: 'ns-chip mono', type: 'button',
+        title: n.failedIn.length + ' of ' + n.reportedBy.length + ' suites failed',
+        onclick: function () { openNodeDrawer(n); }
+      }, n.id + ' \u00b7 ' + n.failedIn.length + '/' + n.reportedBy.length);
+    });
+    return h('section', { class: 'panel hm-panel', 'aria-label': 'Cluster node summary' },
+      h('div', { class: 'hm-head' },
+        h('div', null,
+          h('h2', null, 'Cluster Node Summary (' + clusterNodes.length + ' nodes)'),
+          h('p', null, 'Healthy vs failing nodes across Health, Network and Infrastructure suites. Click a failing node for its suites.')),
+        h('div', { class: 'ns-counts mono' },
+          h('span', { class: 'ns-ok' }, totalPassedNodes + ' healthy'),
+          h('span', { class: 'ns-bad' }, totalFailedNodes + ' failing'))),
+      h('div', { class: 'ns-chips' }, chips.length ? chips : h('span', { class: 'muted' }, 'No failing nodes')));
+  }
+
+  function suiteNodeMatrixPanel() {
+    if (!clusterNodes.length) return null;
+    var rowsSrc = suites.filter(function (s) {
+      return (s.nodes || []).length > 0 && ['Training', 'Inference'].indexOf(s.category) < 0;
+    });
+    if (!rowsSrc.length) return null;
+    var failingIds = {};
+    rowsSrc.forEach(function (s) { (s.failedNodes || []).forEach(function (x) { failingIds[x] = true; }); });
+    var failingCount = Object.keys(failingIds).length;
+    var toggles = h('div', { class: 'hm-pills' });
+    var table = h('div', { class: 'sn-table' });
+
+    function groupTitle(list) {
+      return list[0].id.replace(/^node-/, 'N') + ' \u2013 ' + list[list.length - 1].id.replace(/^node-/, 'N');
+    }
+
+    function render() {
+      var view = snState.view;
+      var cols = clusterNodes.filter(function (n) { return view === 'all' || failingIds[n.id]; });
+      var groupMap = {};
+      var groups = [];
+      cols.forEach(function (n) {
+        var g = Math.floor(clusterNodes.indexOf(n) / NODE_GROUP_SIZE);
+        if (!groupMap[g]) { groupMap[g] = { key: g, nodes: [], open: !!snState.openGroups[g] }; groups.push(groupMap[g]); }
+        groupMap[g].nodes.push(n);
+      });
+      var units = [];
+      groups.forEach(function (gr) {
+        if (gr.open) {
+          gr.nodes.forEach(function (n) { units.push({ nodes: [n], node: n, groupKey: gr.key }); });
+        } else {
+          units.push({ nodes: gr.nodes, group: gr });
+        }
+      });
+      var colStyle = 'grid-template-columns: 200px repeat(' + Math.max(units.length, 1) + ', minmax(0, 1fr))';
+      clear(table);
+      if (!units.length) {
+        add(table, h('span', { class: 'muted' }, 'No failing nodes in Health, Network or Infrastructure suites.'));
+      } else {
+        var head = h('div', { class: 'sn-row', style: colStyle },
+          h('span', { class: 'eyebrow' }, 'Suite'),
+          units.map(function (u) {
+            if (u.group) {
+              return h('button', {
+                class: 'sn-group mono', type: 'button',
+                title: 'Expand ' + groupTitle(u.nodes),
+                onclick: function () { snState.openGroups[u.group.key] = true; render(); }
+              }, '\u25B8 ' + groupTitle(u.nodes));
+            }
+            return h('button', {
+              class: 'sn-hcell mono', type: 'button',
+              title: 'Collapse group',
+              onclick: function () { snState.openGroups[u.groupKey] = false; render(); }
+            }, u.node.id.replace(/^node-/, 'N'));
+          }));
+        var rows = rowsSrc.map(function (s) {
+          var inRun = {};
+          (s.nodes || []).forEach(function (x) { inRun[x] = true; });
+          var failed = {};
+          (s.failedNodes || []).forEach(function (x) { failed[x] = true; });
+          var cells = units.map(function (u) {
+            if (u.node) {
+              var n = u.node;
+              var st = !inRun[n.id] ? 'na' : (failed[n.id] ? 'fail' : 'pass');
+              return h('button', {
+                class: 'sn-cell ' + st, type: 'button',
+                title: s.name + ' \u00b7 ' + n.id + ' \u00b7 ' + (st === 'na' ? 'not run' : st),
+                onclick: function () { if (st !== 'na') openNodeDrawer(n); }
+              });
+            }
+            var ran = u.nodes.filter(function (n) { return inRun[n.id]; });
+            var bad = u.nodes.filter(function (n) { return failed[n.id]; });
+            var gst = !ran.length ? 'na' : (bad.length ? 'fail' : 'pass');
+            var glabel = !ran.length ? '' : (bad.length ? bad.length + '/' + ran.length : ran.length + ' ok');
+            return h('button', {
+              class: 'sn-cell ' + gst, type: 'button',
+              title: s.name + ' \u00b7 ' + groupTitle(u.nodes) + ' \u00b7 ' + bad.length + '/' + ran.length + ' failed (click to expand)',
+              onclick: function () { snState.openGroups[u.group.key] = true; render(); }
+            }, glabel);
+          });
+          return h('div', { class: 'sn-row', style: colStyle },
+            h('button', { class: 'sn-label link-button', type: 'button', onclick: function () { openDrawer(s); } }, s.name),
+            cells);
+        });
+        add(table, [head, rows]);
+      }
+      clear(toggles);
+      add(toggles, [
+        h('button', { class: 'hm-pill', type: 'button', 'aria-pressed': String(view === 'all'), onclick: function () { snState.view = 'all'; render(); } }, 'All nodes (' + clusterNodes.length + ')'),
+        h('button', { class: 'hm-pill', type: 'button', 'aria-pressed': String(view === 'fail'), onclick: function () { snState.view = 'fail'; render(); } }, 'Failing nodes (' + failingCount + ')')
+      ]);
+    }
+    render();
+    return h('section', { class: 'panel hm-panel', 'aria-label': 'Suite by node heat map' },
+      h('div', { class: 'hm-head' },
+        h('div', null,
+          h('h2', null, 'Suite \u00d7 Node Heat Map'),
+          h('p', null, 'Red = suite failed on that node. Green = passed. Grey = did not run. Click a group to expand or a node cell for details.')),
+        toggles),
+      table);
+  }
+
   var app = document.getElementById('app');
   add(app, [cvsPage.siteHeader('Consolidated qualification report'), h('main', { id: 'main', class: 'report', tabindex: '-1' },
-    intro(), acceptancePanel(), summaryPanel(), warningsNote(), workspace(), recommendationsPanel(), footer())]);
+    intro(), acceptancePanel(), summaryPanel(), nodeSummaryPanel(), suiteNodeMatrixPanel(), warningsNote(), workspace(), recommendationsPanel(), footer())]);
   update();
 }());
