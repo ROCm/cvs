@@ -175,7 +175,7 @@ var cvsAcceptance = (function () {
   }
 
   function section(a) {
-    var refs = {}, state = { filter: 'all', query: '', open: {} }, update = {};
+    var refs = {}, state = { filter: 'all', query: '', open: {}, mode: 'official', hidden: false }, update = {};
     // refs.search is set below, once toolbar() has built the input; jump only runs from click handlers, after that.
     function jump(id) {
       state.filter = 'all'; state.query = ''; state.open[id] = true;
@@ -188,12 +188,43 @@ var cvsAcceptance = (function () {
     var tools = toolbar(a, refs, state, update);
     refs.search = tools.querySelector('input');
     update.render();
-    return h('section', { class: 'panel acceptance', 'aria-label': 'Acceptance compliance' },
+
+    var modeBadge = h('span', { class: 'acc-mode-badge mono' });
+    var modeBtn = h('button', { class: 'acc-action-btn', type: 'button' }, 'Switch Official / Customer');
+    var hideBtn = h('button', { class: 'acc-action-btn', type: 'button', 'aria-expanded': 'true' }, 'Hide Acceptance');
+    var modeTitle = h('span', { class: 'acc-mode-title' });
+    var body = h('div', { class: 'acc-body' },
       a.preview ? h('p', { class: 'acc-preview' }, h('strong', null, 'Preview. '), 'This section shows the output of cvs accept, a preview feature. Its format may change.') : null,
       verdictBlock(a, jump), cards(a),
       h('div', { class: 'acc-block' }, h('h3', null, 'Requirements'), tools, table),
       suitesTable(a), deviations(a),
       h('div', { class: 'acc-links' }, link(a.links.summaryUrl, 'Acceptance summary (JSON)'), link(a.links.manifestUrl, 'Manifest that ran')));
+
+    function syncControls() {
+      var isOfficial = state.mode === 'official';
+      modeBadge.textContent = isOfficial ? 'OFFICIAL ACCEPTANCE' : 'CUSTOMER ACCEPTANCE';
+      modeBadge.className = 'acc-mode-badge mono ' + (isOfficial ? 'acc-mode-official' : 'acc-mode-customer');
+      modeTitle.textContent = isOfficial ? 'Official Acceptance Verdict' : 'Customer Acceptance Verdict';
+      body.style.display = state.hidden ? 'none' : '';
+      hideBtn.textContent = state.hidden ? 'Show Acceptance' : 'Hide Acceptance';
+      hideBtn.setAttribute('aria-expanded', state.hidden ? 'false' : 'true');
+    }
+    modeBtn.addEventListener('click', function () {
+      state.mode = state.mode === 'official' ? 'customer' : 'official';
+      syncControls();
+    });
+    hideBtn.addEventListener('click', function () {
+      state.hidden = !state.hidden;
+      syncControls();
+    });
+    syncControls();
+
+    var headerBar = h('div', { class: 'acc-controls-bar' },
+      h('div', { class: 'acc-controls-left' }, modeBadge, modeTitle),
+      h('div', { class: 'acc-controls-actions' }, modeBtn, hideBtn));
+
+    return h('section', { class: 'panel acceptance', 'aria-label': 'Acceptance compliance' },
+      headerBar, body);
   }
 
   return { section: section };
