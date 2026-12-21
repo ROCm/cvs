@@ -81,6 +81,46 @@ class TestAmdSmiJsonCommand(unittest.TestCase):
         self.assertEqual(result['n1'], {})
         self.assertEqual(len(globals.error_list), 1)
 
+    def test_pcie_bus_map_reports_amd_smi_list_that_also_reports_an_ai_nic(self):
+        # Verbatim `amd-smi list --json` from a Helios-R tray (amd-smi 27.1.0, ROCm 10.2.0,
+        # no rocm-smi), attached to AIMVT-583: the GPU array, then a second document for the
+        # AI-NIC. amd-smi owns that defect; CVS names it and reads nothing from the output.
+        captured = '''[
+    {
+        "gpu": 0,
+        "bdf": "0001:01:00.0",
+        "uuid": "[REDACTED]",
+        "kfd_id": 56179,
+        "node_id": 2,
+        "partition_id": 0
+    },
+    {
+        "gpu": 1,
+        "bdf": "0002:01:00.0",
+        "uuid": "[REDACTED]",
+        "kfd_id": 9367,
+        "node_id": 3,
+        "partition_id": 0
+    }
+]
+[
+    {
+        "ai_nic": 0,
+        "bdf": "0000:01:00.0",
+        "permanent_address": "[REDACTED]",
+        "vendor_name": "AMD Pensando Systems, Inc."
+    }
+]
+'''
+        globals.error_list = []
+        phdl = MagicMock()
+        phdl.exec.return_value = {'n1': captured}
+        result = rocm_plib.get_gpu_pcie_bus_dict(phdl, use_sudo=False)
+        self.assertEqual(result['n1'], {})
+        self.assertEqual(len(globals.error_list), 1)
+        self.assertIn('Extra data', globals.error_list[0])
+        self.assertIn('n1', globals.error_list[0])
+
     def test_firmware_reader_forwards_use_sudo(self):
         phdl = MagicMock()
         phdl.exec.return_value = {'n1': '[]'}

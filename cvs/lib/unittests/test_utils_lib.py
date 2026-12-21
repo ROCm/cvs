@@ -272,7 +272,18 @@ class TestConvertPhdlJsonToDict(unittest.TestCase):
     @patch('cvs.lib.utils_lib.fail_test')
     def test_warning_only_output_fails(self, mock_fail_test):
         self.assertEqual(utils_lib.convert_phdl_json_to_dict({'n1': self.WARNING + '\n'}), {'n1': {}})
-        mock_fail_test.assert_called_once_with('ERROR converting Json output to dict for node n1')
+        self.assertEqual(mock_fail_test.call_count, 1)
+        self.assertTrue(mock_fail_test.call_args.args[0].startswith('Could not read JSON output from node n1: '))
+
+    @patch('cvs.lib.utils_lib.fail_test')
+    def test_two_json_documents_are_reported_not_read(self, mock_fail_test):
+        # amd-smi 27.1.0 prints the GPU array and then an AI-NIC array for one
+        # `list --json` call (AIMVT-583). Two documents are not one JSON document, so the
+        # node is failed with what the decoder said instead of being read in part.
+        out = utils_lib.convert_phdl_json_to_dict({'n1': self.JSON + '\n' + self.JSON + '\n'})
+        self.assertEqual(out, {'n1': {}})
+        self.assertIn('Extra data', mock_fail_test.call_args.args[0])
+        self.assertIn('n1', mock_fail_test.call_args.args[0])
 
 
 class TestResolveTestConfigPlaceholdersPaths(unittest.TestCase):
