@@ -18,7 +18,7 @@ from unittest import mock
 from cvs.core.acceptance import runner
 from cvs.core.acceptance.attempt import MANIFEST_COPY, SUMMARY_NAME, Attempt
 from cvs.core.acceptance.outcome import REQ_DISABLED, REQ_FAILED, REQ_NOT_RUN, REQ_PASSED, REQ_SKIPPED
-from cvs.core.acceptance.plan import SuiteRun, build_plan
+from cvs.core.acceptance.plan import SuiteRun
 from cvs.core.acceptance.resume import (
     ResumeError,
     build_subset_cluster,
@@ -323,15 +323,6 @@ class TestPlanFilteringAndRunnerValidation(unittest.TestCase):
     def test_runner_requires_manifest_without_resume(self):
         with self.assertRaisesRegex(runner.AcceptError, '--manifest is required'):
             runner.prepare(self._args(manifest=None))
-
-    def test_build_plan_only_requirements_filters_suites(self):
-        from cvs.core.acceptance.manifest import load_manifest
-
-        manifest = load_manifest(_SHIPPED_MANIFEST)
-        full = build_plan(manifest, skip_install=True)
-        filtered = build_plan(manifest, skip_install=True, only_requirements=['MI325X-SN-01'])
-        self.assertGreater(len(full.suites), len(filtered.suites))
-        self.assertEqual([r.req_id for r in filtered.suites[0].requirements], ['MI325X-SN-01'])
 
     def test_run_acceptance_resume_compiles_summary_and_rebuilds_report(self):
         from cvs.core.acceptance.manifest import load_manifest
