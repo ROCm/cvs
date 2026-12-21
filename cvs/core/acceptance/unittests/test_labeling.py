@@ -309,11 +309,13 @@ class TestShippedManifest(AcceptanceCase):
             data = json.load(handle)
         site = copy.deepcopy(data)
         inputs = site['suite_inputs']
-        inputs['host_configs_cvs']['config_overrides'] = {
-            'host.pci_realloc': 'off',
-            'host.backend_nic_count': '8',
-            'host.nic_link_interfaces': ['eth0', 'eth1'],
-        }
+        inputs['host_configs_cvs']['config_overrides'].update(
+            {
+                'host.pci_realloc': 'off',
+                'host.backend_nic_count': '8',
+                'host.nic_link_interfaces': ['eth0', 'eth1'],
+            }
+        )
         inputs['preflight_checks']['config_overrides'].update(
             {
                 'preflight.node_check.expected_rocm_version': '6.4.1',
