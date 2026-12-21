@@ -28,6 +28,7 @@ class TestAcceptPlugin(unittest.TestCase):
         self.assertIsNone(args.golden_node)
         self.assertIsNone(args.job_id)
         self.assertFalse(any((args.redetect, args.skip_install, args.fail_fast, args.dry_run)))
+        self.assertIsNone(args.resume)
         self.assertIs(args._plugin, self.plugin)
 
     def test_every_flag(self):
@@ -50,9 +51,9 @@ class TestAcceptPlugin(unittest.TestCase):
         self.assertEqual((args.workspace, args.config_gen_dir, args.golden_node), ("ws", "gen", "10.0.0.1"))
         self.assertTrue(all((args.redetect, args.skip_install, args.fail_fast, args.dry_run)))
 
-    def test_manifest_is_required_and_the_cluster_file_is_not(self):
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            self.parse("--cluster_file", "c.json")
+    def test_manifest_is_optional_at_parse_and_the_cluster_file_is_not(self):
+        args, extra = self.parse("--cluster_file", "c.json")
+        self.assertEqual((extra, args.manifest, args.cluster_file), ([], None, "c.json"))
         args, extra = self.parse("--manifest", "m.json", "--job_id", "4813")
         self.assertEqual((extra, args.cluster_file, args.job_id), ([], None, "4813"))
 
