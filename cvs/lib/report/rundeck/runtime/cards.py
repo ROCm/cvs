@@ -8,6 +8,7 @@ Profile-driven card renderers for Run Deck static HTML.
 from __future__ import annotations
 
 import html
+import json
 import math
 from typing import Any
 
@@ -434,7 +435,7 @@ class DeckCardRenderer:
         return f"<div class='{wrap_class}'{style}>{inner}</div>"
 
     @staticmethod
-    def render_status_matrix(payload: dict, _card: dict, data: Any) -> str:
+    def render_status_matrix(payload, _card, data):
         dataset = data if isinstance(data, dict) else {}
         nodes = dataset.get("nodes") or []
         groups = dataset.get("groups") or []
@@ -442,25 +443,89 @@ class DeckCardRenderer:
         if not nodes or not groups:
             return "<p class='muted'>No node results recorded.</p>"
 
-        header_html = "<th class='sm-node'>Node</th>" + "".join(f"<th>{html.escape(str(g))}</th>" for g in groups)
-
-        body_rows = []
+        node_records = []
         for node in nodes:
-            cells = [f"<td class='sm-node'>{html.escape(str(node))}</td>"]
+            checks = []
             for group in groups:
                 cell = (grid.get(node) or {}).get(group) or {}
-                cells.append(DeckCardRenderer._status_cell_html(cell))
-            body_rows.append(f"<tr>{''.join(cells)}</tr>")
-        table_id = _table_dom_id(_card, "rd-matrix")
-        hint = str(_card.get("hint") or "").strip() if isinstance(_card, dict) else ""
-        hint_html = (
-            html.escape(hint)
-            if hint
-            else _default_status_hint_html(str(dataset.get("group_label") or DEFAULT_GROUP_LABEL))
-        )
+                raw_status = str(cell.get("status") or "na").lower()
+                st = "fail" if raw_status in ("fail", "failed", "error") else ("pass" if raw_status in ("pass", "passed", "ok") else "other")
+                checks.append({
+                    "name": str(group),
+                    "status": st,
+                    "msg": str(cell.get("items_summary") or ""),
+                })
+            node_records.append({"id": str(node), "checks": checks})
+
+        matrix_rows = []
+        for group in groups:
+            row_cells = []
+            for rec in node_records:
+                match = next((c for c in rec["checks"] if c["name"] == str(group)), None)
+                row_cells.append({
+                    "node": rec["id"],
+                    "status": match["status"] if match else "other",
+                    "msg": match["msg"] if match else "",
+                })
+            matrix_rows.append({"name": str(group), "cells": row_cells})
+
+        dom_id = _table_dom_id(_card, "rd-matrix")
+        nodes_json = json.dumps(node_records).replace("</", "<\\/")
+        matrix_json = json.dumps(matrix_rows).replace("</", "<\\/")
         return (
-            f"{paged_table_html(table_id, 'status-matrix', header_html, body_rows)}"
-            f"<p class='muted sm-hint'>{hint_html}</p>"
+            f"<div class='rd-hm' id='{html.escape(dom_id)}'></div>"
+            f"<script>(function(){{"
+            f"var root=document.getElementById({json.dumps(dom_id)});if(!root)return;"
+            f"var NODE_DATA={nodes_json};var MATRIX={matrix_json};var GROUP_SIZE=8;"
+            "var nodes=NODE_DATA.map(function(n){"
+            "var f=n.checks.filter(function(c){return c.status==='fail';}).length;"
+            "var p=n.checks.filter(function(c){return c.status==='pass';}).length;"
+            "return{id:n.id,checks:n.checks,failCount:f,passCount:p};});"
+            "var nodeIndex={};nodes.forEach(function(n,i){nodeIndex[n.id]=i;});"
+            "var failingNodes=nodes.filter(function(n){return n.failCount>0;});"
+            "var failingTests=MATRIX.filter(function(r){return r.cells.some(function(c){return c.status==='fail';});}).length;"
+            "var bg=document.createElement('div');bg.className='rd-drawer-bg';"
+            "var dr=document.createElement('aside');dr.className='rd-drawer';"
+            "dr.innerHTML='<div class=\"rd-drawer-head\"><div><div class=\"rd-eyebrow\">Node detail</div><h3 class=\"rd-dr-title\"></h3><div class=\"rd-dr-sub\"></div></div><button type=\"button\" class=\"rd-btn rd-dr-close\">Close \\u00d7</button></div><div class=\"rd-drawer-body\"></div><div class=\"rd-drawer-foot\"><button type=\"button\" class=\"rd-btn rd-dr-filter\">Filter Full Results \\u2193</button><button type=\"button\" class=\"rd-btn rd-dr-done\">Done</button></div>';"
+            "document.body.appendChild(bg);document.body.appendChild(dr);"
+            "function closeDr(){bg.classList.remove('open');dr.classList.remove('open');}"
+            "bg.onclick=closeDr;dr.querySelector('.rd-dr-close').onclick=closeDr;dr.querySelector('.rd-dr-done').onclick=closeDr;"
+            "function openDr(n){"
+            "dr.querySelector('.rd-dr-title').textContent=n.id;"
+            "dr.querySelector('.rd-dr-sub').textContent=n.failCount+' failed \\u00b7 '+n.passCount+' passed';"
+            "var body=dr.querySelector('.rd-drawer-body');body.innerHTML='';"
+            "n.checks.slice().sort(function(a,b){return(a.status==='fail'?0:1)-(b.status==='fail'?0:1);}).forEach(function(c){"
+            "var item=document.createElement('div');item.className='rd-drawer-item';"
+            "var left=document.createElement('div');var nm=document.createElement('div');nm.className='rd-mono';nm.textContent=c.name;"
+            "var ms=document.createElement('div');ms.className='muted';ms.textContent=c.msg||(c.status==='pass'?'Passed':c.status==='fail'?'Failed':'N/A');"
+            "left.appendChild(nm);left.appendChild(ms);"
+            "var chip=document.createElement('span');chip.className='chip chip-'+(c.status==='other'?'na':c.status);chip.textContent=c.status==='other'?'n/a':c.status;"
+            "item.appendChild(left);item.appendChild(chip);body.appendChild(item);});"
+            "dr.querySelector('.rd-dr-filter').onclick=function(){var inp=document.querySelector('.rd-results-search');if(inp){inp.value=n.id;inp.dispatchEvent(new Event('input'));inp.scrollIntoView({behavior:'smooth',block:'center'});}closeDr();};"
+            "bg.classList.add('open');dr.classList.add('open');}"
+            "root.innerHTML='<div class=\"rd-hm-head\"><div class=\"rd-hm-summary\">'+(nodes.length-failingNodes.length)+' healthy \\u00b7 '+failingNodes.length+' failing nodes</div><div class=\"rd-pills\"><button type=\"button\" class=\"rd-pill active\" data-tf=\"all\">All tests ('+MATRIX.length+')</button><button type=\"button\" class=\"rd-pill\" data-tf=\"fail\">Failing tests ('+failingTests+')</button></div></div>'"
+            "+'<div class=\"rd-hm-toolbar\"><input class=\"rd-input\" type=\"search\" placeholder=\"Find node, e.g. node-07\" /><div class=\"rd-pills\"><button type=\"button\" class=\"rd-pill active\" data-nv=\"all\">All nodes ('+nodes.length+')</button><button type=\"button\" class=\"rd-pill\" data-nv=\"fail\">Failing nodes ('+failingNodes.length+')</button></div></div>'"
+            "+'<div class=\"rd-sn-table\"></div><p class=\"muted sm-hint\">Red = failed. Green = passed. Grey = not evaluated. Click a node group to expand, an N## header to collapse, or a node cell for details.</p>';"
+            "var testFilter='all',nodeView='all',query='',openGroups={};"
+            "function groupTitle(list){return list[0].id.replace(/^node-/,'N')+' \\u2013 '+list[list.length-1].id.replace(/^node-/,'N');}"
+            "function render(){"
+            "var list=root.querySelector('.rd-sn-table');list.innerHTML='';var q=query.trim().toLowerCase();"
+            "var cols=nodes.filter(function(n){return q?n.id.toLowerCase().indexOf(q)>=0:(nodeView==='all'||n.failCount>0);});"
+            "var rowsSrc=MATRIX.filter(function(r){return testFilter==='all'||r.cells.some(function(c){return c.status==='fail';});});"
+            "if(!cols.length||!rowsSrc.length){list.innerHTML='<p class=\"muted\">No matching tests or nodes.</p>';return;}"
+            "var gMap={},groups=[];cols.forEach(function(n){var g=Math.floor(nodeIndex[n.id]/GROUP_SIZE);if(!gMap[g]){gMap[g]={key:g,nodes:[],open:!!q||!!openGroups[g]};groups.push(gMap[g]);}gMap[g].nodes.push(n);});"
+            "var units=[];groups.forEach(function(gr){if(gr.open){gr.nodes.forEach(function(n){units.push({nodes:[n],node:n,groupKey:gr.key});});}else{units.push({nodes:gr.nodes,group:gr});}});"
+            "var colStyle='grid-template-columns:200px repeat('+Math.max(units.length,1)+',minmax(0,1fr))';"
+            "var head=document.createElement('div');head.className='rd-sn-row';head.style.cssText=colStyle;"
+            "var lbl=document.createElement('span');lbl.className='rd-eyebrow';lbl.textContent='Test';head.appendChild(lbl);"
+            "units.forEach(function(u){var b=document.createElement('button');b.type='button';if(u.group){b.className='rd-sn-group';b.textContent='\\u25B8 '+groupTitle(u.nodes);b.onclick=function(){openGroups[u.group.key]=true;render();};}else{b.className='rd-sn-hcell';b.textContent=u.node.id.replace(/^node-/,'N');if(!q){b.onclick=function(){openGroups[u.groupKey]=false;render();};}}head.appendChild(b);});list.appendChild(head);"
+            "rowsSrc.forEach(function(r){var byN={};r.cells.forEach(function(c){byN[c.node]=c;});var row=document.createElement('div');row.className='rd-sn-row';row.style.cssText=colStyle;"
+            "var nm=document.createElement('span');nm.className='rd-sn-label';nm.title=r.name;nm.textContent=r.name;row.appendChild(nm);"
+            "units.forEach(function(u){var b=document.createElement('button');b.type='button';if(u.node){var c=byN[u.node.id];var st=c?c.status:'other';b.className='rd-sn-cell '+st;b.title=r.name+' \\u00b7 '+u.node.id+' \\u00b7 '+(c&&c.msg?c.msg:st);b.onclick=function(){if(st!=='other')openDr(u.node);};}else{var ran=u.nodes.filter(function(n){return byN[n.id]&&byN[n.id].status!=='other';});var bad=u.nodes.filter(function(n){return byN[n.id]&&byN[n.id].status==='fail';});var gst=!ran.length?'other':(bad.length?'fail':'pass');b.className='rd-sn-cell '+gst;b.textContent=!ran.length?'':(bad.length?bad.length+'/'+ran.length:ran.length+' ok');b.title=r.name+' \\u00b7 '+groupTitle(u.nodes)+' \\u00b7 '+bad.length+'/'+ran.length+' failed';b.onclick=function(){openGroups[u.group.key]=true;render();};}row.appendChild(b);});list.appendChild(row);});}"
+            "root.querySelectorAll('[data-tf]').forEach(function(btn){btn.onclick=function(){testFilter=btn.getAttribute('data-tf');root.querySelectorAll('[data-tf]').forEach(function(x){x.classList.toggle('active',x===btn);});render();};});"
+            "root.querySelectorAll('[data-nv]').forEach(function(btn){btn.onclick=function(){nodeView=btn.getAttribute('data-nv');root.querySelectorAll('[data-nv]').forEach(function(x){x.classList.toggle('active',x===btn);});render();};});"
+            "root.querySelector('.rd-input').addEventListener('input',function(e){query=e.target.value;render();});"
+            "render();})();</script>"
         )
 
     @staticmethod
