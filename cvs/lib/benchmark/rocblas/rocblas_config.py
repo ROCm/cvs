@@ -9,7 +9,7 @@ import os
 from cvs.lib.utils.placeholders import find_placeholders
 from cvs.lib.utils_lib import resolve_test_config_placeholders
 
-# Fields where a literal "<changeme>" or empty string means auto-detect at runtime.
+# These fields are detected at runtime when they are empty or still hold a placeholder.
 _AUTODETECT_FIELDS = frozenset({"rocm_path", "rocblas_bench_path", "git_ref"})
 
 
