@@ -80,7 +80,10 @@ h1 { font-weight: 500; letter-spacing: -0.035em; }
   font-family: var(--f-mono); letter-spacing: 0.1em; color: var(--f-text-3); }
 .cmd-pre, .sm-iname { font-family: var(--f-mono); }
 .cmd-pre, .sm-body { background: var(--f-surface-2); }
-.tl-seg, .tl-group { background: var(--f-surface-2); }
+.tl-seg, .tl-group { background: var(--f-surface-2); border-top: none; }
+.rd-rec { margin-top: 12px; padding: 10px 14px; border-radius: 6px; border: 1px solid var(--f-border); border-left: 3px solid var(--f-brand-red); background: var(--f-surface-2); }
+.rd-rec-lbl { font: 600 10px var(--f-mono); text-transform: uppercase; letter-spacing: 0.1em; color: var(--f-crit); margin-bottom: 4px; display: flex; justify-content: space-between; }
+.rd-rec-txt { margin: 0; font-size: 13px; line-height: 1.5; color: var(--f-text); }
 .tl-cell, .summary-card, .chart-panel { background: var(--f-surface-1); }
 .summary-stat, .tl-val { color: var(--f-text); font-family: var(--f-display); font-weight: 500; }
 .summary-stat-pass { color: var(--f-ok); }

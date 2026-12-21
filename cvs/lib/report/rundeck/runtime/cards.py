@@ -224,20 +224,62 @@ class DeckCardRenderer:
         self._table_seq += 1
         return f"{prefix}-{self._table_seq}"
 
-    def render_run_card(self, payload: dict, _card: dict, data: Any) -> str:
+    @staticmethod
+    def _build_recommendation(payload):
+        explicit = str(payload.get("recommendation") or "").strip()
+        if explicit:
+            return explicit
+        sm = (payload.get("datasets") or {}).get("status_matrix") or {}
+        nodes = sm.get("nodes") or []
+        grid = sm.get("grid") or {}
+        suite = str(payload.get("suite_id") or "suite")
+        if nodes and grid:
+            failed = [
+                n for n in nodes if any(str((c or {}).get("status") or "").lower() in ("fail", "failed", "error") for c in (grid.get(n) or {}).values())
+            ]
+            if not failed:
+                return f"All {len(nodes)} nodes passed {suite} checks. No node-level action needed."
+            shown = ", ".join(str(n) for n in failed[:4])
+            if len(failed) > 4:
+                shown += f" +{len(failed) - 4} more"
+            return (
+                f"{len(failed)} of {len(nodes)} nodes failed {suite} checks ({shown}). "
+                "Review the failing nodes in the heat map below, fix or isolate them, and re-run before promoting this deck."
+            )
+        status = str(payload.get("overall_status") or "").lower()
+        if status in ("fail", "failed", "error"):
+            return f"{suite} reported failures. Review the failing checks below and re-run before promoting this deck."
+        return ""
+
+    def render_run_card(self, payload, _card, data):
         # A card may bind its own run-card rows (e.g. datasets.status_matrix.
         # run_card_display); fall back to the payload-level rows otherwise.
         rows = data if isinstance(data, list) else payload.get("run_card_display", [])
+        filtered = []
+        for label, value, is_link in rows:
+            if str(label).strip().lower() == "groups":
+                continue
+            val_str = str(value).replace("node\u00d7group", "checks").replace("node \u00d7 group", "checks")
+            filtered.append((label, val_str, is_link))
         hero_html = "".join(
             f"<div class='meta-item'><span class='meta-k'>{html.escape(label)}</span>"
             f"<span class='meta-v'>"
             f"{link_or_text_html(value, label) if is_link else html.escape(str(value))}"
             f"</span></div>"
-            for label, value, is_link in rows
+            for label, value, is_link in filtered
         )
         notes = payload.get("run_card_notes") or ""
         notes_html = f"<p class='notes'>{html.escape(notes)}</p>" if notes else ""
-        return f"<div class='meta-grid'>{hero_html}</div>{notes_html}"
+        rec = self._build_recommendation(payload)
+        rec_html = (
+            "<div class='rd-rec'>"
+            "<div class='rd-rec-lbl'><span>Recommendation</span></div>"
+            f"<p class='rd-rec-txt'>{html.escape(rec)}</p>"
+            "</div>"
+            if rec
+            else ""
+        )
+        return f"<div class='meta-grid'>{hero_html}</div>{notes_html}{rec_html}"
 
     @staticmethod
     def _cell_stage_times(payload, label):
