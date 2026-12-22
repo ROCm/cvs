@@ -1,6 +1,6 @@
 import unittest
 
-from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import GPUS_PER_NODE, NIC_RESOURCE, QUEUE, TOLERATIONS, ClusterFacts
 from cvs.k8s.kubectl import KubectlError
 from cvs.k8s.spec import RunSpec
@@ -31,6 +31,7 @@ class FakeKubectl:
         self.objects.update(objects or {})
         self.errors = errors or {}
         self.version = version
+        self.dry_run = None
 
     def _raise(self, key):
         if key in self.errors:
@@ -44,6 +45,10 @@ class FakeKubectl:
         key = (kind, name) if name else kind
         self._raise(key)
         return self.objects.get(key, [])
+
+    def dry_run_create(self, objects):
+        self._raise("dry-run")
+        self.dry_run = objects
 
 
 def _spec(**overrides):
@@ -119,6 +124,35 @@ class TestStops(unittest.TestCase):
         self._stop(r"found \[\]", FakeKubectl(), _spec(node_selector={"role": "cpu"}))
         queues = [{"metadata": {"name": "b"}}, {"metadata": {"name": "a"}}]
         self._stop(r"several Kueue LocalQueues \(a, b\); pass --queue", FakeKubectl({QUEUES: queues}))
+
+
+class TestCheckRun(unittest.TestCase):
+    JOB = {
+        "kind": "Job",
+        "metadata": {"name": "cvs-x", "namespace": "cvs"},
+        "spec": {"template": {"metadata": {"labels": {"a": "b"}}, "spec": {"containers": []}}},
+    }
+
+    def _claim(self, *modes):
+        return {("persistentvolumeclaim", "shared"): {"spec": {"accessModes": list(modes)}}}
+
+    def test_objects_and_the_template_as_a_pod_are_dry_run(self):
+        kubectl = FakeKubectl(self._claim("ReadWriteMany"))
+        check_run(kubectl, _spec(), [{"kind": "ConfigMap"}, self.JOB])
+        pod = kubectl.dry_run[-1]
+        self.assertEqual([o["kind"] for o in kubectl.dry_run], ["ConfigMap", "Job", "Pod"])
+        self.assertEqual((pod["metadata"]["name"], pod["metadata"]["labels"]), ("cvs-x-0", {"a": "b"}))
+
+    def test_refusals_stop(self):
+        with self.assertRaisesRegex(DiscoveryError, "--workspace pvc=shared is ReadWriteOnce"):
+            check_run(FakeKubectl(self._claim("ReadWriteOnce")), _spec(), [self.JOB])
+        check_run(FakeKubectl(self._claim("ReadWriteOnce")), _spec(nodes=1), [self.JOB])
+        missing = FakeKubectl(errors={("persistentvolumeclaim", "shared"): "not found"})
+        with self.assertRaisesRegex(DiscoveryError, "--workspace pvc=shared: not found"):
+            check_run(missing, _spec(), [self.JOB])
+        refused = FakeKubectl(self._claim("ReadWriteMany"), errors={"dry-run": "Warning: x\nviolates PodSecurity"})
+        with self.assertRaisesRegex(DiscoveryError, "^the cluster refuses the run: violates PodSecurity$"):
+            check_run(refused, _spec(), [self.JOB])
 
 
 if __name__ == "__main__":

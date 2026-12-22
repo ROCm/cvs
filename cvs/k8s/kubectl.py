@@ -53,6 +53,13 @@ class Kubectl:
         data = json.loads(self.run(args + ["-o", "json"]))
         return data if name else data.get("items", [])
 
+    def dry_run_create(self, objects):
+        """Server-side dry run with every admission check; raises KubectlError on rejection."""
+        self.run(
+            ["create", "--dry-run=server", "-o", "name", "-f", "-"],
+            stdin=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}),
+        )
+
     def server_version(self):
         """(major, minor) of the API server."""
         info = json.loads(self.run(["version", "-o", "json"]))["serverVersion"]

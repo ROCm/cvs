@@ -7,7 +7,7 @@ from .list_plugin import ListPlugin
 from cvs.core.feature.status import enabled_switches
 from cvs.k8s import spec as k8s_spec
 from cvs.k8s import suites
-from cvs.k8s.discovery import DiscoveryError, discover
+from cvs.k8s.discovery import DiscoveryError, check_run, discover
 from cvs.k8s.facts import NIC_RESOURCE, QUEUE, TOLERATIONS, ClusterFacts
 from cvs.k8s.kubectl import Kubectl
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
@@ -146,9 +146,11 @@ Kubernetes Commands:
             facts.set(QUEUE, args.queue, "--queue")
         if args.toleration:
             facts.set(TOLERATIONS, ", ".join(args.toleration), "--toleration")
-        for warning in discover(Kubectl(args.kubeconfig), run_spec, facts):
+        kubectl = Kubectl(args.kubeconfig)
+        for warning in discover(kubectl, run_spec, facts):
             print(f"Warning: {warning}", file=sys.stderr)
         objects = build_manifest(run_spec, facts, names, cli_version)
+        check_run(kubectl, run_spec, objects)
         tag = k8s_spec.image_tag(run_spec.image)
         if tag and tag != cli_version:
             print(f"Warning: image tag {tag} differs from this CVS CLI ({cli_version})", file=sys.stderr)
