@@ -17,10 +17,13 @@ class TestClusterFacts(unittest.TestCase):
     def test_describe(self):
         facts = ClusterFacts()
         facts.set("queue", "team-a", "--queue")
-        self.assertEqual(
-            facts.describe(),
-            ["gpus_per_node: 8 (default)", "nic_resource: None (default)", "queue: team-a (--queue)"],
-        )
+        self.assertEqual(facts.describe(), ["gpus_per_node: 8 (default)", "queue: team-a (--queue)"])
+
+    def test_is_default_until_set(self):
+        facts = ClusterFacts()
+        self.assertTrue(facts.is_default(GPUS_PER_NODE))
+        facts.set(GPUS_PER_NODE, 4, "node allocatable")
+        self.assertFalse(facts.is_default(GPUS_PER_NODE))
 
 
 if __name__ == "__main__":
