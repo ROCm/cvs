@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from cvs.lib import globals
-from cvs.lib.report.consolidate import acceptance, areas, discovery, normalize, rollup, writer
+from cvs.lib.report.consolidate import acceptance, areas, discovery, fabric, normalize, rollup, writer
 from cvs.lib.report.consolidate.warning_log import INVALID_DECK, MISSING_FIELD, UNKNOWN_SUITE_ID, WarningLog
 from cvs.lib.report.rundeck.publish_helpers import cvs_version
 
@@ -154,6 +154,9 @@ def build_report(decks, report_root, warnings, acceptance_input=None):
         "warnings": warnings.entries,
         "suites": [_public(suite) for suite in suites],
     }
+    fabric_summary = fabric.build_fabric(suites)
+    if fabric_summary is not None:
+        summary["fabric"] = fabric_summary
     for suite in summary["suites"]:
         detail = dict(details[suite["id"]], schema_version=SCHEMA_VERSION, summary=suite)
         writer.write_json(report_root / suite["detailUrl"], detail)

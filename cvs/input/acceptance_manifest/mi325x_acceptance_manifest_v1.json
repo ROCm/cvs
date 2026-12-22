@@ -142,6 +142,10 @@
       "enabled": true
     },
     {
+      "REQ_ID": "MI325X-FAB-01",
+      "enabled": true
+    },
+    {
       "REQ_ID": "MI325X-MN-02",
       "enabled": false,
       "_reason": "Needs host-memory mode and a latency run time in ib_perf_bw_test (new)"
@@ -535,6 +539,17 @@
         "test_rdma_connectivity"
       ]
     },
+    "MI325X-FAB-01": {
+      "category": "Multi-Node Tests",
+      "title": "Fabric and rail link and RDMA bandwidth matrix",
+      "kind": "Record",
+      "pass_criterion": "Recorded for consolidated report fabric and rail heat maps (does not gate)",
+      "test_suite_name": "topology_validation",
+      "tests": [
+        "test_rail_validation",
+        "test_nic_bandwidth"
+      ]
+    },
     "MI325X-MN-02": {
       "category": "Multi-Node Tests",
       "title": "OFED perftests: `ib_write_bw`, `ib_send_bw`, `ib_write_lat`, `ib_send_lat`, `ib_read_lat`",
@@ -730,6 +745,11 @@
     },
     "agfhc_cvs": {
       "config_file": "cvs/input/config_file/health/health_config.json",
+      "config_overrides": {},
+      "threshold_overrides": {}
+    },
+    "topology_validation": {
+      "config_file": "cvs/input/config_file/topology/topology_config.json",
       "config_overrides": {},
       "threshold_overrides": {}
     },
