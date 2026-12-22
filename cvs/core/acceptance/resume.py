@@ -37,6 +37,7 @@ CLUSTER_WIDE_SUITES = (
     'rccl_regression',
     'rccl_pairwise',
     'ib_perf_bw_test',
+    'topology_validation',
 )
 CLUSTER_WIDE_PACKAGES = ('cvs.tests.training.',)
 SUBSET_CLUSTER_FILE = 'subset_cluster.json'
