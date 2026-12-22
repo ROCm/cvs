@@ -5,7 +5,8 @@ so one threshold reads the same on every cluster and the colour ramp bands mean
 the same thing everywhere.
 """
 
-from cvs.lib.report.render.heatmap_hover import normalize_hover
+from cvs.lib.report.render.heatmap_hover import normalize_cell_grid
+from cvs.lib.topology import naming
 from cvs.lib.transferbench_rundeck import build_node_record, make_meta, record_group
 
 GROUP = 'nic_bandwidth'
@@ -27,8 +28,9 @@ __all__ = [
 ]
 
 
-def cell_label(node, nic):
-    return f'{node}:{nic}'
+def cell_label(node, nic, names=None):
+    """``node:nic`` axis label, using the node's display name when one was resolved."""
+    return naming.nic_label(names, node, nic)
 
 
 def build_heatmap(
@@ -43,6 +45,8 @@ def build_heatmap(
     unit=UNIT,
     direction='higher',
     hover=None,
+    cell_status=None,
+    blocked_note='',
 ):
     """Assemble one heatmap, rejecting a grid whose shape does not line up.
 
@@ -64,9 +68,12 @@ def build_heatmap(
     # whatever a suite published. This one is building the grid, so a wrong
     # shape is an authoring mistake and is refused loudly, like the values
     # check above.
-    hover, hover_problem = normalize_hover(hover, len(rows), len(cols))
+    hover, hover_problem = normalize_cell_grid(hover, len(rows), len(cols))
     if hover_problem:
         raise ValueError(f'heatmap {name!r} {hover_problem}')
+    cell_status, status_problem = normalize_cell_grid(cell_status, len(rows), len(cols), label='cell_status')
+    if status_problem:
+        raise ValueError(f'heatmap {name!r} {status_problem}')
     heat = {
         'name': name,
         'unit': unit,
@@ -83,6 +90,10 @@ def build_heatmap(
         heat['col_label'] = col_label
     if hover is not None:
         heat['hover'] = hover
+    if cell_status is not None:
+        heat['cell_status'] = cell_status
+    if blocked_note:
+        heat['blocked_note'] = blocked_note
     return heat
 
 
@@ -111,7 +122,7 @@ def _destinations(matrix):
     return sorted(seen)
 
 
-def node_heatmap(node, matrix, median, threshold):
+def node_heatmap(node, matrix, median, threshold, names=None):
     """That node's NICs against every peer NIC.
 
     Same-node columns are left empty: cross-node pairs are the only ones
@@ -129,7 +140,7 @@ def node_heatmap(node, matrix, median, threshold):
         return build_heatmap(
             'NIC bandwidth',
             [nic for _, nic in rows],
-            [cell_label(peer, nic) for peer, nic in cols],
+            [cell_label(peer, nic, names) for peer, nic in cols],
             values,
             threshold,
             row_label='source NIC',
@@ -144,7 +155,7 @@ def node_heatmap(node, matrix, median, threshold):
     return build_heatmap(
         'NIC bandwidth (incoming)',
         [nic for _, nic in incoming_rows],
-        [cell_label(peer, nic) for peer, nic in incoming_cols],
+        [cell_label(peer, nic, names) for peer, nic in incoming_cols],
         values,
         threshold,
         row_label='destination NIC',
@@ -152,7 +163,7 @@ def node_heatmap(node, matrix, median, threshold):
     )
 
 
-def node_rollup(matrix, median, threshold):
+def node_rollup(matrix, median, threshold, names=None):
     """Node-to-node view: the worst NIC pair between each ordered node pair."""
     nodes = sorted({source[0] for source in matrix} | {dest[0] for dest in _destinations(matrix)})
     if not nodes:
@@ -166,30 +177,43 @@ def node_rollup(matrix, median, threshold):
     values = [[_percent(worst.get((src, dst)), median) for dst in nodes] for src in nodes]
     return build_heatmap(
         'Node to node (worst NIC pair)',
-        nodes,
-        nodes,
+        [naming.node_label(names, node) for node in nodes],
+        [naming.node_label(names, node) for node in nodes],
         values,
         threshold,
         row_label='source node',
         col_label='destination node',
+        cell_status=[['blocked' if src == dst else '' for dst in nodes] for src in nodes],
+        blocked_note='same node: only cross-node pairs are measured',
     )
 
 
-def cluster_heatmap(matrix, median, threshold):
-    """Every source NIC against every destination NIC, cluster wide."""
+def cluster_heatmap(matrix, median, threshold, names=None):
+    """Every source NIC against every destination NIC, cluster wide.
+
+    Half this grid is empty by construction: only cross-node pairs are
+    measured, so every same-node block has nothing in it. Those cells are
+    marked rather than left blank, because a blank cell is also what a pair
+    whose measurement never came back looks like, and the difference between
+    "not measured on purpose" and "measurement missing" is the whole reason
+    the reader is looking at the grid.
+    """
     rows = _sources(matrix)
     cols = _destinations(matrix)
     if not rows or not cols:
         return None
     values = [[_percent(matrix.get(row, {}).get(col), median) for col in cols] for row in rows]
+    status = [['blocked' if row[0] == col[0] else '' for col in cols] for row in rows]
     return build_heatmap(
         'NIC to NIC bandwidth',
-        [cell_label(node, nic) for node, nic in rows],
-        [cell_label(node, nic) for node, nic in cols],
+        [cell_label(node, nic, names) for node, nic in rows],
+        [cell_label(node, nic, names) for node, nic in cols],
         values,
         threshold,
         row_label='source NIC',
         col_label='destination NIC',
+        cell_status=status,
+        blocked_note='same node: only cross-node pairs are measured',
     )
 
 
@@ -211,7 +235,14 @@ def _flagged_nodes(flags):
 
 
 def record_results(
-    results_store, matrix, flags, meta=None, excluded_by_node=None, node_failures=None, out_of_scope=None
+    results_store,
+    matrix,
+    flags,
+    meta=None,
+    excluded_by_node=None,
+    node_failures=None,
+    out_of_scope=None,
+    names=None,
 ):
     """Record the matrix as a deck group, one record per node plus the cluster grids.
 
@@ -243,7 +274,7 @@ def record_results(
 
     node_records = {}
     for node in nodes:
-        heatmaps = [heat for heat in (node_heatmap(node, matrix, median, threshold_pct),) if heat]
+        heatmaps = [heat for heat in (node_heatmap(node, matrix, median, threshold_pct, names),) if heat]
         excluded = (excluded_by_node or {}).get(node) or []
         # The status-matrix builder reads 'message'; a 'detail' key renders blank.
         items = [{'name': f'{nic["nic"]} excluded', 'status': 'na', 'message': nic['reason']} for nic in excluded]
@@ -271,7 +302,10 @@ def record_results(
 
     cluster_grids = [
         heat
-        for heat in (cluster_heatmap(matrix, median, threshold_pct), node_rollup(matrix, median, threshold_pct))
+        for heat in (
+            cluster_heatmap(matrix, median, threshold_pct, names),
+            node_rollup(matrix, median, threshold_pct, names),
+        )
         if heat
     ]
     store_meta = results_store.setdefault('_meta', {})

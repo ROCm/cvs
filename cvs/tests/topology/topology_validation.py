@@ -10,6 +10,7 @@ from cvs.lib import globals
 from cvs.lib.report.health_lifecycle import HealthLifecycle, timed_stage
 from cvs.lib.utils_lib import *
 from cvs.lib.topology import inventory as topo_inventory
+from cvs.lib.topology import naming as topo_naming
 from cvs.lib.topology import nic_matrix, nic_ports, nic_runner
 from cvs.lib.topology import proximity as topo_proximity
 from cvs.lib.topology import proximity_runner
@@ -97,9 +98,14 @@ def topology_links(orch, topology_state, lifecycle):
 def test_node_reachability(orch, topology_state, lifecycle):
     globals.error_list = []
     with timed_stage(lifecycle, 'node_reachability'):
-        output = orch.all.exec("echo 'SSH_OK'", timeout=60)
-        reachability = {node: 'SSH_OK' in str(value) for node, value in output.items()}
+        output = orch.all.exec(topo_naming.build_probe_cmd(), timeout=60)
+        probed = {node: topo_naming.parse_probe_output(value) for node, value in output.items()}
+        reachability = {node: reachable for node, (reachable, _name) in probed.items()}
         topology_state['reachability'] = reachability
+        # Collected on the reachability probe rather than a round trip of its
+        # own: every card that names a node reads this, and the deck is the
+        # only place the address is not already the useful identifier.
+        topology_state['hostnames'] = {node: name for node, (_ok, name) in probed.items() if name}
         failed = [node for node, reachable in reachability.items() if not reachable]
         removable = [node for node in failed if node in orch.all.reachable_hosts]
         if removable:

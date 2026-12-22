@@ -425,3 +425,77 @@ class TestTopologyTables(unittest.TestCase):
         result = build_status_matrix_datasets(_sources({'tables': {'bad': {'headers': 'A', 'rows': []}}}), {})
         self.assertEqual(result['tables'], {})
         self.assertEqual(build_status_matrix_datasets(_sources({}), {})['tables'], {})
+
+
+def _one_node(meta=None, heatmap=None):
+    node = {"status": "pass", "items_summary": "ok"}
+    if heatmap is not None:
+        node["heatmaps"] = [heatmap]
+    return _sources({"_meta": meta or {}, "groups": {"g": {"nodes": {"10.0.0.1": node}}}})
+
+
+class TestCellStatusNormalisation(unittest.TestCase):
+    """A per-cell verdict grid is shape-checked and its vocabulary filtered."""
+
+    def _heatmap(self, cell_status):
+        return {
+            "name": "grid",
+            "rows": ["a"],
+            "cols": ["x", "y"],
+            "values": [[1, 2]],
+            "cell_status": cell_status,
+        }
+
+    def _built(self, cell_status):
+        result = build_status_matrix_datasets(_one_node(heatmap=self._heatmap(cell_status)), {})
+        return result["metric_charts"]["heatmaps"][0]
+
+    def test_a_well_shaped_grid_is_kept(self):
+        self.assertEqual(self._built([["pass", "blocked"]])["cell_status"], [["pass", "blocked"]])
+
+    def test_a_verdict_this_deck_cannot_draw_is_dropped_to_empty(self):
+        # Not dropped as a whole grid: the cell falls back to the colour its
+        # value earns, which is what a heatmap without a verdict grid gets.
+        self.assertEqual(self._built([["pass", "bogus"]])["cell_status"], [["pass", ""]])
+
+    def test_case_and_padding_do_not_change_the_verdict(self):
+        self.assertEqual(self._built([[" PASS ", "Blocked"]])["cell_status"], [["pass", "blocked"]])
+
+    def test_a_ragged_grid_is_dropped_and_the_heatmap_survives(self):
+        built = self._built([["pass"]])
+        self.assertNotIn("cell_status", built)
+        self.assertEqual(built["values"], [[1.0, 2.0]])
+
+    def test_no_verdict_grid_leaves_the_heatmap_byte_identical(self):
+        heatmap = self._heatmap(None)
+        del heatmap["cell_status"]
+        built = build_status_matrix_datasets(_one_node(heatmap=heatmap), {})["metric_charts"]["heatmaps"][0]
+        self.assertNotIn("cell_status", built)
+
+
+class TestNodeDisplay(unittest.TestCase):
+    """Display names are published only when they can identify a node."""
+
+    def _display(self, labels):
+        return build_status_matrix_datasets(_one_node({"node_labels": labels}), {}).get("node_display")
+
+    def test_a_label_for_a_known_node_is_published(self):
+        self.assertEqual(self._display({"10.0.0.1": "node-a"}), {"10.0.0.1": "node-a"})
+
+    def test_a_label_for_a_node_not_in_the_grid_is_ignored(self):
+        self.assertIsNone(self._display({"10.0.0.9": "ghost"}))
+
+    def test_a_label_equal_to_the_node_key_is_not_published(self):
+        # It would render identically, so publishing it only adds a tooltip
+        # repeating what the cell already says.
+        self.assertIsNone(self._display({"10.0.0.1": "10.0.0.1"}))
+
+    def test_a_blank_label_is_ignored(self):
+        self.assertIsNone(self._display({"10.0.0.1": "   "}))
+
+    def test_a_deck_publishing_no_labels_omits_the_key_entirely(self):
+        self.assertIsNone(self._display(None))
+        self.assertIsNone(build_status_matrix_datasets(_one_node(), {}).get("node_display"))
+
+    def test_a_non_mapping_is_refused_rather_than_raising(self):
+        self.assertIsNone(self._display(["10.0.0.1", "node-a"]))

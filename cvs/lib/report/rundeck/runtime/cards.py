@@ -13,9 +13,10 @@ from typing import Any
 
 from cvs.lib.report.formatting import fmt_num, link_or_text_html, upper_first
 from cvs.lib.report.inference_payload import sweep_has_multi_shape_comparison
+from cvs.lib.report.render import wiring_diagram
 from cvs.lib.report.render.cell_card import CellCardConfig, CellCardRenderer
 from cvs.lib.report.render.gate_matrix import GateMatrixRenderer
-from cvs.lib.report.render.heatmap_hover import normalize_hover
+from cvs.lib.report.render.heatmap_hover import normalize_cell_grid
 from cvs.lib.report.render.loss_chart import SERIES_COLORS
 from cvs.lib.report.render.panel_shell import (
     paged_table_html,
@@ -104,7 +105,37 @@ def graded_heat_class(value, threshold):
     return "hm-g4"
 
 
-def _heat_style(value, threshold, direction, lo, hi, scale=None):
+def _card_groups(card):
+    """The chart groups a card asks for, or None when it wants every one."""
+    raw = (card or {}).get("groups")
+    if raw is None:
+        return None
+    names = [str(name) for name in raw] if isinstance(raw, list) else [str(raw)]
+    return {name for name in names if name}
+
+
+_CELL_STATUS_CLASS = {
+    "pass": "hm-pass",
+    "fail": "hm-fail",
+    "na": "hm-na",
+    "blocked": "hm-blocked",
+}
+
+
+def _heat_style(value, threshold, direction, lo, hi, scale=None, cell_status=""):
+    # A stated verdict wins over anything the number would earn. It is the only
+    # way a grid can say "this number is an identifier, not a magnitude", and
+    # the only way it can separate a cell nothing was ever going to fill from
+    # one whose measurement went missing -- both of which a value-derived
+    # colour gets wrong.
+    #
+    # A word this deck cannot draw is ignored rather than greyed, which is what
+    # the dataset builder does with one too. The two gates see different
+    # grids -- the builder sees a per-node heatmap, this sees a cluster grid
+    # published through ``_meta`` -- so a reader must not be able to tell which
+    # one checked the cell.
+    if cell_status in _CELL_STATUS_CLASS:
+        return _CELL_STATUS_CLASS[cell_status], ""
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "hm-na", ""
     if threshold is not None and direction in ("higher", "lower"):
@@ -444,9 +475,15 @@ class DeckCardRenderer:
 
         header_html = "<th class='sm-node'>Node</th>" + "".join(f"<th>{html.escape(str(g))}</th>" for g in groups)
 
+        display = dataset.get("node_display") or {}
         body_rows = []
         for node in nodes:
-            cells = [f"<td class='sm-node'>{html.escape(str(node))}</td>"]
+            # The address stays on the row as a tooltip even when a name is
+            # shown: it is what the cluster file and the hostfile are keyed on,
+            # so a reader matching the deck against either still needs it.
+            label = display.get(str(node)) or str(node)
+            hint = f" title='{html.escape(str(node))}'" if label != str(node) else ""
+            cells = [f"<td class='sm-node'{hint}>{html.escape(label)}</td>"]
             for group in groups:
                 cell = (grid.get(node) or {}).get(group) or {}
                 cells.append(DeckCardRenderer._status_cell_html(cell))
@@ -589,6 +626,16 @@ class DeckCardRenderer:
         metrics = [item for item in (charts.get("metrics") or []) if isinstance(item, dict)]
         series = [item for item in (charts.get("series") or []) if isinstance(item, dict)]
         heatmaps = [item for item in (charts.get("heatmaps") or []) if isinstance(item, dict)]
+        # Without this, two cards bound to one metric_charts dataset each draw
+        # all of it: every chart appears under both headings, and a chart from
+        # one group is filed under the other's title. Metrics and series were
+        # already split by group inside a single card; this lets a profile make
+        # the same split across cards.
+        wanted = _card_groups(card)
+        if wanted is not None:
+            metrics = [item for item in metrics if str(item.get("group") or "") in wanted]
+            series = [item for item in series if str(item.get("group") or "") in wanted]
+            heatmaps = [item for item in heatmaps if str(item.get("group") or "") in wanted]
         if not metrics and not series and not heatmaps:
             return "<p class='muted'>No metric data recorded.</p>"
         groups = {}
@@ -847,18 +894,34 @@ class DeckCardRenderer:
         # renderer is the only gate for a cluster grid published through
         # ``_meta``, which build_status_matrix_datasets copies through
         # verbatim, so the two must agree on both shape and cell values.
-        hover, _problem = normalize_hover(heat.get("hover"), len(rows), len(cols))
+        hover, _problem = normalize_cell_grid(heat.get("hover"), len(rows), len(cols))
         hover = hover or []
+        # Same shared rule, same reason: a verdict grid reaching the renderer
+        # through ``_meta`` has been checked by nobody else.
+        statuses, _status_problem = normalize_cell_grid(
+            heat.get("cell_status"), len(rows), len(cols), label="cell_status"
+        )
+        statuses = statuses or []
         header = corner_html + "".join(f"<th>{html.escape(str(col))}</th>" for col in cols)
         body = []
+        blocked_seen = False
         for index, row_name in enumerate(rows):
             row_values = values[index] if index < len(values) and isinstance(values[index], list) else []
             hover_row = hover[index] if index < len(hover) else []
+            status_row = statuses[index] if index < len(statuses) else []
             cells = []
             for col_index, col in enumerate(cols):
                 value = row_values[col_index] if col_index < len(row_values) else None
-                css, style = _heat_style(value, threshold, direction, lo, hi, heat.get("scale"))
-                shown = "—" if value is None else fmt_num(value)
+                cell_status = str(status_row[col_index]) if col_index < len(status_row) else ""
+                css, style = _heat_style(value, threshold, direction, lo, hi, heat.get("scale"), cell_status)
+                if cell_status == "blocked":
+                    blocked_seen = True
+                    # A dot, not the em dash an absent measurement gets: the
+                    # two states are the whole point of the distinction, so
+                    # they must not print the same glyph.
+                    shown = "·" if value is None else fmt_num(value)
+                else:
+                    shown = "—" if value is None else fmt_num(value)
                 note = str(hover_row[col_index]) if col_index < len(hover_row) else ""
                 title = f" title='{html.escape(f'{row_name} → {col}: {note}')}'" if note else ""
                 cells.append(f"<td class='hm-cell {css}' style='{style}'{title}>{html.escape(shown)}</td>")
@@ -868,11 +931,19 @@ class DeckCardRenderer:
             title = f"{title} · {heat['node']}"
         unit = str(heat.get("unit") or "")
         unit_html = f"<div class='chart-unit'>{html.escape(unit)}</div>" if unit else ""
+        legend_html = ""
+        if blocked_seen:
+            note = str(heat.get("blocked_note") or "not measured by design")
+            legend_html = f"<div class='chart-unit'><span class='hm-key hm-blocked'>·</span> {html.escape(note)}</div>"
         return (
             f"<div class='chart-panel'><h3>{html.escape(title)}</h3>"
             f"{paged_table_html(self._next_table_id('rd-hm'), 'hm-table', header, body, wrap_class='hm-wrap')}"
-            f"{unit_html}</div>"
+            f"{legend_html}{unit_html}</div>"
         )
+
+    @staticmethod
+    def render_wiring_diagram(_payload, _card, data):
+        return wiring_diagram.render(data if isinstance(data, dict) else {})
 
     @staticmethod
     def render_launch(_payload: dict, _card: dict, data: Any) -> str:
@@ -955,6 +1026,7 @@ class DeckCardRenderer:
             "launch_panel": self.render_launch,
             "line_chart": self.render_line_chart,
             "heatmap": self.render_heatmap,
+            "wiring_diagram": self.render_wiring_diagram,
         }
 
     def render_card(self, payload: dict, card: dict) -> tuple[str, str, bool]:

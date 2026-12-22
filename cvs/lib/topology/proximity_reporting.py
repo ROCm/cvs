@@ -7,6 +7,7 @@ shape is which nodes sit close to which, and an N x N grid copied into all N
 node records would say the same thing N times.
 """
 
+from cvs.lib.topology import naming as proximity_naming
 from cvs.lib.topology import proximity
 from cvs.lib.topology.nic_reporting import build_heatmap
 from cvs.lib.transferbench_rundeck import build_node_record, record_group
@@ -47,8 +48,18 @@ def _cell_hover(baseline, best):
     return f'{best:.2f} us ({best - baseline:+.2f} vs baseline)'
 
 
-def node_grid(result):
-    """Node by node, coloured by estimated switch count."""
+def node_grid(result, names=None):
+    """Node by node, coloured by estimated switch count.
+
+    Returns None when nothing was measured. On a single-switch fabric every
+    pair is one hop by construction and no latency is taken, which used to
+    draw a grid of all-1 cells coloured as passes with an empty tooltip --
+    a card asserting a clean result for a measurement that never ran. The
+    summary table states the reason instead, which is where a reader can act
+    on it.
+    """
+    if not result.get('latency_by_pair'):
+        return None
     hops = result.get('node_hops') or {}
     nodes = sorted({node for pair in hops for node in pair})
     if not nodes:
@@ -75,8 +86,8 @@ def node_grid(result):
         hover.append(hover_row)
     return build_heatmap(
         'Estimated switches between nodes',
-        nodes,
-        nodes,
+        [proximity_naming.node_label(names, node) for node in nodes],
+        [proximity_naming.node_label(names, node) for node in nodes],
         values,
         BEST_SWITCHES,
         row_label='node',
@@ -85,39 +96,59 @@ def node_grid(result):
         unit=UNIT,
         direction='lower',
         hover=hover,
+        cell_status=[['blocked' if left == right else '' for right in nodes] for left in nodes],
+        blocked_note='same node: only cross-node pairs are measured',
     )
 
 
-def group_table(result):
+def group_table(result, names=None):
     """Proximity groups, lowest hop count first."""
     rows = []
     for index, group in enumerate(result.get('groups') or []):
-        rows.append([index, len(group), ', '.join(group)])
+        rows.append([index, len(group), ', '.join(proximity_naming.node_label(names, node) for node in group)])
     return {'headers': ['Group', 'Nodes', 'Members'], 'rows': rows}
 
 
-def summary_table(result):
-    """The numbers behind the grid, including what could not be answered."""
-    per_switch = result.get('per_switch_us')
+def summary_table(result, names=None):
+    """The numbers behind the grid, including what could not be answered.
+
+    Two idioms, each with one meaning, where there used to be three. A
+    quantity that does not exist is ``NOTHING``; a count that was taken is the
+    number, zero included, because zero pairs measured is a result and not an
+    absence. No row carries a prose reason of its own: the reason the run
+    could not answer already has its own row at the top, and saying it a
+    second time in a third format is the inconsistency this table had.
+    """
+    hostfile = result.get('hostfile_order') or []
     rows = [
         ['One-switch baseline', _micro(result.get('baseline_us'))],
         ['Tier threshold', _micro(result.get('tier_threshold_us'))],
-        [
-            'Estimated delay per switch',
-            'not measured (one tier)' if per_switch is None else f'{per_switch:.3f} us',
-        ],
+        ['Estimated delay per switch', _or_nothing(result.get('per_switch_us'), lambda value: f'{value:.3f} us')],
         ['Per-switch estimate note', proximity.PER_SWITCH_NOTE],
         ['Tiers found', str(len(result.get('tiers') or []))],
         ['NIC pairs measured', str(len(result.get('latency_by_pair') or {}))],
-        ['Hostfile order', ', '.join(result.get('hostfile_order') or []) or '—'],
+        [
+            'Hostfile order',
+            _or_nothing(
+                hostfile or None, lambda order: ', '.join(proximity_naming.node_label(names, node) for node in order)
+            ),
+        ],
     ]
     if result.get('reason'):
         rows.insert(0, ['Not fully answered', result['reason']])
     return {'headers': ['Setting', 'Value'], 'rows': rows}
 
 
+# The one way this table says a quantity does not exist.
+NOTHING = '—'
+
+
+def _or_nothing(value, render):
+    return NOTHING if value is None else render(value)
+
+
 def _micro(value):
-    return '—' if value is None else f'{value:.3f} us'
+    return _or_nothing(value, lambda number: f'{number:.3f} us')
 
 
 def _node_items(result, node):
@@ -155,7 +186,7 @@ def _node_items(result, node):
     return items
 
 
-def record_results(results_store, result, node_failures=None, skipped_by_node=None):
+def record_results(results_store, result, node_failures=None, skipped_by_node=None, names=None):
     """Record the proximity estimate as a deck group plus the cluster grid.
 
     Every node the run knows about gets a record, measured or not. A node that
@@ -196,7 +227,7 @@ def record_results(results_store, result, node_failures=None, skipped_by_node=No
 
     record_group(results_store, GROUP, node_records)
 
-    grid = node_grid(result)
+    grid = node_grid(result, names)
     store_meta = results_store.setdefault('_meta', {})
     store_meta[CLUSTER_GRID_META_KEY] = {'heatmaps': [grid]} if grid else {}
     return results_store

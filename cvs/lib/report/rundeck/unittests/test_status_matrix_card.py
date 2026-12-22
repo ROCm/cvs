@@ -8,7 +8,7 @@ from cvs.lib.report.rundeck.runtime.theme import report_css
 
 # Hover cell values, kept beside the shape cases below because the two
 # classes of defect are different. Both gates now call one
-# ``normalize_hover``, so these mainly guard the renderer's use of it: before
+# ``normalize_cell_grid``, so these mainly guard the renderer's use of it: before
 # that, the renderer coerced cells itself and printed the literal text "None"
 # where the dataset builder printed nothing.
 HOVER_CELL_CASES = ([[None, 'x']], [['', 'x']], [[0, 'x']], [[False, 'x']])
@@ -351,14 +351,14 @@ class TestStatusMatrixCard(unittest.TestCase):
         self.assertIn("title='n1 → n3: later'", html)
 
     def test_cell_coercion_matches_the_dataset_builder(self):
-        # Both gates now call the same normalize_hover, so a cell value can
+        # Both gates now call the same normalize_cell_grid, so a cell value can
         # no longer mean one thing on the _meta path and another on the
         # per-node path. Asserted against the shared rule directly.
-        from cvs.lib.report.render.heatmap_hover import normalize_hover
+        from cvs.lib.report.render.heatmap_hover import normalize_cell_grid
 
         for case in HOVER_CELL_CASES:
             with self.subTest(case=case):
-                shared, problem = normalize_hover(case, 1, 2)
+                shared, problem = normalize_cell_grid(case, 1, 2)
                 self.assertEqual(problem, '')
                 html = self._hover_heatmap_html(case)
                 for col, cell in enumerate(shared[0]):
@@ -583,6 +583,121 @@ class TestAnNaCellKeepsWhatTheCallerSaid(unittest.TestCase):
             "items": [{"name": "mgmt0 excluded", "status": "na", "message": "no GPU in the same PCI domain"}],
         }
         self.assertIn("no GPU in the same PCI domain", DeckCardRenderer._status_cell_html(cell))
+
+
+class TestCardGroupFilter(unittest.TestCase):
+    """A card that names groups draws only those, so two cards can share a dataset."""
+
+    def setUp(self):
+        self.renderer = DeckCardRenderer()
+        self.data = {
+            "metrics": [],
+            "series": [],
+            "heatmaps": [
+                {"name": "rail map", "group": "rail_validation", "rows": ["n1"], "cols": ["g0"], "values": [[1]]},
+                {"name": "nic bw", "group": "nic_bandwidth", "rows": ["n1"], "cols": ["g0"], "values": [[2]]},
+            ],
+        }
+
+    def test_an_unfiltered_card_still_draws_everything(self):
+        html = self.renderer.render_metric_charts({}, {}, self.data)
+        self.assertIn("rail map", html)
+        self.assertIn("nic bw", html)
+
+    def test_a_card_naming_one_group_leaves_the_other_out(self):
+        # The duplicate-section defect: two cards bound to one metric_charts
+        # dataset each drew all of it, so every chart appeared twice and a
+        # rail heatmap was filed under a NIC-bandwidth heading.
+        html = self.renderer.render_metric_charts({}, {"groups": ["rail_validation"]}, self.data)
+        self.assertIn("rail map", html)
+        self.assertNotIn("nic bw", html)
+
+    def test_a_card_whose_groups_match_nothing_says_so_rather_than_drawing_all(self):
+        html = self.renderer.render_metric_charts({}, {"groups": ["absent"]}, self.data)
+        self.assertIn("No metric data recorded.", html)
+
+
+class TestCellStatus(unittest.TestCase):
+    """A stated per-cell verdict colours the cell instead of its value."""
+
+    def setUp(self):
+        self.renderer = DeckCardRenderer()
+
+    def _html(self, values, cell_status, **extra):
+        heat = {
+            "name": "grid",
+            "rows": ["n1"],
+            "cols": ["a", "b"],
+            "values": values,
+            "cell_status": cell_status,
+            **extra,
+        }
+        return self.renderer.render_metric_charts({}, {}, {"metrics": [], "series": [], "heatmaps": [heat]})
+
+    def test_a_verdict_beats_the_colour_the_number_would_earn(self):
+        # A rail key index is nominal: 8 is not "hotter" than 1, which is
+        # exactly what the continuous ramp used to say.
+        html = self._html([[1, 8]], [["pass", "fail"]])
+        self.assertIn("hm-pass", html)
+        self.assertIn("hm-fail", html)
+        self.assertNotIn("hm-scale", html)
+
+    def test_a_blocked_cell_reads_differently_from_a_missing_one(self):
+        html = self._html([[None, None]], [["blocked", ""]], blocked_note="same node")
+        self.assertIn("hm-blocked", html)
+        self.assertIn("·", html)
+        self.assertIn("—", html)
+        self.assertIn("same node", html)
+
+    def test_no_legend_when_nothing_is_blocked(self):
+        self.assertNotIn("hm-key", self._html([[1, 2]], [["pass", "pass"]]))
+
+    def test_an_empty_verdict_leaves_the_cell_to_its_value(self):
+        html = self._html([[95, 95]], [["", ""]], threshold=90, direction="higher")
+        self.assertIn("hm-pass", html)
+
+    def test_a_ragged_verdict_grid_is_dropped_and_the_heatmap_still_draws(self):
+        html = self._html([[1, 2]], [["pass"]])
+        self.assertIn("grid", html)
+        self.assertNotIn("hm-pass", html)
+
+    def test_a_verdict_this_deck_cannot_draw_falls_back_to_the_value(self):
+        # The builder drops a word it does not know and lets the value colour
+        # the cell. A cluster grid published through _meta reaches only this
+        # gate, so it has to reach the same answer.
+        html = self._html([[95, 95]], [["bogus", "bogus"]], threshold=90, direction="higher")
+        self.assertIn("hm-pass", html)
+        self.assertNotIn("hm-na", html)
+
+    def test_blocked_has_its_own_style(self):
+        self.assertIn(".hm-blocked", report_css())
+
+
+class TestNodeDisplayNames(unittest.TestCase):
+    """The grid shows the name a suite resolved, and keeps the address reachable."""
+
+    def _matrix(self, display):
+        dataset = {
+            "nodes": ["10.0.0.1"],
+            "groups": ["rail_validation"],
+            "grid": {"10.0.0.1": {"rail_validation": {"status": "pass", "items_summary": "ok"}}},
+            "node_display": display,
+        }
+        return DeckCardRenderer.render_status_matrix({}, {}, dataset)
+
+    def test_a_resolved_name_replaces_the_address_on_the_row(self):
+        html = self._matrix({"10.0.0.1": "node-a"})
+        self.assertIn("node-a", html)
+
+    def test_the_address_stays_as_the_row_tooltip(self):
+        # The cluster file and the hostfile are keyed on it, so a reader
+        # matching the deck against either still needs to see it.
+        self.assertIn("title='10.0.0.1'", self._matrix({"10.0.0.1": "node-a"}))
+
+    def test_no_name_leaves_the_address_showing_and_adds_no_tooltip(self):
+        html = self._matrix({})
+        self.assertIn("10.0.0.1", html)
+        self.assertNotIn("title=", html)
 
 
 if __name__ == "__main__":

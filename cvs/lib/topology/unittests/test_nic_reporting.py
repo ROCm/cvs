@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
 
-from cvs.lib.report.render.heatmap_hover import normalize_hover
+from cvs.lib.report.render.heatmap_hover import normalize_cell_grid
 from cvs.lib.topology import nic_matrix, nic_reporting
 
 
@@ -238,7 +238,7 @@ class TestHeatmapHoverSharesOneRule(unittest.TestCase):
         return nic_reporting.build_heatmap('h', ['r'], ['c1', 'c2'], [[1.0, 2.0]], 90, hover=hover)
 
     def test_a_none_cell_matches_what_the_shared_rule_produces(self):
-        shared, problem = normalize_hover([[None, 'x']], 1, 2)
+        shared, problem = normalize_cell_grid([[None, 'x']], 1, 2)
         self.assertEqual(problem, '')
         self.assertEqual(self._heatmap([[None, 'x']])['hover'], shared)
 
@@ -256,3 +256,56 @@ class TestHeatmapHoverSharesOneRule(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestBlockedCells(unittest.TestCase):
+    """A same-node cell reads differently from a measurement that went missing."""
+
+    def setUp(self):
+        self.matrix = {
+            ('n1', 'nic0'): {('n2', 'nic0'): 100.0, ('n2', 'nic1'): 90.0},
+            ('n2', 'nic0'): {('n1', 'nic0'): 100.0},
+        }
+
+    def test_the_cluster_grid_marks_its_same_node_blocks(self):
+        heat = nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0)
+        by_cell = {}
+        for row_index, row in enumerate(heat['rows']):
+            for col_index, col in enumerate(heat['cols']):
+                by_cell[(row, col)] = heat['cell_status'][row_index][col_index]
+        self.assertEqual(by_cell[('n1:nic0', 'n1:nic0')], 'blocked')
+        self.assertEqual(by_cell[('n1:nic0', 'n2:nic0')], '')
+
+    def test_a_cross_node_pair_that_went_missing_is_not_marked_blocked(self):
+        # ('n2','nic0') -> ('n2','nic1') is absent from the matrix, but it is
+        # a same-node pair, so it is blocked. The missing cross-node cell
+        # ('n2','nic0') -> ('n1','nic1') must stay unmarked so it reads as a
+        # measurement that did not arrive.
+        heat = nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0)
+        row = heat['rows'].index('n2:nic0')
+        col = heat['cols'].index('n2:nic1')
+        self.assertEqual(heat['cell_status'][row][col], 'blocked')
+        self.assertIsNone(heat['values'][row][col])
+
+    def test_the_grid_explains_what_blocked_means(self):
+        heat = nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0)
+        self.assertIn('only cross-node pairs', heat['blocked_note'])
+
+    def test_the_node_rollup_marks_its_diagonal(self):
+        heat = nic_reporting.node_rollup(self.matrix, 100.0, 90.0)
+        self.assertEqual(heat['cell_status'][0][0], 'blocked')
+        self.assertEqual(heat['cell_status'][0][1], '')
+
+    def test_node_names_reach_both_cluster_grids(self):
+        names = {'n1': 'node-a'}
+        self.assertIn('node-a:nic0', nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0, names)['rows'])
+        self.assertIn('node-a', nic_reporting.node_rollup(self.matrix, 100.0, 90.0, names)['rows'])
+
+    def test_a_per_node_heatmap_labels_its_peer_columns_by_name(self):
+        heat = nic_reporting.node_heatmap('n1', self.matrix, 100.0, 90.0, {'n2': 'node-b'})
+        self.assertIn('node-b:nic0', heat['cols'])
+
+    def test_a_misshapen_verdict_grid_is_refused_rather_than_drawn_askew(self):
+        with self.assertRaises(ValueError) as caught:
+            nic_reporting.build_heatmap('x', ['a'], ['b', 'c'], [[1, 2]], 90.0, cell_status=[['pass']])
+        self.assertIn('cell_status', str(caught.exception))
