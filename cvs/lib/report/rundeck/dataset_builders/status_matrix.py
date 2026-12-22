@@ -62,9 +62,15 @@ are ``unit``, ``threshold``, ``direction`` (``higher`` or ``lower``), ``status``
 ``x_label``, and ``y_label``. ``heatmaps`` objects: ``name``, ``rows``, ``cols``,
 and ``values`` are required and row/column lengths must match. Optional keys are
 ``unit``, ``group``, ``threshold``, ``direction``, ``row_label``, ``col_label``,
-and ``hover``. ``hover`` carries a second value per cell, as strings shaped like
-``values``, shown when the reader hovers the cell; the colour still comes from
-``values``. A hover of the wrong shape is dropped and its heatmap still renders.
+``hover``, and ``cell_status``. ``hover`` carries a second value per cell, as
+strings shaped like ``values``, shown when the reader hovers the cell; the
+colour still comes from ``values``. ``cell_status`` is shaped the same way and
+states a verdict per cell -- ``pass``, ``fail``, ``na``, ``blocked``, or ``""``
+to leave that cell alone -- which colours the cell instead of its value. Use it
+when the number is a nominal identifier that a magnitude ramp would misread,
+and ``blocked`` for a cell no run was ever going to fill, so it reads
+differently from a measurement that went missing. Either grid, supplied at the
+wrong shape, is dropped and its heatmap still renders.
 
 The builder also emits ``overview`` and ``metric_charts``:
 
@@ -98,13 +104,19 @@ import re
 from typing import Any, Mapping
 
 from cvs.lib.report.formatting import upper_first
-from cvs.lib.report.render.heatmap_hover import normalize_hover
+from cvs.lib.report.render.heatmap_hover import normalize_cell_grid
 from cvs.lib.report.render.panel_shell import artifact_link_records
 from cvs.lib.report.rundeck.dataset_builders.registry import register_dataset_builder
 from cvs.lib.report.types import DEFAULT_GROUP_LABEL
 
 _STATUSES = ("pass", "fail", "na")
 _DIRECTIONS = ("higher", "lower")
+
+# Verdicts a heatmap may state per cell, overriding the colour its value would
+# otherwise get. ``blocked`` is the cell that was never measured on purpose --
+# a same-node pair in a cross-node matrix -- and is deliberately distinct from
+# ``na``, which is a measurement that should have arrived and did not.
+_CELL_STATUSES = ("pass", "fail", "na", "blocked")
 
 # Opt-in colour ramps; absent means the existing pass/fail or range shading.
 _SCALES = ("graded",)
@@ -135,6 +147,26 @@ def _ordered_nodes(groups: Mapping[str, Any]) -> list[str]:
             if node not in seen:
                 seen.append(node)
     return seen
+
+
+def _node_display(meta, nodes):
+    """Map each node to the friendlier name a suite supplied for it.
+
+    The node key stays whatever the suite joined its groups on -- an address,
+    on every cluster file CVS ships -- because that is the join key across
+    groups, tables and grids. Only the label a reader sees changes, and only
+    where a suite published one, so a deck that publishes none is unchanged.
+    """
+    raw = meta.get("node_labels")
+    if not isinstance(raw, Mapping):
+        return {}
+    known = set(nodes)
+    display = {}
+    for node, label in raw.items():
+        text = _text(label).strip()
+        if str(node) in known and text and text != str(node):
+            display[str(node)] = text
+    return display
 
 
 def _cell_status(node_entry: Any) -> str:
@@ -291,10 +323,26 @@ def _normalize_heatmap(raw, parent_group):
     }
     # Added only when supplied, so a heatmap without one is byte-identical to
     # what every suite already publishes.
-    hover, _problem = normalize_hover(raw.get("hover"), len(rows), len(cols))
+    hover, _problem = normalize_cell_grid(raw.get("hover"), len(rows), len(cols))
     if hover is not None:
         heatmap["hover"] = hover
+    cell_status = _normalize_cell_status(raw.get("cell_status"), len(rows), len(cols))
+    if cell_status is not None:
+        heatmap["cell_status"] = cell_status
     return heatmap
+
+
+def _normalize_cell_status(raw, row_count, col_count):
+    """Coerce a per-cell verdict grid, dropping verdicts this deck cannot draw.
+
+    An unknown word becomes the empty string rather than failing the grid: the
+    cell then falls back to the colour its value earns, which is the same
+    rendering a heatmap without any verdict grid gets.
+    """
+    grid, _problem = normalize_cell_grid(raw, row_count, col_count, label="cell_status")
+    if grid is None:
+        return None
+    return [[cell.strip().lower() if cell.strip().lower() in _CELL_STATUSES else "" for cell in row] for row in grid]
 
 
 def _coerce_list(entry, key, normalize, parent_group):
@@ -592,7 +640,7 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
     evaluated = n_pass + n_fail
     pass_rate = (n_pass / evaluated) if evaluated else None
 
-    return {
+    dataset = {
         "tables": _tables(results),
         "nodes": node_labels,
         "groups": group_names,
@@ -618,3 +666,9 @@ def build_status_matrix_datasets(sources: dict, profile: dict) -> dict:
         },
         "results_table": _results_table(grid, node_labels, group_names, _count_columns(profile), _logs_column(profile)),
     }
+    # Added only when a suite resolved one, so a deck that publishes no names
+    # is byte-identical to what it emitted before.
+    display = _node_display(meta, node_labels)
+    if display:
+        dataset["node_display"] = display
+    return dataset

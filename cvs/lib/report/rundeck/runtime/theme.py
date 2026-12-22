@@ -392,6 +392,22 @@ footer.page-foot { text-align: center; color: var(--muted); font-size: 0.75rem; 
 .hm-g3 { background: rgba(166,214,86,0.35); }
 .hm-g4 { background: rgba(61,214,140,0.35); }
 .hm-na { color: var(--na); }
+/* Never measured on purpose. Hatched rather than tinted so it reads as
+   "no cell here" at a glance and does not compete with the verdict colours,
+   which must stay reserved for states a run actually reported. */
+.hm-blocked { color: var(--na); background: repeating-linear-gradient(135deg,
+  transparent, transparent 3px, var(--border) 3px, var(--border) 4px); }
+.hm-key { display: inline-block; width: 1.1em; text-align: center; margin-right: 0.3rem;
+  border: 1px solid var(--border); border-radius: 3px; }
+.wd-wrap { overflow-x: auto; }
+.wd-svg { width: 100%; min-width: 760px; }
+.wd-switch { fill: var(--panel2); stroke: var(--accent2); stroke-width: 1.5; }
+.wd-node { fill: var(--panel2); stroke: var(--border); stroke-width: 1; }
+.wd-edge { fill: none; stroke: var(--accent2); stroke-width: 1.5; opacity: 0.55; }
+.wd-switch-t { fill: var(--text); font-size: 12px; font-weight: 600; text-anchor: middle; }
+.wd-node-t { fill: var(--text); font-size: 12px; font-weight: 600; text-anchor: middle; }
+.wd-sub { fill: var(--muted); font-size: 10px; text-anchor: middle; }
+.wd-row { fill: var(--muted); font-size: 10.5px; }
 .results-table th .th-unit { text-transform: none; }
 .results-table td.al-left { text-align: left; }
 .results-table td.al-right { text-align: right; }
