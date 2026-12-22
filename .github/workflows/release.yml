@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout tag
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'
+
+    - name: Check the tag, version.txt, release branch and changelog
+      env:
+        TAG: ${{ github.ref_name }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        fail() { echo "::error::$*"; exit 1; }
+        [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "tag $TAG is not vX.Y.Z"
+        version="${BASH_REMATCH[1]}"
+        read -r type sha < <(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+        [ "$type" = tag ] || fail "$TAG must be an annotated, signed tag (git tag -s)"
+        [ "$(gh api "repos/$REPO/git/tags/$sha" --jq .verification.verified)" = true ] \
+          || fail "GitHub does not show $TAG as a verified signed tag"
+        [ "$(cat version.txt)" = "$version" ] || fail "version.txt is $(cat version.txt), tag is $TAG"
+        git merge-base --is-ancestor HEAD "origin/release/cvs-$version" 2>/dev/null \
+          || fail "$TAG is not on release/cvs-$version"
+        heading=$(grep -m1 -E "^## \[$version\] - " CHANGELOG.md) || fail "CHANGELOG.md has no [$version] section"
+        [[ "$heading" =~ \ -\ [0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "set the release date in: $heading"
+        awk -v h="$heading" '$0 == h {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+        [ -s "$RUNNER_TEMP/notes.md" ] || fail "CHANGELOG.md [$version] section is empty"
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+
+    - name: Build the wheel and source distribution
+      run: |
+        python -m pip install build
+        python -m build
+        (cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+        ls -l dist
+
+    - name: Install the wheel in a clean venv
+      run: |
+        python -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/bin/pip" install "dist/cvs-$VERSION-py3-none-any.whl"
+        [ "$("$RUNNER_TEMP/venv/bin/cvs" --version)" = "cvs: $VERSION" ]
+        "$RUNNER_TEMP/venv/bin/cvs" list
+
+    - name: Create a draft GitHub release
+      env:
+        TAG: ${{ github.ref_name }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "$TAG" --draft --verify-tag --title "CVS $VERSION" \
+          --notes-file "$RUNNER_TEMP/notes.md" dist/*
