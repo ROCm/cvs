@@ -199,6 +199,10 @@ class TestRunSpec(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(SpecError, "--nodes"):
                 self._spec(nodes=value)
 
+    def test_nic_count_must_be_positive(self):
+        with self.assertRaisesRegex(SpecError, "--nic-count"):
+            self._spec(nic_count=0)
+
     def test_config_must_be_object(self):
         with self.assertRaisesRegex(SpecError, "--config_file"):
             self._spec(config=[])

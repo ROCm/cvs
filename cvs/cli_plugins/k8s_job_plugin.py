@@ -7,7 +7,7 @@ from .list_plugin import ListPlugin
 from cvs.core.feature.status import enabled_switches
 from cvs.k8s import spec as k8s_spec
 from cvs.k8s import suites
-from cvs.k8s.facts import ClusterFacts
+from cvs.k8s.facts import NIC_RESOURCE, QUEUE, ClusterFacts
 from cvs.k8s.manifest import ManifestError, build_manifest, dump_manifest
 from cvs.k8s.naming import RunNames
 from cvs.lib.utils_lib import _resolve_placeholders_in_dict
@@ -76,6 +76,11 @@ class K8sJobPlugin(SubcommandPlugin):
             "--host-paths",
             help=f"Host paths the pods mount read-only: some of {','.join(k8s_spec.HOST_PATHS)} (default all), or none",
         )
+        gen.add_argument("--nic-resource", help="NIC device plugin resource, such as rdma/rdma_ionic or amd.com/nic")
+        gen.add_argument(
+            "--nic-count", type=int, default=1, help="Units of --nic-resource per pod (default 1, for a shared plugin)"
+        )
+        gen.add_argument("--queue", help="Kueue LocalQueue for the Job")
         gen.add_argument("--image", required=True, help="CVS image, such as <registry>/cvs:<version>")
         gen.add_argument("--namespace", required=True, help="Existing namespace for the run")
         gen.add_argument("--node-selector", action="append", default=[], help="key=value; repeat for more labels")
@@ -114,6 +119,7 @@ Kubernetes Commands:
             nodes=args.nodes,
             nodelist=args.nodelist,
             host_paths=args.host_paths,
+            nic_count=args.nic_count,
             image=args.image,
             namespace=args.namespace,
             workspace=args.workspace,
@@ -131,6 +137,10 @@ Kubernetes Commands:
         cli_version = _cli_version()
         names = RunNames(run_spec.suite.name, run_spec.nodes)
         facts = ClusterFacts()
+        if args.nic_resource:
+            facts.set(NIC_RESOURCE, args.nic_resource, "--nic-resource")
+        if args.queue:
+            facts.set(QUEUE, args.queue, "--queue")
         objects = build_manifest(run_spec, facts, names, cli_version)
         tag = k8s_spec.image_tag(run_spec.image)
         if tag and tag != cli_version:

@@ -66,6 +66,13 @@ class TestK8sJobGenerate(unittest.TestCase):
         self.assertIn(f"kubectl apply -f {self.output}", out)
         self.assertEqual(err, "")
 
+    def test_nic_and_queue_flags_reach_the_manifest(self):
+        out, _ = self._run("--nic-resource", "amd.com/nic", "--queue", "gpu-queue", suite="ib_perf_bw_test")
+        job = self._manifest()[2]
+        self.assertEqual(job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"], "gpu-queue")
+        self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["amd.com/nic"], 1)
+        self.assertIn("nic_resource: amd.com/nic (--nic-resource)", out)
+
     def test_warns_when_image_tag_differs(self):
         _, err = self._run(image="registry.example.com/cvs:0.3.0")
         self.assertIn("image tag 0.3.0 differs from this CVS CLI (0.4.0)", err)
