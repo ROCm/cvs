@@ -33,9 +33,12 @@ class Kubectl:
     def __init__(self, kubeconfig=None):
         self.kubeconfig = kubeconfig
 
-    def run(self, args, stdin=None):
-        """Run kubectl and return its stdout; raise KubectlError when it fails."""
-        command = ["kubectl", f"--request-timeout={REQUEST_TIMEOUT}"]
+    def run(self, args, stdin=None, request_timeout=REQUEST_TIMEOUT):
+        """Run kubectl and return its stdout; raise KubectlError when it fails.
+
+        request_timeout=None for a wait or a stream such as kubectl cp, which the timeout would cut short.
+        """
+        command = ["kubectl"] + ([f"--request-timeout={request_timeout}"] if request_timeout else [])
         if self.kubeconfig:
             command += ["--kubeconfig", self.kubeconfig]
         try:

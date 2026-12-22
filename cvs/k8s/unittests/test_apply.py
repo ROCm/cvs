@@ -61,7 +61,8 @@ class TestApply(unittest.TestCase):
         code, lines, sleeps = _apply(kubectl)
         self.assertEqual((code, sleeps, kubectl.commands), (0, [5], ["apply", "delete"]))
         self.assertEqual(kubectl.selector, f"job-name={JOB}")
-        self.assertEqual(lines[-1], "Job Complete:  (failed indexes: none; leader exited 0)")
+        self.assertIn("Job Complete:  (failed indexes: none; leader exited 0)", lines)
+        self.assertEqual(lines[-1], f"Collect the results: cvs k8s-job collect-results {GOLDEN}")
 
     def test_failed_leader_exit_code_and_keep(self):
         kubectl = FakeKubectl([(_job("Failed", "0", "BackoffLimitExceeded"), [_pod(0, "Failed", 1), _pod(1)])])
