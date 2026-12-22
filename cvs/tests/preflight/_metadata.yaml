@@ -6,3 +6,4 @@ suites:
   preflight_checks:
     platforms: {mi45xx: unsupported}
     schedulers: {}
+    needs: {nics: true}

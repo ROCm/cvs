@@ -2,7 +2,8 @@
 # known platform and scheduler names. A _metadata_defaults.yaml lower in the
 # tree, or a suite's entry in its directory's _metadata.yaml, overrides these
 # per name. Statuses: supported, beta (needs CVS_BETA=1), preview (needs
-# CVS_PREVIEW=1), unsupported.
+# CVS_PREVIEW=1), unsupported. A suite's entry may also set needs: what it
+# needs from the node; see NEEDS in cvs/core/feature/suite_metadata.py.
 schema_version: 1
 
 platforms:
