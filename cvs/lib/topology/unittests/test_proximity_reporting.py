@@ -126,14 +126,24 @@ class TestTables(unittest.TestCase):
         self.assertIn('us', rows['Estimated delay per switch'])
         self.assertEqual(rows['Tiers found'], '3')
 
-    def test_one_tier_says_the_per_switch_delay_was_not_measured(self):
-        # Not "0.000 us", which would read as "switches are free".
+    def test_one_tier_leaves_the_per_switch_delay_blank(self):
+        # Not "0.000 us", which would read as "switches are free", and not a
+        # sentence of its own either: the reason has its own row, and a second
+        # wording here is what made the table answer "nothing" three ways.
         result = proximity.infer(
             {proximity.pair_key(('n1', 'a'), ('n2', 'a')): 2.1},
             {('n1', 'a'): ('leaf-0', 'aa'), ('n2', 'a'): ('leaf-0', 'aa')},
         )
         rows = dict((row[0], row[1]) for row in proximity_reporting.summary_table(result)['rows'])
-        self.assertEqual(rows['Estimated delay per switch'], 'not measured (one tier)')
+        self.assertEqual(rows['Estimated delay per switch'], proximity_reporting.NOTHING)
+
+    def test_a_count_of_zero_stays_a_number(self):
+        # A count that was taken and came back zero is a result, not an absent
+        # quantity, so it does not borrow the blank marker.
+        rows = dict((row[0], row[1]) for row in proximity_reporting.summary_table(proximity.infer({}, {}))['rows'])
+        self.assertEqual(rows['NIC pairs measured'], '0')
+        self.assertEqual(rows['Tiers found'], '0')
+        self.assertEqual(rows['One-switch baseline'], proximity_reporting.NOTHING)
 
     def test_an_unanswered_run_leads_with_why(self):
         rows = proximity_reporting.summary_table(proximity.infer({}, {}))['rows']
@@ -143,3 +153,42 @@ class TestTables(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestGridSuppression(unittest.TestCase):
+    """A grid is drawn only when something was measured."""
+
+    def test_a_single_switch_fabric_draws_no_grid(self):
+        # Every pair is one hop by construction and no latency is taken. The
+        # grid used to render all-1 cells coloured as passes with an empty
+        # tooltip -- a clean verdict for a measurement that never ran.
+        result = proximity.infer({}, {}, nodes=['n1', 'n2'])
+        self.assertIsNone(proximity_reporting.node_grid(result))
+
+    def test_the_summary_still_says_why(self):
+        result = proximity.infer({}, {}, nodes=['n1', 'n2'])
+        rows = dict((row[0], row[1]) for row in proximity_reporting.summary_table(result)['rows'])
+        self.assertIn('Not fully answered', rows)
+
+    def test_a_measured_fabric_still_draws_its_grid(self):
+        result = proximity.infer(
+            {proximity.pair_key(('n1', 'a'), ('n2', 'a')): 2.1},
+            {('n1', 'a'): ('leaf-0', 'aa'), ('n2', 'a'): ('leaf-0', 'aa')},
+        )
+        grid = proximity_reporting.node_grid(result)
+        self.assertIsNotNone(grid)
+        self.assertEqual(grid['cell_status'][0][0], 'blocked')
+
+    def test_the_deck_publishes_no_grid_when_there_is_none(self):
+        store = {}
+        proximity_reporting.record_results(store, proximity.infer({}, {}, nodes=['n1', 'n2']))
+        self.assertEqual(store['_meta'][proximity_reporting.CLUSTER_GRID_META_KEY], {})
+
+    def test_node_names_reach_the_grid_and_the_group_table(self):
+        result = proximity.infer(
+            {proximity.pair_key(('n1', 'a'), ('n2', 'a')): 2.1},
+            {('n1', 'a'): ('leaf-0', 'aa'), ('n2', 'a'): ('leaf-0', 'aa')},
+        )
+        names = {'n1': 'Cairo'}
+        self.assertIn('Cairo', proximity_reporting.node_grid(result, names)['rows'])
+        self.assertIn('Cairo', proximity_reporting.group_table(result, names)['rows'][0][2])

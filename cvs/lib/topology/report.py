@@ -2,7 +2,7 @@
 
 import json
 
-from cvs.lib.topology import nic_reporting, proximity_reporting
+from cvs.lib.topology import naming, nic_reporting, proximity_reporting
 from cvs.lib.topology.pairing import format_ratio
 from cvs.lib.topology.rails import rail_label
 
@@ -11,10 +11,11 @@ SCALEUP_NOTE = (
 )
 
 
-def pairing_table(pairing):
+def pairing_table(pairing, names=None):
     """Return one drill-down row per node and logical GPU."""
     rows = []
     for node, record in (pairing or {}).items():
+        node = naming.node_label(names, node)
         if not record.get('gpus'):
             rows.append([node, '', '', '', '', record.get('reason', '')])
         for gpu in record.get('gpus', []):
@@ -114,15 +115,33 @@ def build_topology_json(
     }
 
 
-def rail_tables(rails):
-    """Return rail legend, GPU wiring, and findings tables."""
+def rail_key_title(mode):
+    """What the per-GPU key column is keyed on, which the fabric decides."""
+    return 'Rail key (switch)' if mode == 'multi_switch' else 'Rail key (subnet)'
+
+
+def rail_tables(rails, names=None):
+    """Return the discovered switches, the per-GPU rail key, GPU wiring, and findings.
+
+    The switches and the key are two different lists and used to share one
+    card. ``rails['rails']`` is what LLDP found -- real switches, with the
+    number of cluster NICs on each. ``rails['legend']`` is the per-GPU key the
+    heatmap's numbers index into, and on a single-switch fabric it holds
+    subnets, not switches. Showing the key alone under the heading "Rails"
+    meant the card never named a switch on any fabric, and that the same
+    heading described two different things depending on the cluster.
+    """
     if not rails:
         return {}
+    switch_rows = [
+        [entry['index'], entry['sysname'], entry['chassis_id'], entry['nic_count']] for entry in rails['rails']
+    ]
     legend = [[entry['index'], entry['kind'], entry['label']] for entry in rails['legend']]
     wiring_rows, findings_rows = [], []
     for node, record in rails['nodes'].items():
+        label = naming.node_label(names, node)
         if record['status'] == 'na':
-            wiring_rows.append([node, '', '', '', '', record['reason'], '', '', ''])
+            wiring_rows.append([label, '', '', '', '', record['reason'], '', ''])
         else:
             for gpu in record['gpus']:
                 for nic in gpu['nics']:
@@ -130,51 +149,85 @@ def rail_tables(rails):
                     neighbor = wire.get('neighbor') or {}
                     wiring_rows.append(
                         [
-                            node,
+                            label,
                             gpu['gpu'],
                             nic,
                             wire.get('netdev', ''),
                             wire.get('ipv4', ''),
                             rail_label(wire['rail']) if wire.get('rail') else '',
-                            neighbor.get('chassis_id', ''),
-                            neighbor.get('port_id', ''),
+                            # The front-panel label is what a technician reads
+                            # off the switch; port_id is its internal name.
+                            # Both are collected, so both are shown, and the
+                            # chassis ID is not repeated from the Switch column.
+                            port_label(neighbor),
                             gpu['key_index'] or '',
                         ]
                     )
         for finding in record['findings']:
-            findings_rows.append([node, finding['severity'], finding['check'], finding['message']])
+            findings_rows.append([label, finding['severity'], finding['check'], finding['message']])
     findings_rows.sort(key=lambda row: 0 if row[1] == 'fail' else 1)
-    return {
-        'rails': {'headers': ['#', 'Kind', 'Switch / subnet'], 'rows': legend},
+    tables = {
         'rail_map': {
-            'headers': ['Node', 'GPU', 'NIC', 'Netdev', 'IPv4', 'Switch', 'Chassis ID', 'Port', 'Rail #'],
+            'headers': ['Node', 'GPU', 'NIC', 'Netdev', 'IPv4', 'Switch', 'Switch port', 'Rail #'],
             'rows': wiring_rows,
         },
+        'rail_key': {'headers': ['#', 'Kind', rail_key_title(rails['mode'])], 'rows': legend},
         'rail_findings': {'headers': ['Node', 'Severity', 'Check', 'Message'], 'rows': findings_rows},
     }
+    if switch_rows:
+        tables['switches'] = {'headers': ['#', 'Switch', 'Chassis ID', 'Cluster NICs'], 'rows': switch_rows}
+    return tables
 
 
-def rail_heatmap(rails):
-    """Return a cluster-wide node by GPU legend-index heatmap."""
+def port_label(neighbor):
+    """The switch port as ``Eth6/1 (Ethernet40)``, or whichever of the two exists."""
+    port = (neighbor or {}).get('port_id', '')
+    descr = (neighbor or {}).get('port_descr', '')
+    if port and descr and descr != port:
+        return f'{descr} ({port})'
+    return descr or port
+
+
+def rail_heatmap(rails, names=None):
+    """Return a cluster-wide node by GPU rail-key heatmap, coloured by agreement.
+
+    The number in a cell is a rail key index -- a nominal identifier whose
+    ordering is only the sort order of the keys. Colouring it by magnitude
+    made key 8 look hotter than key 1 and said nothing true. The number stays,
+    because it is the precise answer and text is what should carry identity;
+    the colour now states the verdict the suite already reached for that GPU,
+    which is the question the card exists to answer: does this GPU sit on the
+    same rail as the same GPU on every other node?
+    """
     if not rails:
         return None
     records = {node: record for node, record in rails['nodes'].items() if record['gpus']}
     if not records:
         return None
     gpus = sorted({row['gpu'] for record in records.values() for row in record['gpus']})
+    rows = [
+        [next((row for row in record['gpus'] if row['gpu'] == gpu), None) for gpu in gpus]
+        for record in records.values()
+    ]
     return {
         'name': 'GPU rail by node' if rails['mode'] == 'multi_switch' else 'GPU subnet by node (single switch)',
         'group': 'rail_validation',
         'row_label': 'Node',
         'col_label': 'GPU',
-        'unit': 'number = row in the Rails table',
-        'rows': list(records),
+        'unit': f'number = row in the {rail_key_title(rails["mode"])} table; colour = agrees with the other nodes',
+        'rows': [naming.node_label(names, node) for node in records],
         'cols': [f'GPU {gpu}' for gpu in gpus],
-        'values': [
-            [next((row['key_index'] for row in record['gpus'] if row['gpu'] == gpu), None) for gpu in gpus]
-            for record in records.values()
-        ],
+        'values': [[None if cell is None else cell['key_index'] for cell in row] for row in rows],
+        'cell_status': [[_rail_cell_status(cell) for cell in row] for row in rows],
+        'hover': [['' if cell is None else cell['message'] for cell in row] for row in rows],
     }
+
+
+def _rail_cell_status(gpu_row):
+    """Colour one rail cell by whether its GPU agrees with the rest of the cluster."""
+    if gpu_row is None or gpu_row['key_index'] is None:
+        return 'na'
+    return 'fail' if gpu_row['status'] == 'fail' else 'pass'
 
 
 def rail_group(rails):
@@ -216,6 +269,49 @@ def rail_group(rails):
             'items': items,
         }
     return result
+
+
+def wiring_diagram(rails, names=None):
+    """Return the node -> NIC -> switch-port picture the deck otherwise never draws.
+
+    Every field here is already collected for the rail tables; nothing extra
+    is probed. The diagram exists because a table of eight rows per node does
+    not show the shape the suite is named after -- which NIC of which node
+    lands on which port of which switch -- and that shape is what a reader
+    checks a cabling job against.
+    """
+    if not rails or rails['mode'] == 'none':
+        return None
+    switches = {}
+    nodes = []
+    for node, record in rails['nodes'].items():
+        links = []
+        gpu_by_nic = {nic: gpu['gpu'] for gpu in record['gpus'] for nic in gpu['nics']}
+        for nic, wire in sorted(record['wiring'].items()):
+            neighbor = wire.get('neighbor') or {}
+            switch = rail_label(wire['rail']) if wire['rail'] else ''
+            if switch:
+                switches.setdefault(switch, 0)
+                switches[switch] += 1
+            links.append(
+                {
+                    'nic': nic,
+                    'gpu': gpu_by_nic.get(nic),
+                    'netdev': wire.get('netdev', ''),
+                    'ipv4': wire.get('ipv4', ''),
+                    'switch': switch,
+                    'port': port_label(neighbor),
+                }
+            )
+        if links:
+            nodes.append({'node': node, 'label': naming.node_label(names, node), 'links': links})
+    if not nodes:
+        return None
+    return {
+        'mode': rails['mode'],
+        'nodes': nodes,
+        'switches': [{'label': label, 'links': count} for label, count in sorted(switches.items())],
+    }
 
 
 def write_topology_json(doc, path):
@@ -262,11 +358,12 @@ def build_topology_deck(state, cluster_dict):
                 'items': items,
             }
         groups['gpu_nic_pairing'] = {'nodes': group_nodes}
-    tables = {'gpu_nic_pairing': pairing_table(pairing)} if pairing else {}
+    names = naming.resolve(state.get('hostnames'))
+    tables = {'gpu_nic_pairing': pairing_table(pairing, names)} if pairing else {}
     rails = state.get('rails')
     if rails:
         groups['rail_validation'] = {'nodes': rail_group(rails)}
-        tables.update(rail_tables(rails))
+        tables.update(rail_tables(rails, names))
     if state.get('settings'):
         tables['resolved_settings'] = state['settings'].table()
     deck = {
@@ -276,23 +373,29 @@ def build_topology_deck(state, cluster_dict):
             'version_label': 'TransferBench',
             'suite': 'topology_validation',
             'generated_at': '',
+            # Group and grid keys stay the node key the cluster file uses; the
+            # deck renders these instead wherever it shows a node to a reader.
+            'node_labels': names,
         },
         'groups': groups,
         'tables': tables,
     }
-    heatmap = rail_heatmap(rails)
+    heatmap = rail_heatmap(rails, names)
     if heatmap:
         deck['heatmaps'] = [heatmap]
+    diagram = wiring_diagram(rails, names)
+    if diagram:
+        deck.setdefault('_meta', {})['wiring_diagram'] = diagram
     bandwidth = state.get('nic_bandwidth')
     if bandwidth:
         # Recorded into the finished deck rather than assembled here: the
         # matrix carries its own per-node heatmaps and cluster grids, and
         # nic_reporting owns how a pair is graded against the median and what
         # an unmeasured node is told to say.
-        nic_reporting.record_results(deck, **bandwidth)
+        nic_reporting.record_results(deck, names=names, **bandwidth)
     nearness = state.get('proximity')
     if nearness:
-        proximity_reporting.record_results(deck, **nearness)
-        tables['proximity_groups'] = proximity_reporting.group_table(nearness['result'])
-        tables['proximity_summary'] = proximity_reporting.summary_table(nearness['result'])
+        proximity_reporting.record_results(deck, names=names, **nearness)
+        tables['proximity_groups'] = proximity_reporting.group_table(nearness['result'], names)
+        tables['proximity_summary'] = proximity_reporting.summary_table(nearness['result'], names)
     return deck
