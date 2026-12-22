@@ -37,10 +37,15 @@ SETUP_TESTS = {
         'test_build_ib_lat_perf_chart',
         'test_teardown_containers',
     ),
+    'topology_validation': ('test_generate_topology_report',),
 }
 # Tests that read the results another test publishes, so selecting one brings in the other.
 PREREQUISITES = {
     'preflight_checks': {'test_node_smoke_tier2': ('test_node_smoke_tier1',)},
+    'topology_validation': {
+        'test_nic_bandwidth': ('test_rail_validation',),
+        'test_proximity': ('test_rail_validation',),
+    },
 }
 # Training, inference and benchmark suites launch a workload once and check it in later tests,
 # so a partial selection would only skip those checks; they always run whole.

@@ -16,6 +16,7 @@ INSTALLERS = {
     'csp_qual_agfhc': ('install_agfhc',),
     'rvs_cvs': ('install_rvs',),
     'transferbench_cvs': ('install_transferbench',),
+    'topology_validation': ('install_transferbench',),
     'rccl_perf': ('install_ompi', 'install_rccl_tests'),
     'rccl_pairwise': ('install_ompi', 'install_rccl_tests'),
     'rccl_regression': ('install_ompi', 'install_rccl_tests'),
