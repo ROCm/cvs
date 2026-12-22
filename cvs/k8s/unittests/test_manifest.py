@@ -74,6 +74,12 @@ class TestManifest(unittest.TestCase):
                 volumes = {v["name"]: v for v in _pod(_build(_spec(workspace=text)))["volumes"]}
                 self.assertEqual(volumes["workspace"], dict(name="workspace", **source))
 
+    def test_data_volume_mounts_with_subpath_and_readonly(self):
+        pod = _pod(_build(_spec(data="pvc=models,subpath=llama,readonly")))
+        self.assertIn({"name": "data", "persistentVolumeClaim": {"claimName": "models"}}, pod["volumes"])
+        mount = {"name": "data", "mountPath": "/cvs/data", "subPath": "llama", "readOnly": True}
+        self.assertIn(mount, pod["containers"][0]["volumeMounts"])
+
     def test_optional_fields_left_out(self):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
         for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
