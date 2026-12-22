@@ -24,6 +24,7 @@ class TestMain(unittest.TestCase):
             "consolidate-report",
             "copy-config",
             "generate",
+            "k8s-job",
             "list",
             "run",
             "scp",

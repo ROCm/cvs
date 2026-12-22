@@ -5,8 +5,11 @@ from cvs.k8s.spec import (
     RunSpec,
     SpecError,
     Workspace,
+    image_tag,
     parse_duration,
+    parse_node_selector,
     parse_port,
+    parse_toleration,
     parse_workspace,
 )
 
@@ -57,6 +60,39 @@ class TestWorkspace(unittest.TestCase):
         for text, regex in cases:
             with self.subTest(text=text), self.assertRaisesRegex(SpecError, regex):
                 parse_workspace(text)
+
+
+class TestSelectorsAndTolerations(unittest.TestCase):
+    def test_node_selector(self):
+        self.assertEqual(parse_node_selector(["a=b", "c="]), {"a": "b", "c": ""})
+        self.assertEqual(parse_node_selector(None), {})
+        with self.assertRaisesRegex(SpecError, "key=value"):
+            parse_node_selector(["novalue"])
+
+    def test_toleration_with_value(self):
+        self.assertEqual(
+            parse_toleration("amd.com/gpu=present:NoSchedule"),
+            {"key": "amd.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"},
+        )
+
+    def test_toleration_any_value(self):
+        self.assertEqual(
+            parse_toleration("dedicated:NoExecute"), {"key": "dedicated", "operator": "Exists", "effect": "NoExecute"}
+        )
+
+    def test_toleration_rejects_bad_effect_or_key(self):
+        for value in ("a=b", "a=b:Never", ":NoSchedule", "=b:NoSchedule"):
+            with self.subTest(value=value), self.assertRaises(SpecError):
+                parse_toleration(value)
+
+
+class TestImageTag(unittest.TestCase):
+    def test_tag_digest_and_registry_port(self):
+        self.assertEqual(image_tag("registry.example.com/cvs:0.4.0"), "0.4.0")
+        self.assertEqual(image_tag("registry.example.com:5000/cvs:0.4.0"), "0.4.0")
+        self.assertIsNone(image_tag("registry.example.com:5000/cvs"))
+        self.assertIsNone(image_tag("cvs@sha256:abc"))
+        self.assertEqual(image_tag("cvs:0.4.0@sha256:abc"), "0.4.0")
 
 
 class TestPort(unittest.TestCase):
