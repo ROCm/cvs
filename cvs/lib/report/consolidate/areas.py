@@ -20,7 +20,7 @@ _ARC_TESTS = ("anc", "diag", "disruptive", "disruptive_flows", "examples", "flow
 SUITE_IDS_BY_AREA = {
     "Inference": ("atom", "sglang", "vllm", "xdit"),
     "Training": ("aorta", "jaxmaxtext", "megatron", "torchtitan"),
-    "Communication": ("rccl", "ib_perf_bw_test", "mori_benchmark_test", "topology_validation"),
+    "Communication": ("rccl", "ib_perf_bw_test", "mori_benchmark_test"),
     "Health": (
         "agfhc_cvs",
         "csp_qual_agfhc",
