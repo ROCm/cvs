@@ -15,6 +15,7 @@ from cvs.k8s.naming import RUN_LABEL
 
 CLI_VERSION_ANNOTATION = "cvs.amd.com/cli-version"
 CONFIG_KEY = "config.json"
+HOSTNAME_LABEL = "kubernetes.io/hostname"
 CONFIG_DIR = "/etc/cvs"
 SCRATCH_DIR = "/var/lib/cvs"
 GPU_RESOURCE = "amd.com/gpu"
@@ -24,6 +25,10 @@ STARTUP_PERIOD_SECONDS = 3
 READINESS_PERIOD_SECONDS = 30
 READINESS_FAILURE_THRESHOLD = 10
 TERMINATION_GRACE_SECONDS = 60
+
+
+class ManifestError(ValueError):
+    """A run that generate cannot write a manifest for."""
 
 
 def _metadata(name, spec, names, cli_version):
@@ -114,6 +119,21 @@ def _shared_volume(name, volume):
     return dict(name=name, **source)
 
 
+def _affinity(spec, names):
+    """One pod per node; a --nodelist run also pins the pods to the listed nodes, on top of --node-selector."""
+    affinity = {
+        "podAntiAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": [
+                {"topologyKey": HOSTNAME_LABEL, "labelSelector": {"matchLabels": names.labels()}}
+            ]
+        }
+    }
+    if spec.nodelist:
+        term = {"matchExpressions": [{"key": HOSTNAME_LABEL, "operator": "In", "values": list(spec.nodelist)}]}
+        affinity["nodeAffinity"] = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [term]}}
+    return affinity
+
+
 def _pod_spec(spec, names, facts):
     pod = {
         "subdomain": names.service,
@@ -121,13 +141,7 @@ def _pod_spec(spec, names, facts):
         "automountServiceAccountToken": False,
         "enableServiceLinks": False,
         "terminationGracePeriodSeconds": TERMINATION_GRACE_SECONDS,
-        "affinity": {
-            "podAntiAffinity": {
-                "requiredDuringSchedulingIgnoredDuringExecution": [
-                    {"topologyKey": "kubernetes.io/hostname", "labelSelector": {"matchLabels": names.labels()}}
-                ]
-            }
-        },
+        "affinity": _affinity(spec, names),
         "containers": [_cvs_container(spec, names, facts)],
         "volumes": [{"name": "config", "configMap": {"name": names.config_map}}]
         + [_shared_volume(name, volume) for name, volume in _shared_volumes(spec)]
@@ -166,6 +180,11 @@ def _job(spec, names, facts, cli_version):
 
 def build_manifest(spec, facts, names, cli_version):
     """The run's objects in apply order (ConfigMap, Service, Job); it never reads the cluster."""
+    if not spec.suite.gpus and not spec.nodelist and not spec.node_selector:
+        raise ManifestError(
+            f"suite {spec.suite.name!r} requests no GPUs, so with --nodes its pods could land on any node; "
+            "add --node-selector for the GPU nodes, or use --nodelist"
+        )
     config_map = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
