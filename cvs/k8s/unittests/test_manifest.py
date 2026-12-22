@@ -93,6 +93,11 @@ class TestManifest(unittest.TestCase):
             _build(_spec(suite=host_only, node_selector=None))
         _build(_spec(suite=host_only, node_selector=None, nodes=None, nodelist="n1,n2"))
 
+    def test_host_paths_none_mounts_no_host_path(self):
+        pod = _pod(_build(_spec(host_paths="none")))
+        self.assertFalse([v for v in pod["volumes"] if v["name"].startswith("host-")])
+        self.assertTrue(pod["containers"][0]["securityContext"]["privileged"])
+
     def test_optional_fields_left_out(self):
         pod = _pod(_build(_spec(node_selector=None, tolerations=None, image_pull_secret=None)))
         for key in ("nodeSelector", "tolerations", "imagePullSecrets"):
