@@ -205,7 +205,9 @@ def convert_phdl_json_to_dict(dict_json):
       - Iterates over each node key in dict_json.
       - Drops lines that start with 'WARNING:', such as the deprecation notice rocm-smi prints
         since ROCm 10.1, then parses the rest using json_to_dict.
-      - On parse error, prints/logs a failure message, calls fail_test, and assigns {} for that node.
+      - On parse error, reports the decoder's own reason against the node, calls fail_test,
+        and assigns {} for that node. Output that is not one JSON document is never
+        read in part: a tool printing two of them is a fault to report, not to work around.
 
     Assumptions:
       - json_to_dict is available in scope and raises an Exception on invalid JSON.
@@ -221,9 +223,12 @@ def convert_phdl_json_to_dict(dict_json):
             # Parse the JSON content for this node
             lines = dict_json[node].split('\n')
             out_dict[node] = json_to_dict('\n'.join(line for line in lines if not line.lstrip().startswith('WARNING:')))
-        except Exception:
-            log.error(f'ERROR converting Json output to dict for node {node}')
-            fail_test(f'ERROR converting Json output to dict for node {node}')
+        except Exception as exc:
+            # The decoder's own reason is the whole diagnosis: a tool that printed two
+            # JSON documents reads as 'Extra data', a missing one as 'Expecting value'.
+            message = f'Could not read JSON output from node {node}: {exc}'
+            log.error(message)
+            fail_test(message)
             out_dict[node] = {}
     return out_dict
 

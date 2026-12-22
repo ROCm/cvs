@@ -566,7 +566,10 @@ def test_check_gpu_pcie_speed_width(orch, config_dict, host_res_dict, cluster_di
         out_dict = get_gpu_pcie_bus_dict(orch.all, use_sudo=False)
         card_list = host_configs_rundeck.pcie_card_list(out_dict)
         if not card_list:
-            message = 'No GPU PCIe bus ids reported by any node (rocm-smi/amd-smi missing or returned no GPUs)'
+            message = (
+                'No GPU PCIe bus ids reported by any node '
+                '(rocm-smi/amd-smi missing, returned no GPUs, or its output could not be read)'
+            )
             fail_test(message)
             records = host_configs_rundeck.config_error_records(orch.hosts, 'gpu_pcie_bus', message)
         for card_no in card_list:
