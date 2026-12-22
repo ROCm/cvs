@@ -297,13 +297,13 @@ class TestBlockedCells(unittest.TestCase):
         self.assertEqual(heat['cell_status'][0][1], '')
 
     def test_node_names_reach_both_cluster_grids(self):
-        names = {'n1': 'Cairo'}
-        self.assertIn('Cairo:nic0', nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0, names)['rows'])
-        self.assertIn('Cairo', nic_reporting.node_rollup(self.matrix, 100.0, 90.0, names)['rows'])
+        names = {'n1': 'node-a'}
+        self.assertIn('node-a:nic0', nic_reporting.cluster_heatmap(self.matrix, 100.0, 90.0, names)['rows'])
+        self.assertIn('node-a', nic_reporting.node_rollup(self.matrix, 100.0, 90.0, names)['rows'])
 
     def test_a_per_node_heatmap_labels_its_peer_columns_by_name(self):
-        heat = nic_reporting.node_heatmap('n1', self.matrix, 100.0, 90.0, {'n2': 'Miami'})
-        self.assertIn('Miami:nic0', heat['cols'])
+        heat = nic_reporting.node_heatmap('n1', self.matrix, 100.0, 90.0, {'n2': 'node-b'})
+        self.assertIn('node-b:nic0', heat['cols'])
 
     def test_a_misshapen_verdict_grid_is_refused_rather_than_drawn_askew(self):
         with self.assertRaises(ValueError) as caught:

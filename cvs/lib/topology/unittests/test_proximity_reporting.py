@@ -189,6 +189,6 @@ class TestGridSuppression(unittest.TestCase):
             {proximity.pair_key(('n1', 'a'), ('n2', 'a')): 2.1},
             {('n1', 'a'): ('leaf-0', 'aa'), ('n2', 'a'): ('leaf-0', 'aa')},
         )
-        names = {'n1': 'Cairo'}
-        self.assertIn('Cairo', proximity_reporting.node_grid(result, names)['rows'])
-        self.assertIn('Cairo', proximity_reporting.group_table(result, names)['rows'][0][2])
+        names = {'n1': 'node-a'}
+        self.assertIn('node-a', proximity_reporting.node_grid(result, names)['rows'])
+        self.assertIn('node-a', proximity_reporting.group_table(result, names)['rows'][0][2])

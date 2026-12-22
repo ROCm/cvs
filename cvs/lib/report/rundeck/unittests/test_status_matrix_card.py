@@ -678,25 +678,25 @@ class TestNodeDisplayNames(unittest.TestCase):
 
     def _matrix(self, display):
         dataset = {
-            "nodes": ["192.168.1.218"],
+            "nodes": ["10.0.0.1"],
             "groups": ["rail_validation"],
-            "grid": {"192.168.1.218": {"rail_validation": {"status": "pass", "items_summary": "ok"}}},
+            "grid": {"10.0.0.1": {"rail_validation": {"status": "pass", "items_summary": "ok"}}},
             "node_display": display,
         }
         return DeckCardRenderer.render_status_matrix({}, {}, dataset)
 
     def test_a_resolved_name_replaces_the_address_on_the_row(self):
-        html = self._matrix({"192.168.1.218": "Cairo"})
-        self.assertIn("Cairo", html)
+        html = self._matrix({"10.0.0.1": "node-a"})
+        self.assertIn("node-a", html)
 
     def test_the_address_stays_as_the_row_tooltip(self):
         # The cluster file and the hostfile are keyed on it, so a reader
         # matching the deck against either still needs to see it.
-        self.assertIn("title='192.168.1.218'", self._matrix({"192.168.1.218": "Cairo"}))
+        self.assertIn("title='10.0.0.1'", self._matrix({"10.0.0.1": "node-a"}))
 
     def test_no_name_leaves_the_address_showing_and_adds_no_tooltip(self):
         html = self._matrix({})
-        self.assertIn("192.168.1.218", html)
+        self.assertIn("10.0.0.1", html)
         self.assertNotIn("title=", html)
 
 

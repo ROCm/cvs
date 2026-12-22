@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from cvs.lib.topology import pairing, rails, report, settings
+from cvs.lib.topology.unittests.fixtures import SINGLE_SWITCH_NAME
 from cvs.lib.topology.unittests.test_rails import rail_inventory, rail_links
 from cvs.lib.topology.unittests.test_pairing import inventory
 
@@ -106,7 +107,7 @@ class TestRailCards(unittest.TestCase):
         # The defect: the card headed "Rails" rendered the per-GPU key, which
         # on one switch is a list of subnets, so no card ever named a switch.
         tables = report.rail_tables(self.single)
-        self.assertEqual(tables['switches']['rows'][0][1], 'Celestica-DS5000')
+        self.assertEqual(tables['switches']['rows'][0][1], SINGLE_SWITCH_NAME)
         self.assertEqual(tables['switches']['rows'][0][3], 8)
 
     def test_the_key_column_says_what_it_is_keyed_on(self):
@@ -131,9 +132,9 @@ class TestRailCards(unittest.TestCase):
             self.assertEqual(len(row), width)
 
     def test_node_names_replace_addresses_across_every_rail_table(self):
-        names = {'nodeA': 'Cairo'}
+        names = {'nodeA': 'node-a'}
         tables = report.rail_tables(self.single, names)
-        self.assertEqual(tables['rail_map']['rows'][0][0], 'Cairo')
+        self.assertEqual(tables['rail_map']['rows'][0][0], 'node-a')
 
 
 class TestPortLabel(unittest.TestCase):
@@ -188,7 +189,7 @@ class TestRailHeatmapColouring(unittest.TestCase):
 
     def test_node_names_reach_the_heatmap_rows(self):
         result = rails.evaluate_rails(rail_inventory(['nodeA', 'nodeB']), rail_links(['nodeA', 'nodeB']))
-        self.assertIn('Cairo', report.rail_heatmap(result, {'nodeA': 'Cairo'})['rows'])
+        self.assertIn('node-a', report.rail_heatmap(result, {'nodeA': 'node-a'})['rows'])
 
 
 class TestWiringDiagramData(unittest.TestCase):
@@ -223,16 +224,16 @@ class TestDeckNodeLabels(unittest.TestCase):
     def test_resolved_hostnames_reach_the_deck_meta(self):
         inv = rail_inventory(['nodeA', 'nodeB'])
         result = rails.evaluate_rails(inv, rail_links(['nodeA', 'nodeB']))
-        state = {'inventory': inv, 'rails': result, 'hostnames': {'nodeA': 'Cairo', 'nodeB': 'Miami'}}
+        state = {'inventory': inv, 'rails': result, 'hostnames': {'nodeA': 'node-a', 'nodeB': 'node-b'}}
         deck = report.build_topology_deck(state, {})
-        self.assertEqual(deck['_meta']['node_labels'], {'nodeA': 'Cairo', 'nodeB': 'Miami'})
+        self.assertEqual(deck['_meta']['node_labels'], {'nodeA': 'node-a', 'nodeB': 'node-b'})
 
     def test_the_group_keys_stay_the_node_keys_the_cluster_file_uses(self):
         # The label is for the reader; the key is what every group, table and
         # grid joins on, so renaming it would break the join.
         inv = rail_inventory(['nodeA'])
         result = rails.evaluate_rails(inv, rail_links(['nodeA']))
-        deck = report.build_topology_deck({'inventory': inv, 'rails': result, 'hostnames': {'nodeA': 'Cairo'}}, {})
+        deck = report.build_topology_deck({'inventory': inv, 'rails': result, 'hostnames': {'nodeA': 'node-a'}}, {})
         self.assertIn('nodeA', deck['groups']['rail_validation']['nodes'])
 
     def test_no_hostnames_collected_leaves_the_deck_unlabelled(self):

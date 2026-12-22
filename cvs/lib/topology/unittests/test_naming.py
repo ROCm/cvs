@@ -14,7 +14,7 @@ class TestProbe(unittest.TestCase):
         self.assertIn('hostname', cmd)
 
     def test_a_reachable_node_reports_its_name(self):
-        self.assertEqual(naming.parse_probe_output('SSH_OK Cairo'), (True, 'Cairo'))
+        self.assertEqual(naming.parse_probe_output('SSH_OK node-a'), (True, 'node-a'))
 
     def test_a_reachable_node_with_no_name_is_still_reachable(self):
         # ``hostname -s`` can come back empty; that costs the label, not the
@@ -31,14 +31,14 @@ class TestProbe(unittest.TestCase):
         self.assertEqual(naming.parse_probe_output('note: SSH_OK means reachable'), (False, ''))
 
     def test_a_banner_before_the_answer_does_not_hide_it(self):
-        self.assertEqual(naming.parse_probe_output('Welcome\nSSH_OK Miami'), (True, 'Miami'))
+        self.assertEqual(naming.parse_probe_output('Welcome\nSSH_OK node-b'), (True, 'node-b'))
 
 
 class TestResolve(unittest.TestCase):
     def test_names_map_to_their_nodes(self):
         self.assertEqual(
-            naming.resolve({'192.168.1.218': 'Cairo', '192.168.1.215': 'Miami'}),
-            {'192.168.1.218': 'Cairo', '192.168.1.215': 'Miami'},
+            naming.resolve({'10.0.0.1': 'node-a', '10.0.0.2': 'node-b'}),
+            {'10.0.0.1': 'node-a', '10.0.0.2': 'node-b'},
         )
 
     def test_a_name_two_nodes_share_is_refused(self):
@@ -49,7 +49,7 @@ class TestResolve(unittest.TestCase):
         self.assertEqual(naming.resolve({'10.0.0.1': '', '10.0.0.2': '  '}), {})
 
     def test_one_unnamed_node_does_not_cost_the_others_their_names(self):
-        self.assertEqual(naming.resolve({'10.0.0.1': 'Cairo', '10.0.0.2': ''}), {'10.0.0.1': 'Cairo'})
+        self.assertEqual(naming.resolve({'10.0.0.1': 'node-a', '10.0.0.2': ''}), {'10.0.0.1': 'node-a'})
 
     def test_nothing_collected_resolves_to_nothing(self):
         self.assertEqual(naming.resolve(None), {})
@@ -58,16 +58,16 @@ class TestResolve(unittest.TestCase):
 
 class TestLabels(unittest.TestCase):
     def test_a_known_node_shows_its_name(self):
-        self.assertEqual(naming.node_label({'10.0.0.1': 'Cairo'}, '10.0.0.1'), 'Cairo')
+        self.assertEqual(naming.node_label({'10.0.0.1': 'node-a'}, '10.0.0.1'), 'node-a')
 
     def test_an_unknown_node_shows_its_key(self):
-        self.assertEqual(naming.node_label({'10.0.0.1': 'Cairo'}, '10.0.0.2'), '10.0.0.2')
+        self.assertEqual(naming.node_label({'10.0.0.1': 'node-a'}, '10.0.0.2'), '10.0.0.2')
 
     def test_no_map_at_all_shows_the_key(self):
         self.assertEqual(naming.node_label(None, '10.0.0.1'), '10.0.0.1')
 
     def test_a_nic_label_uses_the_node_name(self):
-        self.assertEqual(naming.nic_label({'10.0.0.1': 'Cairo'}, '10.0.0.1', 'ionic_0'), 'Cairo:ionic_0')
+        self.assertEqual(naming.nic_label({'10.0.0.1': 'node-a'}, '10.0.0.1', 'ionic_0'), 'node-a:ionic_0')
 
     def test_a_nic_label_falls_back_to_the_address(self):
         self.assertEqual(naming.nic_label({}, '10.0.0.1', 'ionic_0'), '10.0.0.1:ionic_0')
