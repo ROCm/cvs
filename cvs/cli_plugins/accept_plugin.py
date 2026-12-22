@@ -26,8 +26,23 @@ class AcceptPlugin(SubcommandPlugin):
         )
         parser.add_argument(
             "--manifest",
-            required=True,
-            help="Acceptance manifest: a copy of a shipped one (cvs config list acceptance_manifest) or your own",
+            help="Acceptance manifest: a copy of a shipped one (cvs config list acceptance_manifest) or your own "
+            "(required unless --resume is given)",
+        )
+        parser.add_argument(
+            "--resume",
+            help="Existing attempt folder (accept-<timestamp>) to resume: reruns non-passing requirements into "
+            "reruns/rerun-NN and compiles results into its acceptance_compliance_summary.json",
+        )
+        parser.add_argument(
+            "--requirements",
+            help="Comma-separated requirement IDs to rerun (only with --resume; default: all failed, skipped, "
+            "or not_run enabled requirements)",
+        )
+        parser.add_argument(
+            "--nodes",
+            help="Comma-separated repaired node names from the cluster file to retest (only with --resume; "
+            "node-level suites only)",
         )
         parser.add_argument(
             "--cluster_file",

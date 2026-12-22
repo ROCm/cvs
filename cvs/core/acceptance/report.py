@@ -48,18 +48,19 @@ def runs_without_deck(attempt, execution):
     return missing
 
 
-def build_report(attempt):
-    """Run cvs consolidate-report on the attempt folder into ``report/``; return its folder and exit code.
+def build_report(attempt, log_dirs=None):
+    """Run cvs consolidate-report on ``log_dirs`` (or ``attempt.path``) into ``report/``; return folder and exit code.
 
     The report opens with the attempt's acceptance summary, which is written before this runs.
     """
-    folder = os.path.join(attempt.path, REPORT_DIR)
+    folder = os.path.join(getattr(attempt, 'root', attempt.path), REPORT_DIR)
     os.makedirs(folder, exist_ok=True)
+    source = ','.join(log_dirs) if log_dirs else attempt.path
     print(f'Building the consolidated report in {folder}', flush=True)
     return folder, run_cvs(
         'consolidate-report',
         '--log-dir',
-        attempt.path,
+        source,
         '--output',
         folder,
         '--acceptance_summary',

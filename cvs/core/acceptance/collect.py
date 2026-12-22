@@ -64,8 +64,7 @@ def collect_command(run, attempt, cluster_file):
         attempt.collect_workspace(run.name),
         '--collect-only',
         '-q',
-        '-p',
-        'no:cacheprovider',
+        '-pno:cacheprovider',
         '--no-html',
         '--no-log-file',
     ]
