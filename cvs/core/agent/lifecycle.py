@@ -8,39 +8,65 @@ All code contained here is Property of Advanced Micro Devices, Inc.
 import atexit
 import asyncio
 import concurrent.futures
+import errno
 import json
 import logging
+import math
 import os
+import random
+import re
 import secrets
 import signal
 import socket
 import tempfile
 import threading
 import time
+from collections import namedtuple
+from pathlib import Path
 
 import httpx
 import pytest
 import uvicorn
 
 from cvs.core.scheduler import get_backend, scheduler_hosts, scheduler_rank
+from cvs.core.schedulers.kubernetes import KubernetesBackend
 
 from . import messages
 from .http_agent import create_app, stop_processes
+from .http_client import ParallelHTTPClient
 
 AGENT_PORT_ENV = "CVS_AGENT_PORT"
+NODE_WAIT_ENV = "CVS_NODE_WAIT"
+DEFAULT_NODE_WAIT = "30m"
+MAX_BACKOFF_SECONDS = 10
+# The manifest's startup probe counts the node wait from container start. A worker gives up this much sooner,
+# more than one backoff step plus its own start-up, so it exits with its error before the kubelet kills it.
+PROBE_MARGIN_SECONDS = 30
+POD_IP_ENV = "CVS_K8S_POD_IP"
+RESOLV_CONF_PATH = Path("/etc/resolv.conf")
+TERMINATION_MESSAGE_PATH = Path("/dev/termination-log")
 RANK0_HOST_FILENAME = "rank0.host"
 RANK0_PORT_FILENAME = "rank0.port"
 RANK0_ALIVE_FILENAME = "rank0.alive"
 RANK0_HEARTBEAT_INTERVAL_FILENAME = "rank0.heartbeat_interval"
 RANK0_DONE_FILENAME = "rank0.done"
 STOP_MARKER_FILENAME = "rank{rank}.stopped"
+FAILED_MARKER_FILENAME = "rank{rank}.failed"
+PORT_HELD_REASON = "held by another process"
 INTERRUPTED_MESSAGE = "Interrupted by SIGTERM"
 STARTUP_TIMEOUT_SECONDS = 30
 BOOTSTRAP_TIMEOUT_SECONDS = 60
 REGISTRATION_TIMEOUT_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 10
 POLL_INTERVAL_SECONDS = 1
+# The duration grammar the Kubernetes Job manifest writes into CVS_NODE_WAIT.
+_DURATION_RE = re.compile(r"^(\d+)([smhd])$")
+_DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 logger = logging.getLogger(__name__)
+
+# file_wait: seconds a worker waits for rank 0's files; name_wait: seconds rank 0 waits for worker names
+# (None: no limit); kubernetes: rank 0 resolves names, checks peers and watches worker markers.
+StartupWaits = namedtuple("StartupWaits", ["file_wait", "name_wait", "max_backoff", "kubernetes", "label"])
 
 
 class SigtermInterrupt(KeyboardInterrupt):
@@ -64,6 +90,80 @@ def _agent_port():
     return port
 
 
+def _node_wait():
+    """CVS_NODE_WAIT as (seconds or None for no limit, its text); unset or blank means 30m."""
+    raw = os.environ.get(NODE_WAIT_ENV, "")
+    text = raw.strip() or DEFAULT_NODE_WAIT
+    if text == "0":
+        return None, text
+    match = _DURATION_RE.match(text)
+    if not match:
+        raise RuntimeError(
+            f"{NODE_WAIT_ENV} must be a number with a unit s, m, h or d (such as 30m), or 0, got {raw!r}"
+        )
+    return int(match.group(1)) * _DURATION_UNITS[match.group(2)] or None, text
+
+
+def _startup_waits():
+    """How long startup waits on this scheduler: Kubernetes pods start minutes apart, other schedulers together."""
+    if get_backend().name != KubernetesBackend.name:
+        return StartupWaits(
+            BOOTSTRAP_TIMEOUT_SECONDS, None, POLL_INTERVAL_SECONDS, False, f"{BOOTSTRAP_TIMEOUT_SECONDS}s"
+        )
+    seconds, text = _node_wait()
+    file_wait = None if seconds is None else max(seconds - PROBE_MARGIN_SECONDS, seconds / 2)
+    return StartupWaits(file_wait, seconds, MAX_BACKOFF_SECONDS, True, f"{NODE_WAIT_ENV}={text}")
+
+
+def _backoff_delays(cap):
+    """Poll delays doubling from POLL_INTERVAL_SECONDS to cap, each jittered down to the base so pods spread out."""
+    bound = POLL_INTERVAL_SECONDS
+    while True:
+        yield bound if bound <= POLL_INTERVAL_SECONDS else random.uniform(POLL_INTERVAL_SECONDS, bound)  # nosec B311
+        bound = min(cap, bound * 2)
+
+
+def _deadline(seconds):
+    return math.inf if seconds is None else time.monotonic() + seconds
+
+
+def _dns_search_domain():
+    """The first search domain in resolv.conf, which Kubernetes writes as <namespace>.svc.<cluster domain>."""
+    try:
+        lines = RESOLV_CONF_PATH.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        fields = line.split()
+        if len(fields) > 1 and fields[0] == "search":
+            return fields[1]
+    return None
+
+
+def _fqdn(host, domain):
+    """host under domain with a trailing dot, so the resolver tries no other search domain; host if no domain."""
+    return f"{host}.{domain}." if domain else host
+
+
+def write_termination_message(message):
+    """Write why this pod failed where Kubernetes reads it; skipped where the kubelet mounted no such file."""
+    if not TERMINATION_MESSAGE_PATH.exists():
+        return
+    try:
+        TERMINATION_MESSAGE_PATH.write_text(message, encoding="utf-8")
+    except OSError as e:
+        logger.warning("could not write the termination message to %s: %s", TERMINATION_MESSAGE_PATH, e)
+
+
+def _held_by_another_process(response, run_id):
+    """True unless a /v1/health answer is this run's agent: a JSON object carrying this run's ID."""
+    try:
+        body = response.json()
+    except ValueError:
+        return True
+    return not isinstance(body, dict) or body.get("run_id") != run_id
+
+
 def _write_file(path, value, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_path = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -84,6 +184,16 @@ def _write_file(path, value, mode=0o644):
 
 def _read_file(path):
     return path.read_text(encoding="utf-8").strip()
+
+
+def _ask_agents(call, urls, token):
+    """Run ParallelHTTPClient's health or shutdown on these agents; return host -> whether it answered."""
+
+    async def ask():
+        async with ParallelHTTPClient(urls, token) as client:
+            return await getattr(client, call)()
+
+    return asyncio.run(ask())
 
 
 class ClusterFile:
@@ -250,6 +360,10 @@ class HttpAgentServer:
         """Return the current rank → hostname/port map, even if incomplete."""
         return self._app.state.registry.snapshot()
 
+    def failed_registrations(self):
+        """Return the ranks whose agent reported it could not start (rank 0's in-process registry)."""
+        return self._app.state.registry.failures()
+
     def stop(self):
         """Stop every process the agent still runs, then ask uvicorn to exit and join its thread."""
         try:
@@ -268,6 +382,12 @@ class HttpAgentServer:
                 self._socket.close()
 
 
+def _failure_message(failure):
+    if failure.reason == PORT_HELD_REASON:
+        return f"port {failure.port} on node {failure.hostname} is {PORT_HELD_REASON}"
+    return f"agent on node {failure.hostname} could not start on port {failure.port}: {failure.reason}"
+
+
 class Rank0Runner:
     """Rank 0: HTTP agent, rendezvous files, heartbeat, and cluster_agents.json."""
 
@@ -279,6 +399,7 @@ class Rank0Runner:
         self._hosts = hosts
         self._world_size = len(hosts)
         self._cluster_input = cluster or {}
+        self._waits = _startup_waits()
         self._http_agent = None
         self._heartbeat = None
         self._stopped = False
@@ -288,45 +409,146 @@ class Rank0Runner:
         agent_dir = self._layout.agent_dir
         self.clear()
         self.create_auth_token()
-        self._http_agent = HttpAgentServer(
-            agent_dir, 0, self._world_size, host=self._host, run_id=self._layout.run_id, port=self._port
-        )
         try:
+            self._http_agent = HttpAgentServer(
+                agent_dir, 0, self._world_size, host=self._host, run_id=self._layout.run_id, port=self._port
+            )
             self._http_agent.start()
             port = self._http_agent.wait_until_ready(STARTUP_TIMEOUT_SECONDS)
-            self.publish(self._http_agent.host, port, HEARTBEAT_INTERVAL_SECONDS)
+            self.publish(self._rendezvous_host(), port, HEARTBEAT_INTERVAL_SECONDS)
             self._heartbeat = Heartbeat(agent_dir, HEARTBEAT_INTERVAL_SECONDS)
             self._heartbeat.start()
             atexit.register(self.stop)
         except Exception:
             self._mark_done()
-            self._http_agent.stop()
+            if self._http_agent is not None:
+                self._http_agent.stop()
             raise
 
+    def _rendezvous_host(self):
+        """The address workers reach rank 0 at: on Kubernetes its pod IP, since its pod name resolves only once ready."""
+        if self._waits.kubernetes and os.environ.get(POD_IP_ENV):
+            return os.environ[POD_IP_ENV]
+        return self._http_agent.host
+
     def wait(self):
-        """Wait for worker registrations and write cluster_agents.json; return its path."""
+        """Wait for worker names (Kubernetes), then registrations, and write cluster_agents.json; return its path.
+
+        The registration timeout starts only once every worker name resolves.
+        """
+        if self._waits.kubernetes:
+            self._wait_for_names()
         try:
             registered = self._http_agent.wait_for_registrations(REGISTRATION_TIMEOUT_SECONDS)
         except (TimeoutError, asyncio.TimeoutError):
             registered = self._http_agent.registered_agents()
+        self._raise_on_failed_registration()
+        if self._waits.kubernetes:
+            self._check_peers(registered)
         cluster_file = ClusterFile(self._hosts, self._layout, self._cluster_input)
         return cluster_file.create(registered)
+
+    def _wait_for_names(self):
+        """Resolve every worker's pod name, within the node wait; a pod's name resolves once it is ready.
+
+        A worker that ended first, and so will never be ready, ends the wait with its reason.
+        """
+        domain = _dns_search_domain()
+        pending = {rank: _fqdn(host, domain) for rank, host in enumerate(self._hosts) if rank}
+        deadline = _deadline(self._waits.name_wait)
+        delays = _backoff_delays(self._waits.max_backoff)
+        while True:
+            for rank, name in list(pending.items()):
+                try:
+                    socket.getaddrinfo(name, None)
+                except OSError:
+                    continue
+                del pending[rank]
+            self._raise_on_failed_registration()
+            self._raise_on_ended_workers(pending)
+            if not pending:
+                return
+            if time.monotonic() >= deadline:
+                hosts = sorted(self._hosts[rank] for rank in pending)
+                raise TimeoutError(f"worker pods did not resolve within {self._waits.label}: {hosts}")
+            time.sleep(next(delays))
+
+    def _raise_on_ended_workers(self, ranks):
+        """End the run if any of these ranks left a failed or stopped marker."""
+        agent_dir = self._layout.agent_dir
+        for rank in sorted(ranks):
+            host = self._hosts[rank]
+            try:
+                reason = _read_file(agent_dir / FAILED_MARKER_FILENAME.format(rank=rank))
+            except OSError:
+                reason = None
+            if reason is not None:
+                raise RuntimeError(f"agent on node {host} could not start: {reason}")
+            if (agent_dir / STOP_MARKER_FILENAME.format(rank=rank)).exists():
+                raise RuntimeError(f"node {host} was stopped before its agent started")
+
+    def _raise_on_failed_registration(self):
+        """End the run if any worker reported that its agent could not start."""
+        failures = sorted(self._http_agent.failed_registrations().items())
+        if failures:
+            raise RuntimeError("; ".join(_failure_message(failure) for _rank, failure in failures))
+
+    def _check_peers(self, registered):
+        """Ask each worker's agent for this run's ID: a 401 or another ID means another process holds its port."""
+        token = _read_file(self._layout.agent_dir / messages.AUTH_TOKEN_FILENAME)
+        headers = {messages.AUTH_HEADER: f"{messages.AUTH_SCHEME} {token}"}
+        with httpx.Client(headers=headers, timeout=STARTUP_TIMEOUT_SECONDS) as client:
+            for rank, agent in sorted(registered.items()):
+                if rank == 0:
+                    continue
+                try:
+                    response = client.get(f"http://{agent.hostname}:{agent.port}{messages.HEALTH_PATH}")
+                except httpx.HTTPError as e:
+                    raise RuntimeError(f"agent on node {agent.hostname} port {agent.port} did not answer: {e}") from e
+                if _held_by_another_process(response, self._layout.run_id):
+                    raise RuntimeError(f"port {agent.port} on node {agent.hostname} is held by another process")
 
     @property
     def stopping(self):
         """True once stop() has begun."""
         return self._stopped
 
-    def stop(self):
-        """Stop the heartbeat, write rank0.done, and stop the HTTP server."""
+    def stop(self, ask_workers=True):
+        """Ask the workers to stop (unless ask_workers is False), write rank0.done, then stop the heartbeat and HTTP.
+
+        rank0.done comes before the heartbeat stops, so a worker that finds the heartbeat stale
+        and cannot reach rank 0 already finds rank0.done when it lists the folder.
+        """
         if self._stopped:
             return
         self._stopped = True
-        if self._heartbeat is not None:
-            self._heartbeat.stop()
-        self._mark_done()
-        if self._http_agent is not None:
-            self._http_agent.stop()
+        try:
+            if ask_workers:
+                self._shutdown_workers()
+        finally:
+            self._mark_done()
+            if self._heartbeat is not None:
+                self._heartbeat.stop()
+            if self._http_agent is not None:
+                self._http_agent.stop()
+
+    def _shutdown_workers(self):
+        """Post /v1/shutdown to every registered worker, best effort: a worker that misses it ends on rank0.done."""
+        if self._http_agent is None:
+            return
+        urls = {
+            agent.hostname: f"http://{agent.hostname}:{agent.port}"
+            for rank, agent in self._http_agent.registered_agents().items()
+            if rank
+        }
+        try:
+            token = _read_file(self._layout.agent_dir / messages.AUTH_TOKEN_FILENAME)
+        except OSError as e:
+            logger.warning("could not ask the workers to stop: %s", e)
+            return
+        missed = sorted(host for host, answered in _ask_agents("shutdown", urls, token).items() if not answered)
+        if missed:
+            logger.warning("workers did not answer the shutdown request: %s", ", ".join(missed))
 
     def clear(self):
         """Remove leftover rank-0 and stop marker files from a previous run or step."""
@@ -340,8 +562,9 @@ class Rank0Runner:
             RANK0_DONE_FILENAME,
         ):
             (agent_dir / filename).unlink(missing_ok=True)
-        for marker in agent_dir.glob(STOP_MARKER_FILENAME.format(rank="*")):
-            marker.unlink(missing_ok=True)
+        for pattern in (STOP_MARKER_FILENAME, FAILED_MARKER_FILENAME):
+            for marker in agent_dir.glob(pattern.format(rank="*")):
+                marker.unlink(missing_ok=True)
 
     def create_auth_token(self):
         """Write a new bearer token for workers and the orchestrator."""
@@ -373,6 +596,7 @@ class WorkerRunner:
         self._rank = rank
         self._world_size = world_size
         self._host = host
+        self._waits = _startup_waits()
         self._http_agent = None
         self._stopping = False
 
@@ -385,13 +609,18 @@ class WorkerRunner:
         """Rendezvous, start this rank's HTTP agent, register, then watch rank 0.
 
         Returns 0 if rank 0 finished, /v1/shutdown asked this agent to exit, or SIGTERM
-        stopped it (after writing this rank's stop marker); 1 if the heartbeat went stale.
+        stopped it (after writing this rank's stop marker); 1 if rank 0 stopped answering without
+        writing rank0.done.
         """
         try:
             return self._serve()
         except SigtermInterrupt:
             self._write_stop_marker()
             return 0
+        except Exception as e:
+            if self._waits.kubernetes:
+                self._write_failed_marker(e)
+            raise
         finally:
             self._stopping = True
             if self._http_agent is not None:
@@ -399,19 +628,49 @@ class WorkerRunner:
 
     def _serve(self):
         """Rendezvous, start and register this rank's HTTP agent, and return the watch result."""
-        rank0_host, rank0_port, heartbeat_interval, token = self._rendezvous(BOOTSTRAP_TIMEOUT_SECONDS)
-        self._http_agent = HttpAgentServer(
-            self._layout.agent_dir,
-            self._rank,
-            self._world_size,
-            host=self._host,
-            run_id=self._layout.run_id,
-            port=self._port,
-        )
+        rank0_host, rank0_port, heartbeat_interval, token = self._rendezvous(self._waits.file_wait)
+        endpoint = f"http://{rank0_host}:{rank0_port}"
+        try:
+            self._http_agent = HttpAgentServer(
+                self._layout.agent_dir,
+                self._rank,
+                self._world_size,
+                host=self._host,
+                run_id=self._layout.run_id,
+                port=self._port,
+            )
+        except RuntimeError as e:
+            self._report_failure(endpoint, token, e)
+            raise
         self._http_agent.start()
         port = self._http_agent.wait_until_ready(STARTUP_TIMEOUT_SECONDS)
-        self._register(f"http://{rank0_host}:{rank0_port}", token, port)
-        return self._watch(heartbeat_interval)
+        try:
+            self._register(endpoint, token, port)
+        except httpx.HTTPStatusError as e:
+            raise RuntimeError(
+                f"rank 0 at {endpoint} refused the registration of node {self._host}: HTTP {e.response.status_code}"
+            ) from e
+        return self._watch(heartbeat_interval, endpoint, token)
+
+    def _report_failure(self, endpoint, token, error):
+        """Tell rank 0 this rank's agent cannot start, so it ends the run instead of waiting for it."""
+        if not self._port:
+            return  # a registration needs a port, and a free-port bind that failed has none
+        cause = error.__cause__
+        held = isinstance(cause, OSError) and cause.errno == errno.EADDRINUSE
+        reason = PORT_HELD_REASON if held else str(cause or error)
+        try:
+            self._register(endpoint, token, self._port, status=messages.RegisterStatus.FAILED, reason=reason)
+        except (TimeoutError, httpx.HTTPError) as e:
+            logger.warning("could not report the agent failure to rank 0: %s", e)
+
+    def _write_failed_marker(self, error):
+        """Record why this rank's startup failed, so rank 0 stops waiting for its name to resolve."""
+        path = self._layout.agent_dir / FAILED_MARKER_FILENAME.format(rank=self._rank)
+        try:
+            _write_file(path, f"{error}\n")
+        except OSError as e:
+            logger.warning("could not write failed marker %s: %s", path, e)
 
     def _write_stop_marker(self):
         """Record that the scheduler stopped this rank; the workspace may already be gone."""
@@ -430,16 +689,22 @@ class WorkerRunner:
         return
 
     def _rendezvous(self, timeout):
-        """Poll until rank 0's host, port, interval, and token files exist."""
+        """Poll until rank 0's host, port, interval, and token files exist; timeout None waits without limit.
+
+        On Kubernetes, where workers can start after rank 0 has ended, rank0.done ends the wait.
+        """
         agent_dir = self._layout.agent_dir
-        deadline = time.monotonic() + timeout
+        deadline = _deadline(timeout)
+        delays = _backoff_delays(self._waits.max_backoff)
         while time.monotonic() < deadline:
+            if self._waits.kubernetes and (agent_dir / RANK0_DONE_FILENAME).exists():
+                raise RuntimeError(f"rank 0 ended before node {self._host} found it")
             try:
                 host, port, heartbeat_interval = self._read_rendezvous()
                 return host, port, heartbeat_interval, _read_file(agent_dir / messages.AUTH_TOKEN_FILENAME)
             except (OSError, ValueError):
-                time.sleep(POLL_INTERVAL_SECONDS)
-        raise TimeoutError("rank-0 rendezvous did not appear")
+                time.sleep(next(delays))
+        raise TimeoutError(f"rank-0 rendezvous did not appear within {self._waits.label}")
 
     def _read_rendezvous(self):
         """Parse rank0.host, rank0.port, and the heartbeat interval once."""
@@ -451,9 +716,11 @@ class WorkerRunner:
             raise ValueError("invalid rank-0 rendezvous")
         return host, port, heartbeat_interval
 
-    def _register(self, endpoint, token, port):
-        """POST this rank's hostname and port to rank 0, retrying transport and 5xx."""
-        request = messages.RegisterRequest(rank=self._rank, hostname=self._http_agent.host, port=port)
+    def _register(self, endpoint, token, port, status=messages.RegisterStatus.OK, reason=None):
+        """POST this rank's hostname, port and status to rank 0, retrying transport and 5xx."""
+        request = messages.RegisterRequest(
+            rank=self._rank, hostname=self._host, port=port, status=status, reason=reason
+        )
         deadline = time.monotonic() + REGISTRATION_TIMEOUT_SECONDS
         headers = {messages.AUTH_HEADER: f"{messages.AUTH_SCHEME} {token}"}
         with httpx.Client(headers=headers) as client:
@@ -474,8 +741,13 @@ class WorkerRunner:
                 time.sleep(min(POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
         raise TimeoutError("could not register with rank-0 HTTP agent")
 
-    def _watch(self, heartbeat_interval):
-        """Block until rank0.done appears, /v1/shutdown is called, or rank0.alive stops updating."""
+    def _watch(self, heartbeat_interval, endpoint, token):
+        """Block until rank0.done appears, /v1/shutdown is called, or rank 0 stops answering.
+
+        A shared-filesystem client can cache rank0.alive's mtime and a missing rank0.done, so a stale
+        heartbeat is only the cue to ask rank 0; if it answers, keep watching. Ask before listing the
+        folder: a listing taken first can predate rank0.done while rank 0 has stopped answering since.
+        """
         agent_dir = self._layout.agent_dir
         last_progress = time.monotonic()
         last_mtime_ns = None
@@ -490,8 +762,17 @@ class WorkerRunner:
                 last_mtime_ns = mtime_ns
                 last_progress = time.monotonic()
             if time.monotonic() - last_progress >= 3 * heartbeat_interval:
-                return 1
+                if not _ask_agents("health", {"rank0": endpoint}, token)["rank0"]:
+                    return 0 if self._listing_shows_done() else 1
+                last_progress = time.monotonic()
             time.sleep(POLL_INTERVAL_SECONDS)
+
+    def _listing_shows_done(self):
+        """List the agent folder for rank0.done; an NFS client checks a listed folder with the server unless mounted nocto."""
+        try:
+            return RANK0_DONE_FILENAME in os.listdir(self._layout.agent_dir)
+        except OSError:
+            return False
 
 
 class AgentRunner:
@@ -549,7 +830,13 @@ class AgentRunner:
         return self._role.wait()
 
     def stop(self):
-        """Rank 0: stop heartbeat and HTTP; worker: no-op."""
+        """Rank 0: ask the workers to stop, write rank0.done, stop heartbeat and HTTP; worker: no-op.
+
+        After SIGTERM rank 0 does not ask: the scheduler signals every rank, so each worker is already
+        stopping, and waiting on their answers could outlast the scheduler's grace before SIGKILL.
+        """
+        if self.is_rank0:
+            return self._role.stop(ask_workers=not self.sigterm_received)
         return self._role.stop()
 
 

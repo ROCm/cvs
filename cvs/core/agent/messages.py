@@ -41,12 +41,21 @@ MAX_INLINE_RESPONSE_BYTES = 4 * 1024 * 1024  # INLINE output beyond this is trun
 TERMINATE_GRACE_PERIOD_SECONDS = 10.0
 
 
+class RegisterStatus(str, Enum):
+    '''Whether a worker's agent came up, or could not and is reporting why'''
+
+    OK = "ok"
+    FAILED = "failed"
+
+
 class RegisterRequest(BaseModel):
     '''Data model for a agent to register itself with the server'''
 
     rank: int = Field(ge=0)
     hostname: str
     port: int = Field(gt=0, le=65535)
+    status: RegisterStatus = RegisterStatus.OK  # workers older than the field send none
+    reason: str | None = None
 
 
 class RegisterResponse(BaseModel):

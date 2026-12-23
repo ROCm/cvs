@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from cvs.core.agent import messages
 from cvs.core.agent.http_agent import (
+    AgentFailure,
     AgentInfo,
     AgentRegistry,
     ExecSpecError,
@@ -61,6 +62,16 @@ class TestAgentRegistry(unittest.IsolatedAsyncioTestCase):
         await registry.register(rank=1, hostname="node1", port=9000)
         with self.assertRaises(asyncio.TimeoutError):
             await registry.wait_until_ready(timeout=0.05)
+
+    async def test_failed_registration_ends_wait_without_counting(self):
+        registry = AgentRegistry(world_size=3)
+        await registry.register(rank=0, hostname="node0", port=9000)
+        await registry.register(
+            rank=2, hostname="node2", port=8470, status=messages.RegisterStatus.FAILED, reason="in use"
+        )
+        snapshot = await registry.wait_until_ready(timeout=1)
+        self.assertEqual(snapshot, {0: AgentInfo(hostname="node0", port=9000)})
+        self.assertEqual(registry.failures(), {2: AgentFailure(hostname="node2", port=8470, reason="in use")})
 
 
 class TestTerminateProcessGroup(unittest.IsolatedAsyncioTestCase):
@@ -181,6 +192,17 @@ class TestRegisterAgent(HttpAgentTestBase):
         response = client.post(messages.REGISTER_PATH, content=req.model_dump_json(), headers=self._auth_headers())
         self.assertEqual(response.status_code, 200)
         self.assertTrue(messages.RegisterResponse(**response.json()).ok)
+
+    def test_failed_registration_is_recorded(self):
+        client = self._make_client(world_rank=0, world_size=2)
+        req = messages.RegisterRequest(
+            rank=1, hostname="node1", port=8470, status=messages.RegisterStatus.FAILED, reason="address in use"
+        )
+        response = client.post(messages.REGISTER_PATH, content=req.model_dump_json(), headers=self._auth_headers())
+        self.assertEqual(response.status_code, 200)
+        registry = client.app.state.registry
+        self.assertEqual(registry.failures(), {1: AgentFailure(hostname="node1", port=8470, reason="address in use")})
+        self.assertNotIn(1, registry.snapshot())
 
     def test_non_rank0_rejects_registration(self):
         client = self._make_client(world_rank=1)
