@@ -433,7 +433,12 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
             self._run_recipe(orch, config)
         self.assertIn('pgrep -f', orch.exec.call_args_list[1].args[0])
 
+    def _with_sigterm_handler(self, handler):
+        previous = signal.signal(signal.SIGTERM, handler)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
     def test_sigterm_stops_agfhc_and_the_handler_is_restored(self):
+        self._with_sigterm_handler(signal.SIG_DFL)
         previous = signal.getsignal(signal.SIGTERM)
         orch = MagicMock()
         orch.orchestrator_type = 'baremetal'
@@ -455,6 +460,7 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
 
     def test_handler_is_restored_after_a_clean_run(self):
+        self._with_sigterm_handler(signal.SIG_DFL)
         previous = signal.getsignal(signal.SIGTERM)
         orch = MagicMock()
         orch.orchestrator_type = 'baremetal'
@@ -462,6 +468,52 @@ class TestCspQualAgfhcOrch(unittest.TestCase):
         orch.exec.return_value = {'host1': 'return code AGFHC_SUCCESS\n'}
         self._run_recipe(orch, {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'})
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+
+    def test_a_non_default_sigterm_handler_is_kept_during_a_recipe(self):
+        class RunnerStop(KeyboardInterrupt):
+            pass
+
+        def runner_handler(_signum, _frame):
+            raise RunnerStop()
+
+        seen = []
+
+        def clean_exec(_cmd, **_kwargs):
+            seen.append(signal.getsignal(signal.SIGTERM))
+            return {'host1': 'return code AGFHC_SUCCESS\n'}
+
+        config = {'path': '/opt/amd/agfhc', 'log_dir': '/tmp/l'}
+        for handler in (runner_handler, signal.SIG_IGN):
+            with self.subTest(handler=handler, stop='none'):
+                self._with_sigterm_handler(handler)
+                seen.clear()
+                orch = MagicMock()
+                orch.orchestrator_type = 'baremetal'
+                orch.sudo_prefix.return_value = ''
+                orch.exec.side_effect = clean_exec
+                self._run_recipe(orch, config)
+                self.assertEqual(seen, [handler])
+                self.assertIs(signal.getsignal(signal.SIGTERM), handler)
+
+        with self.subTest(handler=runner_handler, stop='sigterm mid-recipe'):
+            self._with_sigterm_handler(runner_handler)
+            calls = []
+            orch = MagicMock()
+            orch.orchestrator_type = 'baremetal'
+            orch.sudo_prefix.return_value = ''
+
+            def stopped_exec(cmd, **_kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return {'host1': ''}
+
+            orch.exec.side_effect = stopped_exec
+            with self.assertRaises(RunnerStop):
+                self._run_recipe(orch, config)
+            self.assertEqual(len(calls), 2)
+            self.assertIn('pgrep -f', calls[1])
+            self.assertIs(signal.getsignal(signal.SIGTERM), runner_handler)
 
     def test_version_check_quotes_log_dir_for_ls(self):
         orch = MagicMock()
