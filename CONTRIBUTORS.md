@@ -272,18 +272,19 @@ This creates a source distribution in the `dist/` directory.
 
 Pushing a signed `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds the wheel and source distribution and creates a draft GitHub release with them attached.
 
-1. On `release/cvs-X.Y.Z`, through a normal PR, make sure `version.txt` is `X.Y.Z` and change the `CHANGELOG.md` heading from `## [X.Y.Z] - Unreleased` to `## [X.Y.Z] - YYYY-MM-DD`.
-2. Tag the release branch with a signed tag and push it. The signing key must be added to your GitHub account as a signing key:
+1. On the release branch, through a normal PR, make sure `version.txt` is `X.Y.Z` and change the `CHANGELOG.md` heading from `## [X.Y.Z] - Unreleased` to `## [X.Y.Z] - YYYY-MM-DD`. The release branch is `release/cvs-X.Y.Z`, or an earlier `release/cvs-*` branch for a maintenance release, for example 0.4.1 from `release/cvs-0.4.0`.
+2. Validate and push a signed tag. The signing key must be added to your GitHub account as a signing key:
 
    ```bash
-   git fetch origin
-   git tag -s vX.Y.Z -m "CVS X.Y.Z" origin/release/cvs-X.Y.Z
-   git push origin vX.Y.Z
+   make release-check VERSION=X.Y.Z
+   make release VERSION=X.Y.Z
    ```
+
+   For a maintenance release from an earlier branch, pass `REF`, for example `make release VERSION=0.4.1 REF=origin/release/cvs-0.4.0`.
 
 3. When the workflow passes, open the draft under **Releases**, check the notes and the attached files, and click **Publish release**.
 
-The workflow stops without creating a release if the tag is not signed and verified, `version.txt` does not match the tag, the tagged commit is not on `release/cvs-X.Y.Z`, the changelog section is missing or still says `Unreleased`, or the built wheel does not install and run.
+The workflow stops without creating a release if the tag is not signed and verified, `version.txt` does not match the tag, the tagged commit is not on a `release/cvs-*` branch, the changelog section is missing or still says `Unreleased`, or the built wheel does not install and run.
 
 ## Available Make Targets
 

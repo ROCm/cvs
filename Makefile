@@ -17,6 +17,7 @@ CVS = $(TEST_VENV_DIR)/bin/cvs
 
 .PHONY: all help hooks sdist build test-venv cvs-venv install installtest ut test \
         doc-venv html-doc clean_doc_venv gen-anc-suites gen-arc-suites \
+        release-check release \
         clean_test_venv clean_cvs_venv clean_sdist clean_pycache clean
 
 all: build test-venv installtest test
@@ -42,6 +43,8 @@ help:
 	@echo "  gen-anc-suites  - Regenerate per-group ANC suite files from anc_lib group lists"
 	@echo "  gen-arc-suites  - Regenerate ARC flow and item suites from arc_lib lists"
 	@echo "  hooks           - Enable the repo git hooks (commit-msg format, pre-commit ruff gate, pre-push unit tests)"
+	@echo "  release-check   - Validate version.txt, release branch, and CHANGELOG.md before tagging (VERSION=X.Y.Z [REF=...])"
+	@echo "  release         - Run release-check, create signed vX.Y.Z tag, and push it (VERSION=X.Y.Z [REF=...])"
 	@echo "  all             - Run build, test-venv, installtest, and test"
 	@echo "  clean           - Remove virtual environment, build artifacts, and Python cache files"
 
@@ -77,6 +80,26 @@ gen-arc-suites:
 sdist: clean_sdist
 	@echo "Building source distribution..."
 	$(PYTHON) setup.py sdist
+
+release-check:
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Usage: make release-check VERSION=X.Y.Z [REF=origin/release/cvs-X.Y.Z]" >&2; exit 1; \
+	fi
+	@git fetch -q origin
+	@REF="$${REF:-origin/release/cvs-$(VERSION)}"; \
+		build_tools/release_check.sh "$(VERSION)" "$$REF"
+
+release: release-check
+	@REF="$${REF:-origin/release/cvs-$(VERSION)}"; \
+	TAG="v$(VERSION)"; \
+	if git rev-parse -q --verify "refs/tags/$$TAG" >/dev/null; then \
+		echo "ERROR: tag $$TAG already exists locally" >&2; exit 1; \
+	fi; \
+	if git ls-remote --tags origin "refs/tags/$$TAG" | grep -q .; then \
+		echo "ERROR: tag $$TAG already exists on origin" >&2; exit 1; \
+	fi; \
+	git tag -s "$$TAG" -m "CVS $(VERSION)" "$$REF" && \
+	git push origin "$$TAG"
 
 build: fmt-check lint sdist
 

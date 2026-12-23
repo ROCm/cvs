@@ -37,13 +37,7 @@ jobs:
         [ "$type" = tag ] || fail "$TAG must be an annotated, signed tag (git tag -s)"
         [ "$(gh api "repos/$REPO/git/tags/$sha" --jq .verification.verified)" = true ] \
           || fail "GitHub does not show $TAG as a verified signed tag"
-        [ "$(cat version.txt)" = "$version" ] || fail "version.txt is $(cat version.txt), tag is $TAG"
-        git merge-base --is-ancestor HEAD "origin/release/cvs-$version" 2>/dev/null \
-          || fail "$TAG is not on release/cvs-$version"
-        heading=$(grep -m1 -E "^## \[$version\] - " CHANGELOG.md) || fail "CHANGELOG.md has no [$version] section"
-        [[ "$heading" =~ \ -\ [0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail "set the release date in: $heading"
-        awk -v h="$heading" '$0 == h {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-        [ -s "$RUNNER_TEMP/notes.md" ] || fail "CHANGELOG.md [$version] section is empty"
+        build_tools/release_check.sh "$version" HEAD "$RUNNER_TEMP/notes.md"
         echo "VERSION=$version" >> "$GITHUB_ENV"
 
     - name: Build the wheel and source distribution
