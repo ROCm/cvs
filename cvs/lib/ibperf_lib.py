@@ -707,6 +707,52 @@ def check_perftest_dmabuf(phdl, binary_path, rocm_path='', require_dmabuf=True):
     return use_dmabuf
 
 
+PERFTEST_REPO = 'https://github.com/linux-rdma/perftest'
+PERFTEST_TAG = '25.07.0-0.104'
+# The tag's commit, so a moved tag or a fork's tag of the same name is refused.
+PERFTEST_COMMIT = 'c543c8491294266a0061161abf9a6c3406486e21'
+PERFTEST_CHECKOUT_OK = 'PERFTEST_CHECKOUT_OK'
+
+
+def perftest_checkout_cmd(install_dir, repo_url=PERFTEST_REPO, tag=PERFTEST_TAG, commit=PERFTEST_COMMIT):
+    """
+    Build the shell command that leaves <install_dir>/perftest at the pinned perftest tag.
+
+    The tag is fetched from repo_url, never from the checkout's own remote. An existing checkout
+    is reset to the tag's commit and cleaned, which discards local edits and earlier build files.
+    The command prints PERFTEST_CHECKOUT_OK only on success, and otherwise prints why it failed.
+    """
+    src = shlex.quote(f'{install_dir}/perftest')
+    tag_ref = shlex.quote(f'refs/tags/{tag}')
+    url = shlex.quote(repo_url)
+
+    def step(cmd, why):
+        return f'{{ {cmd} || {{ echo {shlex.quote(why)}; false; }}; }}'
+
+    # --git-dir stops git from walking up into a parent repo (such as a home dotfiles repo) when .git is broken.
+    git = f'git -c advice.detachedHead=false -C {src} --git-dir=.git'
+    return (
+        '( '
+        f'if [ -e {src} ]; then '
+        + step(f'[ -d {src}/.git ]', f'{install_dir}/perftest exists but is not a git clone; remove it and rerun')
+        + '; else '
+        + step(f'git init -q {src}', f'git init {install_dir}/perftest failed')
+        + '; fi'
+        + ' && '
+        + step(f'{git} fetch -q --force {url} "+{tag_ref}:{tag_ref}"', f'git fetch of tag {tag} from {repo_url} failed')
+        + ' && '
+        + step(
+            f'[ "$({git} rev-parse {tag_ref}^{{commit}})" = {commit} ]',
+            f'tag {tag} at {repo_url} is not commit {commit}',
+        )
+        + ' && '
+        + step(f'{git} checkout -q --force --detach {commit}', f'git checkout of {commit} failed')
+        + ' && '
+        + step(f'{git} clean -qfdx', f'git clean of {install_dir}/perftest failed')
+        + f' && echo {PERFTEST_CHECKOUT_OK} )'
+    )
+
+
 def get_perftest_configure_cmd(install_dir, rocm_path, rocm_dmabuf=True):
     """
     Build the shell command that configures a perftest source checkout for ROCm.

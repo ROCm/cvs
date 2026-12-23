@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import unittest
 import tempfile
 import zipfile
@@ -8,6 +9,7 @@ from unittest.mock import ANY, MagicMock, call as mock_call, patch
 import cvs.lib.ibperf_lib as ibperf_lib
 from cvs.lib import globals
 from cvs.lib.preflight import ifoe_l2_connectivity as ifoe_mod
+from cvs.unittests.support import run_trusted, skip_unless_shell_tools
 
 _AFM_MARKER = "'CVS_ERROR: ibperf.vpod_source afm needs passwordless sudo for afmctl'"
 
@@ -2802,6 +2804,131 @@ class TestVerifyPathPeakBw(unittest.TestCase):
         verdicts, mock_fail = self._verify(results)
         self.assertEqual([v['instance'] for v in verdicts], [1])
         self.assertIn('Invalid BW', mock_fail.call_args.args[0])
+
+
+@skip_unless_shell_tools('git', 'bash')
+class TestPerftestCheckoutCmd(unittest.TestCase):
+    """Runs the checkout command against a local repo standing in for upstream."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.upstream = os.path.join(self.tmp, 'upstream dir')
+        self.install_dir = os.path.join(self.tmp, 'install dir')
+        self.src = os.path.join(self.install_dir, 'perftest')
+        os.makedirs(self.install_dir)
+        self._git('init', '-q', self.upstream)
+        self._commit(self.upstream, 'old')
+        self._git('-C', self.upstream, 'tag', 'old-tag')
+        self.pinned = self._commit(self.upstream, 'pinned')
+        self._git('-C', self.upstream, 'tag', ibperf_lib.PERFTEST_TAG)
+        self._commit(self.upstream, 'newer')
+
+    def _env(self):
+        return {
+            'PATH': '/usr/bin:/bin',
+            'HOME': self.tmp,
+            'GIT_CONFIG_NOSYSTEM': '1',
+            'GIT_CONFIG_GLOBAL': '/dev/null',
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@t',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t',
+        }
+
+    def _git(self, *args):
+        return run_trusted(['git', *args], capture_output=True, text=True, env=self._env(), check=True).stdout.strip()
+
+    def _commit(self, repo, content):
+        with open(os.path.join(repo, 'f'), 'w') as fp:
+            fp.write(content)
+        self._git('-C', repo, 'add', 'f')
+        self._git('-C', repo, 'commit', '-q', '-m', content)
+        return self._git('-C', repo, 'rev-parse', 'HEAD')
+
+    def _checkout(self, commit=None):
+        cmd = ibperf_lib.perftest_checkout_cmd(self.install_dir, repo_url=self.upstream, commit=commit or self.pinned)
+        return run_trusted(['/bin/bash', '-c', cmd], capture_output=True, text=True, env=self._env()).stdout
+
+    def _content(self):
+        with open(os.path.join(self.src, 'f')) as fp:
+            return fp.read()
+
+    def _assert_ok(self, out):
+        self.assertEqual(out.split(), [ibperf_lib.PERFTEST_CHECKOUT_OK])
+        self.assertEqual(self._content(), 'pinned')
+        self.assertEqual(self._git('-C', self.src, 'rev-parse', 'HEAD'), self.pinned)
+
+    def test_broken_checkout_inside_parent_repo_leaves_parent_untouched(self):
+        self._git('init', '-q', self.install_dir)
+        parent_head = self._commit(self.install_dir, 'mine')
+        os.makedirs(os.path.join(self.src, '.git'))
+        out = self._checkout()
+        self.assertNotIn(ibperf_lib.PERFTEST_CHECKOUT_OK, out)
+        self.assertIn('git fetch of tag', out)
+        self.assertEqual(self._git('-C', self.install_dir, 'rev-parse', 'HEAD'), parent_head)
+        with open(os.path.join(self.install_dir, 'f')) as fp:
+            self.assertEqual(fp.read(), 'mine')
+        self.assertEqual(self._git('-C', self.install_dir, 'tag'), '')
+
+    def test_command_pins_repo_tag_and_commit(self):
+        self.assertEqual(ibperf_lib.PERFTEST_TAG, '25.07.0-0.104')
+        self.assertRegex(ibperf_lib.PERFTEST_COMMIT, r'^[0-9a-f]{40}$')
+        self.assertIn(shlex.quote(ibperf_lib.PERFTEST_COMMIT), ibperf_lib.perftest_checkout_cmd('/d'))
+        self.assertIn(ibperf_lib.PERFTEST_REPO, ibperf_lib.perftest_checkout_cmd('/d'))
+
+    def test_fresh_install_dir_gets_pinned_commit(self):
+        self._assert_ok(self._checkout())
+
+    def test_rerun_resets_other_checkout_and_removes_build_files(self):
+        self._git('clone', '-q', self.upstream, self.src)
+        self.assertEqual(self._content(), 'newer')
+        with open(os.path.join(self.src, 'f'), 'w') as fp:
+            fp.write('edited')
+        open(os.path.join(self.src, 'ib_write_bw'), 'w').close()
+        self._assert_ok(self._checkout())
+        self.assertFalse(os.path.exists(os.path.join(self.src, 'ib_write_bw')))
+        self._assert_ok(self._checkout())
+
+    def test_rerun_fetches_from_upstream_not_checkout_origin(self):
+        fork = os.path.join(self.tmp, 'fork')
+        self._git('clone', '-q', self.upstream, fork)
+        self._git('-C', fork, 'tag', '-d', ibperf_lib.PERFTEST_TAG)
+        self._commit(fork, 'evil')
+        self._git('-C', fork, 'tag', ibperf_lib.PERFTEST_TAG)
+        self._git('clone', '-q', fork, self.src)
+        self._assert_ok(self._checkout())
+
+    def test_moved_local_tag_is_overwritten(self):
+        self._checkout()
+        self._git('-C', self.src, 'tag', '-f', ibperf_lib.PERFTEST_TAG, 'HEAD~1')
+        self._assert_ok(self._checkout())
+
+    def test_upstream_branch_named_like_tag_is_ignored(self):
+        self._git('-C', self.upstream, 'branch', ibperf_lib.PERFTEST_TAG, 'old-tag')
+        self._assert_ok(self._checkout())
+
+    def test_tag_not_at_pinned_commit_fails_with_reason(self):
+        other = self._git('-C', self.upstream, 'rev-parse', 'old-tag')
+        out = self._checkout(commit=other)
+        self.assertNotIn(ibperf_lib.PERFTEST_CHECKOUT_OK, out)
+        self.assertIn(f'is not commit {other}', out)
+
+    def test_missing_tag_upstream_fails_with_reason(self):
+        self._git('-C', self.upstream, 'tag', '-d', ibperf_lib.PERFTEST_TAG)
+        out = self._checkout()
+        self.assertNotIn(ibperf_lib.PERFTEST_CHECKOUT_OK, out)
+        self.assertIn(f'git fetch of tag {ibperf_lib.PERFTEST_TAG}', out)
+
+    def test_non_git_path_fails_with_reason(self):
+        for make in (os.makedirs, lambda p: open(p, 'w').close()):
+            with self.subTest(make=make):
+                make(self.src)
+                out = self._checkout()
+                self.assertNotIn(ibperf_lib.PERFTEST_CHECKOUT_OK, out)
+                self.assertIn('exists but is not a git clone; remove it and rerun', out)
+                (os.rmdir if os.path.isdir(self.src) else os.remove)(self.src)
 
 
 if __name__ == '__main__':

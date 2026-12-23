@@ -88,7 +88,7 @@ Write ``install_perf_package``, ``install_system_packages``, and ``verify_bw`` a
      - What it changes
    * - ``install_perf_package``
      - The install test errors (the key is required there)
-     - ``True`` clones, configures, and installs perftest on the head node. ``False`` skips that work.
+     - ``True`` clones perftest tag ``25.07.0-0.104``, or resets an existing checkout to it, then configures and installs it on the head node. ``False`` skips that work.
    * - ``install_system_packages``
      - ``False``
      - Used only when ``install_perf_package`` is true. ``True`` runs ``sudo apt install`` for the perftest build and runtime packages, ``lshw``, and ``iproute2`` on every node before the build. Skipped inside SPUR/Slurm job steps. The install test fails if ``numactl``, ``lshw``, ``rdma``, ``libibverbs``, or ``librdmacm`` is missing, after the apt install when true. It always fails on a node without ``amd-smi`` on ``PATH`` or at ``/opt/rocm/bin``, which apt never installs. The head node also needs the build tools and the ``libibverbs`` / ``librdmacm`` development packages when you install from source.
