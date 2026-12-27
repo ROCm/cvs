@@ -47,6 +47,7 @@ BKC_FIELDS = (
     ('sbios', 'host_configs_cvs', 'host.bios_version'),
     ('gpu_firmware', 'host_configs_cvs', 'host.fw_dict'),
     ('kernel_parameters', 'host_configs_cvs', 'host.kernel_params.required'),
+    ('version_matrix_file', 'version_compatibility_check', 'version.version_matrix_file'),
 )
 
 

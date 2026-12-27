@@ -321,8 +321,8 @@ class TestShippedManifests(unittest.TestCase):
 
     def test_mi325x_counts(self):
         manifest = mf.load_manifest(os.path.join(mf.shipped_manifest_dir(), 'mi325x_acceptance_manifest_v1.json'))
-        self.assertEqual(len(manifest.requirements), 41)
-        self.assertEqual(len(manifest.enabled_requirements), 23)
+        self.assertEqual(len(manifest.requirements), 43)
+        self.assertEqual(len(manifest.enabled_requirements), 24)
         self.assertTrue(all(req.reason for req in manifest.requirements if not req.enabled))
 
     def test_copy_keeps_its_canonical(self):
@@ -337,7 +337,7 @@ class TestShippedManifests(unittest.TestCase):
                 json.dump(copied, handle)
             manifest = mf.load_manifest(path)
         self.assertEqual(os.path.realpath(manifest.canonical.path), os.path.realpath(shipped))
-        self.assertEqual(len(manifest.enabled_requirements), 22)
+        self.assertEqual(len(manifest.enabled_requirements), 23)
 
 
 if __name__ == '__main__':

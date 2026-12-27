@@ -242,6 +242,7 @@ class TestShippedPlan(unittest.TestCase):
             [
                 'host_configs_cvs',
                 'preflight_checks',
+                'version_compatibility_check',
                 'rvs_cvs',
                 'csp_qual_agfhc',
                 'jaxmaxtext_single',
@@ -253,7 +254,7 @@ class TestShippedPlan(unittest.TestCase):
             [run.suite for run in plan.installers],
             ['install_rvs', 'install_agfhc', 'install_transferbench'],
         )
-        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 23)
+        self.assertEqual(sum(len(run.requirements) for run in plan.suites), 24)
 
 
 if __name__ == '__main__':
