@@ -305,9 +305,29 @@ class TestBkc(unittest.TestCase):
         self.assertIn('has no field host.kernel_params.required', notes[0])
 
     def test_kernel_parameters_become_the_required_tokens_of_the_kernel_params_section(self):
-        config = {'host': {'kernel_params': {'required': ['pci=realloc=off']}}}
-        entries, notes = gen.bkc_overrides({'kernel_parameters': ['iommu=pt']}, 'host_configs_cvs', config)
-        self.assertEqual(entries, {'host.kernel_params.required': ['iommu=pt']})
+        config = {
+            'host': {
+                'kernel_params': {
+                    'required': ['pci=realloc=off'],
+                    'optional': [],
+                    'required_intel': [],
+                }
+            }
+        }
+        bkc = {
+            'kernel_parameters': ['iommu=pt'],
+            'kernel_parameters_optional': ['pci=bfsort'],
+            'kernel_parameters_intel': ['intel_iommu=on'],
+        }
+        entries, notes = gen.bkc_overrides(bkc, 'host_configs_cvs', config)
+        self.assertEqual(
+            entries,
+            {
+                'host.kernel_params.required': ['iommu=pt'],
+                'host.kernel_params.optional': ['pci=bfsort'],
+                'host.kernel_params.required_intel': ['intel_iommu=on'],
+            },
+        )
         self.assertEqual(notes, [])
 
     def test_gpu_firmware_must_be_a_mapping(self):

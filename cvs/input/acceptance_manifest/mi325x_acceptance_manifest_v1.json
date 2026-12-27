@@ -35,8 +35,7 @@
     },
     {
       "REQ_ID": "MI325X-HC-02",
-      "enabled": false,
-      "_reason": "Needs a kernel boot argument check (new test)"
+      "enabled": true
     },
     {
       "REQ_ID": "MI325X-HC-04",
@@ -52,8 +51,7 @@
     },
     {
       "REQ_ID": "MI325X-HC-07",
-      "enabled": false,
-      "_reason": "Needs an idle GPU state check (new test)"
+      "enabled": true
     },
     {
       "REQ_ID": "MI325X-HC-08",
@@ -252,9 +250,7 @@
       "pass_criterion": "`pci=realloc=off pci=bfsort iommu=pt numa_balancing=disable modprobe.blacklist=amdgpu` (+ `intel_iommu=on` on Intel)",
       "test_suite_name": "host_configs_cvs",
       "tests": [
-        "test_check_pci_realloc",
-        "test_check_iommu_pt",
-        "test_check_numa_balancing"
+        "test_host_kernel_params"
       ]
     },
     "MI325X-HC-04": {
@@ -294,7 +290,9 @@
       "kind": "Required",
       "pass_criterion": "`amd-smi monitor -putm` within the idle range",
       "test_suite_name": "host_configs_cvs",
-      "tests": [],
+      "tests": [
+        "test_gpu_idle_state"
+      ],
       "_notes": "Utilization, VRAM, temperature and foreign GPU processes"
     },
     "MI325X-HC-08": {
@@ -398,9 +396,12 @@
         "test_check_bios_version",
         "test_check_rocm_version",
         "test_check_gpu_fw_version",
-        "test_check_pci_realloc",
-        "test_check_iommu_pt",
-        "test_check_numa_balancing",
+        "test_host_kernel_params",
+        "test_gpu_idle_state",
+        "test_host_os_tuning",
+        "test_host_persistent_env",
+        "test_host_inventory",
+        "test_host_platform_extras",
         "test_check_online_memory",
         "test_check_pci_accelerators",
         "test_check_gpu_pcie_speed_width",
@@ -653,9 +654,11 @@
     "gpu_firmware": "<amd-pending: amd-smi firmware ids and versions>",
     "kernel_parameters": [
       "pci=realloc=off",
-      "pci=bfsort",
       "iommu=pt",
-      "numa_balancing=disable",
+      "numa_balancing=disable"
+    ],
+    "kernel_parameters_optional": [
+      "pci=bfsort",
       "modprobe.blacklist=amdgpu"
     ],
     "kernel_parameters_intel": [
@@ -668,9 +671,12 @@
   },
   "suite_inputs": {
     "host_configs_cvs": {
-      "_comment": "Every <changeme> here is filled from the detected facts. host.nic_link_interfaces is read as <ambiguous ...> and must be answered in config_overrides.",
+      "_comment": "Every <changeme> here is filled from the detected facts. host.nic_link_interfaces is read as <ambiguous ...> and must be answered in config_overrides. os_tuning and env warn on mismatch until sites tune C-states and /etc/environment.",
       "config_file": "cvs/input/config_file/platform/host_config.json",
-      "config_overrides": {},
+      "config_overrides": {
+        "host.os_tuning.on_mismatch": "warn",
+        "host.env.on_mismatch": "warn"
+      },
       "threshold_overrides": {}
     },
     "preflight_checks": {
