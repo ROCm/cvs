@@ -801,6 +801,18 @@ class TestNodeScraperTimeRangeFiltering(unittest.TestCase):
         )
 
 
+class TestParseDmesgNodesProcessPool(unittest.TestCase):
+    def test_worker_processes_return_the_serial_events(self):
+        reset = "2026-07-17T10:16:30,000000+00:00 kern  :err   : [1.0] GPU reset begin on card0\n"
+        output = {'n1': reset, 'n2': '', 'n3': reset}
+        with patch.dict('os.environ', {'CVS_HOSTS_PER_SHARD': '0'}):
+            serial = verify_lib.parse_dmesg_nodes(output)
+        with patch.dict('os.environ', {'CVS_HOSTS_PER_SHARD': '1'}):
+            pooled = verify_lib.parse_dmesg_nodes(output)
+        self.assertTrue(serial['n1'])
+        self.assertEqual(pooled, serial)
+
+
 EDAC_BENIGN_DMESG_LINES = [
     "EDAC MC: Ver: 3.0.0",
     "EDAC MC0: Giving out device to module amd64_edac controller F19h: DEV 0000:00:18.3 (INTERRUPT)",
