@@ -53,9 +53,9 @@ Expected output:
 
 .. code:: text
 
-  Found existing installation: cvs 0.4.0
-  Uninstalling cvs-0.4.0:
-    Successfully uninstalled cvs-0.4.0
+  Found existing installation: cvs 0.5.0
+  Uninstalling cvs-0.5.0:
+    Successfully uninstalled cvs-0.5.0
 
   $ which cvs
   $
@@ -106,10 +106,10 @@ Expected output:
 .. code:: text
 
   $ cvs --version
-  0.4.0
+  0.5.0
   ...
   $ cvs --version
-  0.3.0
+  0.4.0
 
 Use ``rm -rf dist``, ``python3 setup.py sdist`` and ``pip install dist/cvs*.tar.gz``,
 or ``docker build --tag cvs:local .``, instead if that is how you originally installed CVS.
