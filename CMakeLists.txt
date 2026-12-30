@@ -1,1 +1,1 @@
-rocm_setup_version(VERSION 0.4.0)
+rocm_setup_version(VERSION 0.5.0)
